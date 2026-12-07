@@ -393,7 +393,8 @@ button {
   text-transform: capitalize;
 }
 /* Titles carrying a name someone typed, shown as typed. */
-.page-title.verbatim {
+.page-title.verbatim,
+.card-title .verbatim {
   text-transform: none;
 }
 .page-sub {

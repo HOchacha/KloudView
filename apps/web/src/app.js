@@ -953,7 +953,8 @@ function utilizationPage() {
 
 // The network breakdown is fetched when its tab is drawn and kept for ten
 // seconds: it walks every host and relation, and no other page needs it.
-let networkLoading = "";
+// The focus being fetched, or null when nothing is: "" is the fleet view.
+let networkLoading = null;
 function wantNetwork() {
   const focus = state.netFocus || "";
   const held = state.liveNetwork;
@@ -971,7 +972,7 @@ function wantNetwork() {
       render();
     })
     .finally(() => {
-      networkLoading = "";
+      networkLoading = null;
     });
 }
 
@@ -1061,13 +1062,14 @@ function networkTab() {
     detail =
       '<div style="height:12px"></div>' +
       card(
-        `<span data-i18n-skip>${escapeHTML(focus.name)}</span>`,
+        `<span class="verbatim" data-i18n-skip>${escapeHTML(focus.name)}</span>`,
         `<div class="card-body">${composition}${local}</div><div class="net-detail"><div><div class="section-label">Uplinks</div>${uplinks}</div><div><div class="section-label">Guests</div>${guestRows}</div></div>`,
         `<span class="mono muted">${rate(focus.rx)} in · ${rate(focus.tx)} out</span> <button class="btn btn-sm" data-net-node="">Close</button>`,
       );
   }
 
-  const top = data.topGuests || [];
+  // A guest that moved nothing is not "busy": a list of zeros ranks nothing.
+  const top = (data.topGuests || []).filter((g) => g.rx + g.tx > 0);
   const topRows = top.length
     ? top
         .map(
@@ -1085,7 +1087,7 @@ function networkTab() {
     ) +
     '<div style="height:12px"></div>' +
     card(
-      groupName ? `<span>Hosts in</span> <span data-i18n-skip>${escapeHTML(groupName)}</span>` : "Hosts by throughput",
+      groupName ? `<span>Hosts in</span> <span class="verbatim" data-i18n-skip>${escapeHTML(groupName)}</span>` : "Hosts by throughput",
       `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">RX</th><th class="num">TX</th><th></th><th>Busiest NIC</th><th class="num">Guests</th><th class="num">Host itself</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
       `<span class="muted">Uplink traffic: what left or reached each machine</span>`,
     ) +
