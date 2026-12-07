@@ -128,6 +128,23 @@ export const ko = {
   "Total memory": "전체 메모리",
   "Nodes by usage": "사용량별 노드",
   "Group rollup": "그룹 롤업",
+  "Groups by throughput": "처리량 기준 그룹",
+  "Hosts by throughput": "처리량 기준 호스트",
+  "Hosts in": "호스트:",
+  "Busiest NIC": "가장 바쁜 NIC",
+  Guests: "게스트",
+  Guest: "게스트",
+  "Host itself": "호스트 자체",
+  "Busiest guests": "처리량 상위 게스트",
+  "Show all hosts": "모든 호스트 보기",
+  Uplinks: "업링크",
+  "Uplink traffic: what left or reached each machine": "업링크 기준: 각 장비를 실제로 드나든 트래픽",
+  "No groups hold a host": "호스트가 속한 그룹 없음",
+  "No hosts report network": "네트워크를 보고하는 호스트 없음",
+  "No traffic on this host": "이 호스트에 트래픽 없음",
+  "This agent reports no per-NIC rates": "이 에이전트는 NIC별 처리량을 보고하지 않습니다",
+  "No guests on this host": "이 호스트에 게스트 없음",
+  "No guest reports network": "네트워크를 보고하는 게스트 없음",
   "Approval-controlled, audited terminal sessions to managed nodes":
     "승인을 거쳐 열리고 전 과정이 기록되는 관리 노드 접속",
   "Reviewable runbooks for infrastructure diagnosis and recovery":
@@ -1559,6 +1576,9 @@ function translateAlertSummary(text) {
 }
 
 const patterns = [
+  [/^At least (.+) went between guests on this host without reaching an uplink\.$/, (m) => `최소 ${m[1]}는 업링크를 거치지 않고 이 호스트의 게스트끼리 오갔습니다.`],
+  [/^(\d+) more$/, (m) => `외 ${m[1]}개`],
+  [/^(.+) in · (.+) out$/, (m) => `수신 ${m[1]} · 송신 ${m[2]}`],
   [
     /^No agent can take (.+)$/,
     (m) => `${m[1]}을 받을 수 있는 에이전트가 없습니다`,
