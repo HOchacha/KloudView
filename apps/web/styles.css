@@ -393,7 +393,8 @@ button {
   text-transform: capitalize;
 }
 /* Titles carrying a name someone typed, shown as typed. */
-.page-title.verbatim {
+.page-title.verbatim,
+.card-title .verbatim {
   text-transform: none;
 }
 .page-sub {
@@ -3319,4 +3320,65 @@ textarea:focus-visible,
   background: var(--panel-2);
   font: 12px/1.5 "DM Mono", ui-monospace, monospace;
   word-break: break-all;
+}
+
+/* Utilization > Network. A row's bar is against the busiest row in its table,
+   so the rank reads before the numbers do. */
+.net-bar {
+  display: inline-block;
+  width: 120px;
+  height: 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--line) 60%, transparent);
+  overflow: hidden;
+  vertical-align: middle;
+}
+.net-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--blue);
+}
+[data-net-group],
+[data-net-node] {
+  cursor: pointer;
+}
+tr.picked td {
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+}
+/* Who moves the host's traffic: one segment each, a surface gap between. */
+.net-stack {
+  display: flex;
+  gap: 2px;
+  height: 14px;
+  border-radius: 4px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.net-stack i {
+  display: block;
+  min-width: 3px;
+  height: 100%;
+  cursor: help;
+}
+.net-legend {
+  flex-wrap: wrap;
+}
+.net-legend i {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  margin-right: 5px;
+}
+.net-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 16px;
+  padding: 0 16px 16px;
+}
+@media (max-width: 900px) {
+  .net-detail {
+    grid-template-columns: 1fr;
+  }
 }

@@ -128,6 +128,23 @@ export const ko = {
   "Total memory": "전체 메모리",
   "Nodes by usage": "사용량별 노드",
   "Group rollup": "그룹 롤업",
+  "Groups by throughput": "처리량 기준 그룹",
+  "Hosts by throughput": "처리량 기준 호스트",
+  "Hosts in": "호스트:",
+  "Busiest NIC": "가장 바쁜 NIC",
+  Guests: "게스트",
+  Guest: "게스트",
+  "Host itself": "호스트 자체",
+  "Busiest guests": "처리량 상위 게스트",
+  "Show all hosts": "모든 호스트 보기",
+  Uplinks: "업링크",
+  "Uplink traffic: what left or reached each machine": "업링크 기준: 각 장비를 실제로 드나든 트래픽",
+  "No groups hold a host": "호스트가 속한 그룹 없음",
+  "No hosts report network": "네트워크를 보고하는 호스트 없음",
+  "No traffic on this host": "이 호스트에 트래픽 없음",
+  "This agent reports no per-NIC rates": "이 에이전트는 NIC별 처리량을 보고하지 않습니다",
+  "No guests on this host": "이 호스트에 게스트 없음",
+  "No guest reports network": "네트워크를 보고하는 게스트 없음",
   "Approval-controlled, audited terminal sessions to managed nodes":
     "승인을 거쳐 열리고 전 과정이 기록되는 관리 노드 접속",
   "Reviewable runbooks for infrastructure diagnosis and recovery":
@@ -145,6 +162,7 @@ export const ko = {
   Overview: "개요",
   "Active alerts": "활성 알림",
   "Resource facts": "리소스 정보",
+  Uplinks: "업링크",
   "Share of all cores": "전체 코어 대비",
   "Share of installed memory": "설치 메모리 대비",
   "Share of disk capacity": "디스크 용량 대비",
@@ -318,10 +336,10 @@ export const ko = {
     "표본 구간 평균, 전체 코어 대비 사용률.",
   "Share of installed memory in use.": "설치된 메모리 대비 사용률.",
   "Share of the root filesystem in use.": "루트 파일시스템 대비 사용률.",
-  "Inbound throughput on the node's interfaces.":
-    "노드 인터페이스로 들어오는 초당 처리량.",
-  "Outbound throughput on the node's interfaces.":
-    "노드 인터페이스에서 나가는 초당 처리량.",
+  "Inbound throughput on the node's physical NICs.":
+    "노드 물리 NIC로 들어오는 초당 처리량.",
+  "Outbound throughput on the node's physical NICs.":
+    "노드 물리 NIC에서 나가는 초당 처리량.",
   "Timeline entry": "타임라인 항목",
   "View entry": "항목 보기",
   Recorded: "기록 시각",
@@ -1589,6 +1607,9 @@ const patterns = [
   [/^Deletes (\d+) manually added resources\.$/, (m) => `수동으로 추가한 리소스 ${m[1]}개를 삭제합니다.`],
   [/^(\d+) agent-discovered resources are skipped; remove their agent instead\.$/, (m) => `에이전트가 발견한 리소스 ${m[1]}개는 건너뜁니다. 해당 에이전트를 삭제하세요.`],
   [/^Removes (\d+) offline agent records with their resources and metrics\. A host that comes back has to enrol again\.$/, (m) => `오프라인 에이전트 기록 ${m[1]}개와 리소스, 메트릭을 삭제합니다. 다시 돌아온 호스트는 재등록해야 합니다.`],
+  [/^At least (.+) went between guests on this host without reaching an uplink\.$/, (m) => `최소 ${m[1]}는 업링크를 거치지 않고 이 호스트의 게스트끼리 오갔습니다.`],
+  [/^(\d+) more$/, (m) => `외 ${m[1]}개`],
+  [/^(.+) in · (.+) out$/, (m) => `수신 ${m[1]} · 송신 ${m[2]}`],
   [
     /^No agent can take (.+)$/,
     (m) => `${m[1]}을 받을 수 있는 에이전트가 없습니다`,

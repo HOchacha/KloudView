@@ -130,6 +130,9 @@ func (c *Client) DownloadRelease(release selfupdate.Release) (io.ReadCloser, err
 
 func (c *Client) Metric(agentID, nodeID string, sample metrics.Sample) error {
 	payload := map[string]any{"resourceId": nodeID, "timestamp": time.Now().UTC(), "cpu": sample.CPU, "memory": sample.Memory, "disk": sample.Disk, "networkRx": sample.NetworkRx, "networkTx": sample.NetworkTx}
+	if len(sample.Values) > 0 {
+		payload["values"] = sample.Values
+	}
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/metrics", payload, nil)
 }
 
@@ -142,7 +145,8 @@ func (c *Client) ContainerMetrics(agentID, nodeID string, stats map[string]inven
 	items := make([]map[string]any, 0, len(stats))
 	for id, stat := range stats {
 		items = append(items, map[string]any{"id": id, "cpuPercent": stat.CPUPercent, "memoryBytes": stat.MemoryBytes, "memoryLimitBytes": stat.MemoryLimitBytes, "hostMemoryBytes": stat.HostMemoryBytes, "memoryPercent": stat.MemoryPercent, "diskReadBytes": stat.DiskReadBytes, "diskWriteBytes": stat.DiskWriteBytes, "processes": stat.Processes,
-			"oomKills": stat.OOMKills, "throttledUsec": stat.ThrottledUsec, "throttledCount": stat.ThrottledCount})
+			"oomKills": stat.OOMKills, "throttledUsec": stat.ThrottledUsec, "throttledCount": stat.ThrottledCount,
+			"networkRxBytes": stat.NetworkRxBytes, "networkTxBytes": stat.NetworkTxBytes})
 	}
 	payload := map[string]any{"nodeId": nodeID, "timestamp": time.Now().UTC(), "items": items}
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/container-metrics", payload, nil)
