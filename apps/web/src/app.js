@@ -19,6 +19,7 @@ import {
   setHTML,
   statusClass,
   terminalDockView,
+  uplinkRates,
 } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
@@ -583,6 +584,20 @@ function liveResourceDetailPage() {
   const groupName = structuralGroup(resource.id)?.name || "Ungrouped";
 
   const trendSection = resourceTrend(state.resourceMetrics, resource);
+  // A node's physical NICs, from the last sample. Guest and bridge traffic is
+  // not here: it is counted where it leaves the machine.
+  const uplinks = uplinkRates((state.resourceMetrics || []).at(-1)?.values);
+  const uplinkCard = uplinks.length
+    ? `<div style="height:12px"></div>${card(
+        "Uplinks",
+        `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${uplinks
+          .map(
+            (nic) =>
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${formatBytes(nic.rx)}/s</td><td class="mono num">${formatBytes(nic.tx)}/s</td></tr>`,
+          )
+          .join("")}</tbody></table></div>`,
+      )}`
+    : "";
   const overviewTab =
     `${trendSection}<div style="height:12px"></div>` +
     `<div class="detail-layout"><div>${card(
@@ -613,7 +628,7 @@ function liveResourceDetailPage() {
     )}</div><div>${card(
       "Resource facts",
       `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(String(v))}</span></div>`).join("")}</div>`,
-    )}</div></div>`;
+    )}${uplinkCard}</div></div>`;
 
   const subTab = card(
     "Sub-resources",
@@ -3084,8 +3099,8 @@ const METRIC_UNITS = {
   cpu: { unit: "%", max: 100, hint: "Share of all cores, averaged over the sample." },
   memory: { unit: "%", max: 100, hint: "Share of installed memory in use." },
   disk: { unit: "%", max: 100, hint: "Share of the root filesystem in use." },
-  network_rx_rate: { unit: "rate", hint: "Inbound throughput on the node's interfaces." },
-  network_tx_rate: { unit: "rate", hint: "Outbound throughput on the node's interfaces." },
+  network_rx_rate: { unit: "rate", hint: "Inbound throughput on the node's physical NICs." },
+  network_tx_rate: { unit: "rate", hint: "Outbound throughput on the node's physical NICs." },
   // Counters, not shares. They only rise, so a threshold is a count since the
   // container started rather than a level it sits at, and the hint says so:
   // "> 0" means it has happened at all.

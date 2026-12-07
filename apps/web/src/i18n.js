@@ -145,6 +145,7 @@ export const ko = {
   Overview: "개요",
   "Active alerts": "활성 알림",
   "Resource facts": "리소스 정보",
+  Uplinks: "업링크",
   "Share of all cores": "전체 코어 대비",
   "Share of installed memory": "설치 메모리 대비",
   "Share of disk capacity": "디스크 용량 대비",
@@ -318,10 +319,10 @@ export const ko = {
     "표본 구간 평균, 전체 코어 대비 사용률.",
   "Share of installed memory in use.": "설치된 메모리 대비 사용률.",
   "Share of the root filesystem in use.": "루트 파일시스템 대비 사용률.",
-  "Inbound throughput on the node's interfaces.":
-    "노드 인터페이스로 들어오는 초당 처리량.",
-  "Outbound throughput on the node's interfaces.":
-    "노드 인터페이스에서 나가는 초당 처리량.",
+  "Inbound throughput on the node's physical NICs.":
+    "노드 물리 NIC로 들어오는 초당 처리량.",
+  "Outbound throughput on the node's physical NICs.":
+    "노드 물리 NIC에서 나가는 초당 처리량.",
   "Timeline entry": "타임라인 항목",
   "View entry": "항목 보기",
   Recorded: "기록 시각",

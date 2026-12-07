@@ -130,6 +130,9 @@ func (c *Client) DownloadRelease(release selfupdate.Release) (io.ReadCloser, err
 
 func (c *Client) Metric(agentID, nodeID string, sample metrics.Sample) error {
 	payload := map[string]any{"resourceId": nodeID, "timestamp": time.Now().UTC(), "cpu": sample.CPU, "memory": sample.Memory, "disk": sample.Disk, "networkRx": sample.NetworkRx, "networkTx": sample.NetworkTx}
+	if len(sample.Values) > 0 {
+		payload["values"] = sample.Values
+	}
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/metrics", payload, nil)
 }
 

@@ -7,6 +7,7 @@ import {
   escapeHTML,
   failureCard,
   formatBytes,
+  uplinkRates,
   heatmapTier,
   incidentTitleFor,
   keyValues,
@@ -193,4 +194,15 @@ test("chart marks land where the samples they explain are drawn", () => {
   assert.deepEqual(chartMarks([{ at: first }], first, first), []);
   assert.deepEqual(chartMarks([{ at: first }], last, first), []);
   assert.deepEqual(chartMarks(undefined, first, last), []);
+});
+
+test("uplinkRates pairs each NIC's readings, busiest first", () => {
+  assert.deepEqual(
+    uplinkRates({ cpu_pressure: 3, net_rx_eno1: 100, net_tx_eno1: 50, net_rx_eno2: 900, net_tx_eno2: 1 }),
+    [
+      { name: "eno2", rx: 900, tx: 1 },
+      { name: "eno1", rx: 100, tx: 50 },
+    ],
+  );
+  assert.deepEqual(uplinkRates(undefined), []);
 });
