@@ -156,3 +156,67 @@ func TestContainerCgroupBeatsItsMonitor(t *testing.T) {
 		t.Fatalf("chosen = %s", chosen)
 	}
 }
+
+// fakeProc lays out what the agent reads of a process: its network namespace
+// and that namespace's /proc/net/dev.
+func fakeProc(t *testing.T, pid, namespace, netDev string) string {
+	t.Helper()
+	root := t.TempDir()
+	for _, entry := range []struct{ pid, namespace string }{{"self", "net:[4026531840]"}, {pid, namespace}} {
+		dir := filepath.Join(root, entry.pid, "ns")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(entry.namespace, filepath.Join(dir, "net")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, pid, "net"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, pid, "net", "dev"), []byte(netDev), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	previous := procRoot
+	procRoot = root
+	t.Cleanup(func() { procRoot = previous })
+	return root
+}
+
+const containerNetDev = `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 900 0 0 0 0 0 0 0 900 0 0 0 0 0 0 0
+  eth0: 7340032 0 0 0 0 0 0 0 1048576 0 0 0 0 0 0 0
+`
+
+func TestContainerNetworkIsReadFromItsOwnNamespace(t *testing.T) {
+	root := t.TempDir()
+	withRoot(t, root)
+	full := "d4a3340c5323d2dcc21cb2326595b9cfdacc9b83a9ff8d2c90b1abc653d08d12"
+	writeCgroup(t, root, "docker-"+full+".scope", map[string]string{
+		"cpu.stat":     "usage_usec 100\n",
+		"cgroup.procs": "4242\n4243\n",
+	})
+	fakeProc(t, "4242", "net:[4026532501]", containerNetDev)
+	stat := ContainerCgroupStats([]string{full[:12]})[full[:12]]
+	if stat.NetworkRxBytes != 7340032 || stat.NetworkTxBytes != 1048576 {
+		t.Fatalf("network = %d/%d, want eth0 alone", stat.NetworkRxBytes, stat.NetworkTxBytes)
+	}
+}
+
+// A container on the host's network sees the host's interfaces; reporting
+// them would count the host's traffic once more for every such container.
+func TestAHostNetworkContainerReportsNoTrafficOfItsOwn(t *testing.T) {
+	root := t.TempDir()
+	withRoot(t, root)
+	full := "d4a3340c5323d2dcc21cb2326595b9cfdacc9b83a9ff8d2c90b1abc653d08d12"
+	writeCgroup(t, root, "docker-"+full+".scope", map[string]string{
+		"cpu.stat":     "usage_usec 100\n",
+		"cgroup.procs": "4242\n",
+	})
+	fakeProc(t, "4242", "net:[4026531840]", containerNetDev)
+	stat := ContainerCgroupStats([]string{full[:12]})[full[:12]]
+	if stat.NetworkRxBytes != 0 || stat.NetworkTxBytes != 0 {
+		t.Fatalf("network = %d/%d, want none for a host-network container", stat.NetworkRxBytes, stat.NetworkTxBytes)
+	}
+}

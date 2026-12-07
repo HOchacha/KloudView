@@ -17,9 +17,11 @@ import {
   formatBytes,
   keyValues,
   localDateTime,
+  networkShares,
   setHTML,
   statusClass,
   terminalDockView,
+  uplinkRates,
 } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
@@ -584,6 +586,20 @@ function liveResourceDetailPage() {
   const groupName = structuralGroup(resource.id)?.name || "Ungrouped";
 
   const trendSection = resourceTrend(state.resourceMetrics, resource);
+  // A node's physical NICs, from the last sample. Guest and bridge traffic is
+  // not here: it is counted where it leaves the machine.
+  const uplinks = uplinkRates((state.resourceMetrics || []).at(-1)?.values);
+  const uplinkCard = uplinks.length
+    ? `<div style="height:12px"></div>${card(
+        "Uplinks",
+        `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${uplinks
+          .map(
+            (nic) =>
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${formatBytes(nic.rx)}/s</td><td class="mono num">${formatBytes(nic.tx)}/s</td></tr>`,
+          )
+          .join("")}</tbody></table></div>`,
+      )}`
+    : "";
   const overviewTab =
     `${trendSection}<div style="height:12px"></div>` +
     `<div class="detail-layout"><div>${card(
@@ -614,7 +630,7 @@ function liveResourceDetailPage() {
     )}</div><div>${card(
       "Resource facts",
       `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(String(v))}</span></div>`).join("")}</div>`,
-    )}</div></div>`;
+    )}${uplinkCard}</div></div>`;
 
   const subTab = card(
     "Sub-resources",
@@ -907,6 +923,7 @@ function utilizationPage() {
     ["trends", "Trends & forecast", ""],
     ["rightsizing", "Rightsizing", reclaimNodes.length + scaleNodes.length],
     ["groups", "Group rollup", u.groups.length],
+    ["network", "Network", ""],
   ];
   let tab = state.utilTab;
   if (!tabs.some(([key]) => key === tab)) tab = "nodes";
@@ -944,7 +961,158 @@ function utilizationPage() {
           ? rightsizing
           : tab === "groups"
             ? groupsTab
-            : nodesTab)
+            : tab === "network"
+              ? networkTab()
+              : nodesTab)
+  );
+}
+
+// The network breakdown is fetched when its tab is drawn and kept for ten
+// seconds: it walks every host and relation, and no other page needs it.
+// The focus being fetched, or null when nothing is: "" is the fleet view.
+let networkLoading = null;
+function wantNetwork() {
+  const focus = state.netFocus || "";
+  const held = state.liveNetwork;
+  if (networkLoading === focus) return;
+  if (held && held.focus === focus && Date.now() - held.at < 10000) return;
+  networkLoading = focus;
+  api("/api/v1/network" + (focus ? `?nodeId=${encodeURIComponent(focus)}` : ""))
+    .then((data) => {
+      state.liveNetwork = { ...data, focus, at: Date.now() };
+      render();
+    })
+    .catch(() => {
+      state.liveNetwork = { groups: [], nodes: [], topGuests: [], focus, at: Date.now() };
+      if (focus) state.netFocus = "";
+      render();
+    })
+    .finally(() => {
+      networkLoading = null;
+    });
+}
+
+const NET_SHARE_COLORS = {
+  host: "var(--dim)",
+  "guest-0": "var(--blue)",
+  "guest-1": "var(--purple)",
+  "guest-2": "var(--amber)",
+  "guest-3": "#45d49b",
+  rest: "var(--line)",
+};
+
+// Where the network load is, one level at a time: groups, the hosts in the
+// chosen one, and the NICs and guests of the host opened.
+function networkTab() {
+  wantNetwork();
+  const data = state.liveNetwork;
+  if (!data) return `<div class="card"><div class="card-body"><span class="sk sk-chart"></span></div></div>`;
+  const rate = (value) => `${formatBytes(Number(value || 0))}/s`;
+  const total = (flow) => Number(flow?.rx || 0) + Number(flow?.tx || 0);
+  // A bar against the busiest row, so ranks read at a glance.
+  const bar = (value, peak) =>
+    `<span class="net-bar"><i style="width:${peak > 0 ? Math.max(2, (value / peak) * 100).toFixed(1) : 0}%"></i></span>`;
+  const groups = data.groups || [];
+  const groupPeak = Math.max(0, ...groups.map(total));
+  const groupRows = groups.length
+    ? groups
+        .map(
+          (g) =>
+            `<tr class="${state.netGroup === g.id ? "picked" : ""}" data-net-group="${escapeHTML(g.id)}"><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div></td><td class="mono">${escapeHTML(g.type)}</td><td class="mono num">${g.nodes}</td><td class="mono num">${rate(g.rx)}</td><td class="mono num">${rate(g.tx)}</td><td>${bar(total(g), groupPeak)}</td></tr>`,
+        )
+        .join("")
+    : '<tr><td colspan="6"><div class="empty">No groups hold a host</div></td></tr>';
+  const nodes = (data.nodes || []).filter(
+    (n) => !state.netGroup || (n.groupIds || []).includes(state.netGroup),
+  );
+  const nodePeak = Math.max(0, ...nodes.map(total));
+  const nodePage = pagedList(nodes, "netNodes");
+  const groupName = groups.find((g) => g.id === state.netGroup)?.name;
+  const nodeRows = nodes.length
+    ? nodePage.slice
+        .map((n) => {
+          const nic = (n.uplinks || [])[0];
+          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${String(n.type).slice(0, 2).toUpperCase()}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num">${n.guestCount ? `${n.guestCount} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
+        })
+        .join("")
+    : '<tr><td colspan="7"><div class="empty">No hosts report network</div></td></tr>';
+
+  const focus = state.netFocus && (data.nodes || []).find((n) => n.id === state.netFocus);
+  let detail = "";
+  if (focus) {
+    const guests = data.focus === focus.id ? data.guests || [] : [];
+    const shares = networkShares(focus, guests);
+    const sum = shares.reduce((acc, share) => acc + share.value, 0);
+    const composition = shares.length
+      ? `<div class="net-stack">${shares
+          .map(
+            (share) =>
+              `<i style="width:${((share.value / sum) * 100).toFixed(2)}%;background:${NET_SHARE_COLORS[share.kind]}" data-tip="${escapeHTML([share.label, rate(share.value)].join(" · "))}"></i>`,
+          )
+          .join("")}</div><div class="metric-legend net-legend">${shares
+          .map(
+            (share) =>
+              `<span><i style="background:${NET_SHARE_COLORS[share.kind]}"></i>${escapeHTML(share.label)} <b>${rate(share.value)}</b></span>`,
+          )
+          .join("")}</div>`
+      : '<div class="empty">No traffic on this host</div>';
+    const local = total(focus.local)
+      ? `<div class="muted" style="margin-top:8px">${escapeHTML(`At least ${rate(total(focus.local))} went between guests on this host without reaching an uplink.`)}</div>`
+      : "";
+    const uplinks = (focus.uplinks || []).length
+      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${focus.uplinks
+          .map(
+            (nic) =>
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${rate(nic.rx)}</td><td class="mono num">${rate(nic.tx)}</td></tr>`,
+          )
+          .join("")}</tbody></table></div>`
+      : '<div class="empty">This agent reports no per-NIC rates</div>';
+    const guestRows = guests.length
+      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Guest</th><th>Type</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${guests
+          .map(
+            (g) =>
+              `<tr data-live-resource="${escapeHTML(g.id)}"><td>${escapeHTML(g.name)}</td><td class="mono">${escapeHTML(t(TYPE_LABELS[g.type] || g.type))}</td><td class="mono num">${rate(g.rx)}</td><td class="mono num">${rate(g.tx)}</td></tr>`,
+          )
+          .join("")}</tbody></table></div>`
+      : '<div class="empty">No guests on this host</div>';
+    detail =
+      '<div style="height:12px"></div>' +
+      card(
+        `<span class="verbatim" data-i18n-skip>${escapeHTML(focus.name)}</span>`,
+        `<div class="card-body">${composition}${local}</div><div class="net-detail"><div><div class="section-label">Uplinks</div>${uplinks}</div><div><div class="section-label">Guests</div>${guestRows}</div></div>`,
+        `<span class="mono muted">${rate(focus.rx)} in · ${rate(focus.tx)} out</span> <button class="btn btn-sm" data-net-node="">Close</button>`,
+      );
+  }
+
+  // A guest that moved nothing is not "busy": a list of zeros ranks nothing.
+  const top = (data.topGuests || []).filter((g) => g.rx + g.tx > 0);
+  const topRows = top.length
+    ? top
+        .map(
+          (g) =>
+            `<tr data-live-resource="${escapeHTML(g.id)}"><td>${escapeHTML(g.name)}</td><td class="mono">${escapeHTML(t(TYPE_LABELS[g.type] || g.type))}</td><td>${escapeHTML((data.nodes || []).find((n) => n.id === g.hostId)?.name || g.hostId)}</td><td class="mono num">${rate(g.rx)}</td><td class="mono num">${rate(g.tx)}</td></tr>`,
+        )
+        .join("")
+    : '<tr><td colspan="5"><div class="empty">No guest reports network</div></td></tr>';
+
+  return (
+    card(
+      "Groups by throughput",
+      `<div class="table-wrap"><table class="table"><thead><tr><th>Group</th><th>Type</th><th class="num">Nodes</th><th class="num">RX</th><th class="num">TX</th><th></th></tr></thead><tbody>${groupRows}</tbody></table></div>`,
+      state.netGroup ? `<button class="btn btn-sm" data-net-group="">Show all hosts</button>` : "",
+    ) +
+    '<div style="height:12px"></div>' +
+    card(
+      groupName ? `<span>Hosts in</span> <span class="verbatim" data-i18n-skip>${escapeHTML(groupName)}</span>` : "Hosts by throughput",
+      `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">RX</th><th class="num">TX</th><th></th><th>Busiest NIC</th><th class="num">Guests</th><th class="num">Host itself</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
+      `<span class="muted">Uplink traffic: what left or reached each machine</span>`,
+    ) +
+    detail +
+    '<div style="height:12px"></div>' +
+    card(
+      "Busiest guests",
+      `<div class="table-wrap"><table class="table"><thead><tr><th>Guest</th><th>Type</th><th>Host</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${topRows}</tbody></table></div>`,
+    )
   );
 }
 
@@ -3138,8 +3306,8 @@ const METRIC_UNITS = {
   cpu: { unit: "%", max: 100, hint: "Share of all cores, averaged over the sample." },
   memory: { unit: "%", max: 100, hint: "Share of installed memory in use." },
   disk: { unit: "%", max: 100, hint: "Share of the root filesystem in use." },
-  network_rx_rate: { unit: "rate", hint: "Inbound throughput on the node's interfaces." },
-  network_tx_rate: { unit: "rate", hint: "Outbound throughput on the node's interfaces." },
+  network_rx_rate: { unit: "rate", hint: "Inbound throughput on the node's physical NICs." },
+  network_tx_rate: { unit: "rate", hint: "Outbound throughput on the node's physical NICs." },
   // Counters, not shares. They only rise, so a threshold is a count since the
   // container started rather than a level it sits at, and the hint says so:
   // "> 0" means it has happened at all.
@@ -5488,6 +5656,10 @@ function bind() {
   // Bound per mark rather than per plot: the layer is click-through so the
   // chart underneath stays readable, and an element the pointer cannot hit
   // is never told the pointer left it.
+  document.querySelectorAll(".net-stack i[data-tip]").forEach((segment) => {
+    segment.onmousemove = (e) => showTip(segment.dataset.tip, e);
+    segment.onmouseleave = hideTip;
+  });
   document.querySelectorAll(".trend-mark[data-tip]").forEach((mark) => {
     mark.onmousemove = (e) => showTip(mark.dataset.tip, e);
     mark.onmouseleave = hideTip;
@@ -5682,6 +5854,23 @@ function bind() {
     (b) =>
       (b.onclick = () => {
         state.agentTab = b.dataset.agentTab;
+        render();
+      }),
+  );
+  document.querySelectorAll("[data-net-group]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        const id = b.dataset.netGroup;
+        state.netGroup = id && state.netGroup !== id ? id : "";
+        state.pager.netNodes = 0;
+        render();
+      }),
+  );
+  document.querySelectorAll("[data-net-node]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        const id = b.dataset.netNode;
+        state.netFocus = id && state.netFocus !== id ? id : "";
         render();
       }),
   );

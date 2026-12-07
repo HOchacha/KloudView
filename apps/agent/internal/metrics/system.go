@@ -6,28 +6,40 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type Sample struct {
 	CPU, Memory, Disk    float64
 	NetworkRx, NetworkTx uint64
+	// Values are named readings beyond the five above: each uplink's rate.
+	Values map[string]float64
 }
 
 type Collector struct {
-	total uint64
-	idle  uint64
+	total      uint64
+	idle       uint64
+	interfaces map[string]interfaceReading
 }
 
 func NewCollector() *Collector {
 	total, idle := cpuCounters()
-	return &Collector{total: total, idle: idle}
+	collector := &Collector{total: total, idle: idle, interfaces: map[string]interfaceReading{}}
+	uplinkRates(readInterfaces(procNetDev, sysClassNet), collector.interfaces, time.Now())
+	return collector
 }
 
 func (c *Collector) Collect() Sample {
 	total, idle := cpuCounters()
 	cpu := percentFromCounters(c.total, c.idle, total, idle)
 	c.total, c.idle = total, idle
-	return Sample{CPU: cpu, Memory: memoryPercent(), Disk: diskPercent(), NetworkRx: networkBytes(0), NetworkTx: networkBytes(8)}
+	interfaces := readInterfaces(procNetDev, sysClassNet)
+	rx, tx := nodeTotals(interfaces)
+	sample := Sample{CPU: cpu, Memory: memoryPercent(), Disk: diskPercent(), NetworkRx: rx, NetworkTx: tx}
+	if values := uplinkRates(interfaces, c.interfaces, time.Now()); len(values) > 0 {
+		sample.Values = values
+	}
+	return sample
 }
 
 func cpuCounters() (uint64, uint64) {
@@ -116,20 +128,4 @@ func diskPercent() float64 {
 		return 0
 	}
 	return float64(stat.Blocks-stat.Bavail) / float64(stat.Blocks) * 100
-}
-
-func networkBytes(index int) uint64 {
-	data, err := os.ReadFile("/proc/net/dev")
-	if err != nil {
-		return 0
-	}
-	var total uint64
-	for _, line := range strings.Split(string(data), "\n")[2:] {
-		fields := strings.Fields(strings.Replace(line, ":", " ", 1))
-		if len(fields) > index+1 && fields[0] != "lo" {
-			value, _ := strconv.ParseUint(fields[index+1], 10, 64)
-			total += value
-		}
-	}
-	return total
 }
