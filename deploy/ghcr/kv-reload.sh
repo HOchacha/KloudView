@@ -128,7 +128,8 @@ check_secrets_match() {
 
 fetch_release() {
 	local version="$1" dir="$KV_DIR/releases/$1" tmp
-	if [[ -f $dir/.verified ]]; then return; fi
+	# A release fetched before the digest was recorded is fetched again.
+	if [[ -f $dir/.verified && -s $dir/image ]]; then return; fi
 	mkdir -p "$KV_DIR/releases"
 	tmp=$(mktemp -d "$KV_DIR/releases/.fetch.XXXXXX")
 	say "Fetching $version: compose file and agent builds"
@@ -157,14 +158,15 @@ download_release() (
 	fetch "$tmp/files/SHA256SUMS" "$base/SHA256SUMS"
 	fetch "$tmp/files/VERSION" "$base/VERSION"
 	# SHA256SUMS names the files as the build wrote them, under dist/.
-	sed 's#  dist/#  #' "$tmp/files/SHA256SUMS" >"$tmp/files/sums"
-	names=$(awk '{print $2}' "$tmp/files/sums")
+	# The list is kept outside files/, so no listed name can overwrite it.
+	sed 's#  dist/#  #' "$tmp/files/SHA256SUMS" >"$tmp/sums"
+	names=$(awk '{print $2}' "$tmp/sums")
 	[[ -n $names ]] || { warn "SHA256SUMS lists nothing"; exit 1; }
 	for name in $names; do
 		[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { warn "SHA256SUMS names an odd file: $name"; exit 1; }
 		fetch "$tmp/files/$name" "$base/$name"
 	done
-	(cd "$tmp/files" && sha256sum -c --quiet sums) || { warn "the release does not match its SHA256SUMS"; exit 1; }
+	(cd "$tmp/files" && sha256sum -c --quiet "$tmp/sums") || { warn "the release does not match its SHA256SUMS"; exit 1; }
 	for arch in amd64 arm64; do
 		grep -qx "kloudview-agent-linux-$arch" <<<"$names" || { warn "SHA256SUMS has no kloudview-agent-linux-$arch"; exit 1; }
 	done
@@ -187,7 +189,7 @@ download_release() (
 
 	# The directory the server offers agents from: the builds and their stamp.
 	cp "$tmp/files"/kloudview-agent-linux-* "$tmp/files/SHA256SUMS" "$tmp/files/VERSION" "$tmp/agent/"
-	rm -rf "$tmp/files"
+	rm -rf "$tmp/files" "$tmp/sums"
 	chmod 0755 "$tmp/agent" "$tmp/agent"/kloudview-agent-linux-*
 	chmod 0644 "$tmp/agent/SHA256SUMS" "$tmp/agent/VERSION"
 )

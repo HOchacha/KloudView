@@ -7,7 +7,7 @@
 here=$(cd "$(dirname "$0")" && pwd)
 M=$(mktemp -d)
 trap 'rm -rf "$M"' EXIT
-export MOCK=$M PATH=$here/bin:$PATH KV_DIR=$M/kv TMPDIR=$M
+export MOCK=$M PATH=$here/fakes:$PATH KV_DIR=$M/kv TMPDIR=$M
 S="$here/../kv-reload.sh"
 W="$here/../kv-remote.sh"
 setup() { bash "$here/setup.sh"; }

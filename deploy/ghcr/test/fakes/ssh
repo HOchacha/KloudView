@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# fake ssh: runs the remote command locally through a shell, as sshd would.
+# Without -t there is no terminal, so a sudo that needs a password fails.
+tty=0
+[ "$1" = -t ] && { tty=1; shift; }
+shift
+echo "ssh(tty=$tty): $*" >> "$MOCK/ssh.log"
+SSH_TTY_FAKE=$tty exec bash -c "$*"
