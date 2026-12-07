@@ -370,6 +370,28 @@ func (s *Server) authorizeScopeDefinition(r *http.Request, resourceName, action 
 	return true
 }
 
+// scopingTagRefused names the first tag the caller may not change from before
+// to after, or "" when they may make the whole change. A tag key that some
+// scope selects on is a grant: setting it moves a resource into that scope,
+// so whoever holds a role there gains it, and removing it takes access away.
+// Such a key is changed only by who may change every scope that selects on
+// it; any other tag is the resource's own, as before.
+func (s *Server) scopingTagRefused(r *http.Request, before, after map[string]string) string {
+	for _, scope := range s.access.Scopes() {
+		for key := range scope.Tags {
+			was, had := before[key]
+			now, has := after[key]
+			if had == has && was == now {
+				continue
+			}
+			if !s.authorizeScopeDefinition(r, "scopes", "update", scope) {
+				return key
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) authorizeBindingScope(r *http.Request, action string, binding access.Binding) bool {
 	scope, ok := s.access.Scope(binding.ScopeID)
 	return ok && s.authorizeScopeDefinition(r, "bindings", action, scope)

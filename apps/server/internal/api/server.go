@@ -791,6 +791,10 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_resource", err.Error())
 		return
 	}
+	if key := s.scopingTagRefused(r, nil, resource.Tags); key != "" {
+		writeError(w, http.StatusForbidden, "scoping_tag", fmt.Sprintf("tag %q decides who may act on a resource; changing it needs scopes:update", key))
+		return
+	}
 	resource.ID = fmt.Sprintf("resource-%d", time.Now().UnixNano())
 	resource.AgentID = ""
 	writeJSON(w, http.StatusCreated, s.store.UpsertResource(resource))
@@ -813,6 +817,10 @@ func (s *Server) updateResource(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := validateResource(&resource); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_resource", err.Error())
+		return
+	}
+	if key := s.scopingTagRefused(r, current.Tags, resource.Tags); key != "" {
+		writeError(w, http.StatusForbidden, "scoping_tag", fmt.Sprintf("tag %q decides who may act on a resource; changing it needs scopes:update", key))
 		return
 	}
 	resource.ID = current.ID
