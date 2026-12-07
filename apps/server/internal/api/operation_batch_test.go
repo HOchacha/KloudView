@@ -181,3 +181,50 @@ func TestBatchRejectsMalformedRequests(t *testing.T) {
 		}
 	}
 }
+
+// A batch is listed to anyone who can read one of its hosts. What they see of
+// it is those hosts alone; the rest is a count, never a name or an error.
+func TestBatchShowsACallerOnlyTheHostsTheyCanRead(t *testing.T) {
+	memory := store.NewMemory()
+	server := New(memory, "test-token", "")
+	bindApprover(server)
+	bindOperator(server)
+	handler := server.Handler()
+	for i := 1; i <= 3; i++ {
+		enroll := httptest.NewRequest(http.MethodPost, "/api/v1/agents/enroll", strings.NewReader(fmt.Sprintf(`{"token":"test-token","hostname":"node-%02d","version":"0.1.0"}`, i)))
+		handler.ServeHTTP(httptest.NewRecorder(), enroll)
+	}
+	memory.PutGroup(domain.Group{ID: "production", Name: "Production", Type: "environment", Path: "production"})
+	memory.PutMembership(domain.GroupMembership{ID: "m1", GroupID: "production", ResourceID: "node-node-01"})
+	h := batchHarness{t: t, handler: handler}
+	created := h.admin(http.MethodPost, "/api/v1/operation-batches", `{"type":"inventory.refresh","reason":"refresh","targetIds":`+targets(3)+`,"batchSize":1,"maxFailures":0}`)
+	var batch domain.OperationBatch
+	_ = json.Unmarshal(created.Body.Bytes(), &batch)
+
+	operator := func(path string) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-KloudView-Subject", "test-operator")
+		request.Header.Set("X-KloudView-Scope", "production")
+		return h.do(request)
+	}
+	for _, path := range []string{"/api/v1/operation-batches", "/api/v1/operation-batches/" + batch.ID} {
+		recorder := operator(path)
+		body := recorder.Body.String()
+		if recorder.Code != http.StatusOK || !strings.Contains(body, "node-node-01") {
+			t.Fatalf("%s = %d %s, want the readable host", path, recorder.Code, body)
+		}
+		if strings.Contains(body, "node-node-02") || strings.Contains(body, "node-node-03") {
+			t.Fatalf("%s names hosts outside the caller's scope: %s", path, body)
+		}
+		if !strings.Contains(body, `"total":3`) {
+			t.Fatalf("%s does not count the whole batch: %s", path, body)
+		}
+	}
+	// A batch none of whose hosts the caller can read is not there for them.
+	other := h.admin(http.MethodPost, "/api/v1/operation-batches", `{"type":"inventory.refresh","reason":"refresh","targetIds":["node-node-02"],"batchSize":1,"maxFailures":0}`)
+	var hidden domain.OperationBatch
+	_ = json.Unmarshal(other.Body.Bytes(), &hidden)
+	if recorder := operator("/api/v1/operation-batches/" + hidden.ID); recorder.Code != http.StatusNotFound {
+		t.Fatalf("unreadable batch = %d, want 404", recorder.Code)
+	}
+}

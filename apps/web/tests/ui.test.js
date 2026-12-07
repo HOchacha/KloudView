@@ -207,6 +207,13 @@ test("batchProgress counts each target state and the share that is done", () => 
   });
   assert.deepEqual(progress, { queued: 1, inFlight: 2, succeeded: 1, failed: 1, canceled: 1, total: 6, percent: 50 });
   assert.equal(batchProgress({}).percent, 0);
+  // The server's count covers hosts the caller cannot see; it wins over the
+  // targets listed.
+  const partial = batchProgress({
+    targets: [{ status: "succeeded" }],
+    progress: { total: 4, queued: 1, inFlight: 1, succeeded: 1, failed: 1, canceled: 0 },
+  });
+  assert.deepEqual(partial, { queued: 1, inFlight: 1, succeeded: 1, failed: 1, canceled: 0, total: 4, percent: 50 });
 });
 
 test("networkShares names the host, its busiest guests, and folds the rest", () => {

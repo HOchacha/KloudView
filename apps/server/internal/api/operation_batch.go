@@ -67,15 +67,70 @@ func (s *Server) createOperationBatch(w http.ResponseWriter, r *http.Request) {
 	created := s.store.CreateBatch(batch, operationNeedsApproval(batch.Type))
 	s.store.AdvanceBatch(created.ID)
 	current, _ := s.store.Batch(created.ID)
-	writeJSON(w, http.StatusCreated, current)
+	writeJSON(w, http.StatusCreated, batchView{OperationBatch: current, Progress: progressOf(current)})
+}
+
+// batchProgress counts a batch's targets by state, over all of them.
+type batchProgress struct {
+	Total     int `json:"total"`
+	Queued    int `json:"queued"`
+	InFlight  int `json:"inFlight"`
+	Succeeded int `json:"succeeded"`
+	Failed    int `json:"failed"`
+	Canceled  int `json:"canceled"`
+}
+
+// batchView is a batch as one caller may see it. A batch can span hosts in
+// many scopes and is listed to anyone who can read one of them, so the hosts,
+// and their errors, are narrowed to the ones the caller can read; how far the
+// whole batch has got is told in counts, which name no host.
+type batchView struct {
+	domain.OperationBatch
+	Progress batchProgress `json:"progress"`
+}
+
+func progressOf(batch domain.OperationBatch) batchProgress {
+	progress := batchProgress{Total: len(batch.Targets)}
+	for _, target := range batch.Targets {
+		switch target.Status {
+		case "queued":
+			progress.Queued++
+		case "pending", "running", "awaiting_approval":
+			progress.InFlight++
+		case "succeeded":
+			progress.Succeeded++
+		case "failed":
+			progress.Failed++
+		case "canceled":
+			progress.Canceled++
+		}
+	}
+	return progress
+}
+
+func viewBatch(batch domain.OperationBatch, readable func(string) bool) batchView {
+	view := batchView{OperationBatch: batch, Progress: progressOf(batch)}
+	view.TargetIDs = []string{}
+	for _, id := range batch.TargetIDs {
+		if readable(id) {
+			view.TargetIDs = append(view.TargetIDs, id)
+		}
+	}
+	view.Targets = []domain.BatchTarget{}
+	for _, target := range batch.Targets {
+		if readable(target.ResourceID) {
+			view.Targets = append(view.Targets, target)
+		}
+	}
+	return view
 }
 
 func (s *Server) listOperationBatches(w http.ResponseWriter, r *http.Request) {
-	allowed := s.anyTargetAuthorizer(r, "operations", "read")
-	items := []domain.OperationBatch{}
+	readable := s.resourceAuthorizer(r, "operations", "read")
+	items := []batchView{}
 	for _, batch := range s.store.ListBatches() {
-		if allowed(batch.TargetIDs) {
-			items = append(items, batch)
+		if view := viewBatch(batch, readable); len(view.TargetIDs) > 0 {
+			items = append(items, view)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -83,11 +138,12 @@ func (s *Server) listOperationBatches(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getOperationBatch(w http.ResponseWriter, r *http.Request) {
 	batch, ok := s.store.Batch(r.PathValue("id"))
-	if !ok || !s.anyTargetAuthorizer(r, "operations", "read")(batch.TargetIDs) {
+	view := viewBatch(batch, s.resourceAuthorizer(r, "operations", "read"))
+	if !ok || len(view.TargetIDs) == 0 {
 		writeError(w, http.StatusNotFound, "not_found", "batch not found")
 		return
 	}
-	writeJSON(w, http.StatusOK, batch)
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) approveOperationBatch(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +163,7 @@ func (s *Server) approveOperationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "batch_not_approved", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, batch)
+	writeJSON(w, http.StatusOK, batchView{OperationBatch: batch, Progress: progressOf(batch)})
 }
 
 // Stopping a batch is the safe direction, so anyone who could have started
@@ -127,5 +183,5 @@ func (s *Server) abortOperationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "batch_not_aborted", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, batch)
+	writeJSON(w, http.StatusOK, batchView{OperationBatch: batch, Progress: progressOf(batch)})
 }

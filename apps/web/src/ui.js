@@ -227,6 +227,21 @@ export function incidentTitleFor(alerts) {
 
 // How far a batch has got, counted from its own record of each target.
 export function batchProgress(batch) {
+  // The server counts the whole batch; the targets it lists are only the
+  // hosts this caller can read, so counting them would understate it.
+  const p = batch?.progress;
+  if (p && typeof p.total === "number") {
+    const done = p.succeeded + p.failed + p.canceled;
+    return {
+      queued: p.queued,
+      inFlight: p.inFlight,
+      succeeded: p.succeeded,
+      failed: p.failed,
+      canceled: p.canceled,
+      total: p.total,
+      percent: p.total ? Math.round((done / p.total) * 100) : 0,
+    };
+  }
   const counts = { queued: 0, inFlight: 0, succeeded: 0, failed: 0, canceled: 0 };
   for (const target of batch?.targets || []) {
     if (target.status === "queued") counts.queued++;

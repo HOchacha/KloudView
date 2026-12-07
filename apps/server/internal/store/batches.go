@@ -41,7 +41,31 @@ func (s *Memory) CreateBatch(batch domain.OperationBatch, needsApproval bool) do
 		batch.Targets = append(batch.Targets, domain.BatchTarget{ResourceID: target, OperationID: operation.ID, Status: "queued"})
 	}
 	s.batches[batch.ID] = batch
+	s.pruneBatchesLocked()
 	return copyBatch(batch)
+}
+
+// maxFinishedBatches is how many finished batches are kept. Each carries a
+// record per target and the snapshot is rewritten whole, so without a bound
+// every batch ever run would be rewritten forever.
+const maxFinishedBatches = 100
+
+// pruneBatchesLocked drops the oldest finished batches beyond the bound. A
+// batch still running or waiting for approval is never dropped.
+func (s *Memory) pruneBatchesLocked() {
+	finished := make([]domain.OperationBatch, 0, len(s.batches))
+	for _, batch := range s.batches {
+		if batch.FinishedAt != nil {
+			finished = append(finished, batch)
+		}
+	}
+	if len(finished) <= maxFinishedBatches {
+		return
+	}
+	sort.Slice(finished, func(i, j int) bool { return finished[i].FinishedAt.After(*finished[j].FinishedAt) })
+	for _, batch := range finished[maxFinishedBatches:] {
+		delete(s.batches, batch.ID)
+	}
 }
 
 func (s *Memory) Batch(id string) (domain.OperationBatch, bool) {
@@ -132,6 +156,7 @@ func (s *Memory) AdvanceBatches() {
 			s.advanceBatchLocked(id, now)
 		}
 	}
+	s.pruneBatchesLocked()
 }
 
 func (s *Memory) AdvanceBatch(id string) {
