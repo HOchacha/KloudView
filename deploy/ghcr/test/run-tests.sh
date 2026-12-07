@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Scenario checks for kv-reload.sh and kv-remote.sh against fake docker,
+# curl, ssh, scp and sudo (the sudo wants a password, so a terminal). No real
+# host is touched; state lives in a temporary directory.
+#
+#   deploy/ghcr/test/run-tests.sh
+here=$(cd "$(dirname "$0")" && pwd)
+M=$(mktemp -d)
+trap 'rm -rf "$M"' EXIT
+export MOCK=$M PATH=$here/fakes:$PATH KV_DIR=$M/kv TMPDIR=$M
+S="$here/../kv-reload.sh"
+W="$here/../kv-remote.sh"
+setup() { bash "$here/setup.sh"; }
+pass=0 fail=0
+check() { # name, expected rc, actual rc, [extra condition result 0/1]
+	if [[ $2 == "$3" && ${4:-0} == 0 ]]; then pass=$((pass + 1)); echo "ok   $1"; else fail=$((fail + 1)); echo "FAIL $1 (rc $3, want $2; cond ${4:-0})"; fi
+}
+run() { "$@" >"$M/out" 2>&1; echo $?; }
+D=sha256:$(printf 'a%.0s' $(seq 1 64))
+
+setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "from raw" "$M/kv/releases/v0.3.1/compose.yml"; c1=$?
+grep -q "tagged ghcr.io/hochacha/kloudview-server@$D -> ghcr.io/hochacha/kloudview-server:v0.3.1" "$M/calls"; c2=$?
+check "old-style release: raw compose, digest from notes, pulled by digest" 0 "$rc" $((c1 + c2))
+
+STYLE=new setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "from release" "$M/kv/releases/v0.3.1/compose.yml"; c1=$?
+ls "$M/kv/releases/v0.3.1/agent" | tr '\n' ' ' | grep -qx 'SHA256SUMS VERSION kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 '; c2=$?
+check "new-style release: compose and IMAGE from the checksummed assets; agent dir holds builds only" 0 "$rc" $((c1 + c2))
+
+STYLE=new setup; echo 'services: {} # tampered' > "$M/fix/compose.yml"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+c1=0; [[ -d $M/kv/backups ]] && c1=1
+check "new-style: tampered compose.yml refused before any backup" 1 "$rc" $c1
+
+STYLE=new setup; printf 'x' > "$M/fix/kloudview-agent-linux-arm64"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "tampered agent build refused" 1 "$rc"
+
+setup; echo 'no digest' > "$M/fix/notes"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "old-style with no digest anywhere refused" 1 "$rc"
+
+setup; printf '%s  dist/../../etc/passwd\n' "$(printf 'b%.0s' $(seq 1 64))" >> "$M/fix/SHA256SUMS"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "odd file" "$M/out"; c1=$?
+check "SHA256SUMS naming a path refused" 1 "$rc" $c1
+
+setup; touch "$M/wrongimage"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "FAILED" "$M/kv/history.log"; c1=$?
+check "server running another image than published is a failed deploy" 1 "$rc" $c1
+
+setup; sed -i 's/tok123/other/' "$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "token mismatch refused" 1 "$rc"
+
+setup; touch "$M/badpw"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "db password mismatch refused" 1 "$rc"
+
+setup; touch "$M/nopull"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "pull failure refused" 1 "$rc"
+
+setup; rc=$(run "$S" deploy v0.3.1 </dev/null)
+c1=0; [[ -d $M/kv/backups ]] && c1=1
+check "no terminal: nothing changed" 1 "$rc" $c1
+
+setup; sed -i 's/^KLOUDVIEW_AGENT_TARGET_VERSION=.*/KLOUDVIEW_AGENT_TARGET_VERSION=v0.3.1/' "$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "EVERY agent updates itself" "$M/out"; c1=$?
+check "summary says a matching target updates every agent" 0 "$rc" $c1
+
+setup; sed -i 's/^KLOUDVIEW_AGENT_TARGET_VERSION=.*/KLOUDVIEW_AGENT_TARGET_VERSION=v0.2.0/' "$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "withholds these builds" "$M/out"; c1=$?
+check "summary says a different target withholds the builds" 0 "$rc" $c1
+
+setup; touch "$M/failnew"; KV_YES=1 run "$S" deploy v0.3.1 >/dev/null; B=$(ls "$M/kv/backups"); rm "$M/failnew"
+rc=$(KV_YES=1 run "$S" rollback "$B")
+check "rollback refuses when the old checkout is gone" 1 "$rc" "$(grep -c RESTORED-DB "$M/calls")"
+mkdir -p "$M/old/dist"; echo 'services: {}' >"$M/old/docker-compose.yml"
+rc=$(KV_YES=1 run "$S" rollback "$B")
+grep -q RESTORED-DB "$M/calls"; c1=$?
+check "rollback restores and starts the old deployment" 0 "$rc" $c1
+rc=$(KV_YES=1 run "$S" rollback ../x)
+check "rollback refuses a path" 1 "$rc"
+
+# kv-remote.sh with a sudo that needs a password, so a terminal.
+setup; export KV_REMOTE_DIR="$M/remote dir" KV_SUDO=sudo
+rc=$(run "$W" prod status)
+grep -q "missing or differs" "$M/out"; c1=$?
+check "remote: not installed is reported as such" 86 "$rc" $c1
+rc=$(run "$W" prod install)
+cmp -s "$S" "$M/remote dir/bin/kv-reload.sh"; c1=$?
+staged=$(ls "$M"/kv-reload.* 2>/dev/null | wc -l)
+check "remote: install through a password sudo, staged copy removed" 0 "$rc" $((c1 + staged))
+rc=$(run "$W" prod status)
+grep -q "project   kloudview" "$M/out"; c1=$?
+check "remote: status runs with the installed copy" 0 "$rc" $c1
+echo '# changed' >>"$M/remote dir/bin/kv-reload.sh"
+rc=$(run "$W" prod status)
+check "remote: a changed remote copy does not run" 86 "$rc"
+cp "$S" "$M/remote dir/bin/kv-reload.sh"
+cp "$M/kv/.env" "$M/remote dir/.env"
+rc=$(KV_YES=1 run "$W" prod deploy v0.3.1)
+grep -q "ssh(tty=1)" "$M/ssh.log"; c1=$?
+check "remote: deploy runs over ssh -t" 0 "$rc" $c1
+grep "ssh(tty=0)" "$M/ssh.log" | grep -q sudo; c1=$((1 - $?))
+check "remote: sudo is never called without a terminal" 0 0 $c1
+
+echo "passed $pass, failed $fail"
+[[ $fail == 0 ]]
