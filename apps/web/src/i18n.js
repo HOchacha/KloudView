@@ -985,6 +985,16 @@ export const ko = {
   Capabilities: "기능",
   "Last seen": "마지막 확인",
   "No agents registered": "등록된 에이전트 없음",
+  "Maintenance…": "유지보수…",
+  "End maintenance": "유지보수 종료",
+  "Enter maintenance": "유지보수 시작",
+  "Start maintenance": "유지보수 시작",
+  "Silence…": "Silence…",
+  "Silence alert": "알림 Silence",
+  "8 hours": "8시간",
+  "24 hours": "24시간",
+  "Alerts on the covered resources are silenced and they show as in maintenance until the window ends.":
+    "대상 리소스의 알림이 silence되고, 기간이 끝날 때까지 유지보수 중으로 표시됩니다.",
   "Server API is unavailable": "서버 API 사용 불가",
   "Host inventory": "호스트 인벤토리",
   "Latest hardware, operating system, runtime, VM, container, and process reports":
@@ -1576,6 +1586,10 @@ function translateAlertSummary(text) {
 }
 
 const patterns = [
+  [/^Include (\d+) workloads on this host$/, (m) => `이 호스트의 워크로드 ${m[1]}개 포함`],
+  [/^Ends the window naming this resource now\. Its alert rules resume evaluation\.$/, () => "이 리소스를 지정한 유지보수 기간을 지금 종료합니다. 알림 규칙 평가가 다시 시작됩니다."],
+  [/^Ends (\d+) windows naming this resource now\. Its alert rules resume evaluation\.$/, (m) => `이 리소스를 지정한 유지보수 기간 ${m[1]}개를 지금 종료합니다. 알림 규칙 평가가 다시 시작됩니다.`],
+  [/^(.+) \+ (\d+) more$/, (m) => `${m[1]} 외 ${m[2]}개`],
   [/^At least (.+) went between guests on this host without reaching an uplink\.$/, (m) => `최소 ${m[1]}는 업링크를 거치지 않고 이 호스트의 게스트끼리 오갔습니다.`],
   [/^(\d+) more$/, (m) => `외 ${m[1]}개`],
   [/^(.+) in · (.+) out$/, (m) => `수신 ${m[1]} · 송신 ${m[2]}`],
