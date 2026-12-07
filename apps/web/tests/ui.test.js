@@ -4,6 +4,8 @@ import test from "node:test";
 import {
   alertPickNoun,
   batchProgress,
+  maintenanceWindows,
+  windowFrom,
   chartMarks,
   escapeHTML,
   failureCard,
@@ -214,6 +216,19 @@ test("batchProgress counts each target state and the share that is done", () => 
     progress: { total: 4, queued: 1, inFlight: 1, succeeded: 1, failed: 1, canceled: 0 },
   });
   assert.deepEqual(partial, { queued: 1, inFlight: 1, succeeded: 1, failed: 1, canceled: 0, total: 4, percent: 50 });
+});
+
+test("maintenanceWindows lists only active windows that name the resource", () => {
+  const now = Date.parse("2026-11-11T12:00:00Z");
+  const silences = [
+    { id: "named", resourceIds: ["node-1"], startsAt: "2026-11-11T11:00:00Z", endsAt: "2026-11-11T13:00:00Z" },
+    { id: "other", resourceIds: ["node-2"], startsAt: "2026-11-11T11:00:00Z", endsAt: "2026-11-11T13:00:00Z" },
+    { id: "scope", scopePath: "/dc", startsAt: "2026-11-11T11:00:00Z", endsAt: "2026-11-11T13:00:00Z" },
+    { id: "later", resourceIds: ["node-1"], startsAt: "2026-11-11T14:00:00Z", endsAt: "2026-11-11T15:00:00Z" },
+    { id: "over", resourceIds: ["node-1"], startsAt: "2026-11-11T09:00:00Z", endsAt: "2026-11-11T10:00:00Z" },
+  ];
+  assert.deepEqual(maintenanceWindows(silences, "node-1", now).map((s) => s.id), ["named"]);
+  assert.deepEqual(windowFrom(now, 4), { startsAt: "2026-11-11T12:00:00.000Z", endsAt: "2026-11-11T16:00:00.000Z" });
 });
 
 test("networkShares names the host, its busiest guests, and folds the rest", () => {

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+echo "docker $*" >> "$MOCK/calls"
+case "$1" in
+ compose)
+   [ "$2" = version ] && exit 0
+   case " $* " in *" up -d"*)
+     if [ -n "$KLOUDVIEW_VERSION" ]; then
+       if [ -f "$MOCK/failnew" ]; then echo unhealthy > "$MOCK/health"; fi
+       echo "$KLOUDVIEW_VERSION" > "$MOCK/running"; echo "ghcr.io/hochacha/kloudview-server:$KLOUDVIEW_VERSION" > "$MOCK/image"
+       if [ -f "$MOCK/wrongimage" ]; then echo sha256:other > "$MOCK/runid"; else echo sha256:img1 > "$MOCK/runid"; fi
+     else
+       echo healthy > "$MOCK/health"; echo dev > "$MOCK/running"; echo kloudview-server > "$MOCK/image"
+     fi;;
+   esac; exit 0;;
+ volume) [ "$2" = ls ] && { cat "$MOCK/projects"; exit 0; }; exit 0;;
+ ps) case "$*" in *service=server*) echo srv1;; *service=postgres*) echo pg1;; esac;;
+ pull) [ -f "$MOCK/nopull" ] && exit 1; exit 0;;
+ stop) exit 0;;
+ image) [ -f "$MOCK/noimage" ] && exit 1; case "$*" in *"{{.Id}}"*) echo sha256:img1;; esac; exit 0;;
+ tag) echo "tagged $2 -> $3" >> "$MOCK/calls"; exit 0;;
+ logs) echo 'level=INFO started';;
+ exec) case "$*" in *pg_dump*) printf 'PGDMP-binary';; *"pg_restore -l"*) cat >/dev/null;; *pg_restore*) cat >/dev/null; echo "RESTORED-DB" >> "$MOCK/calls";; esac;;
+ run) case "$*" in *psql*) [ -f "$MOCK/badpw" ] && exit 2; exit 0;; *"--entrypoint tar"*) printf 'TARDATA';; *"--entrypoint sh"*) cat >/dev/null;; esac;;
+ inspect)
+   f="$3"; c="$4"
+   case "$f" in
+    "{{.Image}}") cat "$MOCK/runid";;
+    *State.Running*) echo true;;
+    *Config.Env*) printf 'KLOUDVIEW_ENROLLMENT_TOKEN=tok123\nKLOUDVIEW_AGENT_CREDENTIAL_KEY=key456\nKLOUDVIEW_DATABASE_URL=postgres://kloudview:pw@postgres:5432/kloudview?sslmode=disable\n';;
+    *Networks*) echo "kloudview_default ";;
+    *Config.Image*) if [ "$c" = pg1 ]; then echo postgres:17-alpine; else cat "$MOCK/image"; fi;;
+    *working_dir*) echo "$MOCK/old";;
+    *config_files*) echo "$MOCK/old/docker-compose.yml";;
+    *Mounts*) echo "$MOCK/old/dist";;
+    *Health*) cat "$MOCK/health" 2>/dev/null || echo healthy;;
+   esac;;
+esac
+exit 0

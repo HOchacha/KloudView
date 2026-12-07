@@ -13,6 +13,7 @@
 # Agents report the release tag as their version, "v" included, so
 # KLOUDVIEW_AGENT_TARGET_VERSION is the tag as written (v0.1.0, not 0.1.0).
 # Back up the database before every upgrade: a rollback is a restore.
+# deploy/ghcr/kv-remote.sh does all of the above over SSH, with the backup.
 name: kloudview
 
 services:
