@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"regexp"
@@ -370,12 +371,18 @@ func (s *Server) authorizeScopeDefinition(r *http.Request, resourceName, action 
 	return true
 }
 
-// scopingTagRefused names the first tag the caller may not change from before
-// to after, or "" when they may make the whole change. A tag key that some
-// scope selects on is a grant: setting it moves a resource into that scope,
-// so whoever holds a role there gains it, and removing it takes access away.
-// Such a key is changed only by who may change every scope that selects on
-// it; any other tag is the resource's own, as before.
+// scopingTagRefused says why the caller may not change a resource's tags from
+// before to after, or "" when they may. Tags decide access in two places:
+//
+//   - A scope may select on a tag. A key that any scope selects on is changed
+//     only by who may change every such scope.
+//   - A dynamic group takes in what matches its selector and passes its path
+//     on to it. A change that moves the resource into or out of the group is a
+//     membership change, and needs groups:update on that group, as adding a
+//     static member does. A change that leaves the match as it was needs
+//     nothing more.
+//
+// Any other tag is the resource's own, and resources:update is enough.
 func (s *Server) scopingTagRefused(r *http.Request, before, after map[string]string) string {
 	for _, scope := range s.access.Scopes() {
 		for key := range scope.Tags {
@@ -385,11 +392,75 @@ func (s *Server) scopingTagRefused(r *http.Request, before, after map[string]str
 				continue
 			}
 			if !s.authorizeScopeDefinition(r, "scopes", "update", scope) {
-				return key
+				return fmt.Sprintf("tag %q decides who may act on a resource; changing it needs scopes:update", key)
 			}
 		}
 	}
+	for _, group := range s.store.ListGroups() {
+		if group.Mode != "dynamic" || len(group.Selector) == 0 {
+			continue
+		}
+		if selects(before, group.Selector) == selects(after, group.Selector) {
+			continue
+		}
+		if !s.authorizeGroupTarget(r, "groups", "update", group.ID) {
+			return fmt.Sprintf("this change moves the resource into or out of dynamic group %q; that needs groups:update on it", group.Name)
+		}
+	}
 	return ""
+}
+
+// protectedTagKeys are the keys that decide access: those any scope or any
+// dynamic group selects on.
+func (s *Server) protectedTagKeys() map[string]bool {
+	keys := map[string]bool{}
+	for _, scope := range s.access.Scopes() {
+		for key := range scope.Tags {
+			keys[key] = true
+		}
+	}
+	for _, group := range s.store.ListGroups() {
+		if group.Mode == "dynamic" {
+			for key := range group.Selector {
+				keys[key] = true
+			}
+		}
+	}
+	return keys
+}
+
+// labelTags merges what an agent reports about its host into the host's tags.
+// A label never sets, changes or clears a protected key: that would let the
+// host place itself in, or take itself out of, someone's scope. The value an
+// operator gave such a key stays. Each refused label is logged once per agent
+// and key.
+func (s *Server) labelTags(agentID string, current, labels map[string]string) map[string]string {
+	tags := make(map[string]string, len(current)+len(labels))
+	for key, value := range current {
+		tags[key] = value
+	}
+	protected := s.protectedTagKeys()
+	for key, value := range labels {
+		if protected[key] {
+			if current[key] != value {
+				if _, seen := s.ignoredLabels.LoadOrStore(agentID+"\x00"+key, true); !seen {
+					slog.Warn("agent label ignored: the key decides access", "agent", agentID, "key", key)
+				}
+			}
+			continue
+		}
+		tags[key] = value
+	}
+	return tags
+}
+
+func selects(tags, selector map[string]string) bool {
+	for key, value := range selector {
+		if tags[key] != value {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) authorizeBindingScope(r *http.Request, action string, binding access.Binding) bool {

@@ -18,14 +18,19 @@ identity is bound to is accepted. `GET /api/v1/auth/me` reports the paths the si
 identity's live bindings cover in `scopePaths`, unrestricted `*` first, so a client picks
 a scope it holds rather than guessing one.
 
-A scope can select resources by tag as well as by path, which makes such a tag a grant:
-setting it moves a resource into the scope and removing it moves the resource out. **A tag
-key that any scope selects on is changed only by an identity holding `scopes:update` on every
-scope that selects on it.** That covers creating a resource, `PUT /resources/{id}` and
-`POST /resources/bulk`; anyone else is refused with 403 `scoping_tag` (in bulk, the resource
-is listed under `failed`). Editing a resource while sending such a tag back unchanged is not a
-change to it, and tags no scope uses stay with `resources:update` as before. Agent-reported
-labels are written by the host itself and are not subject to this rule.
+Tags decide access in two places, so changing them is not always just editing a resource.
+**A tag key that any scope selects on is changed only by an identity holding `scopes:update` on
+every scope that selects on it.** **A tag change that moves a resource into or out of a dynamic
+group** (its selector matched before and not after, or the reverse) **is a membership change
+and needs `groups:update` on that group**, as adding a static member does; a change that leaves
+the match as it was needs nothing more. Both rules apply to creating a resource,
+`PUT /resources/{id}` and `POST /resources/bulk`; a refusal is 403 `scoping_tag` (in bulk, the
+resource is listed under `failed`). Sending a tag back unchanged is not a change, and tags
+neither a scope nor a dynamic group uses stay with `resources:update` as before.
+
+Agent labels never set, change or clear such a key: a host does not decide whose scope it is
+in. The operator's value stays, the label is ignored, and the server logs a warning once per
+agent and key.
 
 Three actions wait for a second person: approving a terminal session, a `risk: high`
 runbook execution, and a `service.restart` operation. The requester is not that person
@@ -113,7 +118,7 @@ A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs o
 
 `GET /api/v1/resources/{id}/metrics` returns the live in-memory series. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 
-`POST /api/v1/resources/bulk` changes tags and static group membership on up to 1000 resources: `{"resourceIds": [...], "setTags": {"k": "v"}, "removeTags": ["k"], "addToGroupId": "grp-..."}`. Only tags are patched -- name, type, health, and attributes are left as the server holds them. Each resource is authorized on its own (`resources:update` for tags, plus `scopes:update` for a key a scope selects on, see [Scope enforcement](#scope-enforcement), `groups:update` on the group and the resource for membership), and one refused or missing resource does not stop the rest: the response lists `updated` IDs and `failed` `{id, error}`. At most 32 tag changes; keys and values are non-blank and at most 128 characters; a key cannot be both set and removed; dynamic groups are refused with 409.
+`POST /api/v1/resources/bulk` changes tags and static group membership on up to 1000 resources: `{"resourceIds": [...], "setTags": {"k": "v"}, "removeTags": ["k"], "addToGroupId": "grp-..."}`. Only tags are patched -- name, type, health, and attributes are left as the server holds them. Each resource is authorized on its own (`resources:update` for tags, plus what a tag that decides access needs, see [Scope enforcement](#scope-enforcement), `groups:update` on the group and the resource for membership), and one refused or missing resource does not stop the rest: the response lists `updated` IDs and `failed` `{id, error}`. At most 32 tag changes; keys and values are non-blank and at most 128 characters; a key cannot be both set and removed; dynamic groups are refused with 409.
 
 `GET /api/v1/resources` hides terminated resources. `lifecycle=terminated` returns only records of VMs, containers, and processes that stopped being reported, `lifecycle=all` returns both, and `at=<RFC3339>` returns what existed at that moment.
 

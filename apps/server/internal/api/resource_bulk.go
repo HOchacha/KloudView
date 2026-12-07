@@ -131,8 +131,8 @@ func (s *Server) bulkUpdateResources(w http.ResponseWriter, r *http.Request) {
 			for _, key := range request.RemoveTags {
 				delete(tags, key)
 			}
-			if key := s.scopingTagRefused(r, resource.Tags, tags); key != "" {
-				failed = append(failed, bulkFailure{ID: id, Error: fmt.Sprintf("tag %q decides who may act on a resource; changing it needs scopes:update", key)})
+			if reason := s.scopingTagRefused(r, resource.Tags, tags); reason != "" {
+				failed = append(failed, bulkFailure{ID: id, Error: reason})
 				continue
 			}
 			resource.Tags = tags

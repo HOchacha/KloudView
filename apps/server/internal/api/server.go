@@ -25,19 +25,21 @@ import (
 )
 
 type Server struct {
-	store                *store.Memory
-	access               *access.Engine
-	enrollmentKey        string
-	credentialKey        string
-	webRoot              string
-	alertMu              sync.Mutex
-	breaches             map[string]time.Time
-	activeAlerts         map[string]string
-	terminal             *terminalHub
-	storageHealth        func(context.Context) error
-	metricHistory        func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
-	notificationClient   *http.Client
-	overviewCacheMu      sync.RWMutex
+	store              *store.Memory
+	access             *access.Engine
+	enrollmentKey      string
+	credentialKey      string
+	webRoot            string
+	alertMu            sync.Mutex
+	breaches           map[string]time.Time
+	activeAlerts       map[string]string
+	terminal           *terminalHub
+	storageHealth      func(context.Context) error
+	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
+	notificationClient *http.Client
+	overviewCacheMu    sync.RWMutex
+	// ignoredLabels remembers which agent labels were refused, to log each once.
+	ignoredLabels        sync.Map
 	overviewCache        map[string]overviewCacheEntry
 	terminalDenyPatterns []*regexp.Regexp
 	version              string
@@ -232,7 +234,18 @@ func (s *Server) enrollAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	agent := s.store.UpsertAgent(domain.Agent{ID: id, NodeID: nodeID, Hostname: input.Hostname, MachineID: input.MachineID, Version: input.Version, Protocol: input.Protocol, Status: "online", Capabilities: input.Capabilities, Labels: input.Labels, LastSeenAt: now})
-	s.store.UpsertResource(domain.Resource{ID: nodeID, Name: input.Hostname, Type: domain.ResourceNode, Health: domain.HealthHealthy, AgentID: id, Attributes: map[string]string{"agentVersion": input.Version}, Tags: input.Labels})
+	var previousTags map[string]string
+	if previous, ok := s.store.Resource(nodeID); ok {
+		previousTags = previous.Tags
+	}
+	protected := s.protectedTagKeys()
+	tags := map[string]string{}
+	for key, value := range previousTags {
+		if protected[key] {
+			tags[key] = value
+		}
+	}
+	s.store.UpsertResource(domain.Resource{ID: nodeID, Name: input.Hostname, Type: domain.ResourceNode, Health: domain.HealthHealthy, AgentID: id, Attributes: map[string]string{"agentVersion": input.Version}, Tags: s.labelTags(id, tags, input.Labels)})
 	if issuedOK {
 		s.store.UseEnrollmentToken(issued.ID)
 	}
@@ -294,13 +307,8 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		if resource.Attributes == nil {
 			resource.Attributes = map[string]string{}
 		}
-		if resource.Tags == nil {
-			resource.Tags = map[string]string{}
-		}
 		resource.Attributes["agentVersion"] = current.Version
-		for key, value := range current.Labels {
-			resource.Tags[key] = value
-		}
+		resource.Tags = s.labelTags(current.ID, resource.Tags, current.Labels)
 		s.store.UpsertResource(resource)
 	}
 	// The agent compares targetVersion with its own and updates itself when the
@@ -791,8 +799,8 @@ func (s *Server) createResource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_resource", err.Error())
 		return
 	}
-	if key := s.scopingTagRefused(r, nil, resource.Tags); key != "" {
-		writeError(w, http.StatusForbidden, "scoping_tag", fmt.Sprintf("tag %q decides who may act on a resource; changing it needs scopes:update", key))
+	if reason := s.scopingTagRefused(r, nil, resource.Tags); reason != "" {
+		writeError(w, http.StatusForbidden, "scoping_tag", reason)
 		return
 	}
 	resource.ID = fmt.Sprintf("resource-%d", time.Now().UnixNano())
@@ -819,8 +827,8 @@ func (s *Server) updateResource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_resource", err.Error())
 		return
 	}
-	if key := s.scopingTagRefused(r, current.Tags, resource.Tags); key != "" {
-		writeError(w, http.StatusForbidden, "scoping_tag", fmt.Sprintf("tag %q decides who may act on a resource; changing it needs scopes:update", key))
+	if reason := s.scopingTagRefused(r, current.Tags, resource.Tags); reason != "" {
+		writeError(w, http.StatusForbidden, "scoping_tag", reason)
 		return
 	}
 	resource.ID = current.ID
