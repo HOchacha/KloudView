@@ -47,6 +47,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Hierarchy | `/api/v1/groups`, `/memberships`, `/relations` | Group and relationship management |
 | Metrics | `/api/v1/agents/{id}/metrics`, `/metrics/summary`, `/metrics/timeseries`, `/resources/{id}/metrics` | Agent ingestion, latest aggregates, bucketed time series, per-resource history |
 | Capacity | `GET /api/v1/utilization` | Headroom, idle and saturated nodes, rightsizing, and forecast |
+| Network | `GET /api/v1/network` | Where network load is: groups, hosts and their NICs, guests |
 | Alerting | `/api/v1/alerts`, `/alert-rules`, `/alert-silences`, `/alert-inhibitions`, `/incidents` | Alerts, silences, inhibitions, and Incident lifecycle |
 | Notifications | `/api/v1/notification-channels`, `/notification-routes`, `/notification-deliveries` | Webhook channels, routing, and delivery results |
 | Operations | `/api/v1/operations`, `/runbooks`, `/runbook-executions` | Agent operations and approved executions |
@@ -86,6 +87,20 @@ The heatmap payload can be reduced server-side with `groupId`, `health`, `anomal
 Group health includes direct members, the members of all descendant groups, and child resources linked through `hosts`, `runs`, and `contains` relations, without duplication. As a result, VM and Container failures propagate to the health of the parent environment, data center, and rack. `depends_on` is not an ownership hierarchy, so it does not propagate group membership or scope.
 
 `GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the average CPU, Memory, and Disk per bucket for the specified interval. The network summary provides the counter delta of the last two samples as bytes/sec.
+
+`GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
+
+- `groups[]`: each group's `rx`/`tx`, summed over its hosts.
+- `nodes[]`: each node or hypervisor:
+  - `rx`/`tx`: what crossed its uplinks.
+  - `uplinks[]`: its per-NIC rates, from the `net_rx_<nic>`/`net_tx_<nic>` readings.
+  - `guests` and `guestCount`: the VMs and containers it `hosts` or `runs`.
+  - `hostOwn`: uplink traffic no guest accounts for.
+  - `local`: guest traffic beyond the uplinks, which is a lower bound on traffic between guests on that host.
+- `topGuests[]`: the 20 busiest guests in the fleet.
+- With `nodeId`, the response also lists every guest of that node in `guests[]`.
+
+A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs only, the interfaces sysfs does not list under `/sys/devices/virtual/net`. Bridges, bonds, VLANs, taps and veths are left out, because traffic crossing them is counted again on the NIC it leaves by. An agent that sees no physical NIC reports every non-loopback interface instead. The agent also sends each physical NIC's current rate in bytes/s as the named readings `net_rx_<nic>` and `net_tx_<nic>`, for up to 8 NICs. The NIC name is lowercased, and anything other than a letter or digit becomes `_`.
 
 `GET /api/v1/resources/{id}/metrics` returns the live in-memory series. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 
@@ -138,6 +153,12 @@ re-enrolling takes its record back.
 CPU and memory percentages become metric samples on the container's own resource, so
 containers carry a trend and can be alerted on like a node; byte counters and process
 count are stored as resource attributes rather than being passed off as percentages.
+
+Every resource's network is stored as cumulative byte counters (`networkRx`, `networkTx`), and a rate is read from two consecutive samples:
+
+- **Containers** send `networkRxBytes` / `networkTxBytes`, read from the container's own network namespace. A container on the host network sends none, because its traffic is the host's. "Host network" means the same network namespace as the agent, so the agent has to run in the host's namespace, as its systemd unit does. An agent inside a container of its own would count host-network containers separately.
+- **VMs** report rates. The server turns them into counters by adding rate × elapsed time to the previous sample, so the rate read back equals the rate that was sent. A rate that is not a number or is negative counts as 0. A rate above 10¹² B/s (about 8 Tbit/s) is held at that value, and the counter saturates instead of wrapping.
+- **Fleet totals** (`/metrics/summary` with no resource, and `/metrics/timeseries`) sum nodes and hypervisors only. A guest's traffic leaves through its host's NIC and is already in the host's number. A guest requested by ID reports its own traffic.
 
 Alert rule metrics support `cpu`, `memory`, `disk`, `network_rx_rate`, and `network_tx_rate`. The network rate threshold unit is bytes/sec.
 

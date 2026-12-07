@@ -9,6 +9,8 @@ import {
   escapeHTML,
   failureCard,
   formatBytes,
+  networkShares,
+  uplinkRates,
   heatmapTier,
   incidentTitleFor,
   keyValues,
@@ -208,4 +210,32 @@ test("maintenanceWindows lists only active windows that name the resource", () =
   ];
   assert.deepEqual(maintenanceWindows(silences, "node-1", now).map((s) => s.id), ["named"]);
   assert.deepEqual(windowFrom(now, 4), { startsAt: "2026-11-11T12:00:00.000Z", endsAt: "2026-11-11T16:00:00.000Z" });
+});
+
+test("networkShares names the host, its busiest guests, and folds the rest", () => {
+  const node = { hostOwn: { rx: 10, tx: 0 } };
+  const guests = [
+    { name: "a", rx: 1, tx: 0 },
+    { name: "b", rx: 50, tx: 50 },
+    { name: "c", rx: 5, tx: 0 },
+    { name: "d", rx: 0, tx: 0 },
+  ];
+  assert.deepEqual(networkShares(node, guests, 2), [
+    { label: "Host itself", value: 10, kind: "host" },
+    { label: "b", value: 100, kind: "guest-0" },
+    { label: "c", value: 5, kind: "guest-1" },
+    { label: "2 more", value: 1, kind: "rest" },
+  ]);
+  assert.deepEqual(networkShares({}, []), []);
+});
+
+test("uplinkRates pairs each NIC's readings, busiest first", () => {
+  assert.deepEqual(
+    uplinkRates({ cpu_pressure: 3, net_rx_eno1: 100, net_tx_eno1: 50, net_rx_eno2: 900, net_tx_eno2: 1 }),
+    [
+      { name: "eno2", rx: 900, tx: 1 },
+      { name: "eno1", rx: 100, tx: 50 },
+    ],
+  );
+  assert.deepEqual(uplinkRates(undefined), []);
 });

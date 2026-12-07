@@ -1,0 +1,102 @@
+name: Release
+
+# The fork's releases: a tag vX.Y.Z on main publishes the server image to
+# ghcr.io/hochacha/kloudview-server (private) and the agent builds as release
+# assets. Production pulls these; nothing is built on the server.
+#
+# Run by hand (Actions > Release > Run workflow, on main) it is a dry run:
+# every step up to the push, nothing published.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    # Only the fork publishes: upstream has no package of this name to own.
+    if: github.repository == 'HOchacha/KloudView'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      dry-run: ${{ steps.tag.outputs.dry-run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: tag
+        name: The tag is on main
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo "::error::$GITHUB_REF_NAME is not on main; only reviewed work is released"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "version=v0.0.0-dryrun.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "dry-run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "dry-run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: apps/server/go.mod
+      - name: Test server and agent
+        run: |
+          (cd apps/server && go vet ./... && go test ./...)
+          (cd apps/agent && go vet ./... && go test ./...)
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test console
+        working-directory: apps/web
+        run: npm test
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      DRY_RUN: ${{ needs.verify.outputs.dry-run }}
+      IMAGE: ghcr.io/hochacha/kloudview-server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+      - name: A published version is never replaced
+        run: |
+          if docker manifest inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
+            echo "::error::$IMAGE:$VERSION already exists"; exit 1
+          fi
+      - name: Agent builds
+        run: make verify-agent-binaries VERSION="$VERSION"
+      - name: Server image
+        run: |
+          docker build -f apps/server/Dockerfile --build-arg VERSION="$VERSION" \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" \
+            --label org.opencontainers.image.version="$VERSION" \
+            -t "$IMAGE:$VERSION" .
+          if [ "$DRY_RUN" = true ]; then echo "dry run: $IMAGE:$VERSION built, not pushed"; exit 0; fi
+          docker push "$IMAGE:$VERSION"
+      - name: Release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$VERSION")
+          gh release create "$VERSION" --verify-tag --title "$VERSION" \
+            --notes "Server image: \`$digest\`" --generate-notes \
+            dist/kloudview-agent-linux-amd64 dist/kloudview-agent-linux-arm64 dist/SHA256SUMS dist/VERSION

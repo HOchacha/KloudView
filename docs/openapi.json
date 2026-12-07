@@ -2541,6 +2541,35 @@
         ]
       }
     },
+    "/api/v1/network": {
+      "get": {
+        "tags": [
+          "network"
+        ],
+        "operationId": "getApiV1Network",
+        "summary": "GET /api/v1/network",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/notification-channels": {
       "get": {
         "tags": [

@@ -244,3 +244,38 @@ export function windowFrom(now, hours) {
     endsAt: new Date(now + hours * 3600 * 1000).toISOString(),
   };
 }
+
+// Who moves a host's traffic, as bar segments: the host itself, its busiest
+// guests by name, and the rest folded into one, so a host with two hundred
+// containers still reads as a handful of parts. Values are rx + tx in bytes/s.
+export function networkShares(node, guests, limit = 4) {
+  const total = (flow) => Number(flow?.rx || 0) + Number(flow?.tx || 0);
+  const sorted = [...(guests || [])].sort((a, b) => total(b) - total(a));
+  const shares = [];
+  if (total(node?.hostOwn) > 0)
+    shares.push({ label: "Host itself", value: total(node.hostOwn), kind: "host" });
+  sorted.slice(0, limit).forEach((guest, index) => {
+    if (total(guest) > 0)
+      shares.push({ label: guest.name, value: total(guest), kind: `guest-${index}` });
+  });
+  const rest = sorted.slice(limit).reduce((sum, guest) => sum + total(guest), 0);
+  if (rest > 0) shares.push({ label: `${sorted.length - limit} more`, value: rest, kind: "rest" });
+  return shares;
+}
+
+// Each uplink's current rate, from the named readings the agent sends with a
+// node's sample: net_rx_<nic> and net_tx_<nic>, in bytes per second. Busiest
+// first, so the saturated link is the one at the top.
+export function uplinkRates(values) {
+  const byNic = new Map();
+  for (const [name, value] of Object.entries(values || {})) {
+    const match = /^net_(rx|tx)_(.+)$/.exec(name);
+    if (!match) continue;
+    const entry = byNic.get(match[2]) || { name: match[2], rx: 0, tx: 0 };
+    entry[match[1]] = Number(value) || 0;
+    byNic.set(match[2], entry);
+  }
+  return [...byNic.values()].sort(
+    (a, b) => b.rx + b.tx - (a.rx + a.tx) || a.name.localeCompare(b.name),
+  );
+}

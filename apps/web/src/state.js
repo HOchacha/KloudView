@@ -63,6 +63,11 @@ export const state = {
   liveUtilization: null,
   utilFilter: "all",
   utilQuery: "",
+  // Utilization > Network: the breakdown, the group it is narrowed to and
+  // the node opened in it.
+  liveNetwork: null,
+  netGroup: "",
+  netFocus: "",
   utilTab: "nodes",
   // Which number the workload ranking answers. A memory incident is not
   // served by a list sorted by CPU.

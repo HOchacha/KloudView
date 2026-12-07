@@ -150,3 +150,20 @@ func TestALimitedContainerIsMeasuredAgainstItsLimit(t *testing.T) {
 		t.Errorf("usage missing: %s", resource)
 	}
 }
+
+// A container in its own network namespace has traffic of its own, sent as
+// cumulative bytes like a node's.
+func TestContainerNetworkIsStoredAsCounters(t *testing.T) {
+	runtimeID := "d4a3340c5323"
+	handler, agentID, nodeID, credential := containerHandler(t, runtimeID)
+	body := `{"nodeId":"` + nodeID + `","timestamp":"` + time.Now().UTC().Format(time.RFC3339) +
+		`","items":[{"id":"` + runtimeID + `","cpuPercent":1,"networkRxBytes":7340032,"networkTxBytes":1048576}]}`
+	if recorder := postContainerMetrics(t, handler, agentID, credential, body); recorder.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", recorder.Code, recorder.Body.String())
+	}
+	resourceID := stableID(string(domain.ResourceContainer), nodeID+"-"+runtimeID)
+	metrics := getBody(t, handler, "/api/v1/resources/"+resourceID+"/metrics")
+	if !strings.Contains(metrics, `"networkRx":7340032`) || !strings.Contains(metrics, `"networkTx":1048576`) {
+		t.Fatalf("container network counters missing: %s", metrics)
+	}
+}
