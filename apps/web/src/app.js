@@ -490,7 +490,7 @@ function infrastructure() {
       "Browse and manage every physical, virtual, and container resource",
       `<button class="btn" data-action="export">${icon("download")}Export</button>`,
     ) +
-    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, true)}<div class="pagination"><button class="btn btn-sm" data-resource-page="previous" ${state.resourceOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">Page ${Math.floor(state.resourceOffset / state.resourcePageSize) + 1} of ${Math.max(1, Math.ceil(state.liveResourceTotal / state.resourcePageSize))}</span><button class="btn btn-sm" data-resource-page="next" ${state.resourceOffset + state.resourcePageSize >= state.liveResourceTotal ? "disabled" : ""}>Next</button></div>`, "")}`
+    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, true)}<div class="pagination"><button class="btn btn-sm" data-resource-page="previous" ${state.resourceOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">Page ${Math.floor(state.resourceOffset / state.resourcePageSize) + 1} of ${Math.max(1, Math.ceil(state.liveResourceTotal / state.resourcePageSize))}</span><button class="btn btn-sm" data-resource-page="next" ${state.resourceOffset + state.resourcePageSize >= state.liveResourceTotal ? "disabled" : ""}>Next</button></div>`, "")}`
   );
 }
 
@@ -524,10 +524,7 @@ function resourceBandMetric(resource, cell) {
 // inventory writes when it discovers the guest.
 function hostOfResource(resource) {
   if (!["vm", "container", "process"].includes(resource.type)) return "";
-  const link = (state.liveRelations || []).find(
-    (r) => r.targetId === resource.id && ["hosts", "runs"].includes(r.type),
-  );
-  return link?.sourceId || "";
+  return hostResource(resource.id, resource)?.id || "";
 }
 
 function liveResourceDetailPage() {
@@ -1170,6 +1167,7 @@ function networkTab() {
 // What runs on the nodes, with the usage each type actually reports. The
 // overview already carries a sample per resource, so this needs no extra call.
 function workloadUsage() {
+  wantProcesses();
   const metrics = new Map(
     (state.liveOverview?.cells || []).map((cell) => [cell.id, cell]),
   );
@@ -1179,7 +1177,7 @@ function workloadUsage() {
       .filter((relation) => ["hosts", "runs"].includes(relation.type))
       .map((relation) => [relation.targetId, relation.sourceId]),
   );
-  return state.liveResources
+  return allResources()
     .filter((resource) => ["vm", "container", "process"].includes(resource.type))
     .map((resource) => {
       const cell = metrics.get(resource.id) || {};
@@ -1247,7 +1245,9 @@ function workloadsSection(workloads, tone, badge) {
   // outside the sampled set, which is a deliberate bound rather than
   // something broken, and saying so is the difference between "the tool is
   // not working" and "this is what it measures".
-  const note = unmeasured
+  const note = processesLoading
+    ? `<div class="page-sub" style="margin:-4px 0 10px">Loading processes…</div>`
+    : unmeasured
     ? `<div class="page-sub" style="margin:-4px 0 10px">${unmeasured} of these are not sampled: only the heaviest processes by CPU and by memory are measured each tick. Containers and VMs are always measured.</div>`
     : "";
   return (
@@ -1583,9 +1583,11 @@ function fleetPage() {
 }
 
 function agentInventoryPage() {
-  let report = state.liveInventories.find(
-      (x) => x.agentId === state.selectedAgentId,
-    ),
+  wantInventory(state.selectedAgentId);
+  const detail = state.inventoryDetail;
+  let report =
+      (detail?.agentId === state.selectedAgentId && detail.report) ||
+      state.liveInventories.find((x) => x.agentId === state.selectedAgentId),
     agent = state.liveAgents.find((x) => x.id === state.selectedAgentId);
   if (!report)
     return (
@@ -2703,7 +2705,7 @@ async function applyLocation() {
   }
   if (section === "resources" && id) {
     try {
-      const resource = await api(`/api/v1/resources/${encodeURIComponent(id)}`);
+      const resource = aliased(await api(`/api/v1/resources/${encodeURIComponent(id)}`));
       state.selectedResourceId = id;
       state.selectedResource = resource;
       state.detailTab = tab || "overview";
@@ -3300,24 +3302,28 @@ function toast(title, detail) {
 }
 function resourceFields(resource = {}) {
   let types = ["node", "hypervisor", "vm", "container", "process"],
-    health = ["healthy", "warning", "critical", "unknown", "maintenance"];
-  return `<div class="form-row"><label>NAME</label><input id="resource-name" value="${escapeHTML(resource.name || "")}" placeholder="e.g. legacy-node-01"></div><div class="form-row"><label>TYPE</label><select id="resource-type">${types.map((value) => `<option value="${value}" ${resource.type === value ? "selected" : ""}>${value}</option>`).join("")}</select></div><div class="form-row"><label>HEALTH</label><select id="resource-health">${health.map((value) => `<option value="${value}" ${resource.health === value ? "selected" : ""}>${value}</option>`).join("")}</select></div><div class="form-row"><label>TAGS</label><input id="resource-tags" value="${Object.entries(
+    health = ["healthy", "warning", "critical", "unknown", "maintenance"],
+    // An agent describes its own resources; the alias and tags are all an
+    // operator sets on them.
+    locked = resource.agentId ? "disabled" : "";
+  return `<div class="form-row"><label>NAME</label><input id="resource-name" value="${escapeHTML(resource.reportedName || resource.name || "")}" placeholder="e.g. legacy-node-01" ${locked}></div><div class="form-row"><label>ALIAS</label><input id="resource-alias" value="${escapeHTML(resource.alias || "")}" placeholder="e.g. Billing DB"><div class="field-hint">Shown in place of the name across the console. Agents never change it; leave empty to show the name.</div></div><div class="form-row"><label>TYPE</label><select id="resource-type" ${locked}>${types.map((value) => `<option value="${value}" ${resource.type === value ? "selected" : ""}>${value}</option>`).join("")}</select></div><div class="form-row"><label>HEALTH</label><select id="resource-health" ${locked}>${health.map((value) => `<option value="${value}" ${resource.health === value ? "selected" : ""}>${value}</option>`).join("")}</select></div><div class="form-row"><label>TAGS</label><input id="resource-tags" value="${Object.entries(
     resource.tags || {},
   )
     .map(([key, value]) => `${key}=${value}`)
     .join(
       ", ",
-    )}" placeholder="environment=production, owner=platform"></div><div class="form-row"><label>ATTRIBUTES</label><input id="resource-attributes" value="${Object.entries(
+    )}" placeholder="environment=production, owner=platform"></div><div class="form-row"><label>ATTRIBUTES</label><input id="resource-attributes" ${locked} value="${Object.entries(
     resource.attributes || {},
   )
     .map(([key, value]) => `${key}=${value}`)
     .join(
       ", ",
-    )}" placeholder="ip=10.0.0.10, os=linux"></div>${resource.agentId ? '<div class="warning-box">Agent ownership and identity cannot be changed manually.</div>' : ""}`;
+    )}" placeholder="ip=10.0.0.10, os=linux"></div>${resource.agentId ? '<div class="warning-box">This resource is described by its agent. Only the alias and tags can be changed here.</div>' : ""}`;
 }
 function resourcePayload() {
   return {
     name: $("#resource-name").value,
+    alias: $("#resource-alias").value.trim(),
     type: $("#resource-type").value,
     health: $("#resource-health").value,
     tags: keyValues($("#resource-tags").value),
@@ -3719,7 +3725,76 @@ function contextTable(rows) {
 }
 
 function resourceName(id) {
-  return state.liveResources.find((r) => r.id === id)?.name || id;
+  return findResource(id)?.name || id;
+}
+
+// Lookups by ID over whatever is loaded, rebuilt only when a list is replaced.
+// Pages call these once per row, and a scan per row over the fleet is what
+// made long tables slow.
+let lookup = {};
+function lookups() {
+  const { liveResources, liveProcesses, liveRelations } = state;
+  if (
+    lookup.resources !== liveResources ||
+    lookup.processes !== liveProcesses ||
+    lookup.relations !== liveRelations
+  ) {
+    const byId = new Map();
+    const machineOfAgent = new Map();
+    for (const resource of liveResources) {
+      byId.set(resource.id, resource);
+      if (resource.agentId && ["node", "hypervisor"].includes(resource.type))
+        machineOfAgent.set(resource.agentId, resource);
+    }
+    for (const resource of liveProcesses) byId.set(resource.id, resource);
+    const parentOf = new Map();
+    for (const relation of liveRelations)
+      if (["hosts", "runs"].includes(relation.type))
+        parentOf.set(relation.targetId, relation.sourceId);
+    lookup = {
+      resources: liveResources,
+      processes: liveProcesses,
+      relations: liveRelations,
+      byId,
+      machineOfAgent,
+      parentOf,
+    };
+  }
+  return lookup;
+}
+
+// A resource is drawn under its alias when it has one. The reported name stays
+// beside it, for the line under the name and for the edit form.
+function aliased(resource) {
+  return resource?.alias
+    ? { ...resource, name: resource.alias, reportedName: resource.name }
+    : resource;
+}
+function aliasedItems(result) {
+  return { ...result, items: (result?.items || []).map(aliased) };
+}
+
+function findResource(id) {
+  return (
+    lookups().byId.get(id) ||
+    state.liveFilteredResources.find((r) => r.id === id) ||
+    (state.selectedResource?.id === id ? state.selectedResource : undefined)
+  );
+}
+
+// Machines and their workloads, plus the processes when they have been loaded.
+function allResources() {
+  return state.liveProcesses.length
+    ? state.liveResources.concat(state.liveProcesses)
+    : state.liveResources;
+}
+
+// The whole fleet, processes fetched now if they are not already loaded.
+async function everyResource() {
+  const processes = await apiCollection("/api/v1/resources?type=process", 1000)
+    .then((result) => aliasedItems(result).items)
+    .catch(() => state.liveProcesses);
+  return state.liveResources.concat(processes);
 }
 
 // Display names for resource types. Capitalised so the language patterns that
@@ -3735,13 +3810,15 @@ const TYPE_LABELS = {
 };
 
 // The node a workload runs on, from the structural relations.
-function hostResource(resourceID) {
-  const relation = state.liveRelations.find(
-    (r) => r.targetId === resourceID && ["hosts", "runs"].includes(r.type),
-  );
-  return relation
-    ? state.liveResources.find((r) => r.id === relation.sourceId)
-    : undefined;
+// Where a workload runs. Process links are not loaded with the rest, since
+// there is one per process; a process runs on the machine its agent reports.
+function hostResource(resourceID, resource = findResource(resourceID)) {
+  const { parentOf, byId, machineOfAgent } = lookups();
+  const parent = parentOf.get(resourceID);
+  if (parent) return byId.get(parent);
+  if (resource?.type === "process" && resource.agentId)
+    return machineOfAgent.get(resource.agentId);
+  return undefined;
 }
 
 function hostOf(resourceID) {
@@ -3763,6 +3840,12 @@ function addressOf(resource) {
 // workload by the host and the pid or container id it holds there.
 function resourceIdentity(resource) {
   if (!resource) return "";
+  // Under an alias, the name the agent reports is what tells the row apart.
+  const identity = machineIdentity(resource);
+  return resource.reportedName ? `${resource.reportedName} · ${identity}` : identity;
+}
+
+function machineIdentity(resource) {
   const attributes = resource.attributes || {};
   if (["node", "hypervisor"].includes(resource.type))
     return attributes.address || attributes.hostname || resource.id;
@@ -4307,7 +4390,7 @@ async function action(a, el) {
     // moments ago is exactly what someone is here to attach.
     let known = state.liveResources;
     try {
-      known = (await api("/api/v1/resources?limit=1000")).items || known;
+      known = aliasedItems(await api("/api/v1/resources?limit=1000")).items;
     } catch {}
     const attached = new Set(
       state.liveRelations
@@ -4383,19 +4466,20 @@ async function action(a, el) {
       { help: "resource" },
     );
   else if (a === "edit-resource") {
-    let resource = state.liveResources.find(
-      (item) => item.id === el.dataset.resourceId,
-    );
+    let resource = findResource(el.dataset.resourceId);
     modal(
       `Edit resource · ${escapeHTML(resource.name)}`,
       resourceFields(resource),
       "Save",
       false,
       async () => {
-        await api("/api/v1/resources/" + resource.id, {
+        const updated = await api("/api/v1/resources/" + resource.id, {
           method: "PUT",
           body: JSON.stringify(resourcePayload()),
         });
+        // The open detail page holds its own copy.
+        if (state.selectedResource?.id === resource.id)
+          state.selectedResource = aliased(updated);
         await hydrate();
       },
       { help: "resource" },
@@ -5577,7 +5661,7 @@ async function action(a, el) {
       existingIDs = new Set(existing.map((m) => m.resourceId));
     let current = existing
       .map((m) => {
-        let resource = state.liveResources.find((r) => r.id === m.resourceId);
+        let resource = findResource(m.resourceId);
         return `<div class="relation-node"><span class="resource-icon">${escapeHTML(String(resource?.type || "rs").slice(0, 2).toUpperCase())}</span><div><b>${escapeHTML(resource?.name || m.resourceId)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(resource ? `${t(TYPE_LABELS[resource.type] || resource.type)} · ${resourceIdentity(resource)}` : m.resourceId)}</div></div>${m.id.startsWith("dynamic-") ? '<span class="scope-badge">dynamic</span>' : `<button class="btn btn-sm btn-danger" data-remove-membership="${m.id}">Remove</button>`}</div>`;
       })
       .join("");
@@ -5751,7 +5835,7 @@ async function action(a, el) {
       columns = auditExport
         ? ["timestamp", "actor", "action", "target", "result", "sourceIp"]
         : ["id", "name", "type", "health", "agentId"],
-      rows = auditExport ? state.liveAudit : state.liveResources,
+      rows = auditExport ? state.liveAudit : await everyResource(),
       // A cell a spreadsheet would run as a formula is prefixed to stay text.
       quote = (value) => {
         const text = String(value ?? "");
@@ -6353,8 +6437,8 @@ function bind() {
         event.stopPropagation();
         try {
           const id = b.dataset.liveResource;
-          const resource = await api(
-            "/api/v1/resources/" + encodeURIComponent(id),
+          const resource = aliased(
+            await api("/api/v1/resources/" + encodeURIComponent(id)),
           );
           state.resourceMetrics = [];
           navTo(() => {
@@ -7288,7 +7372,7 @@ async function loadResources(query = "", silent = false) {
       parameters.set("lifecycle", state.resourceLifecycle);
     parameters.set("limit", state.resourcePageSize);
     parameters.set("offset", state.resourceOffset);
-    let result = await api("/api/v1/resources?" + parameters.toString());
+    let result = aliasedItems(await api("/api/v1/resources?" + parameters.toString()));
     state.liveFilteredResources = result.items || [];
     state.liveResourceTotal = result.total ?? state.liveFilteredResources.length;
     if (!silent) render();
@@ -7316,8 +7400,8 @@ async function loadLogStream() {
   }
 }
 
-// The heatmap shows one kind at a time. Asking for it keeps the cell cap from
-// being filled by whatever is most numerous, which is processes.
+// The server puts machines ahead of processes under the cell cap, so the
+// heatmap's nodes, VMs and containers are always in the payload.
 function overviewQuery(groupType = state.groupBy) {
   const parameters = new URLSearchParams({
     groupType: groupType || "rack",
@@ -7356,6 +7440,11 @@ async function loadAudit() {
 // Page actions and the periodic refresh both hydrate, so two are regularly in
 // flight; the later one wins.
 let hydrateGeneration = 0;
+// Refreshes in flight, whoever started them. The automatic ones wait for these
+// to finish: a refresh slower than the interval would otherwise start the next
+// beside it, every one running slows the rest, and on a large fleet the
+// console never stops asking.
+let hydrating = 0;
 
 // The open resource page renders from the record fetched when it opened, so a
 // change that alters its health (a maintenance window) re-reads it.
@@ -7363,7 +7452,7 @@ async function refreshSelectedResource() {
   const id = state.selectedResource?.id;
   if (!id) return;
   try {
-    const resource = await api(`/api/v1/resources/${encodeURIComponent(id)}`);
+    const resource = aliased(await api(`/api/v1/resources/${encodeURIComponent(id)}`));
     if (state.selectedResource?.id === id) state.selectedResource = resource;
   } catch {
     // The list reload already ran; the page shows what it has.
@@ -7371,6 +7460,74 @@ async function refreshSelectedResource() {
 }
 
 async function hydrate() {
+  hydrating++;
+  try {
+    await refresh();
+  } finally {
+    hydrating--;
+  }
+}
+function refreshInBackground() {
+  if (!hydrating) hydrate();
+}
+
+// Every action the console can show, decided in one request.
+async function permissionDecisions() {
+  const checks = permissionChecks();
+  const result = await api("/api/v1/access/evaluate-batch", {
+    method: "POST",
+    body: JSON.stringify({
+      requests: checks.map((key) => {
+        const [resource, action] = key.split(":");
+        return { resource, action, resourcePath: state.scopePath };
+      }),
+    }),
+  });
+  const items = result.items || [];
+  return Object.fromEntries(checks.map((key, i) => [key, items[i]?.allowed === true]));
+}
+
+// Processes are fetched when a page that lists them is drawn, and kept for a
+// minute: there are tens of thousands, and the dashboard needs none of them.
+let processesLoading = null;
+function wantProcesses() {
+  if (processesLoading || Date.now() - state.liveProcessesAt < 60000) return;
+  processesLoading = apiCollection("/api/v1/resources?type=process", 1000)
+    .then((result) => {
+      state.liveProcesses = aliasedItems(result).items;
+      render();
+    })
+    .catch(() => {})
+    .finally(() => {
+      // A failure waits out the same minute rather than retrying every draw.
+      state.liveProcessesAt = Date.now();
+      processesLoading = null;
+    });
+}
+
+// The open agent's report in full, processes included. Fetched again when the
+// summary shows a newer report than the one held.
+let inventoryLoading = "";
+function wantInventory(agentId) {
+  if (inventoryLoading === agentId) return;
+  const observedAt = state.liveInventories.find((x) => x.agentId === agentId)?.observedAt;
+  const detail = state.inventoryDetail;
+  if (detail?.agentId === agentId && detail.observedAt === observedAt) return;
+  inventoryLoading = agentId;
+  api(`/api/v1/agents/${encodeURIComponent(agentId)}/inventory`)
+    .then((report) => {
+      state.inventoryDetail = { agentId, report, observedAt };
+      render();
+    })
+    .catch(() => {
+      state.inventoryDetail = { agentId, report: null, observedAt };
+    })
+    .finally(() => {
+      inventoryLoading = "";
+    });
+}
+
+async function refresh() {
   const generation = ++hydrateGeneration;
   const superseded = () => generation !== hydrateGeneration;
   try {
@@ -7401,13 +7558,19 @@ async function hydrate() {
       terminals,
       audit,
       rollout,
+      users,
+      teams,
+      utilization,
+      decisions,
     ] = await Promise.all([
       api("/api/v1/agents"),
-      api("/api/v1/inventories"),
-      apiCollection("/api/v1/resources"),
+      api("/api/v1/inventories?summary=true"),
+      // The server caps a page at 1000. Every page costs it a pass over the
+      // whole fleet, so fewer, larger pages are the cheaper way to the same rows.
+      apiCollection("/api/v1/resources?excludeTypes=process", 1000),
       api("/api/v1/groups"),
       api("/api/v1/memberships"),
-      api("/api/v1/relations"),
+      api("/api/v1/relations?excludeTypes=process"),
       api("/api/v1/metrics/summary"),
       api(
         `/api/v1/metrics/timeseries?minutes=${state.metricMinutes}&bucketSeconds=${state.metricMinutes >= 360 ? 300 : 60}`,
@@ -7430,12 +7593,17 @@ async function hydrate() {
       api("/api/v1/terminal-sessions"),
       api(`/api/v1/audit-events?limit=${state.auditPageSize}&offset=${state.auditOffset}`),
       api("/api/v1/agents/rollout"),
+      // Users and teams need their read permission; others see none.
+      api("/api/v1/users").catch(() => ({})),
+      api("/api/v1/teams").catch(() => ({})),
+      api("/api/v1/utilization").catch(() => null),
+      permissionDecisions().catch(() => state.permissions),
     ]);
     if (superseded()) return;
     state.liveAgents = agents.items || [];
     state.liveRollout = rollout || null;
     state.liveInventories = inventories.items || [];
-    state.liveResources = resources.items || [];
+    state.liveResources = aliasedItems(resources).items;
     // Re-apply the active filter and page so auto-refresh preserves them.
     await loadResources(state.query, true);
     state.liveGroups = serverGroups.items || [];
@@ -7449,13 +7617,8 @@ async function hydrate() {
     state.liveRoles = roles.items || [];
     state.liveScopes = scopes.items || [];
     state.liveBindings = bindings.items || [];
-    // Users and teams need their read permission; others see none.
-    state.liveUsers = await api("/api/v1/users")
-      .then((r) => r.items || [])
-      .catch(() => []);
-    state.liveTeams = await api("/api/v1/teams")
-      .then((r) => r.items || [])
-      .catch(() => []);
+    state.liveUsers = users.items || [];
+    state.liveTeams = teams.items || [];
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])
       .catch(() => []);
@@ -7474,26 +7637,8 @@ async function hydrate() {
     state.liveAudit = audit.items || [];
     state.auditOffset = audit.offset ?? state.auditOffset;
     state.auditTotal = audit.total ?? state.liveAudit.length;
-    state.liveUtilization = await api("/api/v1/utilization").catch(() => null);
-    if (superseded()) return;
-    let checks = permissionChecks();
-    let decisions = await Promise.all(
-      checks.map((key) => {
-        let [resource, action] = key.split(":");
-        return api("/api/v1/access/evaluate", {
-          method: "POST",
-          body: JSON.stringify({
-            subjectId: state.subject,
-            resource,
-            action,
-            resourcePath: state.scopePath,
-          }),
-        });
-      }),
-    );
-    state.permissions = Object.fromEntries(
-      checks.map((key, i) => [key, decisions[i].allowed]),
-    );
+    state.liveUtilization = utilization;
+    state.permissions = decisions;
   } catch {
     // Reachability is settled by api() per call; a refused panel is not an outage.
   }
@@ -7530,14 +7675,14 @@ setInterval(() => {
   if (document.hidden || document.querySelector(".modal")) return;
   let active = document.activeElement;
   if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
-  hydrate();
+  refreshInBackground();
 }, 10000);
 
 // A tab returning to the front refreshes rather than waiting out the interval.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || !state.auth?.authenticated) return;
   if (document.querySelector(".modal")) return;
-  hydrate();
+  refreshInBackground();
 });
 
 async function boot() {
