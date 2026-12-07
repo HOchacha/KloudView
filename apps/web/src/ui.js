@@ -225,6 +225,36 @@ export function incidentTitleFor(alerts) {
   return `${alerts.length} alerts across ${resources.length} resources`;
 }
 
+// How far a batch has got, counted from its own record of each target.
+export function batchProgress(batch) {
+  // The server counts the whole batch; the targets it lists are only the
+  // hosts this caller can read, so counting them would understate it.
+  const p = batch?.progress;
+  if (p && typeof p.total === "number") {
+    const done = p.succeeded + p.failed + p.canceled;
+    return {
+      queued: p.queued,
+      inFlight: p.inFlight,
+      succeeded: p.succeeded,
+      failed: p.failed,
+      canceled: p.canceled,
+      total: p.total,
+      percent: p.total ? Math.round((done / p.total) * 100) : 0,
+    };
+  }
+  const counts = { queued: 0, inFlight: 0, succeeded: 0, failed: 0, canceled: 0 };
+  for (const target of batch?.targets || []) {
+    if (target.status === "queued") counts.queued++;
+    else if (["pending", "running", "awaiting_approval"].includes(target.status)) counts.inFlight++;
+    else if (target.status === "succeeded") counts.succeeded++;
+    else if (target.status === "failed") counts.failed++;
+    else if (target.status === "canceled") counts.canceled++;
+  }
+  const total = (batch?.targets || []).length;
+  const finished = counts.succeeded + counts.failed + counts.canceled;
+  return { ...counts, total, percent: total ? Math.round((finished / total) * 100) : 0 };
+}
+
 // Runs one request per id, a few at a time, and reports which ids are gone and
 // which are not. A 404 counts as gone: the record the operator wanted removed
 // is not there. Any other refusal leaves the id in `failed` with its reason,
