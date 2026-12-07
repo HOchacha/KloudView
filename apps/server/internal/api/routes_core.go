@@ -56,6 +56,7 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/resources/{id}", s.require("resources", "delete", http.HandlerFunc(s.deleteResource)))
 	mux.Handle("GET /api/v1/overview", s.require("resources", "read", http.HandlerFunc(s.overview)))
 	mux.Handle("GET /api/v1/utilization", s.require("resources", "read", http.HandlerFunc(s.utilization)))
+	mux.Handle("GET /api/v1/network", s.require("resources", "read", http.HandlerFunc(s.networkBreakdown)))
 	mux.Handle("GET /api/v1/groups", s.require("groups", "read", http.HandlerFunc(s.listGroups)))
 	mux.Handle("POST /api/v1/groups", s.require("groups", "create", http.HandlerFunc(s.createGroup)))
 	mux.Handle("PUT /api/v1/groups/{id}", s.require("groups", "update", http.HandlerFunc(s.updateGroup)))

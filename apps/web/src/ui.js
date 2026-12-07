@@ -224,3 +224,21 @@ export function incidentTitleFor(alerts) {
   }
   return `${alerts.length} alerts across ${resources.length} resources`;
 }
+
+// Who moves a host's traffic, as bar segments: the host itself, its busiest
+// guests by name, and the rest folded into one, so a host with two hundred
+// containers still reads as a handful of parts. Values are rx + tx in bytes/s.
+export function networkShares(node, guests, limit = 4) {
+  const total = (flow) => Number(flow?.rx || 0) + Number(flow?.tx || 0);
+  const sorted = [...(guests || [])].sort((a, b) => total(b) - total(a));
+  const shares = [];
+  if (total(node?.hostOwn) > 0)
+    shares.push({ label: "Host itself", value: total(node.hostOwn), kind: "host" });
+  sorted.slice(0, limit).forEach((guest, index) => {
+    if (total(guest) > 0)
+      shares.push({ label: guest.name, value: total(guest), kind: `guest-${index}` });
+  });
+  const rest = sorted.slice(limit).reduce((sum, guest) => sum + total(guest), 0);
+  if (rest > 0) shares.push({ label: `${sorted.length - limit} more`, value: rest, kind: "rest" });
+  return shares;
+}

@@ -47,6 +47,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Hierarchy | `/api/v1/groups`, `/memberships`, `/relations` | Group and relationship management |
 | Metrics | `/api/v1/agents/{id}/metrics`, `/metrics/summary`, `/metrics/timeseries`, `/resources/{id}/metrics` | Agent ingestion, latest aggregates, bucketed time series, per-resource history |
 | Capacity | `GET /api/v1/utilization` | Headroom, idle and saturated nodes, rightsizing, and forecast |
+| Network | `GET /api/v1/network` | Where network load is: groups, hosts and their NICs, guests |
 | Alerting | `/api/v1/alerts`, `/alert-rules`, `/alert-silences`, `/alert-inhibitions`, `/incidents` | Alerts, silences, inhibitions, and Incident lifecycle |
 | Notifications | `/api/v1/notification-channels`, `/notification-routes`, `/notification-deliveries` | Webhook channels, routing, and delivery results |
 | Operations | `/api/v1/operations`, `/runbooks`, `/runbook-executions` | Agent operations and approved executions |
@@ -86,6 +87,18 @@ The heatmap payload can be reduced server-side with `groupId`, `health`, `anomal
 Group health includes direct members, the members of all descendant groups, and child resources linked through `hosts`, `runs`, and `contains` relations, without duplication. As a result, VM and Container failures propagate to the health of the parent environment, data center, and rack. `depends_on` is not an ownership hierarchy, so it does not propagate group membership or scope.
 
 `GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the average CPU, Memory, and Disk per bucket for the specified interval. The network summary provides the counter delta of the last two samples as bytes/sec.
+
+`GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
+
+- `groups[]`: each group's `rx`/`tx`, summed over its hosts.
+- `nodes[]`: each node or hypervisor:
+  - `rx`/`tx`: what crossed its uplinks.
+  - `uplinks[]`: its per-NIC rates, from the `net_rx_<nic>`/`net_tx_<nic>` readings.
+  - `guests` and `guestCount`: the VMs and containers it `hosts` or `runs`.
+  - `hostOwn`: uplink traffic no guest accounts for.
+  - `local`: guest traffic beyond the uplinks, which is a lower bound on traffic between guests on that host.
+- `topGuests[]`: the 20 busiest guests in the fleet.
+- With `nodeId`, the response also lists every guest of that node in `guests[]`.
 
 `GET /api/v1/resources/{id}/metrics` returns the live in-memory series. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 

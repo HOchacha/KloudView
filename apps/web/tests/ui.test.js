@@ -7,6 +7,7 @@ import {
   escapeHTML,
   failureCard,
   formatBytes,
+  networkShares,
   heatmapTier,
   incidentTitleFor,
   keyValues,
@@ -193,4 +194,21 @@ test("chart marks land where the samples they explain are drawn", () => {
   assert.deepEqual(chartMarks([{ at: first }], first, first), []);
   assert.deepEqual(chartMarks([{ at: first }], last, first), []);
   assert.deepEqual(chartMarks(undefined, first, last), []);
+});
+
+test("networkShares names the host, its busiest guests, and folds the rest", () => {
+  const node = { hostOwn: { rx: 10, tx: 0 } };
+  const guests = [
+    { name: "a", rx: 1, tx: 0 },
+    { name: "b", rx: 50, tx: 50 },
+    { name: "c", rx: 5, tx: 0 },
+    { name: "d", rx: 0, tx: 0 },
+  ];
+  assert.deepEqual(networkShares(node, guests, 2), [
+    { label: "Host itself", value: 10, kind: "host" },
+    { label: "b", value: 100, kind: "guest-0" },
+    { label: "c", value: 5, kind: "guest-1" },
+    { label: "2 more", value: 1, kind: "rest" },
+  ]);
+  assert.deepEqual(networkShares({}, []), []);
 });
