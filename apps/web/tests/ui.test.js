@@ -3,6 +3,10 @@ import test from "node:test";
 
 import {
   alertPickNoun,
+  batchProgress,
+  bulkOutcome,
+  chunked,
+  settleEach,
   maintenanceWindows,
   windowFrom,
   chartMarks,
@@ -197,6 +201,39 @@ test("chart marks land where the samples they explain are drawn", () => {
   assert.deepEqual(chartMarks([{ at: first }], first, first), []);
   assert.deepEqual(chartMarks([{ at: first }], last, first), []);
   assert.deepEqual(chartMarks(undefined, first, last), []);
+});
+
+test("batchProgress counts each target state and the share that is done", () => {
+  const progress = batchProgress({
+    targets: [
+      { status: "succeeded" }, { status: "failed" }, { status: "running" },
+      { status: "pending" }, { status: "queued" }, { status: "canceled" },
+    ],
+  });
+  assert.deepEqual(progress, { queued: 1, inFlight: 2, succeeded: 1, failed: 1, canceled: 1, total: 6, percent: 50 });
+  assert.equal(batchProgress({}).percent, 0);
+  // The server's count covers hosts the caller cannot see; it wins over the
+  // targets listed.
+  const partial = batchProgress({
+    targets: [{ status: "succeeded" }],
+    progress: { total: 4, queued: 1, inFlight: 1, succeeded: 1, failed: 1, canceled: 0 },
+  });
+  assert.deepEqual(partial, { queued: 1, inFlight: 1, succeeded: 1, failed: 1, canceled: 0, total: 4, percent: 50 });
+});
+
+test("settleEach counts 404 as done and keeps other refusals", async () => {
+  const result = await settleEach(["a", "b", "c"], async (id) => {
+    if (id === "b") throw Object.assign(new Error("gone"), { status: 404 });
+    if (id === "c") throw Object.assign(new Error("denied"), { status: 403 });
+  }, 2);
+  assert.deepEqual(result.done.sort(), ["a", "b"]);
+  assert.equal(result.failed[0].id, "c");
+});
+
+test("chunked and bulkOutcome", () => {
+  assert.deepEqual(chunked([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+  assert.equal(bulkOutcome(3, []), "3 updated");
+  assert.equal(bulkOutcome(2, [{ id: "x", error: "resource scope is not assigned" }]), "2 updated, 1 failed: resource scope is not assigned");
 });
 
 test("maintenanceWindows lists only active windows that name the resource", () => {

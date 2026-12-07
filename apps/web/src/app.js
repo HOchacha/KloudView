@@ -9,7 +9,11 @@ import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
   alertPickNoun,
+  batchProgress,
+  bulkOutcome,
   chartMarks,
+  chunked,
+  settleEach,
   failureCard,
   maintenanceWindows,
   windowFrom,
@@ -405,25 +409,71 @@ function overview() {
   );
 }
 
-function liveResourceTable(data) {
+function liveResourceTable(data, pickable = false) {
   let metrics = new Map(
       (state.liveOverview?.cells || []).map((x) => [x.id, x]),
     ),
     groupNames = new Map(state.liveGroups.map((x) => [x.id, x.name]));
-  return `<div class="table-wrap"><table class="table"><thead><tr><th>Resource</th><th>Type</th><th>Address</th><th>Health</th><th>Group</th><th>Agent</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data
+  const picked = new Set(state.resourcesPicked);
+  const pageAll = data.length > 0 && data.every((r) => picked.has(r.id));
+  const pickHead = pickable
+    ? `<th class="pick-col"><input type="checkbox" data-resource-pick-page ${pageAll ? "checked" : ""} aria-label="Select this page"></th>`
+    : "";
+  const pickCell = (r) =>
+    pickable
+      ? `<td class="pick-col"><input type="checkbox" data-resource-pick="${escapeHTML(r.id)}" ${picked.has(r.id) ? "checked" : ""} aria-label="Select"></td>`
+      : "";
+  return `<div class="table-wrap"><table class="table"><thead><tr>${pickHead}<th>Resource</th><th>Type</th><th>Address</th><th>Health</th><th>Group</th><th>Agent</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data
     .map((r) => {
       let m = metrics.get(r.id) || {},
         membership = structuralGroup(r.id),
         health = m.health || r.health || "unknown";
       // A terminated resource is a record: its last health is history, not state.
       if (r.terminatedAt)
-        return `<tr class="row-terminated" data-live-resource="${r.id}"><td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
-      return `<tr data-live-resource="${r.id}"><td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${new Date(r.updatedAt).toLocaleTimeString()}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
+        return `<tr class="row-terminated" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
+      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${new Date(r.updatedAt).toLocaleTimeString()}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
     })
     .join("") ||
     (!state.apiOnline
       ? skeletonRows(12, 8)
-      : '<tr><td colspan="8"><div class="empty">No resources match the current filters</div></td></tr>')}</tbody></table></div>`;
+      : `<tr><td colspan="${pickable ? 9 : 8}"><div class="empty">No resources match the current filters</div></td></tr>`)}</tbody></table></div>`;
+}
+
+// The bar over the resources table once rows are picked. Picks are kept by id,
+// so they survive paging and the refresh; "Select all" takes every resource
+// under the current search and filters, not just the page on screen.
+function resourcePickBar() {
+  const count = state.resourcesPicked.length;
+  if (!count) return "";
+  const total = state.liveResourceTotal || 0;
+  return `<div class="filterbar attach-bar"><span><b class="mono">${count}</b> <span>${count === 1 ? "resource selected" : "resources selected"}</span></span>${total > count ? `<button class="btn btn-sm" data-action="pick-all-resources">Select all ${total} matching</button>` : ""}<button class="btn" data-action="bulk-set-tag">Set tag…</button><button class="btn" data-action="bulk-remove-tag">Remove tag…</button><button class="btn" data-action="bulk-add-group">Add to group…</button><button class="btn btn-danger" data-action="bulk-delete-resources">Delete…</button><button class="btn" data-action="clear-resource-picks">Clear</button></div>`;
+}
+
+// The query the resources page is showing, without its paging.
+function resourceFilterParams() {
+  const parameters = new URLSearchParams({ q: state.query || "" });
+  if (state.resourceType) parameters.set("type", state.resourceType);
+  if (state.resourceHealth) parameters.set("health", state.resourceHealth);
+  if (state.resourceLifecycle) parameters.set("lifecycle", state.resourceLifecycle);
+  return parameters;
+}
+
+// One bulk change over every picked resource, in requests the server takes.
+async function bulkResources(change) {
+  let updated = 0;
+  const failed = [];
+  for (const ids of chunked(state.resourcesPicked, 1000)) {
+    const result = await api("/api/v1/resources/bulk", {
+      method: "POST",
+      body: JSON.stringify({ resourceIds: ids, ...change }),
+    });
+    updated += (result.updated || []).length;
+    failed.push(...(result.failed || []));
+  }
+  await hydrate();
+  await loadResources(state.query, true);
+  toast(failed.length ? "Bulk change partly applied" : "Bulk change applied", bulkOutcome(updated, failed));
+  if (!failed.length) state.resourcesPicked = [];
 }
 
 function infrastructure() {
@@ -440,7 +490,7 @@ function infrastructure() {
       "Browse and manage every physical, virtual, and container resource",
       `<button class="btn" data-action="export">${icon("download")}Export</button>`,
     ) +
-    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${card("Resources", `${liveResourceTable(data)}<div class="pagination"><button class="btn btn-sm" data-resource-page="previous" ${state.resourceOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">Page ${Math.floor(state.resourceOffset / state.resourcePageSize) + 1} of ${Math.max(1, Math.ceil(state.liveResourceTotal / state.resourcePageSize))}</span><button class="btn btn-sm" data-resource-page="next" ${state.resourceOffset + state.resourcePageSize >= state.liveResourceTotal ? "disabled" : ""}>Next</button></div>`, "")}`
+    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, true)}<div class="pagination"><button class="btn btn-sm" data-resource-page="previous" ${state.resourceOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">Page ${Math.floor(state.resourceOffset / state.resourcePageSize) + 1} of ${Math.max(1, Math.ceil(state.liveResourceTotal / state.resourcePageSize))}</span><button class="btn btn-sm" data-resource-page="next" ${state.resourceOffset + state.resourcePageSize >= state.liveResourceTotal ? "disabled" : ""}>Next</button></div>`, "")}`
   );
 }
 
@@ -1505,6 +1555,8 @@ function rolloutBanner() {
 
 function fleetPage() {
   let data = state.liveAgents;
+  const offline = data.filter((a) => a.status === "offline");
+  const pickedOffline = state.agentsPicked.filter((id) => offline.some((a) => a.id === id));
   const invByAgent = new Map(
     state.liveInventories.map((r) => [r.agentId, r.data || {}]),
   );
@@ -1517,15 +1569,15 @@ function fleetPage() {
       `<span class="${state.apiOnline ? "ok" : "critical"}"><i class="dot"></i>API ${state.apiOnline ? "connected" : "offline"}</span><button class="btn btn-primary" data-action="install-agent">Install agent</button><button class="btn" data-action="uninstall-agent">Uninstall agent</button>`,
     ) +
     rolloutBanner() +
-    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Agent</th><th>Status</th><th>Version</th><th>Operating system</th><th class="num">Cores</th><th class="num">Memory</th><th>Capabilities</th><th>Last seen</th><th class="col-actions">Action</th></tr></thead><tbody>${
+    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.length && offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : ""}</th><th>Agent</th><th>Status</th><th>Version</th><th>Operating system</th><th class="num">Cores</th><th class="num">Memory</th><th>Capabilities</th><th>Last seen</th><th class="col-actions">Action</th></tr></thead><tbody>${
       data.length
         ? data
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${a.id}"><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${a.status}</td><td class="mono">${a.version}</td><td>${a.labels?.os || inv.os || "—"}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${a.capabilities.join(", ")}</td><td class="mono muted">${new Date(a.lastSeenAt).toLocaleTimeString()}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${a.id}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${a.id}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${a.status}</td><td class="mono">${a.version}</td><td>${a.labels?.os || inv.os || "—"}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${a.capabilities.join(", ")}</td><td class="mono muted">${new Date(a.lastSeenAt).toLocaleTimeString()}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${a.id}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
-        : `<tr><td colspan="9"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
+        : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
     }</tbody></table></div></div>`
   );
 }
@@ -1749,10 +1801,63 @@ function operationsPage() {
     pageHead(
       "Task history",
       "Approved operations executed through managed agents",
-      `<button class="btn" data-action="refresh-data">Refresh</button><button class="btn btn-primary" data-action="create-operation">+ Run diagnostic</button>`,
+      `<button class="btn" data-action="refresh-data">Refresh</button><button class="btn" data-action="create-batch">+ New batch…</button><button class="btn btn-primary" data-action="create-operation">+ Run diagnostic</button>`,
     ) +
+    batchCards() +
     `<div class="grid kpis">${tile("all", "ALL TASKS", String(all.length), "Every request", count("failed") ? "" : "calm")}${tile("running", "RUNNING", String(count("running")), "Executing now", "info")}${tile("awaiting_approval", "AWAITING APPROVAL", String(count("awaiting_approval")), "Blocked on review", "warn")}${tile("failed", "FAILED", String(count("failed")), "Needs attention", count("failed") ? "critical" : "calm")}</div><div class="filterbar"><input id="op-filter" placeholder="Filter by task, target, requester, or reason…" value="${escapeHTML(state.opQuery || "")}">${status === "all" && !query ? "" : `<span class="mono muted">${data.length} of ${all.length}</span>`}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Task</th><th>Status</th><th>Target</th><th>Requested by</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((o) => `<tr data-action="view-operation" data-operation-id="${escapeHTML(o.id)}"><td><div class="resource"><span class="resource-icon">OP</span><div>${escapeHTML(o.type)}<div class="muted line-clip">${escapeHTML(o.reason || o.id)}</div></div></div></td><td class="${statusTone(o.status)}"><i class="dot"></i>${statusText(o.status)}</td><td>${o.targetIds.map((id) => `<button class="link mono" data-live-resource="${escapeHTML(id)}">${escapeHTML(id)}</button>`).join(", ")}</td><td>${escapeHTML(o.requestedBy)}</td><td class="mono muted">${formatWhen(o.updatedAt)}</td><td>${o.status === "awaiting_approval" ? `<button class="btn btn-sm btn-primary" data-action="approve-operation" data-operation-id="${escapeHTML(o.id)}">Approve</button>` : `<button class="btn btn-sm" data-action="view-operation" data-operation-id="${escapeHTML(o.id)}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No task matches this filter" : "No operations requested"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
+}
+
+const BATCH_TONES = {
+  running: "info",
+  awaiting_approval: "warn",
+  succeeded: "ok",
+  partial: "warn",
+  halted: "critical",
+  aborted: "unknown",
+};
+
+// Batches still running, or finished in the last day: the ones an operator is
+// watching. Older ones stay in the operation list, one row per host.
+function batchCards() {
+  const recent = state.liveBatches.filter(
+    (b) => !b.finishedAt || Date.now() - Date.parse(b.finishedAt) < 86400000,
+  );
+  if (!recent.length) return "";
+  const names = new Map(state.liveResources.map((r) => [r.id, r.name]));
+  return recent
+    .map((b) => {
+      const p = batchProgress(b);
+      const failures = (b.targets || []).filter((x) => x.status === "failed");
+      const actions = `${b.status === "awaiting_approval" ? `<button class="btn btn-sm btn-primary" data-action="approve-batch" data-batch-id="${escapeHTML(b.id)}">Approve</button>` : ""}${!b.finishedAt && ["running", "awaiting_approval"].includes(b.status) ? `<button class="btn btn-sm btn-danger" data-action="abort-batch" data-batch-id="${escapeHTML(b.id)}" data-target-name="${escapeHTML(b.reason || b.id)}">Abort</button>` : ""}`;
+      const failureRows = failures.length
+        ? `<div class="table-wrap"><table class="table"><thead><tr><th>Failed host</th><th>Error</th></tr></thead><tbody>${failures
+            .slice(0, 10)
+            .map((x) => `<tr><td>${escapeHTML(names.get(x.resourceId) || x.resourceId)}</td><td class="mono muted">${escapeHTML(x.error || "—")}</td></tr>`)
+            .join("")}</tbody></table></div>${failures.length > 10 ? `<div class="muted">${escapeHTML(`+ ${failures.length - 10} more`)}</div>` : ""}`
+        : "";
+      return card(
+        `${escapeHTML(b.type)} · ${escapeHTML(b.reason || "")}`,
+        `<div class="card-body"><div class="batch-meta"><span class="status-pill ${BATCH_TONES[b.status] || ""}">${escapeHTML(b.status)}</span> <span class="mono muted">${escapeHTML(`${b.batchSize} at a time · stop after ${b.maxFailures} failures · by ${b.requestedBy}`)}</span></div><div class="batch-bar" title="${p.percent}%"><span class="ok" style="width:${(p.succeeded / Math.max(1, p.total)) * 100}%"></span><span class="critical" style="width:${(p.failed / Math.max(1, p.total)) * 100}%"></span><span class="info" style="width:${(p.inFlight / Math.max(1, p.total)) * 100}%"></span></div><div class="mono muted">${escapeHTML(`${p.succeeded} succeeded · ${p.failed} failed · ${p.inFlight} dispatched · ${p.queued} queued · ${p.canceled} canceled · ${p.total} hosts`)}</div>${failureRows}</div>`,
+        actions,
+      );
+    })
+    .join("");
+}
+
+// The nodes a batch form currently names: a group's agent-managed members,
+// or every connected node, optionally only those reporting now.
+function batchTargets() {
+  const group = $("#batch-group")?.value || "";
+  const onlineOnly = $("#batch-online")?.checked ?? true;
+  const members = group
+    ? new Set(state.liveMemberships.filter((m) => m.groupId === group).map((m) => m.resourceId))
+    : null;
+  return state.liveAgents
+    .filter((agent) => agent.nodeId && (!onlineOnly || agent.status === "online"))
+    .map((agent) => agent.nodeId)
+    .filter((id) => !members || members.has(id))
+    .slice(0, 500);
 }
 
 function incidentsPage() {
@@ -4839,7 +4944,59 @@ async function action(a, el) {
       },
       { help: "operation" },
     );
-  } else if (a === "edit-incident") {
+  } else if (a === "create-batch") {
+    const services = [
+      ...new Set(state.liveInventories.flatMap((report) => (report.data?.services || []).map((service) => service.name))),
+    ].sort();
+    const nodes = state.liveAgents.filter((x) => x.nodeId);
+    const groups = state.liveGroups;
+    modal(
+      "New batch operation",
+      `<div class="form-row"><label>OPERATION</label><select id="batch-type"><option value="inventory.refresh">Refresh inventory</option><option value="service.status">Check service status</option><option value="service.restart">Restart service</option></select></div>${selectField("batch-service", "SERVICE", services, "", { custom: true, skipI18n: true, hint: "Only used by the service operations." })}<div class="form-row"><label>TARGETS</label><select id="batch-group"><option value="">Every connected node (${nodes.length})</option>${groups.map((g) => `<option value="${escapeHTML(g.id)}">${escapeHTML(g.path || g.name)}</option>`).join("")}</select></div><div class="form-row"><label>ONLINE ONLY</label><label class="check-row"><input type="checkbox" id="batch-online" checked> Skip agents that are offline now</label></div><div class="form-row"><label>BATCH SIZE</label><input id="batch-size" type="number" min="1" max="100" value="10"></div><div class="form-row"><label>STOP AFTER FAILURES</label><input id="batch-failures" type="number" min="0" value="0"></div><div class="form-row"><label>REASON</label><textarea id="batch-reason" placeholder="Change ticket or incident"></textarea></div><div id="batch-preview" class="muted"></div><div class="warning-box">Hosts run in waves of the batch size. Once more hosts fail than the limit allows, the rest are canceled. Service restart needs one independent approval for the whole batch.</div>`,
+      "Create batch",
+      false,
+      async () => {
+        const type = $("#batch-type").value;
+        await api("/api/v1/operation-batches", {
+          method: "POST",
+          body: JSON.stringify({
+            type,
+            parameters: type.startsWith("service.") ? { service: $("#batch-service").value } : {},
+            targetIds: batchTargets(),
+            batchSize: Number($("#batch-size").value),
+            maxFailures: Number($("#batch-failures").value),
+            reason: $("#batch-reason").value || "Batch operation",
+          }),
+        });
+        state.page = "jobs";
+        await hydrate();
+      },
+      { help: "operation" },
+    );
+    const preview = () => {
+      const box = $("#batch-preview");
+      if (box) box.textContent = t(`${batchTargets().length} hosts will run this`);
+    };
+    for (const id of ["#batch-group", "#batch-online"]) {
+      const field = $(id);
+      if (field) field.onchange = preview;
+    }
+    preview();
+  } else if (a === "approve-batch") {
+    await api(`/api/v1/operation-batches/${encodeURIComponent(el.dataset.batchId)}/approve`, { method: "POST" });
+    await hydrate();
+  } else if (a === "abort-batch")
+    modal(
+      "Abort batch",
+      confirmTarget(el, "Hosts that have not started are canceled. Hosts already running finish what they were given."),
+      "Abort",
+      true,
+      async () => {
+        await api(`/api/v1/operation-batches/${encodeURIComponent(el.dataset.batchId)}/abort`, { method: "POST" });
+        await hydrate();
+      },
+    );
+  else if (a === "edit-incident") {
     const incident = state.liveIncidents.find(
       (x) => x.id === state.selectedIncidentId,
     );
@@ -5596,7 +5753,84 @@ async function action(a, el) {
         await hydrate();
       },
     );
-  else if (a === "export") {
+  else if (a === "clear-resource-picks") {
+    state.resourcesPicked = [];
+    render();
+  } else if (a === "pick-all-resources") {
+    const { items } = await apiCollection("/api/v1/resources?" + resourceFilterParams().toString());
+    state.resourcesPicked = items.map((r) => r.id);
+    render();
+  } else if (a === "bulk-set-tag")
+    modal(
+      "Set tag",
+      `<div class="form-row"><label>KEY</label><input id="bulk-tag-key" placeholder="env"></div><div class="form-row"><label>VALUE</label><input id="bulk-tag-value" placeholder="prod"></div><div class="warning-box">${escapeHTML(`Applies to ${state.resourcesPicked.length} resources. A key the agent reports as a label is set again on its next heartbeat.`)}</div>`,
+      "Set tag",
+      false,
+      async () => {
+        const key = $("#bulk-tag-key").value.trim();
+        await bulkResources({ setTags: { [key]: $("#bulk-tag-value").value.trim() } });
+      },
+    );
+  else if (a === "bulk-remove-tag") {
+    const keys = [...new Set(state.liveResources.filter((r) => state.resourcesPicked.includes(r.id)).flatMap((r) => Object.keys(r.tags || {})))].sort();
+    modal(
+      "Remove tag",
+      `<div class="form-row"><label>KEY</label><select id="bulk-tag-remove">${keys.map((k) => `<option value="${escapeHTML(k)}">${escapeHTML(k)}</option>`).join("")}</select></div>${keys.length ? "" : '<div class="empty">The selected resources carry no tags</div>'}`,
+      "Remove tag",
+      true,
+      async () => {
+        const key = $("#bulk-tag-remove")?.value;
+        if (key) await bulkResources({ removeTags: [key] });
+      },
+    );
+  } else if (a === "bulk-add-group") {
+    const groups = state.liveGroups.filter((g) => g.mode !== "dynamic");
+    modal(
+      "Add to group",
+      `<div class="form-row"><label>GROUP</label><select id="bulk-group">${groups.map((g) => `<option value="${escapeHTML(g.id)}">${escapeHTML(g.path || g.name)}</option>`).join("")}</select></div>${groups.length ? "" : '<div class="empty">No static groups; dynamic groups follow their selector</div>'}`,
+      "Add",
+      false,
+      async () => {
+        const group = $("#bulk-group")?.value;
+        if (group) await bulkResources({ addToGroupId: group });
+      },
+    );
+  } else if (a === "bulk-delete-resources") {
+    const byId = new Map(state.liveResources.map((r) => [r.id, r]));
+    const manual = state.resourcesPicked.filter((id) => byId.has(id) && !byId.get(id).agentId);
+    const owned = state.resourcesPicked.length - manual.length;
+    modal(
+      "Delete resources",
+      `<p>${escapeHTML(`Deletes ${manual.length} manually added resources.`)}</p>${owned ? `<div class="warning-box">${escapeHTML(`${owned} agent-discovered resources are skipped; remove their agent instead.`)}</div>` : ""}`,
+      "Delete",
+      true,
+      async () => {
+        const { done, failed } = await settleEach(manual, (id) =>
+          api("/api/v1/resources/" + encodeURIComponent(id), { method: "DELETE" }),
+        );
+        state.resourcesPicked = state.resourcesPicked.filter((id) => !done.includes(id));
+        await hydrate();
+        await loadResources(state.query, true);
+        toast("Resources deleted", bulkOutcome(done.length, failed));
+      },
+    );
+  } else if (a === "remove-picked-agents") {
+    const ids = state.agentsPicked.filter((id) => state.liveAgents.some((x) => x.id === id && x.status === "offline"));
+    modal(
+      "Remove agent records",
+      `<p>${escapeHTML(`Removes ${ids.length} offline agent records with their resources and metrics. A host that comes back has to enrol again.`)}</p>`,
+      "Remove",
+      true,
+      async () => {
+        const { done, failed } = await settleEach(ids, (id) =>
+          api("/api/v1/agents/" + encodeURIComponent(id), { method: "DELETE" }),
+        );
+        state.agentsPicked = state.agentsPicked.filter((id) => !done.includes(id));
+        await hydrate();
+        toast("Agent records removed", bulkOutcome(done.length, failed));
+      },
+    );
+  } else if (a === "export") {
     let auditExport = state.page === "audit",
       columns = auditExport
         ? ["timestamp", "actor", "action", "target", "result", "sourceIp"]
@@ -5996,6 +6230,46 @@ function bind() {
   // choice survives paging, filtering, and the ten-second refresh.
   // Picking an alert keeps it by id, so a choice survives the filter chips,
   // paging, and the refresh that rebuilds the table underneath it.
+  // The pick boxes sit in rows that open the resource; a tick is not a visit.
+  document.querySelectorAll(".pick-col").forEach((cell) => {
+    cell.onclick = (event) => event.stopPropagation();
+  });
+  document.querySelectorAll("[data-resource-pick]").forEach(
+    (box) =>
+      (box.onchange = () => {
+        const id = box.dataset.resourcePick;
+        state.resourcesPicked = box.checked
+          ? [...new Set([...state.resourcesPicked, id])]
+          : state.resourcesPicked.filter((x) => x !== id);
+        render();
+      }),
+  );
+  const pagePick = $("[data-resource-pick-page]");
+  if (pagePick)
+    pagePick.onchange = () => {
+      const ids = state.liveFilteredResources.map((r) => r.id);
+      state.resourcesPicked = pagePick.checked
+        ? [...new Set([...state.resourcesPicked, ...ids])]
+        : state.resourcesPicked.filter((x) => !ids.includes(x));
+      render();
+    };
+  document.querySelectorAll("[data-agent-pick]").forEach(
+    (box) =>
+      (box.onchange = () => {
+        const id = box.dataset.agentPick;
+        state.agentsPicked = box.checked
+          ? [...new Set([...state.agentsPicked, id])]
+          : state.agentsPicked.filter((x) => x !== id);
+        render();
+      }),
+  );
+  const offlinePick = $("[data-agent-pick-offline]");
+  if (offlinePick)
+    offlinePick.onchange = () => {
+      const offline = state.liveAgents.filter((x) => x.status === "offline").map((x) => x.id);
+      state.agentsPicked = offlinePick.checked ? offline : [];
+      render();
+    };
   document.querySelectorAll("[data-alert-pick]").forEach(
     (box) =>
       (box.onchange = () => {
@@ -7345,6 +7619,10 @@ async function refresh() {
     state.liveBindings = bindings.items || [];
     state.liveUsers = users.items || [];
     state.liveTeams = teams.items || [];
+    state.liveBatches = await api("/api/v1/operation-batches")
+      .then((r) => r.items || [])
+      .catch(() => []);
+    if (superseded()) return;
     state.liveOperations = operations.items || [];
     state.liveAlertRules = rules.items || [];
 	    state.liveAlertSilences = silences.items || [];
