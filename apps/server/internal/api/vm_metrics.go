@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"time"
 
@@ -115,5 +116,26 @@ func (s *Server) vmNetworkCounters(resourceID string, at time.Time, rxRate, txRa
 	if seconds <= 0 {
 		return previous.NetworkRx, previous.NetworkTx
 	}
-	return previous.NetworkRx + uint64(max(rxRate, 0)*seconds), previous.NetworkTx + uint64(max(txRate, 0)*seconds)
+	return advanceCounter(previous.NetworkRx, rxRate, seconds), advanceCounter(previous.NetworkTx, txRate, seconds)
+}
+
+// maxVMNetworkRate is the most a guest is believed to move, in bytes/s:
+// about 8 Tbit/s, beyond any NIC a guest is given. A reading above it is a
+// broken or hostile agent, and is held at it so one sample cannot wrap the
+// counter or put a guest at the top of every ranking.
+const maxVMNetworkRate = 1e12
+
+// advanceCounter adds rate x seconds to a counter, the rate first made sane:
+// not a number or negative counts as nothing, too large as the ceiling. The
+// counter saturates rather than wrapping.
+func advanceCounter(counter uint64, rate, seconds float64) uint64 {
+	if math.IsNaN(rate) || rate <= 0 {
+		return counter
+	}
+	rate = min(rate, maxVMNetworkRate)
+	delta := rate * seconds
+	if delta >= float64(math.MaxUint64-counter) {
+		return math.MaxUint64
+	}
+	return counter + uint64(delta)
 }

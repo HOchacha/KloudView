@@ -141,8 +141,8 @@ count are stored as resource attributes rather than being passed off as percenta
 
 Every resource's network is stored as cumulative byte counters (`networkRx`, `networkTx`), and a rate is read from two consecutive samples:
 
-- **Containers** send `networkRxBytes` / `networkTxBytes`, read from the container's own network namespace. A container on the host network sends none, because its traffic is the host's.
-- **VMs** report rates. The server turns them into counters by adding rate × elapsed time to the previous sample, so the rate read back equals the rate that was sent.
+- **Containers** send `networkRxBytes` / `networkTxBytes`, read from the container's own network namespace. A container on the host network sends none, because its traffic is the host's. "Host network" means the same network namespace as the agent, so the agent has to run in the host's namespace, as its systemd unit does. An agent inside a container of its own would count host-network containers separately.
+- **VMs** report rates. The server turns them into counters by adding rate × elapsed time to the previous sample, so the rate read back equals the rate that was sent. A rate that is not a number or is negative counts as 0. A rate above 10¹² B/s (about 8 Tbit/s) is held at that value, and the counter saturates instead of wrapping.
 - **Fleet totals** (`/metrics/summary` with no resource, and `/metrics/timeseries`) sum nodes and hypervisors only. A guest's traffic leaves through its host's NIC and is already in the host's number. A guest requested by ID reports its own traffic.
 
 Alert rule metrics support `cpu`, `memory`, `disk`, `network_rx_rate`, and `network_tx_rate`. The network rate threshold unit is bytes/sec.
