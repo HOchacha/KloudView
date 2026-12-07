@@ -3,10 +3,14 @@ name: Release
 # The fork's releases: a tag vX.Y.Z on main publishes the server image to
 # ghcr.io/hochacha/kloudview-server (private) and the agent builds as release
 # assets. Production pulls these; nothing is built on the server.
+#
+# Run by hand (Actions > Release > Run workflow, on main) it is a dry run:
+# every step up to the push, nothing published.
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -22,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.tag.outputs.version }}
+      dry-run: ${{ steps.tag.outputs.dry-run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,7 +36,13 @@ jobs:
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
             echo "::error::$GITHUB_REF_NAME is not on main; only reviewed work is released"; exit 1; }
-          echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "version=v0.0.0-dryrun.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "dry-run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            echo "dry-run=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24.x'
@@ -55,11 +66,15 @@ jobs:
       packages: write
     env:
       VERSION: ${{ needs.verify.outputs.version }}
+      DRY_RUN: ${{ needs.verify.outputs.dry-run }}
       IMAGE: ghcr.io/hochacha/kloudview-server
     steps:
       - uses: actions/checkout@v4
       - name: Log in to GHCR
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
       - name: A published version is never replaced
         run: |
           if docker manifest inspect "$IMAGE:$VERSION" >/dev/null 2>&1; then
@@ -74,8 +89,10 @@ jobs:
             --label org.opencontainers.image.revision="$GITHUB_SHA" \
             --label org.opencontainers.image.version="$VERSION" \
             -t "$IMAGE:$VERSION" .
+          if [ "$DRY_RUN" = true ]; then echo "dry run: $IMAGE:$VERSION built, not pushed"; exit 0; fi
           docker push "$IMAGE:$VERSION"
       - name: Release
+        if: env.DRY_RUN != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -10,6 +10,8 @@
 # (docker login ghcr.io -u HOchacha).
 # Agent builds: gh release download "$KLOUDVIEW_VERSION" -R HOchacha/KloudView
 #   -D dist -p 'kloudview-agent-linux-*' -p SHA256SUMS -p VERSION
+# Agents report the release tag as their version, "v" included, so
+# KLOUDVIEW_AGENT_TARGET_VERSION is the tag as written (v0.1.0, not 0.1.0).
 # Back up the database before every upgrade: a rollback is a restore.
 name: kloudview
 
