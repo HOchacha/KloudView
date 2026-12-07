@@ -242,3 +242,20 @@ export function networkShares(node, guests, limit = 4) {
   if (rest > 0) shares.push({ label: `${sorted.length - limit} more`, value: rest, kind: "rest" });
   return shares;
 }
+
+// Each uplink's current rate, from the named readings the agent sends with a
+// node's sample: net_rx_<nic> and net_tx_<nic>, in bytes per second. Busiest
+// first, so the saturated link is the one at the top.
+export function uplinkRates(values) {
+  const byNic = new Map();
+  for (const [name, value] of Object.entries(values || {})) {
+    const match = /^net_(rx|tx)_(.+)$/.exec(name);
+    if (!match) continue;
+    const entry = byNic.get(match[2]) || { name: match[2], rx: 0, tx: 0 };
+    entry[match[1]] = Number(value) || 0;
+    byNic.set(match[2], entry);
+  }
+  return [...byNic.values()].sort(
+    (a, b) => b.rx + b.tx - (a.rx + a.tx) || a.name.localeCompare(b.name),
+  );
+}
