@@ -11,6 +11,9 @@
 # <ssh-target> is anything ssh accepts: user@host or a Host from ~/.ssh/config.
 # Environment: KV_REMOTE_DIR (default /opt/kloudview) and KV_SUDO (default
 # sudo; set it empty when the SSH user runs docker itself).
+#
+# Every remote step that needs sudo runs on a terminal (ssh -t), so a sudo
+# that asks for a password can ask.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,28 +28,35 @@ shift 2
 
 remote_script="$remote_dir/bin/kv-reload.sh"
 quoted() { printf '%q ' "$@"; }
+local_sum=$(sha256sum "$script" | cut -d' ' -f1)
 
 case $command in
 install)
-	echo "Installing kv-reload.sh ($(sha256sum "$script" | cut -c1-12)) at $target:$remote_script"
+	echo "Installing kv-reload.sh (${local_sum:0:12}) at $target:$remote_script"
+	# Copied as the SSH user first; only the move into place needs sudo.
 	# shellcheck disable=SC2029 # expanded here on purpose: the paths are ours.
-	ssh "$target" "$sudo install -d -m 0700 $(quoted "$remote_dir" "$remote_dir/bin") && $sudo install -m 0700 /dev/stdin $(quoted "$remote_script")" <"$script"
+	staged=$(ssh "$target" 'mktemp "${TMPDIR:-/tmp}/kv-reload.XXXXXX"')
+	[[ -n $staged ]] || { echo "could not stage a file on $target" >&2; exit 1; }
+	scp -q "$script" "$target:$staged"
+	inner="install -d -m 0700 $(quoted "$remote_dir" "$remote_dir/bin") && install -m 0700 $(quoted "$staged" "$remote_script") && printf '%s  %s\n' $(quoted "$local_sum" "$remote_script") | sha256sum -c --quiet -"
+	status=0
+	# shellcheck disable=SC2029
+	ssh -t "$target" "$sudo bash -c $(quoted "$inner")" || status=$?
+	# shellcheck disable=SC2029
+	ssh "$target" "rm -f $(quoted "$staged")" || true
+	exit "$status"
 	;;
 deploy | rollback | status)
-	local_sum=$(sha256sum "$script" | cut -d' ' -f1)
+	# The check and the run are one command on one terminal: sudo asks once,
+	# and nothing can replace the script between the two.
+	inner="if ! printf '%s  %s\n' $(quoted "$local_sum" "$remote_script") | sha256sum -c --quiet - >/dev/null 2>&1; then exit 86; fi; exec env KV_DIR=$(quoted "$remote_dir") $(quoted "$remote_script" "$command" "$@")"
+	status=0
 	# shellcheck disable=SC2029
-	remote_sum=$(ssh "$target" "$sudo sha256sum $(quoted "$remote_script")" 2>/dev/null | cut -d' ' -f1) || true
-	if [[ -z $remote_sum ]]; then
-		echo "kv-reload.sh is not installed on $target. Run: $0 $target install" >&2
-		exit 1
+	ssh -t "$target" "$sudo bash -c $(quoted "$inner")" || status=$?
+	if [[ $status == 86 ]]; then
+		echo "kv-reload.sh on $target is missing or differs from this copy. Review the change, then: $0 $target install" >&2
 	fi
-	if [[ $remote_sum != "$local_sum" ]]; then
-		echo "kv-reload.sh on $target differs from this copy. Review the change, then: $0 $target install" >&2
-		exit 1
-	fi
-	# -t: the confirmation prompt reads from the terminal.
-	# shellcheck disable=SC2029
-	ssh -t "$target" "$sudo env KV_DIR=$(quoted "$remote_dir") $(quoted "$remote_script" "$command" "$@")"
+	exit "$status"
 	;;
 *)
 	echo "unknown command: $command" >&2

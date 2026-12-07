@@ -143,23 +143,65 @@ fetch_release() {
 }
 
 # In a subshell, so a failed step stops here and fetch_release cleans up.
+#
+# Every file SHA256SUMS lists is fetched and checked against it. Releases from
+# v0.3.2 on list compose.yml and IMAGE (the pushed digest) as well; for older
+# ones the compose file comes from the tag and the digest from the release
+# notes, the two places the workflow wrote them.
 download_release() (
 	set -e
 	version="$1" tmp="$2"
 	base="https://github.com/$KV_REPO/releases/download/$version"
-	curl -fsSL --proto '=https' -o "$tmp/compose.yml" "https://raw.githubusercontent.com/$KV_REPO/$version/deploy/ghcr/compose.yml"
-	mkdir -p "$tmp/agent"
-	for asset in kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 SHA256SUMS VERSION; do
-		curl -fsSL --proto '=https' -o "$tmp/agent/$asset" "$base/$asset"
-	done
-	cd "$tmp/agent"
+	fetch() { curl -fsSL --proto '=https' -o "$1" "$2"; }
+	mkdir -p "$tmp/files" "$tmp/agent"
+	fetch "$tmp/files/SHA256SUMS" "$base/SHA256SUMS"
+	fetch "$tmp/files/VERSION" "$base/VERSION"
 	# SHA256SUMS names the files as the build wrote them, under dist/.
-	sed 's#  dist/#  #' SHA256SUMS | sha256sum -c --quiet - || { warn "agent builds do not match SHA256SUMS"; exit 1; }
-	stamped=$(tr -d '[:space:]' <VERSION)
+	sed 's#  dist/#  #' "$tmp/files/SHA256SUMS" >"$tmp/files/sums"
+	names=$(awk '{print $2}' "$tmp/files/sums")
+	[[ -n $names ]] || { warn "SHA256SUMS lists nothing"; exit 1; }
+	for name in $names; do
+		[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { warn "SHA256SUMS names an odd file: $name"; exit 1; }
+		fetch "$tmp/files/$name" "$base/$name"
+	done
+	(cd "$tmp/files" && sha256sum -c --quiet sums) || { warn "the release does not match its SHA256SUMS"; exit 1; }
+	for arch in amd64 arm64; do
+		grep -qx "kloudview-agent-linux-$arch" <<<"$names" || { warn "SHA256SUMS has no kloudview-agent-linux-$arch"; exit 1; }
+	done
+	stamped=$(tr -d '[:space:]' <"$tmp/files/VERSION")
 	[[ $stamped == "$version" ]] || { warn "agent builds are stamped $stamped, not $version"; exit 1; }
-	chmod 0755 . kloudview-agent-linux-*
-	chmod 0644 SHA256SUMS VERSION
+
+	if [[ -f $tmp/files/compose.yml ]]; then
+		cp "$tmp/files/compose.yml" "$tmp/compose.yml"
+	else
+		fetch "$tmp/compose.yml" "https://raw.githubusercontent.com/$KV_REPO/$version/deploy/ghcr/compose.yml"
+	fi
+	if [[ -f $tmp/files/IMAGE ]]; then
+		image=$(tr -d '[:space:]' <"$tmp/files/IMAGE")
+	else
+		image=$(curl -fsSL --proto '=https' "https://api.github.com/repos/$KV_REPO/releases/tags/$version" |
+			grep -oE "$IMAGE@sha256:[0-9a-f]{64}" | head -n 1) || true
+	fi
+	[[ $image =~ ^$IMAGE@sha256:[0-9a-f]{64}$ ]] || { warn "the release names no image digest"; exit 1; }
+	printf '%s\n' "$image" >"$tmp/image"
+
+	# The directory the server offers agents from: the builds and their stamp.
+	cp "$tmp/files"/kloudview-agent-linux-* "$tmp/files/SHA256SUMS" "$tmp/files/VERSION" "$tmp/agent/"
+	rm -rf "$tmp/files"
+	chmod 0755 "$tmp/agent" "$tmp/agent"/kloudview-agent-linux-*
+	chmod 0644 "$tmp/agent/SHA256SUMS" "$tmp/agent/VERSION"
 )
+
+# The digest a release was published as. Pulled by it and tagged locally, so
+# the tag compose names is the image that was published, whatever the
+# registry's tag points at now.
+pull_release() {
+	local version="$1" digest
+	digest=$(cat "$KV_DIR/releases/$version/image")
+	say "Pulling $digest"
+	docker pull -q "$digest" >/dev/null || die "cannot pull $digest; is this host logged in to ghcr.io?"
+	docker tag "$digest" "$IMAGE:$version"
+}
 
 # Compose for one release, under the project that owns the data.
 release_compose() {
@@ -224,7 +266,7 @@ wait_healthy() {
 
 report_errors() {
 	local container="$1" since="$2" lines
-	lines=$(docker logs --since "$since" "$container" 2>&1 | grep -E 'level=ERROR|panic:|fatal' || true)
+	lines=$(docker logs --since "$since" "$container" 2>&1 | grep -iE 'level=error|panic|fatal' || true)
 	if [[ -n $lines ]]; then
 		warn "errors in the server log since start:"
 		tail -n 20 <<<"$lines" >&2
@@ -239,6 +281,36 @@ prune_backups() {
 	[[ -z $old ]] && return
 	say "Removing backups beyond the newest $KV_KEEP"
 	while IFS= read -r dir; do rm -rf -- "$dir"; done <<<"$old"
+}
+
+# What the deploy means for agents, from KLOUDVIEW_AGENT_TARGET_VERSION: the
+# server offers its builds only when the target names them, and naming them
+# starts every agent's self-update.
+agent_rollout_note() {
+	local version="$1" target canary
+	target=$(env_value KLOUDVIEW_AGENT_TARGET_VERSION)
+	canary=$(env_value KLOUDVIEW_AGENT_CANARY)
+	if [[ -z $target ]]; then
+		printf 'no target set: agents stay on what they run (builds are there to install new ones)'
+	elif [[ $target == "$version" ]]; then
+		if [[ -n $canary ]]; then
+			printf 'target %s: agents update, %s first, the rest after the soak' "$target" "$canary"
+		else
+			printf 'target %s: EVERY agent updates itself now (no KLOUDVIEW_AGENT_CANARY)' "$target"
+		fi
+	else
+		printf 'target %s is not %s: the server withholds these builds and no agent updates' "$target" "$version"
+	fi
+}
+
+# The server container runs the image the release was published as.
+runs_release() {
+	local project="$1" version="$2" running wanted
+	running=$(docker inspect --format '{{.Image}}' "$(service_container "$project" server)")
+	wanted=$(docker image inspect --format '{{.Id}}' "$(cat "$KV_DIR/releases/$version/image")")
+	[[ -n $wanted && $running == "$wanted" ]] && return 0
+	warn "the server runs image $running, not the published $wanted"
+	return 1
 }
 
 cmd_deploy() {
@@ -258,8 +330,7 @@ cmd_deploy() {
 	previous=$(running_version "$server")
 
 	fetch_release "$version"
-	say "Pulling $IMAGE:$version"
-	docker pull -q "$IMAGE:$version" >/dev/null || die "cannot pull $IMAGE:$version; is this host logged in to ghcr.io?"
+	pull_release "$version"
 
 	stamp=$(date -u +%Y%m%dT%H%M%SZ)
 	backup_dir="$KV_DIR/backups/$stamp-$previous"
@@ -267,9 +338,9 @@ cmd_deploy() {
 
   project   $project
   from      $previous ($(docker inspect --format '{{.Config.Image}}' "$server"))
-  to        $version ($IMAGE:$version)
+  to        $version ($(cat "$KV_DIR/releases/$version/image"))
   backup    $backup_dir
-  agents    KLOUDVIEW_AGENT_TARGET_VERSION=$(env_value KLOUDVIEW_AGENT_TARGET_VERSION)
+  agents    $(agent_rollout_note "$version")
 
 EOF
 	confirm "$version"
@@ -277,7 +348,7 @@ EOF
 	backup "$project" "$server" "$postgres" "$backup_dir"
 	say "Starting $version"
 	started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-	if release_compose "$project" "$version" up -d && wait_healthy "$project" "$version"; then
+	if release_compose "$project" "$version" up -d && wait_healthy "$project" "$version" && runs_release "$project" "$version"; then
 		report_errors "$(service_container "$project" server)" "$started"
 		log_history "deploy $previous -> $version OK backup=$(basename "$backup_dir")"
 		prune_backups
@@ -339,6 +410,10 @@ EOF
 	say "Starting $image"
 	local -a args=(-p "$project")
 	for file in "${files[@]}"; do args+=(-f "$file"); done
+	# A deployment started from a checkout reads that checkout's .env. Without
+	# one, $ENV_FILE stands in: the deploy that took this backup checked it holds
+	# the running token, key and database password, so the upstream compose's
+	# development defaults never fill the gap.
 	local env_file="$ENV_FILE"
 	[[ -n $working_dir && -f $working_dir/.env && $config_files != "$KV_DIR"/releases/* ]] && env_file="$working_dir/.env"
 	(
