@@ -6,6 +6,8 @@ import {
   bulkOutcome,
   chunked,
   settleEach,
+  maintenanceWindows,
+  windowFrom,
   chartMarks,
   escapeHTML,
   failureCard,
@@ -213,6 +215,19 @@ test("chunked and bulkOutcome", () => {
   assert.deepEqual(chunked([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   assert.equal(bulkOutcome(3, []), "3 updated");
   assert.equal(bulkOutcome(2, [{ id: "x", error: "resource scope is not assigned" }]), "2 updated, 1 failed: resource scope is not assigned");
+});
+
+test("maintenanceWindows lists only active windows that name the resource", () => {
+  const now = Date.parse("2026-11-11T12:00:00Z");
+  const silences = [
+    { id: "named", resourceIds: ["node-1"], startsAt: "2026-11-11T11:00:00Z", endsAt: "2026-11-11T13:00:00Z" },
+    { id: "other", resourceIds: ["node-2"], startsAt: "2026-11-11T11:00:00Z", endsAt: "2026-11-11T13:00:00Z" },
+    { id: "scope", scopePath: "/dc", startsAt: "2026-11-11T11:00:00Z", endsAt: "2026-11-11T13:00:00Z" },
+    { id: "later", resourceIds: ["node-1"], startsAt: "2026-11-11T14:00:00Z", endsAt: "2026-11-11T15:00:00Z" },
+    { id: "over", resourceIds: ["node-1"], startsAt: "2026-11-11T09:00:00Z", endsAt: "2026-11-11T10:00:00Z" },
+  ];
+  assert.deepEqual(maintenanceWindows(silences, "node-1", now).map((s) => s.id), ["named"]);
+  assert.deepEqual(windowFrom(now, 4), { startsAt: "2026-11-11T12:00:00.000Z", endsAt: "2026-11-11T16:00:00.000Z" });
 });
 
 test("networkShares names the host, its busiest guests, and folds the rest", () => {

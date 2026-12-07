@@ -82,6 +82,12 @@ jobs:
           fi
       - name: Agent builds
         run: make verify-agent-binaries VERSION="$VERSION"
+      - name: Compose file, checksummed with the agents
+        # The host verifies everything it fetches from a release against one
+        # SHA256SUMS, so the compose file that starts the image is in it too.
+        run: |
+          cp deploy/ghcr/compose.yml dist/compose.yml
+          sha256sum dist/compose.yml >> dist/SHA256SUMS
       - name: Server image
         run: |
           docker build -f apps/server/Dockerfile --build-arg VERSION="$VERSION" \
@@ -97,6 +103,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$VERSION")
+          # The digest the host should pull, so a moved tag cannot change what runs.
+          printf '%s\n' "$digest" > dist/IMAGE
+          sha256sum dist/IMAGE >> dist/SHA256SUMS
           gh release create "$VERSION" --verify-tag --title "$VERSION" \
             --notes "Server image: \`$digest\`" --generate-notes \
-            dist/kloudview-agent-linux-amd64 dist/kloudview-agent-linux-arm64 dist/SHA256SUMS dist/VERSION
+            dist/kloudview-agent-linux-amd64 dist/kloudview-agent-linux-arm64 dist/compose.yml dist/IMAGE dist/SHA256SUMS dist/VERSION
