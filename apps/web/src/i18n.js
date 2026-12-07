@@ -1593,7 +1593,7 @@ function translateAlertSummary(text) {
 const patterns = [
   [/^(\d+) hosts will run this$/, (m) => `호스트 ${m[1]}대에서 실행됩니다`],
   [/^Every connected node \((\d+)\)$/, (m) => `연결된 모든 노드 (${m[1]})`],
-  [/^(\d+) succeeded · (\d+) failed · (\d+) running · (\d+) queued · (\d+) canceled · (\d+) hosts$/, (m) => `성공 ${m[1]} · 실패 ${m[2]} · 실행 중 ${m[3]} · 대기 ${m[4]} · 취소 ${m[5]} · 전체 ${m[6]}대`],
+  [/^(\d+) succeeded · (\d+) failed · (\d+) dispatched · (\d+) queued · (\d+) canceled · (\d+) hosts$/, (m) => `성공 ${m[1]} · 실패 ${m[2]} · 전달 ${m[3]} · 대기 ${m[4]} · 취소 ${m[5]} · 전체 ${m[6]}대`],
   [/^(\d+) at a time · stop after (\d+) failures · by (.+)$/, (m) => `동시 ${m[1]}대 · 실패 ${m[2]}건 초과 시 중단 · 요청자 ${m[3]}`],
   [/^At least (.+) went between guests on this host without reaching an uplink\.$/, (m) => `최소 ${m[1]}는 업링크를 거치지 않고 이 호스트의 게스트끼리 오갔습니다.`],
   [/^(\d+) more$/, (m) => `외 ${m[1]}개`],

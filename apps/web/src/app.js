@@ -1783,7 +1783,7 @@ function batchCards() {
         : "";
       return card(
         `${escapeHTML(b.type)} · ${escapeHTML(b.reason || "")}`,
-        `<div class="card-body"><div class="batch-meta"><span class="status-pill ${BATCH_TONES[b.status] || ""}">${escapeHTML(b.status)}</span> <span class="mono muted">${escapeHTML(`${b.batchSize} at a time · stop after ${b.maxFailures} failures · by ${b.requestedBy}`)}</span></div><div class="batch-bar" title="${p.percent}%"><span class="ok" style="width:${(p.succeeded / Math.max(1, p.total)) * 100}%"></span><span class="critical" style="width:${(p.failed / Math.max(1, p.total)) * 100}%"></span><span class="info" style="width:${(p.inFlight / Math.max(1, p.total)) * 100}%"></span></div><div class="mono muted">${escapeHTML(`${p.succeeded} succeeded · ${p.failed} failed · ${p.inFlight} running · ${p.queued} queued · ${p.canceled} canceled · ${p.total} hosts`)}</div>${failureRows}</div>`,
+        `<div class="card-body"><div class="batch-meta"><span class="status-pill ${BATCH_TONES[b.status] || ""}">${escapeHTML(b.status)}</span> <span class="mono muted">${escapeHTML(`${b.batchSize} at a time · stop after ${b.maxFailures} failures · by ${b.requestedBy}`)}</span></div><div class="batch-bar" title="${p.percent}%"><span class="ok" style="width:${(p.succeeded / Math.max(1, p.total)) * 100}%"></span><span class="critical" style="width:${(p.failed / Math.max(1, p.total)) * 100}%"></span><span class="info" style="width:${(p.inFlight / Math.max(1, p.total)) * 100}%"></span></div><div class="mono muted">${escapeHTML(`${p.succeeded} succeeded · ${p.failed} failed · ${p.inFlight} dispatched · ${p.queued} queued · ${p.canceled} canceled · ${p.total} hosts`)}</div>${failureRows}</div>`,
         actions,
       );
     })
