@@ -264,3 +264,30 @@ func TestOperationResultsAndHistoryAreBounded(t *testing.T) {
 		t.Fatal("an unfinished operation was pruned")
 	}
 }
+
+// A guest's bytes leave through its host's NIC and are already in the host's
+// number. The fleet total is its hosts'; a guest asked for by id is its own.
+func TestFleetThroughputCountsHostsNotGuests(t *testing.T) {
+	memory := NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceHypervisor})
+	memory.UpsertResource(domain.Resource{ID: "vm-01", Name: "vm-01", Type: domain.ResourceVM})
+	start := time.Now().UTC().Add(-time.Minute)
+	for _, id := range []string{"node-01", "vm-01"} {
+		memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: start, NetworkRx: 0, NetworkTx: 0})
+		memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: start.Add(10 * time.Second), NetworkRx: 1000, NetworkTx: 500})
+	}
+	fleet := memory.MetricSummaryFor("", nil)
+	if fleet.NetworkRxRate != 100 || fleet.NetworkTxRate != 50 {
+		t.Fatalf("fleet = %v/%v, want the host's 100/50 alone", fleet.NetworkRxRate, fleet.NetworkTxRate)
+	}
+	if guest := memory.MetricSummaryFor("vm-01", nil); guest.NetworkRxRate != 100 {
+		t.Fatalf("guest = %v, want its own 100", guest.NetworkRxRate)
+	}
+	var total float64
+	for _, point := range memory.AggregatedMetricsFor(start.Add(-time.Second), time.Minute, nil) {
+		total += point.NetworkRxRate
+	}
+	if total != 100 {
+		t.Fatalf("time series rx = %v, want the host's 100 alone", total)
+	}
+}

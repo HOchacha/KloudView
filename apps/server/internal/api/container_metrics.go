@@ -27,6 +27,10 @@ type containerMetricsRequest struct {
 		OOMKills         uint64  `json:"oomKills"`
 		ThrottledUsec    uint64  `json:"throttledUsec"`
 		ThrottledCount   uint64  `json:"throttledCount"`
+		// Cumulative bytes on the container's own network namespace. Absent for
+		// a container on the host's network, whose traffic is the host's.
+		NetworkRxBytes uint64 `json:"networkRxBytes"`
+		NetworkTxBytes uint64 `json:"networkTxBytes"`
 	} `json:"items"`
 }
 
@@ -70,6 +74,8 @@ func (s *Server) ingestContainerMetrics(w http.ResponseWriter, r *http.Request) 
 			Timestamp:  timestamp,
 			CPU:        clampPercent(item.CPUPercent),
 			Memory:     clampPercent(item.MemoryPercent),
+			NetworkRx:  item.NetworkRxBytes,
+			NetworkTx:  item.NetworkTxBytes,
 			// Counters the kernel keeps, carried as readings rather than
 			// attributes, so they can be charted and alerted on.
 			Values: map[string]float64{

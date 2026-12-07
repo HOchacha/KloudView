@@ -1,6 +1,7 @@
 package api
 
 import (
+	"math"
 	"net/http"
 	"time"
 
@@ -73,9 +74,8 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 			Timestamp:  timestamp,
 			CPU:        clampPercent(item.CPUPercent),
 			Memory:     clampPercent(item.MemoryPercent),
-			NetworkRx:  uint64(max(item.NetworkRxRate, 0)),
-			NetworkTx:  uint64(max(item.NetworkTxRate, 0)),
 		}
+		sample.NetworkRx, sample.NetworkTx = s.vmNetworkCounters(resourceID, timestamp, item.NetworkRxRate, item.NetworkTxRate)
 		if err := validateMetricSample(sample, time.Now().UTC()); err != nil {
 			continue
 		}
@@ -97,4 +97,45 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 		accepted++
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": accepted})
+}
+
+// vmNetworkCounters turns the rates libvirt's agent reports into the
+// cumulative counters every other resource's network is stored as.
+//
+// Each sample's counter is the previous one plus the rate times the time
+// since, so the rate read back from two samples is the rate that was sent.
+// Storing the rate in the counter field instead, as before, made the console
+// and the fleet total read the change in rate as traffic: a guest pushing a
+// steady 100 MB/s read as idle, and one slowing down read as nothing at all.
+func (s *Server) vmNetworkCounters(resourceID string, at time.Time, rxRate, txRate float64) (uint64, uint64) {
+	previous, ok := s.store.LatestMetric(resourceID)
+	if !ok {
+		return 0, 0
+	}
+	seconds := at.Sub(previous.Timestamp).Seconds()
+	if seconds <= 0 {
+		return previous.NetworkRx, previous.NetworkTx
+	}
+	return advanceCounter(previous.NetworkRx, rxRate, seconds), advanceCounter(previous.NetworkTx, txRate, seconds)
+}
+
+// maxVMNetworkRate is the most a guest is believed to move, in bytes/s:
+// about 8 Tbit/s, beyond any NIC a guest is given. A reading above it is a
+// broken or hostile agent, and is held at it so one sample cannot wrap the
+// counter or put a guest at the top of every ranking.
+const maxVMNetworkRate = 1e12
+
+// advanceCounter adds rate x seconds to a counter, the rate first made sane:
+// not a number or negative counts as nothing, too large as the ceiling. The
+// counter saturates rather than wrapping.
+func advanceCounter(counter uint64, rate, seconds float64) uint64 {
+	if math.IsNaN(rate) || rate <= 0 {
+		return counter
+	}
+	rate = min(rate, maxVMNetworkRate)
+	delta := rate * seconds
+	if delta >= float64(math.MaxUint64-counter) {
+		return math.MaxUint64
+	}
+	return counter + uint64(delta)
 }

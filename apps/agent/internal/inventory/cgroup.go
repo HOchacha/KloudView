@@ -44,6 +44,11 @@ type ContainerStats struct {
 	// says otherwise.
 	ThrottledUsec  uint64 `json:"throttledUsec,omitempty"`
 	ThrottledCount uint64 `json:"throttledCount,omitempty"`
+	// NetworkRxBytes and NetworkTxBytes are cumulative bytes on the
+	// container's own network namespace. A container on the host's network
+	// has none of its own -- its traffic is the host's -- and leaves both 0.
+	NetworkRxBytes uint64 `json:"networkRxBytes,omitempty"`
+	NetworkTxBytes uint64 `json:"networkTxBytes,omitempty"`
 }
 
 // cpuReading is the previous CPU counter for one container, kept so a rate can
@@ -150,7 +155,52 @@ func readCgroup(dir, id string, now time.Time) (ContainerStats, bool) {
 	if value, found := readUint(filepath.Join(dir, "pids.current")); found {
 		stat.Processes = int(value)
 	}
+	stat.NetworkRxBytes, stat.NetworkTxBytes = containerNetwork(dir)
 	return stat, ok
+}
+
+// containerNetwork reads the counters of the network namespace the
+// container's first process lives in. cgroups keep no network counters, but
+// /proc/<pid>/net/dev is that namespace's view of its own interfaces.
+//
+// A container sharing the host's namespace (host networking) would only
+// repeat the host's numbers, so it reports none.
+func containerNetwork(dir string) (uint64, uint64) {
+	raw, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+	if err != nil {
+		return 0, 0
+	}
+	pid, _, _ := strings.Cut(strings.TrimSpace(string(raw)), "\n")
+	if _, err := strconv.Atoi(pid); err != nil {
+		return 0, 0
+	}
+	namespace, err := os.Readlink(filepath.Join(procRoot, pid, "ns", "net"))
+	if err != nil {
+		return 0, 0
+	}
+	if host, err := os.Readlink(filepath.Join(procRoot, "self", "ns", "net")); err == nil && host == namespace {
+		return 0, 0
+	}
+	data, err := os.ReadFile(filepath.Join(procRoot, pid, "net", "dev"))
+	if err != nil {
+		return 0, 0
+	}
+	var rx, tx uint64
+	for _, line := range strings.Split(string(data), "\n") {
+		name, counters, found := strings.Cut(line, ":")
+		fields := strings.Fields(counters)
+		if !found || strings.TrimSpace(name) == "lo" || len(fields) < 9 {
+			continue
+		}
+		received, errRx := strconv.ParseUint(fields[0], 10, 64)
+		sent, errTx := strconv.ParseUint(fields[8], 10, 64)
+		if errRx != nil || errTx != nil {
+			continue
+		}
+		rx += received
+		tx += sent
+	}
+	return rx, tx
 }
 
 // cpuUsageMicros reads cumulative CPU time, cgroup v2 first then v1.
