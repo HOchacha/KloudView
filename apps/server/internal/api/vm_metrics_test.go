@@ -2,10 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
@@ -57,8 +59,9 @@ func TestVMMetricsBecomeSamplesTheConsoleCanChart(t *testing.T) {
 	if sample.CPU != 37.5 || sample.Memory != 37.9 {
 		t.Fatalf("sample = %+v", sample)
 	}
-	if sample.NetworkRx != 2048 || sample.NetworkTx != 1024 {
-		t.Fatalf("network = %d/%d", sample.NetworkRx, sample.NetworkTx)
+	// The first reading starts the counter; the rate shows from the second.
+	if sample.NetworkRx != 0 || sample.NetworkTx != 0 {
+		t.Fatalf("network = %d/%d, want counters starting at 0", sample.NetworkRx, sample.NetworkTx)
 	}
 	// Absolute figures stay on the resource, where the console reads them next
 	// to the state. The guest's use and the emulator's cost are separate.
@@ -98,5 +101,66 @@ func TestVMMetricsRejectAnotherAgentsNode(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code == http.StatusAccepted {
 		t.Fatalf("an agent posted readings for a node it does not own: %d", recorder.Code)
+	}
+}
+
+// libvirt reports a rate; every other resource's network is a cumulative
+// counter the rate is read back from. Stored as the counter, a steady 100 MB/s
+// read as no traffic at all, because the rate did not change.
+func TestVMNetworkRatesReadBackAsTheRateSent(t *testing.T) {
+	memory, handler, credential := vmFixture(t)
+	resourceID := stableID(string(domain.ResourceVM), "node-node-01-web-01")
+	start := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	for step := range 3 {
+		at := start.Add(time.Duration(step) * 10 * time.Second).Format(time.RFC3339)
+		body := `{"nodeId":"node-node-01","timestamp":"` + at + `","items":[{"name":"web-01","state":"running","networkRxRate":104857600,"networkTxRate":2048}]}`
+		if recorder := postVMMetrics(t, handler, credential, body); recorder.Code != http.StatusAccepted {
+			t.Fatalf("ingest = %d %s", recorder.Code, recorder.Body.String())
+		}
+	}
+	rate := memory.NetworkRate(resourceID)
+	if rate.Rx != 104857600 || rate.Tx != 2048 {
+		t.Fatalf("rate = %+v, want the steady 100 MB/s and 2 KB/s that were sent", rate)
+	}
+}
+
+// A reading no NIC could produce is held at the ceiling, so it neither wraps
+// the counter nor puts the guest at the top of every ranking.
+func TestAnImpossibleVMRateIsHeldAtTheCeiling(t *testing.T) {
+	memory, handler, credential := vmFixture(t)
+	resourceID := stableID(string(domain.ResourceVM), "node-node-01-web-01")
+	start := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	var last uint64
+	for step, rate := range []string{"1000", "1e20", "1e20", "-5"} {
+		at := start.Add(time.Duration(step) * 10 * time.Second).Format(time.RFC3339)
+		body := `{"nodeId":"node-node-01","timestamp":"` + at + `","items":[{"name":"web-01","state":"running","networkRxRate":` + rate + `,"networkTxRate":` + rate + `}]}`
+		if recorder := postVMMetrics(t, handler, credential, body); recorder.Code != http.StatusAccepted {
+			t.Fatalf("ingest = %d %s", recorder.Code, recorder.Body.String())
+		}
+		sample, _ := memory.LatestMetric(resourceID)
+		if sample.NetworkRx < last {
+			t.Fatalf("step %d: counter went from %d to %d", step, last, sample.NetworkRx)
+		}
+		last = sample.NetworkRx
+		if step == 2 {
+			if rate := memory.NetworkRate(resourceID); rate.Rx > maxVMNetworkRate {
+				t.Fatalf("rate = %v, want at most the ceiling %v", rate.Rx, maxVMNetworkRate)
+			}
+		}
+	}
+	if rate := memory.NetworkRate(resourceID); rate.Rx != 0 {
+		t.Fatalf("a negative rate read as %v, want 0", rate.Rx)
+	}
+}
+
+func TestAdvanceCounterSaturates(t *testing.T) {
+	if got := advanceCounter(math.MaxUint64-10, 1e12, 1000); got != math.MaxUint64 {
+		t.Fatalf("near the top = %d, want it to saturate", got)
+	}
+	if got := advanceCounter(100, math.NaN(), 10); got != 100 {
+		t.Fatalf("NaN = %d, want the counter unchanged", got)
+	}
+	if got := advanceCounter(100, 5, 10); got != 150 {
+		t.Fatalf("ordinary = %d, want 150", got)
 	}
 }

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+[ "$1" = -q ] && shift
+echo "scp $*" >> "$MOCK/ssh.log"
+cp "$1" "${2#*:}"

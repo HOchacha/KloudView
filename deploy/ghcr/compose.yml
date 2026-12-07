@@ -1,0 +1,68 @@
+# Production from published images, for the HOchacha/KloudView fork's
+# releases (see .github/workflows/release.yml). Nothing is built here: the
+# server image carries the console, and the agent builds come from the
+# release's assets.
+#
+#   KLOUDVIEW_VERSION=v0.1.0 docker compose -f deploy/ghcr/compose.yml pull
+#   KLOUDVIEW_VERSION=v0.1.0 docker compose -f deploy/ghcr/compose.yml up -d
+#
+# The package is private: log the host in once with a token that can read it
+# (docker login ghcr.io -u HOchacha).
+# Agent builds: gh release download "$KLOUDVIEW_VERSION" -R HOchacha/KloudView
+#   -D dist -p 'kloudview-agent-linux-*' -p SHA256SUMS -p VERSION
+# Agents report the release tag as their version, "v" included, so
+# KLOUDVIEW_AGENT_TARGET_VERSION is the tag as written (v0.1.0, not 0.1.0).
+# Back up the database before every upgrade: a rollback is a restore.
+# deploy/ghcr/kv-remote.sh does all of the above over SSH, with the backup.
+name: kloudview
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: kloudview
+      POSTGRES_USER: kloudview
+      POSTGRES_PASSWORD: ${KLOUDVIEW_POSTGRES_PASSWORD:?set KLOUDVIEW_POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kloudview -d kloudview"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    volumes:
+      - kloudview-postgres-data:/var/lib/postgresql/data
+
+  server:
+    image: ghcr.io/hochacha/kloudview-server:${KLOUDVIEW_VERSION:?set KLOUDVIEW_VERSION to a release tag}
+    environment:
+      KLOUDVIEW_ADDR: :8080
+      KLOUDVIEW_ENROLLMENT_TOKEN: ${KLOUDVIEW_ENROLLMENT_TOKEN:?set KLOUDVIEW_ENROLLMENT_TOKEN}
+      KLOUDVIEW_AGENT_CREDENTIAL_KEY: ${KLOUDVIEW_AGENT_CREDENTIAL_KEY:?set KLOUDVIEW_AGENT_CREDENTIAL_KEY}
+      KLOUDVIEW_STATE_PATH: /var/lib/kloudview/state.json
+      KLOUDVIEW_ACCESS_STATE_PATH: /var/lib/kloudview/access.json
+      KLOUDVIEW_DATABASE_URL: postgres://kloudview:${KLOUDVIEW_POSTGRES_PASSWORD}@postgres:5432/kloudview?sslmode=disable
+      KLOUDVIEW_ADMIN_PASSWORD: ${KLOUDVIEW_ADMIN_PASSWORD:?set KLOUDVIEW_ADMIN_PASSWORD}
+      KLOUDVIEW_AGENT_RELEASE_PATH: /opt/kloudview/releases
+      KLOUDVIEW_AGENT_TARGET_VERSION: ${KLOUDVIEW_AGENT_TARGET_VERSION:-}
+      KLOUDVIEW_AGENT_CANARY: ${KLOUDVIEW_AGENT_CANARY:-}
+      KLOUDVIEW_AGENT_CANARY_SOAK: ${KLOUDVIEW_AGENT_CANARY_SOAK:-10m}
+      KLOUDVIEW_PUBLIC_URL: ${KLOUDVIEW_PUBLIC_URL:-}
+    ports:
+      - "${KLOUDVIEW_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    volumes:
+      - ${KLOUDVIEW_AGENT_DIST:-../../dist}:/opt/kloudview/releases:ro
+      - kloudview-data:/var/lib/kloudview
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  kloudview-data:
+  kloudview-postgres-data:
