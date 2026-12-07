@@ -4921,6 +4921,7 @@ async function action(a, el) {
           }),
         });
         await hydrate();
+        await refreshSelectedResource();
       },
       { help: "silence" },
     );
@@ -4939,6 +4940,7 @@ async function action(a, el) {
             body: JSON.stringify({ ...silence, endsAt: now }),
           });
         await hydrate();
+        await refreshSelectedResource();
       },
     );
   } else if (a === "silence-alert") {
@@ -7080,6 +7082,19 @@ async function loadAudit() {
 // Page actions and the periodic refresh both hydrate, so two are regularly in
 // flight; the later one wins.
 let hydrateGeneration = 0;
+
+// The open resource page renders from the record fetched when it opened, so a
+// change that alters its health (a maintenance window) re-reads it.
+async function refreshSelectedResource() {
+  const id = state.selectedResource?.id;
+  if (!id) return;
+  try {
+    const resource = await api(`/api/v1/resources/${encodeURIComponent(id)}`);
+    if (state.selectedResource?.id === id) state.selectedResource = resource;
+  } catch {
+    // The list reload already ran; the page shows what it has.
+  }
+}
 
 async function hydrate() {
   const generation = ++hydrateGeneration;

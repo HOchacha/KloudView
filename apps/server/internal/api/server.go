@@ -2029,6 +2029,7 @@ func (s *Server) createAlertSilence(w http.ResponseWriter, r *http.Request) {
 	silence.CreatedBy = s.subjectFromRequest(r)
 	silence = s.store.PutAlertSilence(silence)
 	s.applyAlertSilence(silence)
+	s.invalidateOverview()
 	writeJSON(w, http.StatusCreated, silence)
 }
 
@@ -2058,6 +2059,7 @@ func (s *Server) updateAlertSilence(w http.ResponseWriter, r *http.Request) {
 	silence.CreatedBy = previous.CreatedBy
 	silence = s.store.PutAlertSilence(silence)
 	s.applyAlertSilence(silence)
+	s.invalidateOverview()
 	writeJSON(w, http.StatusOK, silence)
 }
 
@@ -2085,7 +2087,17 @@ func (s *Server) deleteAlertSilence(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "alert silence not found")
 		return
 	}
+	s.invalidateOverview()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// invalidateOverview drops the cached dashboards. A silence puts resources in
+// or out of maintenance, which is their health: an operator who just opened
+// a window should see it at once, not one cache interval later.
+func (s *Server) invalidateOverview() {
+	s.overviewCacheMu.Lock()
+	s.overviewCache = map[string]overviewCacheEntry{}
+	s.overviewCacheMu.Unlock()
 }
 
 // authorizeSilenceResources checks each resource a silence names: it must

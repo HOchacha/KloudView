@@ -109,3 +109,46 @@ func TestStaleHostUnderMaintenanceIsNotUnknown(t *testing.T) {
 		t.Fatalf("manual maintenance overridden by alert health: %q", health)
 	}
 }
+
+// The dashboard is cached for a moment; a window that just opened or closed
+// shows on the next read, not one cache interval later.
+func TestMaintenanceShowsOnTheOverviewAtOnce(t *testing.T) {
+	handler, _ := maintenanceFleet(t)
+	overview := func() map[string]string {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/overview", nil)
+		authorize(request)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		var body struct {
+			Cells []struct {
+				ID     string `json:"id"`
+				Health string `json:"health"`
+			} `json:"cells"`
+		}
+		_ = json.Unmarshal(recorder.Body.Bytes(), &body)
+		health := map[string]string{}
+		for _, cell := range body.Cells {
+			health[cell.ID] = cell.Health
+		}
+		return health
+	}
+	if got := overview()["node-01"]; got == string(domain.HealthMaintenance) {
+		t.Fatalf("node-01 is in maintenance before any window")
+	}
+	start, end := window()
+	created := postSilence(t, handler, fmt.Sprintf(`{"name":"Patch node-01","resourceIds":["node-01"],"startsAt":%q,"endsAt":%q}`, start, end))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create = %d %s", created.Code, created.Body.String())
+	}
+	if got := overview()["node-01"]; got != string(domain.HealthMaintenance) {
+		t.Fatalf("node-01 on the overview = %q right after the window opened, want maintenance", got)
+	}
+	var silence domain.AlertSilence
+	_ = json.Unmarshal(created.Body.Bytes(), &silence)
+	remove := httptest.NewRequest(http.MethodDelete, "/api/v1/alert-silences/"+silence.ID, nil)
+	authorize(remove)
+	handler.ServeHTTP(httptest.NewRecorder(), remove)
+	if got := overview()["node-01"]; got == string(domain.HealthMaintenance) {
+		t.Fatalf("node-01 still in maintenance on the overview after the window was removed")
+	}
+}
