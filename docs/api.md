@@ -139,6 +139,12 @@ CPU and memory percentages become metric samples on the container's own resource
 containers carry a trend and can be alerted on like a node; byte counters and process
 count are stored as resource attributes rather than being passed off as percentages.
 
+Every resource's network is stored as cumulative byte counters (`networkRx`, `networkTx`), and a rate is read from two consecutive samples:
+
+- **Containers** send `networkRxBytes` / `networkTxBytes`, read from the container's own network namespace. A container on the host network sends none, because its traffic is the host's.
+- **VMs** report rates. The server turns them into counters by adding rate × elapsed time to the previous sample, so the rate read back equals the rate that was sent.
+- **Fleet totals** (`/metrics/summary` with no resource, and `/metrics/timeseries`) sum nodes and hypervisors only. A guest's traffic leaves through its host's NIC and is already in the host's number. A guest requested by ID reports its own traffic.
+
 Alert rule metrics support `cpu`, `memory`, `disk`, `network_rx_rate`, and `network_tx_rate`. The network rate threshold unit is bytes/sec.
 
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. CPU, Memory, and Disk thresholds must be 0–100, the Network threshold must be 0 or greater, and severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.

@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
@@ -57,8 +58,9 @@ func TestVMMetricsBecomeSamplesTheConsoleCanChart(t *testing.T) {
 	if sample.CPU != 37.5 || sample.Memory != 37.9 {
 		t.Fatalf("sample = %+v", sample)
 	}
-	if sample.NetworkRx != 2048 || sample.NetworkTx != 1024 {
-		t.Fatalf("network = %d/%d", sample.NetworkRx, sample.NetworkTx)
+	// The first reading starts the counter; the rate shows from the second.
+	if sample.NetworkRx != 0 || sample.NetworkTx != 0 {
+		t.Fatalf("network = %d/%d, want counters starting at 0", sample.NetworkRx, sample.NetworkTx)
 	}
 	// Absolute figures stay on the resource, where the console reads them next
 	// to the state. The guest's use and the emulator's cost are separate.
@@ -98,5 +100,25 @@ func TestVMMetricsRejectAnotherAgentsNode(t *testing.T) {
 	handler.ServeHTTP(recorder, request)
 	if recorder.Code == http.StatusAccepted {
 		t.Fatalf("an agent posted readings for a node it does not own: %d", recorder.Code)
+	}
+}
+
+// libvirt reports a rate; every other resource's network is a cumulative
+// counter the rate is read back from. Stored as the counter, a steady 100 MB/s
+// read as no traffic at all, because the rate did not change.
+func TestVMNetworkRatesReadBackAsTheRateSent(t *testing.T) {
+	memory, handler, credential := vmFixture(t)
+	resourceID := stableID(string(domain.ResourceVM), "node-node-01-web-01")
+	start := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	for step := range 3 {
+		at := start.Add(time.Duration(step) * 10 * time.Second).Format(time.RFC3339)
+		body := `{"nodeId":"node-node-01","timestamp":"` + at + `","items":[{"name":"web-01","state":"running","networkRxRate":104857600,"networkTxRate":2048}]}`
+		if recorder := postVMMetrics(t, handler, credential, body); recorder.Code != http.StatusAccepted {
+			t.Fatalf("ingest = %d %s", recorder.Code, recorder.Body.String())
+		}
+	}
+	rate := memory.NetworkRate(resourceID)
+	if rate.Rx != 104857600 || rate.Tx != 2048 {
+		t.Fatalf("rate = %+v, want the steady 100 MB/s and 2 KB/s that were sent", rate)
 	}
 }

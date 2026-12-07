@@ -73,9 +73,8 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 			Timestamp:  timestamp,
 			CPU:        clampPercent(item.CPUPercent),
 			Memory:     clampPercent(item.MemoryPercent),
-			NetworkRx:  uint64(max(item.NetworkRxRate, 0)),
-			NetworkTx:  uint64(max(item.NetworkTxRate, 0)),
 		}
+		sample.NetworkRx, sample.NetworkTx = s.vmNetworkCounters(resourceID, timestamp, item.NetworkRxRate, item.NetworkTxRate)
 		if err := validateMetricSample(sample, time.Now().UTC()); err != nil {
 			continue
 		}
@@ -97,4 +96,24 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 		accepted++
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"accepted": accepted})
+}
+
+// vmNetworkCounters turns the rates libvirt's agent reports into the
+// cumulative counters every other resource's network is stored as.
+//
+// Each sample's counter is the previous one plus the rate times the time
+// since, so the rate read back from two samples is the rate that was sent.
+// Storing the rate in the counter field instead, as before, made the console
+// and the fleet total read the change in rate as traffic: a guest pushing a
+// steady 100 MB/s read as idle, and one slowing down read as nothing at all.
+func (s *Server) vmNetworkCounters(resourceID string, at time.Time, rxRate, txRate float64) (uint64, uint64) {
+	previous, ok := s.store.LatestMetric(resourceID)
+	if !ok {
+		return 0, 0
+	}
+	seconds := at.Sub(previous.Timestamp).Seconds()
+	if seconds <= 0 {
+		return previous.NetworkRx, previous.NetworkTx
+	}
+	return previous.NetworkRx + uint64(max(rxRate, 0)*seconds), previous.NetworkTx + uint64(max(txRate, 0)*seconds)
 }
