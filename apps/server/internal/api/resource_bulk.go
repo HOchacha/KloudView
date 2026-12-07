@@ -131,6 +131,10 @@ func (s *Server) bulkUpdateResources(w http.ResponseWriter, r *http.Request) {
 			for _, key := range request.RemoveTags {
 				delete(tags, key)
 			}
+			if reason := s.scopingTagRefused(r, resource.Tags, tags); reason != "" {
+				failed = append(failed, bulkFailure{ID: id, Error: reason})
+				continue
+			}
 			resource.Tags = tags
 			s.store.UpsertResource(resource)
 		}
