@@ -171,5 +171,22 @@ check ":: is every address, as no address is" 0 "$rc"
 setup; echo 'KLOUDVIEW_PORT=[::]:8080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 check "[::] in .env is every address, as no address is" 0 "$rc"
 
+# A hangup once confirmed does not stop the move, and the output is in a log.
+setup; touch "$M/hangup"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+c1=0; grep -q "v0.3.1 is running" "$M"/kv/logs/*-deploy-v0.3.1.log || c1=1
+grep -q "deploy dev -> v0.3.1 OK" "$M/kv/history.log" || c1=1
+check "a hangup while the server is replaced does not stop the deploy; the log has it all" 0 "$rc" $c1
+setup; touch "$M/failnew"; KV_YES=1 run "$S" deploy v0.3.1 >/dev/null; B=$(ls "$M/kv/backups"); rm "$M/failnew"
+mkdir -p "$M/old/dist"; echo 'services: {}' >"$M/old/docker-compose.yml"
+touch "$M/hangup"; rc=$(KV_YES=1 run "$S" rollback "$B")
+c1=0; grep -q RESTORED-DB "$M/calls" || c1=1; ls "$M"/kv/logs/*-rollback-"$B".log >/dev/null 2>&1 || c1=1
+check "a hangup during a rollback does not stop it" 0 "$rc" $c1
+
+# Logs are kept as backups are, the newest KV_KEEP.
+setup; mkdir -p "$M/kv/logs"; touch "$M/kv/logs/20200101T000000Z-deploy-v0.1.0.log" "$M/kv/logs/20200102T000000Z-deploy-v0.2.0.log"
+rc=$(KV_YES=1 KV_KEEP=1 run "$S" deploy v0.3.1)
+c1=0; [[ $(ls "$M/kv/logs") == *-deploy-v0.3.1.log && $(ls "$M/kv/logs" | wc -l) == 1 ]] || c1=1
+check "only the newest KV_KEEP logs are kept" 0 "$rc" $c1
+
 echo "passed $pass, failed $fail"
 [[ $fail == 0 ]]
