@@ -7,7 +7,7 @@
 here=$(cd "$(dirname "$0")" && pwd)
 M=$(mktemp -d)
 trap 'rm -rf "$M"' EXIT
-export MOCK=$M PATH=$here/fakes:$PATH KV_DIR=$M/kv TMPDIR=$M
+export MOCK=$M PATH=$here/fakes:$PATH KV_DIR=$M/kv TMPDIR=$M KV_HEALTH_WAIT=8
 S="$here/../kv-reload.sh"
 W="$here/../kv-remote.sh"
 setup() { bash "$here/setup.sh"; }
@@ -45,6 +45,26 @@ check "SHA256SUMS naming a path refused" 1 "$rc" $c1
 setup; touch "$M/wrongimage"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 grep -q "FAILED" "$M/kv/history.log"; c1=$?
 check "server running another image than published is a failed deploy" 1 "$rc" $c1
+
+setup; echo 2 > "$M/slowstart"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "OK" "$M/kv/history.log"; c1=$?
+check "a server marked unhealthy while it starts, then healthy, is a good deploy" 0 "$rc" $c1
+
+setup; touch "$M/failnew"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "after waiting up to 8s" "$M/out"; c1=$?
+check "a server that stays unhealthy fails once the wait runs out" 1 "$rc" $c1
+
+setup; printf '2026/12/09 06:03:28 WARN agent label ignored: the key decides access agent=a key=env\n2026/12/09 06:03:29 INFO server started address=:8080\n' > "$M/logs"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "No errors in the server log" "$M/out"; c1=$?
+check "WARN and INFO lines are not errors" 0 "$rc" $c1
+
+setup; printf '2026/12/09 06:03:28 INFO server started address=:8080\n2026/12/09 06:03:33 ERROR state save failed error="deadline"\n' > "$M/logs"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "errors in the server log" "$M/out" && grep -q "state save failed" "$M/out"; c1=$?
+check "an ERROR line in the server's own format is reported" 0 "$rc" $c1
+
+setup; printf 'panic: runtime error: index out of range\n' > "$M/logs"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "errors in the server log" "$M/out"; c1=$?
+check "a panic is reported" 0 "$rc" $c1
 
 setup; sed -i 's/tok123/other/' "$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 check "token mismatch refused" 1 "$rc"
