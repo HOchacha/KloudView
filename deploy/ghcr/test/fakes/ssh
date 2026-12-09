@@ -5,4 +5,6 @@ tty=0
 [ "$1" = -t ] && { tty=1; shift; }
 shift
 echo "ssh(tty=$tty): $*" >> "$MOCK/ssh.log"
-SSH_TTY_FAKE=$tty exec bash -c "$*"
+# The remote side has none of this side's settings: kv-remote.sh has to pass
+# on what kv-reload.sh needs.
+SSH_TTY_FAKE=$tty exec env -u KV_DIR -u KV_PROJECT -u KV_KEEP -u KV_HEALTH_WAIT -u KV_YES bash -c "$*"

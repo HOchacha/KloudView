@@ -6,8 +6,8 @@
 #   KLOUDVIEW_VERSION=v0.1.0 docker compose -f deploy/ghcr/compose.yml pull
 #   KLOUDVIEW_VERSION=v0.1.0 docker compose -f deploy/ghcr/compose.yml up -d
 #
-# The package is private: log the host in once with a token that can read it
-# (docker login ghcr.io -u HOchacha).
+# The package is public, so pulling needs no login. What is trusted is the
+# digest each release records, which deploy/ghcr/kv-reload.sh pulls by.
 # Agent builds: gh release download "$KLOUDVIEW_VERSION" -R HOchacha/KloudView
 #   -D dist -p 'kloudview-agent-linux-*' -p SHA256SUMS -p VERSION
 # Agents report the release tag as their version, "v" included, so

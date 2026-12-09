@@ -244,6 +244,7 @@ meta_value() { grep -E "^$2=" "$1/meta" | head -n 1 | cut -d= -f2-; }
 running_version() {
 	local port version
 	port=$(env_value KLOUDVIEW_PORT)
+	port="${port##*:}"
 	version=$(curl -fsS --max-time 3 "http://127.0.0.1:${port:-8080}/healthz" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') || true
 	if [[ -z $version && -n ${1:-} ]]; then version=$(docker inspect --format '{{.Config.Image}}' "$1" | sed -n 's/.*:\(v[0-9][^:]*\)$/\1/p'); fi
 	printf '%s' "${version:-unknown}"
@@ -252,6 +253,7 @@ running_version() {
 wait_healthy() {
 	local project="$1" expected="$2" container status version port
 	port=$(env_value KLOUDVIEW_PORT)
+	port="${port##*:}"
 	# A server loading a large state takes a while to listen, and Docker can
 	# mark it unhealthy before it does. Unhealthy is not final; only a
 	# container that stopped is, and otherwise it has until the deadline.
@@ -324,6 +326,21 @@ runs_release() {
 	return 1
 }
 
+# The running server must be published on the host port .env names. Compose
+# publishes KLOUDVIEW_PORT (default 8080), so a mismatch moves the server off
+# the port agents and the console use, and the health check would then ask
+# whatever else listens there.
+check_port() {
+	local server="$1" running wanted
+	running=$(docker inspect --format '{{range $port, $bindings := .HostConfig.PortBindings}}{{if eq $port "8080/tcp"}}{{range $bindings}}{{.HostPort}} {{end}}{{end}}{{end}}' "$server" | awk '{print $1}')
+	wanted=$(env_value KLOUDVIEW_PORT)
+	wanted="${wanted:-8080}"
+	wanted="${wanted##*:}"
+	if [[ -n $running && $running != "$wanted" ]]; then
+		die "the running server is published on host port $running, but $ENV_FILE gives ${wanted}; set KLOUDVIEW_PORT=$running there. Nothing was changed"
+	fi
+}
+
 cmd_deploy() {
 	local version="${1:-}"
 	[[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: kv-reload.sh deploy vX.Y.Z"
@@ -338,6 +355,7 @@ cmd_deploy() {
 	[[ -n $postgres && -n $server ]] || die "project $project has no server or postgres container; a first install is not handled here"
 	[[ $(docker inspect --format '{{.State.Running}}' "$postgres") == true ]] || die "postgres of $project is not running; nothing to back up from"
 	check_secrets_match "$server" "$postgres"
+	check_port "$server"
 	previous=$(running_version "$server")
 
 	fetch_release "$version"

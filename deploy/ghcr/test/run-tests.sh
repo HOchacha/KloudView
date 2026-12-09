@@ -119,6 +119,31 @@ grep -q "ssh(tty=1)" "$M/ssh.log"; c1=$?
 check "remote: deploy runs over ssh -t" 0 "$rc" $c1
 grep "ssh(tty=0)" "$M/ssh.log" | grep -q sudo; c1=$((1 - $?))
 check "remote: sudo is never called without a terminal" 0 0 $c1
+rc=$(KV_PROJECT=kloudview-rehearsal run "$W" prod status)
+grep -q "project   kloudview-rehearsal" "$M/out"; c1=$?
+check "remote: KV_PROJECT reaches the host" 0 "$rc" $c1
+
+# install leaves an existing directory's mode alone; it may hold a checkout
+# others use. A directory it creates is root's alone.
+setup; export KV_REMOTE_DIR="$M/remote dir"
+mkdir -p "$M/remote dir"; chmod 0755 "$M/remote dir"
+rc=$(run "$W" prod install)
+modes="$(stat -c %a "$M/remote dir") $(stat -c %a "$M/remote dir/bin")"
+c1=0; [[ $modes == "755 700" ]] || c1=1
+check "remote: install keeps an existing directory's mode" 0 "$rc" $c1
+rm -rf "$M/remote dir"
+rc=$(run "$W" prod install)
+c1=0; [[ $(stat -c %a "$M/remote dir") == 700 ]] || c1=1
+check "remote: install makes a new directory root's alone" 0 "$rc" $c1
+unset KV_REMOTE_DIR KV_SUDO
+
+# The server is published on the port .env names, or nothing changes.
+setup; echo "9080 " >"$M/port"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "published on host port 9080" "$M/out"; c1=$?
+c2=0; [[ -d $M/kv/backups ]] && c2=1
+check "deploy refuses when KLOUDVIEW_PORT is not the running port" 1 "$rc" $((c1 + c2))
+setup; echo "9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "deploy goes ahead when KLOUDVIEW_PORT matches" 0 "$rc"
 
 echo "passed $pass, failed $fail"
 [[ $fail == 0 ]]
