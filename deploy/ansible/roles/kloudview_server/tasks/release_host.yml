@@ -212,7 +212,7 @@
 - name: Find the backup the failed deploy took
   ansible.builtin.set_fact:
     kloudview_server_failed_backup: >-
-      {{ ((kloudview_server_deploy.stdout | default('')) ~ '\n' ~ (kloudview_server_deploy.stderr | default(''))
+      {{ (((kloudview_server_deploy.stdout | default('')) ~ '\n' ~ (kloudview_server_deploy.stderr | default('')))
           | regex_findall('kv-reload\.sh rollback ([A-Za-z0-9][A-Za-z0-9._-]*)')) | last | default('') }}
   when: kloudview_server_deploy.rc | default(1) != 0
 
