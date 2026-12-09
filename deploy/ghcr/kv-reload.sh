@@ -12,6 +12,7 @@
 #   releases/<ver>/       compose.yml and agent builds of each release
 #   backups/<time>/       database dump, data volume and what was running
 #   history.log           one line per deploy or rollback
+#   logs/<time>-<what>.log  the full output of each deploy or rollback
 #
 # Environment: KV_DIR, KV_PROJECT (compose project, found from the database
 # volume when unset), KV_REPO (default HOchacha/KloudView), KV_KEEP (backups
@@ -67,6 +68,24 @@ confirm() {
 	read -r answer <&3
 	exec 3>&-
 	[[ $answer == "$expected" ]] || die "not confirmed; nothing was changed"
+}
+
+# Once confirmed, a dropped connection must not stop a move halfway, with the
+# old server stopped and the new one not started. Hangups are ignored, by this
+# script and everything it starts, and the output also goes to a log under
+# KV_DIR/logs that outlives the terminal; tee keeps writing the log after the
+# terminal is gone.
+KV_TEE=""
+keep_going() {
+	local log
+	mkdir -p "$KV_DIR/logs"
+	log="$KV_DIR/logs/$(date -u +%Y%m%dT%H%M%SZ)-$1.log"
+	trap '' HUP
+	exec > >(tee -a --output-error=warn "$log") 2>&1
+	KV_TEE=$!
+	# Let tee write the last lines before the script is reported finished.
+	trap 'exec >&- 2>&-; wait "$KV_TEE" 2>/dev/null || true' EXIT
+	say "A dropped connection does not stop this; the output is also in $log"
 }
 
 # The compose project that owns the database. Deploying under another name
@@ -406,6 +425,7 @@ cmd_deploy() {
 
 EOF
 	confirm "$version"
+	keep_going "deploy-$version"
 
 	backup "$project" "$server" "$postgres" "$backup_dir"
 	say "Starting $version"
@@ -457,6 +477,7 @@ cmd_rollback() {
 
 EOF
 	confirm ROLLBACK
+	keep_going "rollback-$name"
 
 	say "Stopping the server"
 	[[ -n $server ]] && docker stop "$server" >/dev/null
