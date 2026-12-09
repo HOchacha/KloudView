@@ -14,7 +14,7 @@
     quiet: true
   vars:
     kloudview_server_env_extra_refused: >-
-      {{ (kloudview_server_env_extra | list | reject('match', '^KLOUDVIEW_[A-Z0-9_]+$') | list)
+      {{ (kloudview_server_env_extra | list | reject('match', '^KLOUDVIEW_[A-Z0-9_]+\Z') | list)
          + (kloudview_server_env_extra | list | intersect(kloudview_server_env_managed)) }}
 
 # Values may be secrets: only the keys are named.
