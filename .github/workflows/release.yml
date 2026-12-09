@@ -1,7 +1,7 @@
 name: Release
 
 # The fork's releases: a tag vX.Y.Z on main publishes the server image to
-# ghcr.io/hochacha/kloudview-server (private) and the agent builds as release
+# ghcr.io/hochacha/kloudview-server (public) and the agent builds as release
 # assets. Production pulls these; nothing is built on the server.
 #
 # Run by hand (Actions > Release > Run workflow, on main) it is a dry run:
