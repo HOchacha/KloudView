@@ -66,17 +66,42 @@ the tests clear the target tables.
 ## Metric retention
 
 Samples land in `metric_samples` at the agent's reporting interval and are kept at
-full resolution for `KLOUDVIEW_METRIC_RAW_DAYS` (30). Before they age out they are
-summarised into `metric_rollup` at `KLOUDVIEW_METRIC_ROLLUP_SECONDS` (60) buckets and
-kept for `KLOUDVIEW_METRIC_ROLLUP_DAYS` (400).
+full resolution for a number of days, then summarised into `metric_rollup` at
+`KLOUDVIEW_METRIC_ROLLUP_SECONDS` (60) buckets and kept longer. How long depends on the
+kind of resource:
 
-Each save summarises the buckets its own samples landed in. Once a day, starting 15
-minutes after the server starts, a sweep summarises the whole raw window again, which
-repairs buckets no save would revisit, such as those left by an earlier bucket size. It
-runs beside the saves, in six-hour chunks that are each their own statement, so it never
-holds a state save back for longer than one chunk. The server logs `metric rollup sweep
-finished` with how long it took, or `metric rollup sweep incomplete` with the first chunk
-that failed.
+| Kind | Raw | Rollup |
+|---|---|---|
+| process | 14 days | none |
+| vm, container | 30 days | 90 days |
+| node, hypervisor, anything else | `KLOUDVIEW_METRIC_RAW_DAYS` (30) | `KLOUDVIEW_METRIC_ROLLUP_DAYS` (400) |
+
+Processes come and go by the thousand and are most of a fleet's metric rows; their history
+serves the last incident rather than next year's capacity plan. `KLOUDVIEW_METRIC_RETENTION`
+overrides the table as `kind=raw/rollup` in days, for example
+`process=14/0,vm=30/90,container=30/90`; a rollup of `0` means none, and a kind it does not
+name takes the two variables above. A kind that keeps no rollups reads its history from raw
+samples whatever the window.
+
+Each row records the kind it was written for, so a deleted resource's metrics keep the
+retention they had. Rows written before kinds were recorded take their resource's kind while
+the resource exists and the defaults once it does not.
+
+Each save summarises the buckets its own samples landed in. Everything else runs beside the
+saves, in six-hour chunks that are each their own statement, so it never holds a state save
+back for longer than one chunk, starting 15 minutes after the server starts:
+
+- **Pruning** deletes what each kind no longer keeps. It runs hourly and logs `metric pruning
+  finished`, or `metric pruning incomplete` with the first chunk that failed. Each pass starts
+  where the last one stopped. The first pass after a start covers everything back to the
+  longest retention, and on a large database it takes a while.
+- **The rollup sweep** summarises the whole raw window again, which repairs buckets no save
+  would revisit, such as those left by an earlier bucket size. It runs daily and logs `metric
+  rollup sweep finished` or `metric rollup sweep incomplete`.
+
+Deleting rows does not return disk space to the operating system. PostgreSQL reuses it for new
+rows; giving it back takes `VACUUM FULL` or `pg_repack`, which rewrite the table, and
+`VACUUM FULL` blocks writes while it runs.
 
 A rollup stores the mean **and the peak** of CPU, memory, and disk. Reads outside the
 raw window return the peak, so a spike that lasted seconds is still visible a year

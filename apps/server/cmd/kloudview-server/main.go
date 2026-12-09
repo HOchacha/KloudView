@@ -122,7 +122,7 @@ func main() {
 		}()
 	}
 	if database != nil {
-		go sweepRollups(ctx, database)
+		go maintainMetrics(ctx, database)
 	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
@@ -220,18 +220,21 @@ func persist(ctx context.Context, memory *store.Memory, accessEngine *access.Eng
 	}
 }
 
-// The full rollup sweep repairs what the per-save rollup cannot reach. It
-// reads the whole raw window, which on a large fleet is minutes of database
-// work, so it waits until a fresh start has settled and then runs daily
-// rather than on every start.
+// Metric maintenance runs beside the saves. Pruning deletes what each kind no
+// longer keeps and runs hourly. The full rollup sweep repairs what the
+// per-save rollup cannot reach; it reads the whole raw window, which on a
+// large fleet is minutes of database work, so it runs daily. Both wait until
+// a fresh start has settled.
 const (
-	rollupSweepDelay    = 15 * time.Minute
-	rollupSweepInterval = 24 * time.Hour
+	metricMaintenanceDelay = 15 * time.Minute
+	metricPruneInterval    = time.Hour
+	rollupSweepInterval    = 24 * time.Hour
 )
 
-func sweepRollups(ctx context.Context, database *store.Postgres) {
-	timer := time.NewTimer(rollupSweepDelay)
+func maintainMetrics(ctx context.Context, database *store.Postgres) {
+	timer := time.NewTimer(metricMaintenanceDelay)
 	defer timer.Stop()
+	var lastSweep time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -239,12 +242,21 @@ func sweepRollups(ctx context.Context, database *store.Postgres) {
 		case <-timer.C:
 		}
 		started := time.Now()
-		if err := database.SweepRollups(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("metric rollup sweep incomplete", "error", err, "duration", time.Since(started).Round(time.Second))
+		if err := database.PruneMetrics(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("metric pruning incomplete", "error", err, "duration", time.Since(started).Round(time.Second))
 		} else if ctx.Err() == nil {
-			slog.Info("metric rollup sweep finished", "duration", time.Since(started).Round(time.Second))
+			slog.Info("metric pruning finished", "duration", time.Since(started).Round(time.Second))
 		}
-		timer.Reset(rollupSweepInterval)
+		if time.Since(lastSweep) >= rollupSweepInterval {
+			started = time.Now()
+			if err := database.SweepRollups(ctx); err != nil && ctx.Err() == nil {
+				slog.Warn("metric rollup sweep incomplete", "error", err, "duration", time.Since(started).Round(time.Second))
+			} else if ctx.Err() == nil {
+				slog.Info("metric rollup sweep finished", "duration", time.Since(started).Round(time.Second))
+			}
+			lastSweep = time.Now()
+		}
+		timer.Reset(metricPruneInterval)
 	}
 }
 
@@ -272,11 +284,16 @@ func connectPostgres(ctx context.Context, databaseURL string) (*store.Postgres, 
 	for ctx.Err() == nil {
 		database, err := store.OpenPostgres(ctx, databaseURL)
 		if err == nil {
-			return database.WithRetention(
-				getenvInt("KLOUDVIEW_METRIC_RAW_DAYS", 30),
-				getenvInt("KLOUDVIEW_METRIC_ROLLUP_DAYS", 400),
-				getenvInt("KLOUDVIEW_METRIC_ROLLUP_SECONDS", 60),
-			), nil
+			defaults := store.MetricRetention{
+				RawDays:    getenvInt("KLOUDVIEW_METRIC_RAW_DAYS", 30),
+				RollupDays: getenvInt("KLOUDVIEW_METRIC_ROLLUP_DAYS", 400),
+			}
+			policy, err := store.ParseRetention(getenv("KLOUDVIEW_METRIC_RETENTION", store.DefaultKindRetention), defaults)
+			if err != nil {
+				database.Close()
+				return nil, err
+			}
+			return database.WithRetention(defaults.RawDays, defaults.RollupDays, getenvInt("KLOUDVIEW_METRIC_ROLLUP_SECONDS", 60)).WithKindRetention(policy.ByKind), nil
 		}
 		lastErr = err
 		select {

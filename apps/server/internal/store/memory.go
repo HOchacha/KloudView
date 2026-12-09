@@ -812,6 +812,22 @@ func (s *Memory) AddMetric(sample domain.MetricSample) {
 	}
 }
 
+// resourceKinds maps the resources the samples belong to onto their kinds, so
+// each sample is stored with the retention of its kind. A sample for a
+// resource the store no longer holds gets "", the default retention.
+func (s *Memory) resourceKinds(samples []domain.MetricSample) map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	kinds := map[string]string{}
+	for _, sample := range samples {
+		if _, done := kinds[sample.ResourceID]; done {
+			continue
+		}
+		kinds[sample.ResourceID] = string(s.resources[sample.ResourceID].Type)
+	}
+	return kinds
+}
+
 // DroppedMetrics reports how many samples were discarded because the write
 // queue was full, so a caller can say so rather than lose them silently.
 func (s *Memory) DroppedMetrics() int {

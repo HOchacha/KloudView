@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,8 @@ CREATE TABLE IF NOT EXISTS kloudview_schema_migrations (
 const postgresEnsure = `
 ALTER TABLE metric_samples ADD COLUMN IF NOT EXISTS values jsonb NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS values_max jsonb NOT NULL DEFAULT '{}'::jsonb;
+ALTER TABLE metric_samples ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
+ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
 `
 
 var postgresMigrations = []string{`
@@ -92,15 +95,24 @@ CREATE TABLE IF NOT EXISTS agent_inventories (
 ALTER TABLE metric_samples ADD COLUMN IF NOT EXISTS values jsonb NOT NULL DEFAULT '{}'::jsonb;
 `, `
 ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS values_max jsonb NOT NULL DEFAULT '{}'::jsonb;
+`, `
+-- The resource kind a row was written for, so its retention follows the kind
+-- after the resource itself is gone. '' on rows written before kinds were
+-- recorded; those take the kind from the resource while it still exists.
+ALTER TABLE metric_samples ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
+ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
 `}
 
 type Postgres struct {
 	pool *pgxpool.Pool
-	// Retention windows. Raw samples answer "what happened in the last few
-	// days" and rollups answer "what has this looked like for months".
-	rawRetentionDays    int
-	rollupRetentionDays int
-	rollupSeconds       int
+	// Retention per resource kind. Raw samples answer "what happened in the
+	// last few days" and rollups answer "what has this looked like for
+	// months".
+	retention     RetentionPolicy
+	rollupSeconds int
+	// How far each kind's raw samples and rollups have been pruned, so the
+	// next pass starts there. Only the maintenance loop touches it.
+	prunedTo map[string]time.Time
 	// Digests of the documents as last committed. The state document is
 	// rewritten whole or not at all, and at a fleet's size that is megabytes of
 	// write-ahead log every few seconds for a document that usually did not
@@ -124,14 +136,14 @@ func bucketStart(at time.Time, seconds int) time.Time {
 	return time.Unix((at.Unix()/step)*step, 0).UTC()
 }
 
-// WithRetention sets the raw and rollup windows in days and the rollup bucket
-// size in seconds.
+// WithRetention sets the default raw and rollup windows in days and the
+// rollup bucket size in seconds.
 func (p *Postgres) WithRetention(rawDays, rollupDays, bucketSeconds int) *Postgres {
 	if rawDays > 0 {
-		p.rawRetentionDays = rawDays
+		p.retention.Default.RawDays = rawDays
 	}
 	if rollupDays > 0 {
-		p.rollupRetentionDays = rollupDays
+		p.retention.Default.RollupDays = rollupDays
 	}
 	if bucketSeconds > 0 {
 		p.rollupSeconds = bucketSeconds
@@ -139,13 +151,28 @@ func (p *Postgres) WithRetention(rawDays, rollupDays, bucketSeconds int) *Postgr
 	return p
 }
 
+// WithKindRetention gives kinds their own retention; the rest keep the
+// default.
+func (p *Postgres) WithKindRetention(byKind map[string]MetricRetention) *Postgres {
+	p.retention.ByKind = byKind
+	return p
+}
+
 // MetricRange returns samples for one resource between from and to, reading raw
-// samples when the window is inside the raw retention and rollups otherwise.
+// samples when the window is inside the raw retention of the resource's kind
+// and rollups otherwise. A kind that is never rolled up always reads raw.
 func (p *Postgres) MetricRange(ctx context.Context, resourceID string, from, to time.Time) ([]domain.MetricSample, error) {
-	rawStart := time.Now().UTC().AddDate(0, 0, -p.rawRetentionDays)
+	var kind string
+	if err := p.pool.QueryRow(ctx, `SELECT coalesce(
+    nullif((SELECT kind FROM metric_samples WHERE resource_id = $1 ORDER BY sampled_at DESC LIMIT 1), ''),
+    (SELECT payload->>'type' FROM resources WHERE id = $1), '')`, resourceID).Scan(&kind); err != nil {
+		return nil, err
+	}
+	retention := p.retention.For(kind)
+	rawStart := time.Now().UTC().AddDate(0, 0, -retention.RawDays)
 	query := `SELECT sampled_at, cpu, memory, disk, network_rx, network_tx, values FROM metric_samples
               WHERE resource_id = $1 AND sampled_at BETWEEN $2 AND $3 ORDER BY sampled_at`
-	if from.Before(rawStart) {
+	if from.Before(rawStart) && retention.RollupDays > 0 {
 		query = `SELECT bucket_start, cpu_max, memory_max, disk_max, network_rx, network_tx, values_max FROM metric_rollup
                  WHERE resource_id = $1 AND bucket_start BETWEEN $2 AND $3 ORDER BY bucket_start`
 	}
@@ -190,7 +217,7 @@ func OpenPostgres(ctx context.Context, databaseURL string) (*Postgres, error) {
 	}
 	// Retention defaults: raw covers incident investigation at
 	// full fidelity, rollups carry the year at a minute with peaks preserved.
-	return &Postgres{pool: pool, rawRetentionDays: 30, rollupRetentionDays: 400, rollupSeconds: 60}, nil
+	return &Postgres{pool: pool, retention: RetentionPolicy{Default: MetricRetention{RawDays: 30, RollupDays: 400}}, rollupSeconds: 60, prunedTo: map[string]time.Time{}}, nil
 }
 
 func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
@@ -393,6 +420,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 		return err
 	}
 	metrics, metricCount := memory.pendingMetricBatch()
+	kinds := memory.resourceKinds(metrics)
 	changedResources, removedResources := memory.PendingResourceChanges()
 	changedInventories := memory.PendingInventories()
 	stateDigest := sha256.Sum256(stateData)
@@ -449,17 +477,17 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			if named == nil {
 				named = map[string]float64{}
 			}
-			values = append(values, []any{sample.ResourceID, sample.Timestamp, sample.CPU, sample.Memory, sample.Disk, sample.NetworkRx, sample.NetworkTx, named})
+			values = append(values, []any{sample.ResourceID, sample.Timestamp, sample.CPU, sample.Memory, sample.Disk, sample.NetworkRx, sample.NetworkTx, named, kinds[sample.ResourceID]})
 		}
-		columns := []string{"resource_id", "sampled_at", "cpu", "memory", "disk", "network_rx", "network_tx", "values"}
+		columns := []string{"resource_id", "sampled_at", "cpu", "memory", "disk", "network_rx", "network_tx", "values", "kind"}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"metric_samples_stage"}, columns, pgx.CopyFromRows(values)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO metric_samples SELECT * FROM metric_samples_stage ON CONFLICT (resource_id, sampled_at) DO UPDATE SET cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk, network_rx = excluded.network_rx, network_tx = excluded.network_tx, values = excluded.values`); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO metric_samples SELECT * FROM metric_samples_stage ON CONFLICT (resource_id, sampled_at) DO UPDATE SET cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk, network_rx = excluded.network_rx, network_tx = excluded.network_tx, values = excluded.values, kind = excluded.kind`); err != nil {
 			return err
 		}
 	}
-	// Summarise the buckets the new samples landed in, then prune both tiers.
+	// Summarise the buckets the new samples landed in.
 	// Rollups are what makes a year of history affordable: a five-minute bucket
 	// is roughly a fortieth of the rows it replaces. Only those buckets: every
 	// sample older than them was summarised on the save that carried it, and
@@ -478,16 +506,13 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 		// would replace a complete row with an average and a peak taken from
 		// the remainder.
 		rollupFrom = bucketStart(rollupFrom, p.rollupSeconds)
-		if _, err := tx.Exec(ctx, rollupSQL, p.rollupSeconds, p.rawRetentionDays, rollupFrom, rollupOpenEnd); err != nil {
+		if _, err := tx.Exec(ctx, rollupSQL, p.rollupSeconds, p.retention.unrolled(), rollupFrom, rollupOpenEnd); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM metric_samples WHERE sampled_at < now() - make_interval(days => $1)`, p.rawRetentionDays); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM metric_rollup WHERE bucket_start < now() - make_interval(days => $1)`, p.rollupRetentionDays); err != nil {
-		return err
-	}
+	// Retention is not applied here: deleting a day's worth of a busy kind
+	// would hold the save as long as the sweep once did. PruneMetrics does it
+	// beside the saves.
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -502,40 +527,49 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 // arrived, a sample stamped slightly ahead by its host's clock included.
 var rollupOpenEnd = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
+// sampleKind is a raw sample's kind: the one it was written with, or for a
+// row written before kinds were recorded, its resource's while that exists.
+const sampleKind = `coalesce(nullif(s.kind, ''), (SELECT r.payload->>'type' FROM resources r WHERE r.id = s.resource_id), '')`
+
 // rollupSQL summarises raw samples from $3 up to $4 into buckets of $1
-// seconds, within the $2-day raw window. Both bounds are bucket boundaries.
-const rollupSQL = `
-WITH buckets AS (
+// seconds, leaving out the kinds in $2, which are never rolled up. Both
+// bounds are bucket boundaries. Each rollup row records its kind.
+var rollupSQL = `
+WITH src AS NOT MATERIALIZED (
+  SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values,
+         ` + sampleKind + ` AS kind
+  FROM metric_samples s
+  WHERE s.sampled_at >= $3 AND s.sampled_at < $4
+), kept AS NOT MATERIALIZED (
+  SELECT * FROM src WHERE NOT (kind = ANY($2::text[]))
+), buckets AS (
   SELECT resource_id,
          date_bin(make_interval(secs => $1), sampled_at, timestamptz '1970-01-01') AS bucket,
+         max(kind) AS kind,
          avg(cpu) AS cpu, avg(memory) AS memory, avg(disk) AS disk,
          max(cpu) AS cpu_max, max(memory) AS memory_max, max(disk) AS disk_max,
          max(network_rx) AS network_rx, max(network_tx) AS network_tx,
          count(*) AS samples
-  FROM metric_samples
-  WHERE sampled_at >= now() - make_interval(days => $2) AND sampled_at >= $3 AND sampled_at < $4
+  FROM kept
   GROUP BY resource_id, 2
 ), peaks AS (
   -- The peak each named reading reached in the bucket. Expanded to rows and
   -- folded back so a key present in only some samples still keeps its highest
-  -- value rather than being lost to the others. Grouped alongside the averages
-  -- rather than correlated into them: a subquery per bucket rescans the whole
-  -- table, and the bucket is an expression the outer grouping does not expose.
+  -- value rather than being lost to the others.
   SELECT resource_id, bucket, jsonb_object_agg(key, peak) AS values_max
   FROM (
-    SELECT s.resource_id,
-           date_bin(make_interval(secs => $1), s.sampled_at, timestamptz '1970-01-01') AS bucket,
+    SELECT k.resource_id,
+           date_bin(make_interval(secs => $1), k.sampled_at, timestamptz '1970-01-01') AS bucket,
            e.key AS key,
            max((e.value)::numeric) AS peak
-    FROM metric_samples s, LATERAL jsonb_each(s.values) AS e
-    WHERE s.sampled_at >= now() - make_interval(days => $2) AND s.sampled_at >= $3 AND s.sampled_at < $4
+    FROM kept k, LATERAL jsonb_each(k.values) AS e
     GROUP BY 1, 2, 3
   ) per_key
   GROUP BY resource_id, bucket
 )
-INSERT INTO metric_rollup (resource_id, bucket_start, bucket_seconds, cpu, memory, disk,
+INSERT INTO metric_rollup (resource_id, bucket_start, bucket_seconds, kind, cpu, memory, disk,
                            cpu_max, memory_max, disk_max, network_rx, network_tx, values_max, samples)
-SELECT b.resource_id, b.bucket, $1,
+SELECT b.resource_id, b.bucket, $1, b.kind,
        b.cpu, b.memory, b.disk,
        b.cpu_max, b.memory_max, b.disk_max,
        b.network_rx, b.network_tx,
@@ -544,37 +578,113 @@ SELECT b.resource_id, b.bucket, $1,
 FROM buckets b
 LEFT JOIN peaks p ON p.resource_id = b.resource_id AND p.bucket = b.bucket
 ON CONFLICT (resource_id, bucket_seconds, bucket_start) DO UPDATE
-SET cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk,
+SET kind = excluded.kind, cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk,
     cpu_max = excluded.cpu_max, memory_max = excluded.memory_max, disk_max = excluded.disk_max,
     network_rx = excluded.network_rx, network_tx = excluded.network_tx,
     values_max = excluded.values_max, samples = excluded.samples`
 
-// SweepRollups summarises the whole raw window again. That is what repairs
-// buckets no save would revisit: rows left by an earlier bucket size, samples
-// written outside a save. It reads every retained sample, so it is the
-// expensive form: it runs in chunks, each its own statement, oldest first,
-// and never inside a save, which would hold the state document uncommitted
-// for as long as the sweep takes. A chunk that fails is reported and the
-// rest still run.
-func (p *Postgres) SweepRollups(ctx context.Context) error {
-	now := time.Now().UTC()
-	from := bucketStart(now.Add(-time.Duration(p.rawRetentionDays)*24*time.Hour), p.rollupSeconds)
+// metricChunk is how much time one maintenance statement covers. The sweep
+// and the pruning run beside the saves, not inside one; a save that touches
+// the same rows waits only for the chunk holding them.
+const metricChunk = 6 * time.Hour
+
+// chunks calls run for each metricChunk-long window from from up to to,
+// oldest first, each window starting on a bucket boundary. A window that
+// fails is reported and the rest still run.
+func (p *Postgres) chunks(ctx context.Context, from, to time.Time, run func(start, end time.Time) error) error {
 	var firstErr error
-	for start := from; start.Before(now) && ctx.Err() == nil; {
-		end := bucketStart(start.Add(rollupSweepChunk), p.rollupSeconds)
+	for start := bucketStart(from, p.rollupSeconds); start.Before(to) && ctx.Err() == nil; {
+		end := bucketStart(start.Add(metricChunk), p.rollupSeconds)
 		if !end.After(start) {
 			end = start.Add(time.Duration(p.rollupSeconds) * time.Second)
 		}
-		if !end.Before(now) {
-			end = rollupOpenEnd
+		if end.After(to) {
+			end = to
 		}
-		if _, err := p.pool.Exec(ctx, rollupSQL, p.rollupSeconds, p.rawRetentionDays, start, end); err != nil && firstErr == nil {
-			firstErr = fmt.Errorf("rollup sweep from %s: %w", start.Format(time.RFC3339), err)
+		if err := run(start, end); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("from %s: %w", start.Format(time.RFC3339), err)
 		}
 		start = end
 	}
 	if firstErr == nil {
 		firstErr = ctx.Err()
+	}
+	return firstErr
+}
+
+// SweepRollups summarises the whole raw window again. That is what repairs
+// buckets no save would revisit: rows left by an earlier bucket size, samples
+// written outside a save. It reads every retained sample, so it is the
+// expensive form: it runs in chunks, each its own statement, and never inside
+// a save, which would hold the state document uncommitted for as long as the
+// sweep takes.
+func (p *Postgres) SweepRollups(ctx context.Context) error {
+	now := time.Now().UTC()
+	raw, _ := p.retention.longest()
+	unrolled := p.retention.unrolled()
+	err := p.chunks(ctx, now.AddDate(0, 0, -raw), now, func(start, end time.Time) error {
+		if !end.Before(now) {
+			end = rollupOpenEnd
+		}
+		_, err := p.pool.Exec(ctx, rollupSQL, p.rollupSeconds, unrolled, start, end)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("rollup sweep %w", err)
+	}
+	return nil
+}
+
+// PruneMetrics deletes what each kind no longer keeps: raw samples past its
+// raw days and rollups past its rollup days, all of them for a kind that is
+// never rolled up. A row takes its kind as the rollup does, and a kind with no
+// retention of its own takes the default. It works in time chunks from where
+// the last pass stopped, so a pass after the first covers only the hour or so
+// since; the first starts as far back as anything could have been kept.
+func (p *Postgres) PruneMetrics(ctx context.Context) error {
+	now := time.Now().UTC()
+	_, longestRollup := p.retention.longest()
+	floor := now.AddDate(0, 0, -max(longestRollup, p.retention.Default.RawDays)-1)
+	listed := p.retention.Kinds()
+	var firstErr error
+	prune := func(table, column, kindExpr, key string, cutoff time.Time, kindCond string, kindArg any) {
+		from, ok := p.prunedTo[key]
+		if !ok {
+			from = floor
+		}
+		if !cutoff.After(from) {
+			return
+		}
+		statement := fmt.Sprintf(`DELETE FROM %s s WHERE s.%s >= $1 AND s.%s < $2 AND %s`, table, column, column, strings.ReplaceAll(kindCond, "KIND", kindExpr))
+		err := p.chunks(ctx, from, cutoff, func(start, end time.Time) error {
+			_, err := p.pool.Exec(ctx, statement, start, end, kindArg)
+			return err
+		})
+		if err != nil {
+			if firstErr == nil {
+				firstErr = fmt.Errorf("pruning %s for %s %w", table, key, err)
+			}
+			return
+		}
+		p.prunedTo[key] = cutoff
+	}
+	if p.prunedTo == nil {
+		p.prunedTo = map[string]time.Time{}
+	}
+	for _, kind := range append(listed, "") {
+		retention, cond, arg := p.retention.Default, `NOT (KIND = ANY($3::text[]))`, any(listed)
+		if kind != "" {
+			retention, cond, arg = p.retention.ByKind[kind], `KIND = $3`, any(kind)
+		}
+		name := kind
+		if name == "" {
+			name = "default"
+		}
+		prune("metric_samples", "sampled_at", sampleKind, "raw:"+name, now.AddDate(0, 0, -retention.RawDays), cond, arg)
+		rollupCutoff := now.AddDate(0, 0, -retention.RollupDays)
+		// A rollup row has the same kind and resource_id columns, so its kind
+		// is read the same way.
+		prune("metric_rollup", "bucket_start", sampleKind, "rollup:"+name, rollupCutoff, cond, arg)
 	}
 	return firstErr
 }
