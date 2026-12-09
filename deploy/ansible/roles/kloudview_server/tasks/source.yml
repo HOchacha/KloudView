@@ -3,6 +3,9 @@
 - name: Source preflight
   ansible.builtin.import_tasks: source_preflight.yml
 
+- name: Check the extra settings
+  ansible.builtin.import_tasks: env_extra.yml
+
 - name: Docker
   ansible.builtin.import_tasks: docker.yml
   when: kloudview_server_install_docker | bool

@@ -234,7 +234,7 @@ Also needed: `git`, `rsync`, and Docker to build the agent binaries.
 | `kloudview_server_release` | none | Release to deploy, e.g. `v0.5.0`. Required in release mode |
 | `kloudview_server_repo` | `HOchacha/KloudView` | Where releases are published |
 | `kloudview_server_compose_project` | empty | Compose project that owns the database; empty finds it from the volume |
-| `kloudview_server_env_extra` | `{}` | Further `.env` settings, e.g. `KLOUDVIEW_METRIC_RETENTION` |
+| `kloudview_server_env_extra` | `{}` | Further `.env` settings, e.g. `KLOUDVIEW_METRIC_RETENTION`. `KLOUDVIEW_*` keys only, one-line values, and none the role writes itself (the secrets, the port, the version, the agent target): those come from their own variables and are checked |
 | `kloudview_server_health_wait` | `300` | Seconds a new server has to report healthy |
 | `kloudview_server_git_ref` | `HEAD` | Source mode: commit, tag or branch to build |
 | `kloudview_server_version` | `dev` | Source mode: version reported by `/healthz` |

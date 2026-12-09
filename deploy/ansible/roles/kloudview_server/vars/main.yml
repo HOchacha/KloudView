@@ -1,0 +1,16 @@
+# The .env keys env.j2 writes itself. kloudview_server_env_extra may not name
+# them: a later line wins in compose and in kv-reload.sh, so an extra one
+# would take the place of a checked secret or port.
+kloudview_server_env_managed:
+  - COMPOSE_PROJECT_NAME
+  - KLOUDVIEW_VERSION
+  - KLOUDVIEW_ENROLLMENT_TOKEN
+  - KLOUDVIEW_AGENT_CREDENTIAL_KEY
+  - KLOUDVIEW_POSTGRES_PASSWORD
+  - KLOUDVIEW_ADMIN_PASSWORD
+  - KLOUDVIEW_PUBLIC_URL
+  - KLOUDVIEW_PORT
+  - KLOUDVIEW_HTTP_PORT
+  - KLOUDVIEW_AGENT_TARGET_VERSION
+  - KLOUDVIEW_AGENT_CANARY
+  - KLOUDVIEW_AGENT_CANARY_SOAK

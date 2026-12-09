@@ -233,7 +233,7 @@ ansible-galaxy collection install community.docker community.general ansible.pos
 | `kloudview_server_release` | 없음 | 배포할 릴리스. 예: `v0.5.0`. 릴리스 모드에서 필수 |
 | `kloudview_server_repo` | `HOchacha/KloudView` | 릴리스가 공개되는 저장소 |
 | `kloudview_server_compose_project` | 비어 있음 | DB를 가진 compose project. 비어 있으면 볼륨에서 찾음 |
-| `kloudview_server_env_extra` | `{}` | `.env`에 더 넣을 설정. 예: `KLOUDVIEW_METRIC_RETENTION` |
+| `kloudview_server_env_extra` | `{}` | `.env`에 더 넣을 설정. 예: `KLOUDVIEW_METRIC_RETENTION`. `KLOUDVIEW_*` 키만, 값은 한 줄만 됩니다. role이 직접 쓰는 키(시크릿, 포트, 버전, 에이전트 목표 버전)는 각자의 변수로 정하고 검사하므로 여기 넣을 수 없습니다 |
 | `kloudview_server_health_wait` | `300` | 새 서버가 healthy를 보고할 때까지 기다리는 초 |
 | `kloudview_server_git_ref` | `HEAD` | 소스 모드: 빌드할 커밋, 태그 또는 브랜치 |
 | `kloudview_server_version` | `dev` | 소스 모드: `/healthz`가 보고하는 버전 |

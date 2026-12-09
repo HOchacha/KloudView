@@ -48,6 +48,21 @@ c=0; untouched || c=1; grep -q "The vault's KLOUDVIEW_AGENT_CREDENTIAL_KEY diffe
 grep -q 'another-key' "$M/out" && c=1
 check "deploy: a vault secret other than the host's stops it before .env is written, unprinted" 2 "$rc" $c
 
+for extra in '{"KLOUDVIEW_POSTGRES_PASSWORD": "other"}' '{"KLOUDVIEW_PORT": "9080"}' '{"COMPOSE_PROJECT_NAME": "x"}' '{"PATH": "/tmp"}'; do
+	setup; rc=$(play -e kloudview_server_confirm=yes -e "{\"kloudview_server_env_extra\": $extra}")
+	key=${extra#*\"}; key=${key%%\"*}
+	c=0; untouched || c=1; grep -q "It names $key" "$M/out" || c=1
+	check "deploy: an extra setting may not be $key" 2 "$rc" $c
+done
+setup; rc=$(play -e kloudview_server_confirm=yes -e '{"kloudview_server_env_extra": {"KLOUDVIEW_METRIC_RETENTION": "process=7/0\nKLOUDVIEW_POSTGRES_PASSWORD=x"}}')
+c=0; untouched || c=1; grep -q 'line break in the value of KLOUDVIEW_METRIC_RETENTION' "$M/out" || c=1
+grep -q 'KLOUDVIEW_POSTGRES_PASSWORD=x' "$M/out" && c=1
+check "deploy: an extra value with a line break stops it, unprinted" 2 "$rc" $c
+
+setup; echo 'KLOUDVIEW_HTTP_PORT=9080' >>"$M/kv/.env"; rc=$(play -e kloudview_server_confirm=yes)
+c=0; untouched || c=1; grep -q 'published on 9080 and the inventory says 8080' "$M/out" || c=1
+check "deploy: an older .env's KLOUDVIEW_HTTP_PORT counts as the port" 2 "$rc" $c
+
 setup; echo 'KLOUDVIEW_PORT=9080' >>"$M/kv/.env"; rc=$(play -e kloudview_server_confirm=yes)
 c=0; grep -q 'published on 9080 and the inventory says 8080' "$M/out" || c=1
 grep -q 'KLOUDVIEW_PORT=9080' "$M/kv/.env" || c=1; [[ ! -e $M/kv/bin ]] || c=1
@@ -79,6 +94,25 @@ check "rollback: without an answer nothing changes" 2 "$rc" $c
 rc=$(play -e kloudview_test_action=rollback -e kloudview_server_confirm=yes -e kloudview_server_backup=../etc)
 c=0; grep -q 'Set kloudview_server_backup' "$M/out" || c=1
 check "rollback: a backup name is a name, not a path" 2 "$rc" $c
+
+# release_github.yml against a fake GitHub API.
+python3 "$here/fake_github.py" "$M/gh" "$M/gh.port" &
+gh_pid=$!
+trap 'kill $gh_pid 2>/dev/null; rm -rf "$M"' EXIT
+for _ in $(seq 50); do [[ -s $M/gh.port ]] && break; sleep 0.1; done
+KV_FAKE_GITHUB="http://127.0.0.1:$(cat "$M/gh.port")"
+export KV_FAKE_GITHUB
+github() { VARIANT="$1" bash "$here/github-fixture.sh" "$M/gh" "$KV_FAKE_GITHUB"; ansible-playbook -i localhost, "$here/github.yml" >"$M/out" 2>&1 </dev/null; echo $?; }
+
+rc=$(github "")
+c=0; grep -q "settled ghcr.io/hochacha/kloudview-server@sha256:a\{64\} c\{40\} $(sha256sum "$fakes/../kv-reload.sh" | cut -c1-64)" "$M/out" || c=1
+check "github: a release on main, its digest and the commit's own kv-reload.sh are settled" 0 "$rc" $c
+for case in "missing:has no published release" "draft:has no published release" "offmain:is diverged against" \
+	"tagimage:not an image by digest" "otherscript:but the tree of"; do
+	rc=$(github "${case%%:*}")
+	c=0; grep -q "${case#*:}" "$M/out" || c=1; grep -q '^ok: .*settled' "$M/out" && c=1
+	check "github: refuses ${case%%:*}" 2 "$rc" $c
+done
 
 echo "passed $pass, failed $fail"
 [[ $fail == 0 ]]

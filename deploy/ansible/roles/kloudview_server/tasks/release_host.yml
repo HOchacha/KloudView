@@ -1,4 +1,7 @@
 # On the server, with the release settled by release_github.yml.
+- name: Check the extra settings
+  ansible.builtin.import_tasks: env_extra.yml
+
 - name: Deploy one server at a time
   ansible.builtin.assert:
     that: ansible_play_hosts_all | length == 1
@@ -59,21 +62,12 @@
   ansible.builtin.set_fact:
     kloudview_server_env_dropped: >-
       {{ kloudview_server_env_host.keys() | list
-         | difference(kloudview_server_env_written + (kloudview_server_env_extra | list))
-         | difference(['COMPOSE_PROJECT_NAME', 'KLOUDVIEW_HTTP_PORT']) }}
-    kloudview_server_env_port: "{{ kloudview_server_env_host.KLOUDVIEW_PORT | default('') }}"
-  vars:
-    kloudview_server_env_written:
-      - KLOUDVIEW_VERSION
-      - KLOUDVIEW_ENROLLMENT_TOKEN
-      - KLOUDVIEW_AGENT_CREDENTIAL_KEY
-      - KLOUDVIEW_POSTGRES_PASSWORD
-      - KLOUDVIEW_ADMIN_PASSWORD
-      - KLOUDVIEW_PUBLIC_URL
-      - KLOUDVIEW_PORT
-      - KLOUDVIEW_AGENT_TARGET_VERSION
-      - KLOUDVIEW_AGENT_CANARY
-      - KLOUDVIEW_AGENT_CANARY_SOAK
+         | difference(kloudview_server_env_managed + (kloudview_server_env_extra | list)) }}
+    # What compose publishes: KLOUDVIEW_PORT, or before it the older
+    # KLOUDVIEW_HTTP_PORT, or its default.
+    kloudview_server_env_port: >-
+      {{ kloudview_server_env_host.KLOUDVIEW_PORT | default(kloudview_server_env_host.KLOUDVIEW_HTTP_PORT | default(''), true)
+         | default('8080', true) }}
 
 - name: Keep every setting the host has
   ansible.builtin.assert:
@@ -115,7 +109,7 @@
 - name: Keep the published port
   ansible.builtin.assert:
     that: >-
-      kloudview_server_env_port in ['', kloudview_server_http_port | string]
+      kloudview_server_env_port == kloudview_server_http_port | string
     fail_msg: >-
       The server is published on {{ kloudview_server_env_port }} and the inventory
       says {{ kloudview_server_http_port }}. Agents and the proxy reach the old
