@@ -18,7 +18,7 @@ case "$1" in
  stop) exit 0;;
  image) [ -f "$MOCK/noimage" ] && exit 1; case "$*" in *"{{.Id}}"*) echo sha256:img1;; esac; exit 0;;
  tag) echo "tagged $2 -> $3" >> "$MOCK/calls"; exit 0;;
- logs) echo 'level=INFO started';;
+ logs) if [ -f "$MOCK/logs" ]; then cat "$MOCK/logs"; else echo 'level=INFO started'; fi;;
  exec) case "$*" in *pg_dump*) printf 'PGDMP-binary';; *"pg_restore -l"*) cat >/dev/null;; *pg_restore*) cat >/dev/null; echo "RESTORED-DB" >> "$MOCK/calls";; esac;;
  run) case "$*" in *psql*) [ -f "$MOCK/badpw" ] && exit 2; exit 0;; *"--entrypoint tar"*) printf 'TARDATA';; *"--entrypoint sh"*) cat >/dev/null;; esac;;
  inspect)
@@ -32,7 +32,11 @@ case "$1" in
     *working_dir*) echo "$MOCK/old";;
     *config_files*) echo "$MOCK/old/docker-compose.yml";;
     *Mounts*) echo "$MOCK/old/dist";;
-    *Health*) cat "$MOCK/health" 2>/dev/null || echo healthy;;
+    *Health*)
+      # slowstart holds a count of checks that report unhealthy first.
+      if [ -f "$MOCK/slowstart" ] && [ "$(cat "$MOCK/slowstart")" -gt 0 ]; then
+        echo $(($(cat "$MOCK/slowstart") - 1)) > "$MOCK/slowstart"; echo unhealthy
+      else cat "$MOCK/health" 2>/dev/null || echo healthy; fi;;
    esac;;
 esac
 exit 0

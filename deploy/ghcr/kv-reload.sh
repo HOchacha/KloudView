@@ -15,7 +15,8 @@
 #
 # Environment: KV_DIR, KV_PROJECT (compose project, found from the database
 # volume when unset), KV_REPO (default HOchacha/KloudView), KV_KEEP (backups
-# kept, default 14), KV_YES=1 (no confirmation prompt).
+# kept, default 14), KV_YES=1 (no confirmation prompt), KV_HEALTH_WAIT
+# (seconds a new server has to report healthy, default 300).
 #
 # A rollback is a restore: migrations only go forward, and an older server
 # drops what it does not know when it rewrites its state. So every deploy
@@ -27,6 +28,7 @@ umask 077
 KV_DIR="${KV_DIR:-/opt/kloudview}"
 KV_REPO="${KV_REPO:-HOchacha/KloudView}"
 KV_KEEP="${KV_KEEP:-14}"
+KV_HEALTH_WAIT="${KV_HEALTH_WAIT:-300}"
 IMAGE="ghcr.io/hochacha/kloudview-server"
 ENV_FILE="$KV_DIR/.env"
 REQUIRED_KEYS=(KLOUDVIEW_POSTGRES_PASSWORD KLOUDVIEW_ENROLLMENT_TOKEN KLOUDVIEW_AGENT_CREDENTIAL_KEY KLOUDVIEW_ADMIN_PASSWORD)
@@ -250,7 +252,11 @@ running_version() {
 wait_healthy() {
 	local project="$1" expected="$2" container status version port
 	port=$(env_value KLOUDVIEW_PORT)
-	for _ in $(seq 1 60); do
+	# A server loading a large state takes a while to listen, and Docker can
+	# mark it unhealthy before it does. Unhealthy is not final; only a
+	# container that stopped is, and otherwise it has until the deadline.
+	local deadline=$((SECONDS + KV_HEALTH_WAIT))
+	while ((SECONDS < deadline)); do
 		container=$(service_container "$project" server)
 		status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)
 		if [[ $status == healthy ]]; then
@@ -259,16 +265,19 @@ wait_healthy() {
 			warn "healthy, but reports version '$version', not $expected"
 			return 1
 		fi
-		[[ $status == unhealthy || $status == exited || $status == dead ]] && break
+		[[ $status == exited || $status == dead ]] && break
 		sleep 2
 	done
-	warn "the server is $status after waiting"
+	warn "the server is ${status:-unknown} after waiting up to ${KV_HEALTH_WAIT}s"
 	return 1
 }
 
 report_errors() {
 	local container="$1" since="$2" lines
-	lines=$(docker logs --since "$since" "$container" 2>&1 | grep -iE 'level=error|panic|fatal' || true)
+	# The server logs "2026/12/09 06:03:28 ERROR message key=value"; a JSON or
+	# logfmt handler writes level=ERROR. A Go crash starts "panic:" or
+	# "fatal error:". WARN and INFO are neither.
+	lines=$(docker logs --since "$since" "$container" 2>&1 | grep -E '(^|[[:space:]])(ERROR|level=(ERROR|error)|"level":"ERROR")([[:space:]]|$|,)|^panic:|^fatal error:' || true)
 	if [[ -n $lines ]]; then
 		warn "errors in the server log since start:"
 		tail -n 20 <<<"$lines" >&2
