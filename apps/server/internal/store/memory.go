@@ -48,9 +48,13 @@ type Memory struct {
 	users                  map[string]domain.User
 	teams                  map[string]domain.Team
 	pendingMetrics         []domain.MetricSample
-	droppedMetrics         int
-	logLines               map[string][]domain.LogLine
-	logCounters            map[string][]domain.LogCounters
+	// pendingMetricsBase is how many samples have ever left the front of the
+	// queue, written or dropped: the position of pendingMetrics[0] in the
+	// stream of every sample added.
+	pendingMetricsBase int
+	droppedMetrics     int
+	logLines           map[string][]domain.LogLine
+	logCounters        map[string][]domain.LogCounters
 	// Resources are persisted incrementally rather than inside the state
 	// document, so what changed since the last save is tracked here.
 	dirtyResources   map[string]bool
@@ -807,7 +811,13 @@ func (s *Memory) AddMetric(sample domain.MetricSample) {
 	s.metrics[sample.ResourceID] = compactMetrics(items)
 	s.pendingMetrics = append(s.pendingMetrics, sample)
 	if excess := len(s.pendingMetrics) - pendingMetricLimit; excess > 0 {
-		s.pendingMetrics = append([]domain.MetricSample(nil), s.pendingMetrics[excess:]...)
+		// Advanced, not copied: a full queue drops one sample per sample
+		// added, and copying the rest each time under the store's lock is a
+		// hundred thousand moves per reading. append reallocates, keeping
+		// only what is still queued, once the backing array runs out.
+		clear(s.pendingMetrics[:excess])
+		s.pendingMetrics = s.pendingMetrics[excess:]
+		s.pendingMetricsBase += excess
 		s.droppedMetrics += excess
 	}
 }
@@ -836,24 +846,33 @@ func (s *Memory) DroppedMetrics() int {
 	return s.droppedMetrics
 }
 
-func (s *Memory) pendingMetricBatch() ([]domain.MetricSample, int) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	size := len(s.pendingMetrics)
-	if size > pendingMetricBatchLimit {
-		size = pendingMetricBatchLimit
-	}
-	items := append([]domain.MetricSample(nil), s.pendingMetrics[:size]...)
-	return items, len(items)
+// metricBatch is a save's share of the queue: the samples, and where in the
+// stream of every sample added they end.
+type metricBatch struct {
+	samples []domain.MetricSample
+	end     int
 }
 
-func (s *Memory) acknowledgeMetricBatch(count int) {
+func (s *Memory) pendingMetricBatch() metricBatch {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	size := min(len(s.pendingMetrics), pendingMetricBatchLimit)
+	items := append([]domain.MetricSample(nil), s.pendingMetrics[:size]...)
+	return metricBatch{samples: items, end: s.pendingMetricsBase + size}
+}
+
+// acknowledgeMetricBatch removes a written batch from the queue. The queue may
+// have moved while the batch was being written: if it overflowed, the oldest
+// samples, the batch's own among them, were dropped from its front, and what
+// is there now was not written. So the batch is removed by its position in
+// the stream, not by its length, and only what is still queued of it goes.
+func (s *Memory) acknowledgeMetricBatch(batch metricBatch) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if count > len(s.pendingMetrics) {
-		count = len(s.pendingMetrics)
-	}
-	s.pendingMetrics = append([]domain.MetricSample(nil), s.pendingMetrics[count:]...)
+	written := min(max(batch.end-s.pendingMetricsBase, 0), len(s.pendingMetrics))
+	clear(s.pendingMetrics[:written])
+	s.pendingMetrics = s.pendingMetrics[written:]
+	s.pendingMetricsBase += written
 }
 
 func compactMetrics(items []domain.MetricSample) []domain.MetricSample {
