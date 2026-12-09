@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -106,13 +107,12 @@ type Postgres struct {
 	// change.
 	stateDigest  [32]byte
 	accessDigest [32]byte
-	// When the whole retained window was last summarised.
-	lastRollupSweep time.Time
 }
 
-// rollupSweepInterval is how often the incremental rollup gives way to one over
-// the whole retained window.
-const rollupSweepInterval = time.Hour
+// rollupSweepChunk is how much of the raw window one sweep statement
+// summarises. The sweep runs beside the saves, not inside one; a save that
+// touches the same buckets waits only for the chunk holding them.
+const rollupSweepChunk = 6 * time.Hour
 
 // bucketStart floors an instant to the start of the rollup bucket holding it,
 // counting from the epoch so it matches date_bin's origin.
@@ -392,10 +392,10 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 	if err != nil {
 		return err
 	}
-	metrics, metricCount := memory.pendingMetricBatch()
+	batch := memory.pendingMetricBatch()
+	metrics := batch.samples
 	changedResources, removedResources := memory.PendingResourceChanges()
 	changedInventories := memory.PendingInventories()
-	now := time.Now().UTC()
 	stateDigest := sha256.Sum256(stateData)
 	accessDigest := sha256.Sum256(accessData)
 	tx, err := p.pool.Begin(ctx)
@@ -465,21 +465,12 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 	// is roughly a fortieth of the rows it replaces. Only those buckets: every
 	// sample older than them was summarised on the save that carried it, and
 	// re-reading the whole retained window costs the same whether one sample
-	// arrived or a million.
-	// A sweep covers the whole retained window, which is what repairs buckets
-	// no incremental pass would revisit: rows left by an earlier bucket size,
-	// gaps from a period when saving was failing, anything written around the
-	// batch. It is the expensive form, so it runs on a timer rather than every
-	// save.
-	sweep := now.Sub(p.lastRollupSweep) >= rollupSweepInterval
-	if len(metrics) > 0 || sweep {
-		rollupFrom := now.Add(-time.Duration(p.rawRetentionDays) * 24 * time.Hour)
-		if !sweep {
-			rollupFrom = metrics[0].Timestamp
-			for _, sample := range metrics[1:] {
-				if sample.Timestamp.Before(rollupFrom) {
-					rollupFrom = sample.Timestamp
-				}
+	// arrived or a million. Repairing the rest is SweepRollups' job.
+	if len(metrics) > 0 {
+		rollupFrom := metrics[0].Timestamp
+		for _, sample := range metrics[1:] {
+			if sample.Timestamp.Before(rollupFrom) {
+				rollupFrom = sample.Timestamp
 			}
 		}
 		// Down to the start of the bucket that holds it. date_bin counts from
@@ -488,7 +479,33 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 		// would replace a complete row with an average and a peak taken from
 		// the remainder.
 		rollupFrom = bucketStart(rollupFrom, p.rollupSeconds)
-		if _, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, rollupSQL, p.rollupSeconds, p.rawRetentionDays, rollupFrom, rollupOpenEnd); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM metric_samples WHERE sampled_at < now() - make_interval(days => $1)`, p.rawRetentionDays); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM metric_rollup WHERE bucket_start < now() - make_interval(days => $1)`, p.rollupRetentionDays); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	p.stateDigest, p.accessDigest = stateDigest, accessDigest
+	memory.acknowledgeMetricBatch(batch)
+	memory.acknowledgeResourceChanges(changedResources, removedResources)
+	memory.acknowledgeInventories(changedInventories)
+	return nil
+}
+
+// rollupOpenEnd is the upper bound of a rollup that runs to whatever has
+// arrived, a sample stamped slightly ahead by its host's clock included.
+var rollupOpenEnd = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// rollupSQL summarises raw samples from $3 up to $4 into buckets of $1
+// seconds, within the $2-day raw window. Both bounds are bucket boundaries.
+const rollupSQL = `
 WITH buckets AS (
   SELECT resource_id,
          date_bin(make_interval(secs => $1), sampled_at, timestamptz '1970-01-01') AS bucket,
@@ -497,7 +514,7 @@ WITH buckets AS (
          max(network_rx) AS network_rx, max(network_tx) AS network_tx,
          count(*) AS samples
   FROM metric_samples
-  WHERE sampled_at >= now() - make_interval(days => $2) AND sampled_at >= $3
+  WHERE sampled_at >= now() - make_interval(days => $2) AND sampled_at >= $3 AND sampled_at < $4
   GROUP BY resource_id, 2
 ), peaks AS (
   -- The peak each named reading reached in the bucket. Expanded to rows and
@@ -512,7 +529,7 @@ WITH buckets AS (
            e.key AS key,
            max((e.value)::numeric) AS peak
     FROM metric_samples s, LATERAL jsonb_each(s.values) AS e
-    WHERE s.sampled_at >= now() - make_interval(days => $2) AND s.sampled_at >= $3
+    WHERE s.sampled_at >= now() - make_interval(days => $2) AND s.sampled_at >= $3 AND s.sampled_at < $4
     GROUP BY 1, 2, 3
   ) per_key
   GROUP BY resource_id, bucket
@@ -531,26 +548,34 @@ ON CONFLICT (resource_id, bucket_seconds, bucket_start) DO UPDATE
 SET cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk,
     cpu_max = excluded.cpu_max, memory_max = excluded.memory_max, disk_max = excluded.disk_max,
     network_rx = excluded.network_rx, network_tx = excluded.network_tx,
-    values_max = excluded.values_max, samples = excluded.samples`,
-			p.rollupSeconds, p.rawRetentionDays, rollupFrom); err != nil {
-			return err
+    values_max = excluded.values_max, samples = excluded.samples`
+
+// SweepRollups summarises the whole raw window again. That is what repairs
+// buckets no save would revisit: rows left by an earlier bucket size, samples
+// written outside a save. It reads every retained sample, so it is the
+// expensive form: it runs in chunks, each its own statement, oldest first,
+// and never inside a save, which would hold the state document uncommitted
+// for as long as the sweep takes. A chunk that fails is reported and the
+// rest still run.
+func (p *Postgres) SweepRollups(ctx context.Context) error {
+	now := time.Now().UTC()
+	from := bucketStart(now.Add(-time.Duration(p.rawRetentionDays)*24*time.Hour), p.rollupSeconds)
+	var firstErr error
+	for start := from; start.Before(now) && ctx.Err() == nil; {
+		end := bucketStart(start.Add(rollupSweepChunk), p.rollupSeconds)
+		if !end.After(start) {
+			end = start.Add(time.Duration(p.rollupSeconds) * time.Second)
 		}
+		if !end.Before(now) {
+			end = rollupOpenEnd
+		}
+		if _, err := p.pool.Exec(ctx, rollupSQL, p.rollupSeconds, p.rawRetentionDays, start, end); err != nil && firstErr == nil {
+			firstErr = fmt.Errorf("rollup sweep from %s: %w", start.Format(time.RFC3339), err)
+		}
+		start = end
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM metric_samples WHERE sampled_at < now() - make_interval(days => $1)`, p.rawRetentionDays); err != nil {
-		return err
+	if firstErr == nil {
+		firstErr = ctx.Err()
 	}
-	if _, err := tx.Exec(ctx, `DELETE FROM metric_rollup WHERE bucket_start < now() - make_interval(days => $1)`, p.rollupRetentionDays); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	p.stateDigest, p.accessDigest = stateDigest, accessDigest
-	if sweep {
-		p.lastRollupSweep = now
-	}
-	memory.acknowledgeMetricBatch(metricCount)
-	memory.acknowledgeResourceChanges(changedResources, removedResources)
-	memory.acknowledgeInventories(changedInventories)
-	return nil
+	return firstErr
 }
