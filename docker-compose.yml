@@ -40,6 +40,11 @@ services:
       # agents at once.
       KLOUDVIEW_AGENT_CANARY: ${KLOUDVIEW_AGENT_CANARY:-}
       KLOUDVIEW_AGENT_CANARY_SOAK: ${KLOUDVIEW_AGENT_CANARY_SOAK:-10m}
+      # Metric retention: raw days, rollup days, rollup bucket seconds. See
+      # docs/postgresql.md before raising them; storage grows with the fleet.
+      KLOUDVIEW_METRIC_RAW_DAYS: ${KLOUDVIEW_METRIC_RAW_DAYS:-30}
+      KLOUDVIEW_METRIC_ROLLUP_DAYS: ${KLOUDVIEW_METRIC_ROLLUP_DAYS:-400}
+      KLOUDVIEW_METRIC_ROLLUP_SECONDS: ${KLOUDVIEW_METRIC_ROLLUP_SECONDS:-60}
       # What operators and agents reach this server on. A reverse proxy is
       # invisible from inside the process, so TLS has to be declared: the
       # startup hardening check warns while this is unset or http://.
