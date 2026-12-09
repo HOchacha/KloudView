@@ -155,5 +155,17 @@ check "deploy refuses to close a server to every other address" 1 "$rc"
 setup; echo "127.0.0.1|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=127.0.0.1:9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 check "deploy goes ahead when address and port match" 0 "$rc"
 
+# IPv6 is written in brackets in .env and without them by Docker; the health
+# check asks the address the server is published on.
+setup; echo "::1|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=[::1]:9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "curl http://\[::1\]:9080/healthz" "$M/calls"; c1=$?
+check "an IPv6 address in brackets matches, and is what the health check asks" 0 "$rc" $c1
+setup; echo "::1|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -qF "set KLOUDVIEW_PORT=[::1]:9080 there" "$M/out"; c1=$?
+check "the refusal names an IPv6 address the way compose reads it" 1 "$rc" $c1
+setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "curl http://127.0.0.1:8080/healthz" "$M/calls"; c1=$?
+check "a server on every address is asked on the loopback" 0 "$rc" $c1
+
 echo "passed $pass, failed $fail"
 [[ $fail == 0 ]]
