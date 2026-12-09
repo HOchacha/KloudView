@@ -217,7 +217,12 @@ func openTestPostgres(t *testing.T) (*Postgres, context.Context) {
 	if _, err := database.pool.Exec(ctx, `TRUNCATE kloudview_documents, metric_samples, metric_rollup, resources, agent_inventories`); err != nil {
 		t.Fatal(err)
 	}
-	return database.WithRetention(30, 400, 60), ctx
+	policy, err := ParseRetention(DefaultKindRetention, MetricRetention{RawDays: 30, RollupDays: 400})
+	if err != nil {
+		t.Fatal(err)
+	}
+	database.prunedTo = map[string]time.Time{}
+	return database.WithRetention(30, 400, 60).WithKindRetention(policy.ByKind), ctx
 }
 
 func rollupCPU(t *testing.T, database *Postgres, ctx context.Context, resourceID string, at time.Time) (float64, bool) {
@@ -293,5 +298,155 @@ func TestSweepRollupsCoversTheRawWindow(t *testing.T) {
 	var rows int
 	if err := database.pool.QueryRow(ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'node-a'`).Scan(&rows); err != nil || rows != 4 {
 		t.Fatalf("rollup rows = %d %v, want 4", rows, err)
+	}
+}
+
+func insertSample(t *testing.T, database *Postgres, ctx context.Context, id, kind string, at time.Time, cpu float64) {
+	t.Helper()
+	if _, err := database.pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values, kind) VALUES ($1, $2, $3, 0, 0, 0, 0, '{}', $4)`, id, at, cpu, kind); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertRollup(t *testing.T, database *Postgres, ctx context.Context, id, kind string, at time.Time) {
+	t.Helper()
+	if _, err := database.pool.Exec(ctx, `INSERT INTO metric_rollup (resource_id, bucket_start, bucket_seconds, kind, cpu, memory, disk, cpu_max, memory_max, disk_max, network_rx, network_tx, values_max, samples) VALUES ($1, $2, 60, $3, 1, 1, 1, 1, 1, 1, 0, 0, '{}', 1)`, id, bucketStart(at, 60), kind); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func insertResource(t *testing.T, database *Postgres, ctx context.Context, id, kind string) {
+	t.Helper()
+	if _, err := database.pool.Exec(ctx, `INSERT INTO resources (id, payload) VALUES ($1, jsonb_build_object('id', $1::text, 'type', $2::text))`, id, kind); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func count(t *testing.T, database *Postgres, ctx context.Context, query string, args ...any) int {
+	t.Helper()
+	var n int
+	if err := database.pool.QueryRow(ctx, query, args...).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A save records each sample's kind, and a kind that is never rolled up gets
+// no rollup rows.
+func TestSaveRecordsKindsAndSkipsUnrolledKinds(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "vm-1", Name: "vm", Type: domain.ResourceVM})
+	memory.UpsertResource(domain.Resource{ID: "proc-1", Name: "p", Type: domain.ResourceProcess})
+	now := time.Now().UTC().Truncate(time.Second)
+	memory.AddMetric(domain.MetricSample{ResourceID: "vm-1", Timestamp: now, CPU: 10})
+	memory.AddMetric(domain.MetricSample{ResourceID: "proc-1", Timestamp: now, CPU: 20})
+	memory.AddMetric(domain.MetricSample{ResourceID: "gone", Timestamp: now, CPU: 30})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatal(err)
+	}
+	for id, kind := range map[string]string{"vm-1": "vm", "proc-1": "process", "gone": ""} {
+		if n := count(t, database, ctx, `SELECT count(*) FROM metric_samples WHERE resource_id = $1 AND kind = $2`, id, kind); n != 1 {
+			t.Errorf("%s stored with kind %q: %d rows", id, kind, n)
+		}
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'vm-1' AND kind = 'vm'`); n != 1 {
+		t.Errorf("vm rollup rows = %d, want 1 with its kind", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'proc-1'`); n != 0 {
+		t.Errorf("process rollup rows = %d, want none", n)
+	}
+}
+
+// Each kind keeps what its own retention says. A row written before kinds
+// were recorded takes its resource's kind while the resource exists, and the
+// default once it does not; a deleted resource's rows keep the kind they were
+// written with.
+func TestPruneMetricsKeepsEachKindsOwnRetention(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	day := 24 * time.Hour
+	insertResource(t, database, ctx, "proc-legacy", "process")
+	raw := []struct {
+		id, kind string
+		age      time.Duration
+		kept     bool
+	}{
+		{"proc-1", "process", 20 * day, false},
+		{"proc-1", "process", 10 * day, true},
+		{"vm-1", "vm", 35 * day, false},
+		{"vm-1", "vm", 20 * day, true},
+		{"node-1", "node", 20 * day, true},
+		{"proc-legacy", "", 20 * day, false},
+		{"gone-legacy", "", 35 * day, false},
+		{"gone-legacy", "", 20 * day, true},
+	}
+	for _, row := range raw {
+		insertSample(t, database, ctx, row.id, row.kind, now.Add(-row.age), 1)
+	}
+	rollups := []struct {
+		id, kind string
+		age      time.Duration
+		kept     bool
+	}{
+		{"proc-1", "process", 2 * day, false},
+		{"proc-legacy", "", 2 * day, false},
+		{"vm-1", "vm", 100 * day, false},
+		{"vm-1", "vm", 50 * day, true},
+		{"node-1", "node", 300 * day, true},
+		{"node-1", "node", 401 * day, false},
+		{"gone-legacy", "", 300 * day, true},
+	}
+	for _, row := range rollups {
+		insertRollup(t, database, ctx, row.id, row.kind, now.Add(-row.age))
+	}
+	if err := database.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range raw {
+		n := count(t, database, ctx, `SELECT count(*) FROM metric_samples WHERE resource_id = $1 AND sampled_at = $2`, row.id, now.Add(-row.age))
+		if (n == 1) != row.kept {
+			t.Errorf("raw %s %q %s old: kept = %v, want %v", row.id, row.kind, row.age, n == 1, row.kept)
+		}
+	}
+	for _, row := range rollups {
+		n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = $1 AND bucket_start = $2`, row.id, bucketStart(now.Add(-row.age), 60))
+		if (n == 1) != row.kept {
+			t.Errorf("rollup %s %q %s old: kept = %v, want %v", row.id, row.kind, row.age, n == 1, row.kept)
+		}
+	}
+	// A second pass starts where the first stopped and finds nothing more.
+	if err := database.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The sweep does not roll up a kind that keeps no rollups, legacy rows of it
+// included, and a process's history past the rollup boundary is read raw.
+func TestUnrolledKindsAreNeitherSweptNorReadFromRollups(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	insertResource(t, database, ctx, "proc-legacy", "process")
+	insertSample(t, database, ctx, "proc-1", "process", now.Add(-time.Hour), 5)
+	insertSample(t, database, ctx, "proc-legacy", "", now.Add(-time.Hour), 6)
+	insertSample(t, database, ctx, "vm-1", "vm", now.Add(-time.Hour), 7)
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id IN ('proc-1', 'proc-legacy')`); n != 0 {
+		t.Fatalf("process rollup rows = %d, want none", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'vm-1' AND kind = 'vm'`); n != 1 {
+		t.Fatalf("vm rollup rows = %d, want 1", n)
+	}
+	// 40 days back is past every raw window, so a vm reads rollups and a
+	// process, having none, reads what raw it has.
+	items, err := database.MetricRange(ctx, "proc-1", now.Add(-40*24*time.Hour), now)
+	if err != nil || len(items) != 1 || items[0].CPU != 5 {
+		t.Fatalf("process history = %v %v, want its raw sample", items, err)
+	}
+	items, err = database.MetricRange(ctx, "vm-1", now.Add(-40*24*time.Hour), now)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("vm history = %v %v, want its rollup", items, err)
 	}
 }

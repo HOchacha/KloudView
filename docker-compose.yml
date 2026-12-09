@@ -45,6 +45,8 @@ services:
       KLOUDVIEW_METRIC_RAW_DAYS: ${KLOUDVIEW_METRIC_RAW_DAYS:-30}
       KLOUDVIEW_METRIC_ROLLUP_DAYS: ${KLOUDVIEW_METRIC_ROLLUP_DAYS:-400}
       KLOUDVIEW_METRIC_ROLLUP_SECONDS: ${KLOUDVIEW_METRIC_ROLLUP_SECONDS:-60}
+      # Per-kind metric retention; empty keeps the built-in table.
+      KLOUDVIEW_METRIC_RETENTION: ${KLOUDVIEW_METRIC_RETENTION:-}
       # What operators and agents reach this server on. A reverse proxy is
       # invisible from inside the process, so TLS has to be declared: the
       # startup hardening check warns while this is unset or http://.
