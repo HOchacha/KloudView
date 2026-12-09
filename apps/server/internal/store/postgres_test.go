@@ -201,3 +201,97 @@ func TestBucketStartFloorsToTheBucketHoldingTheInstant(t *testing.T) {
 		t.Errorf("a bucket size of zero changed the instant to %s", got)
 	}
 }
+
+func openTestPostgres(t *testing.T) (*Postgres, context.Context) {
+	t.Helper()
+	databaseURL := os.Getenv("KLOUDVIEW_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("KLOUDVIEW_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	database, err := OpenPostgres(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+	if _, err := database.pool.Exec(ctx, `TRUNCATE kloudview_documents, metric_samples, metric_rollup, resources, agent_inventories`); err != nil {
+		t.Fatal(err)
+	}
+	return database.WithRetention(30, 400, 60), ctx
+}
+
+func rollupCPU(t *testing.T, database *Postgres, ctx context.Context, resourceID string, at time.Time) (float64, bool) {
+	t.Helper()
+	var cpu float64
+	err := database.pool.QueryRow(ctx, `SELECT cpu FROM metric_rollup WHERE resource_id = $1 AND bucket_start = $2`, resourceID, bucketStart(at, 60)).Scan(&cpu)
+	if err != nil {
+		return 0, false
+	}
+	return cpu, true
+}
+
+// A save summarises only the buckets its own samples landed in. Re-reading the
+// whole raw window inside a save held the state document uncommitted for as
+// long as that took, which on a large database was minutes.
+func TestSaveSummarisesOnlyWhatItCarries(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	old := time.Now().UTC().Add(-48 * time.Hour).Truncate(time.Second)
+	if _, err := database.pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values) VALUES ('node-old', $1, 10, 0, 0, 0, 0, '{}')`, old); err != nil {
+		t.Fatal(err)
+	}
+	memory := NewMemory()
+	now := time.Now().UTC().Truncate(time.Second)
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-new", Timestamp: now, CPU: 70})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatal(err)
+	}
+	if cpu, ok := rollupCPU(t, database, ctx, "node-new", now); !ok || cpu != 70 {
+		t.Fatalf("the saved sample's bucket = %v %v, want 70", cpu, ok)
+	}
+	if _, ok := rollupCPU(t, database, ctx, "node-old", old); ok {
+		t.Fatal("a save summarised a bucket it carried no sample for")
+	}
+}
+
+// The sweep covers the whole raw window, chunk by chunk, and repairs a bucket
+// no save would revisit.
+func TestSweepRollupsCoversTheRawWindow(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	samples := []struct {
+		at  time.Time
+		cpu float64
+	}{
+		{now.Add(-29 * 24 * time.Hour), 20},
+		{now.Add(-3 * 24 * time.Hour), 30},
+		// Two in one bucket, either side of nothing: averaged together.
+		{bucketStart(now.Add(-7*time.Hour), 60).Add(5 * time.Second), 40},
+		{bucketStart(now.Add(-7*time.Hour), 60).Add(25 * time.Second), 60},
+		{now.Add(-time.Minute), 90},
+		// Past the raw window: retention, not the sweep, decides it.
+		{now.Add(-31 * 24 * time.Hour), 99},
+	}
+	for _, sample := range samples {
+		if _, err := database.pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values) VALUES ('node-a', $1, $2, 0, 0, 0, 0, '{"load":1}')`, sample.at, sample.cpu); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		at  time.Time
+		cpu float64
+	}{{samples[0].at, 20}, {samples[1].at, 30}, {samples[2].at, 50}, {samples[4].at, 90}} {
+		if cpu, ok := rollupCPU(t, database, ctx, "node-a", want.at); !ok || cpu != want.cpu {
+			t.Errorf("bucket at %s = %v %v, want %v", want.at, cpu, ok, want.cpu)
+		}
+	}
+	if _, ok := rollupCPU(t, database, ctx, "node-a", samples[5].at); ok {
+		t.Error("the sweep summarised a sample past the raw window")
+	}
+	var rows int
+	if err := database.pool.QueryRow(ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'node-a'`).Scan(&rows); err != nil || rows != 4 {
+		t.Fatalf("rollup rows = %d %v, want 4", rows, err)
+	}
+}

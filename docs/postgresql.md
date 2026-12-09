@@ -70,6 +70,14 @@ full resolution for `KLOUDVIEW_METRIC_RAW_DAYS` (30). Before they age out they a
 summarised into `metric_rollup` at `KLOUDVIEW_METRIC_ROLLUP_SECONDS` (60) buckets and
 kept for `KLOUDVIEW_METRIC_ROLLUP_DAYS` (400).
 
+Each save summarises the buckets its own samples landed in. Once a day, starting 15
+minutes after the server starts, a sweep summarises the whole raw window again, which
+repairs buckets no save would revisit, such as those left by an earlier bucket size. It
+runs beside the saves, in six-hour chunks that are each their own statement, so it never
+holds a state save back for longer than one chunk. The server logs `metric rollup sweep
+finished` with how long it took, or `metric rollup sweep incomplete` with the first chunk
+that failed.
+
 A rollup stores the mean **and the peak** of CPU, memory, and disk. Reads outside the
 raw window return the peak, so a spike that lasted seconds is still visible a year
 later instead of being averaged into the background.

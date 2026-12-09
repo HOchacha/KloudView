@@ -121,6 +121,9 @@ func main() {
 			persist(ctx, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
+	if database != nil {
+		go sweepRollups(ctx, database)
+	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
 	go func() { errors <- server.ListenAndServe() }()
@@ -214,6 +217,34 @@ func persist(ctx context.Context, memory *store.Memory, accessEngine *access.Eng
 				reportedDrops = dropped
 			}
 		}
+	}
+}
+
+// The full rollup sweep repairs what the per-save rollup cannot reach. It
+// reads the whole raw window, which on a large fleet is minutes of database
+// work, so it waits until a fresh start has settled and then runs daily
+// rather than on every start.
+const (
+	rollupSweepDelay    = 15 * time.Minute
+	rollupSweepInterval = 24 * time.Hour
+)
+
+func sweepRollups(ctx context.Context, database *store.Postgres) {
+	timer := time.NewTimer(rollupSweepDelay)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		started := time.Now()
+		if err := database.SweepRollups(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("metric rollup sweep incomplete", "error", err, "duration", time.Since(started).Round(time.Second))
+		} else if ctx.Err() == nil {
+			slog.Info("metric rollup sweep finished", "duration", time.Since(started).Round(time.Second))
+		}
+		timer.Reset(rollupSweepInterval)
 	}
 }
 
