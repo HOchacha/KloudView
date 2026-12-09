@@ -3,7 +3,7 @@
 # release.yml publishes one from v0.3.2 on (compose.yml and IMAGE checksummed).
 set -e
 M="${MOCK:?run through run-tests.sh}"
-rm -rf "$M/fix" "$M/kv" "$M/calls" "$M/health" "$M/failnew" "$M/badpw" "$M/nopull" "$M/noimage" "$M/ssh.log" "$M/remote dir" "$M/wrongimage" "$M/old"
+rm -rf "$M/fix" "$M/kv" "$M/calls" "$M/health" "$M/failnew" "$M/badpw" "$M/nopull" "$M/noimage" "$M/ssh.log" "$M/remote dir" "$M/wrongimage" "$M/old" "$M/slowstart" "$M/logs"
 mkdir -p "$M/fix" "$M/kv"
 D=sha256:$(printf 'a%.0s' $(seq 1 64))
 cd "$M/fix"
