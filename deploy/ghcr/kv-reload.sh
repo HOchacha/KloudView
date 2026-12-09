@@ -331,6 +331,11 @@ report_errors() {
 
 prune_backups() {
 	local old
+	# The logs of deploys and rollbacks, as many as the backups kept.
+	old=$(find "$KV_DIR/logs" -mindepth 1 -maxdepth 1 -type f -name '20*.log' 2>/dev/null | sort | head -n "-$KV_KEEP") || true
+	if [[ -n $old ]]; then
+		while IFS= read -r file; do rm -f -- "$file"; done <<<"$old"
+	fi
 	old=$(find "$KV_DIR/backups" -mindepth 1 -maxdepth 1 -type d -name '20*' | sort | head -n "-$KV_KEEP")
 	[[ -z $old ]] && return
 	say "Removing backups beyond the newest $KV_KEEP"
