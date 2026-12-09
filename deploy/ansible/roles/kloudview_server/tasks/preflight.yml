@@ -1,0 +1,27 @@
+- name: Check the secrets meet the server's own rules
+  ansible.builtin.assert:
+    that:
+      - kloudview_enrollment_token | length >= 16
+      - kloudview_agent_credential_key | length >= 32
+      - kloudview_enrollment_token != kloudview_agent_credential_key
+      - kloudview_postgres_password | length > 0
+      - kloudview_admin_password | length > 0
+    fail_msg: >-
+      The enrollment token needs 16 characters, the credential key 32, and the
+      two must differ. The server refuses to start otherwise.
+    quiet: true
+  no_log: true
+
+- name: Warn when the public address is not https
+  ansible.builtin.debug:
+    msg: >-
+      kloudview_public_url is '{{ kloudview_public_url }}'. The agent installer
+      is piped into a root shell, so serve it over https before using it on a
+      network you do not control.
+  when: not (kloudview_public_url | default('')).startswith('https://')
+
+- name: Know the mode
+  ansible.builtin.assert:
+    that: kloudview_server_mode in ["release", "source"]
+    fail_msg: kloudview_server_mode is release or source, not {{ kloudview_server_mode }}.
+    quiet: true

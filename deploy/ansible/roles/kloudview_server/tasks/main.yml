@@ -1,0 +1,10 @@
+- name: Preflight
+  ansible.builtin.import_tasks: preflight.yml
+
+- name: Deploy a published release
+  ansible.builtin.include_tasks: release.yml
+  when: kloudview_server_mode == 'release'
+
+- name: Build and start a commit of this repository
+  ansible.builtin.include_tasks: source.yml
+  when: kloudview_server_mode == 'source'

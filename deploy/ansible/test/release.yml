@@ -1,0 +1,41 @@
+# The server side of a release deploy and of rollback.yml, run on this machine
+# against deploy/ghcr/test's fake docker and curl. GitHub is left out: the
+# facts release_github.yml would settle are given here. run-tests.sh runs it.
+- name: Release deploy against a fake host
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    kloudview_server_mode: release
+    kloudview_server_release: v0.3.1
+    kloudview_server_install_dir: "{{ lookup('ansible.builtin.env', 'KV_DIR') }}"
+    kloudview_server_file_owner: "{{ lookup('ansible.builtin.env', 'USER') }}"
+    kloudview_server_health_wait: 8
+    kloudview_enrollment_token: tok123
+    kloudview_agent_credential_key: key456
+    kloudview_postgres_password: pw
+    kloudview_admin_password: adm
+    kloudview_public_url: https://kloudview.test
+    kloudview_test_action: deploy
+  tasks:
+    - name: Stand in for GitHub
+      ansible.builtin.set_fact:
+        kloudview_server_image: "ghcr.io/hochacha/kloudview-server@sha256:{{ 'a' * 64 }}"
+        kloudview_server_release_commit: "{{ '0' * 40 }}"
+        kloudview_server_script: "{{ lookup('ansible.builtin.file', '../../ghcr/kv-reload.sh', rstrip=false) }}"
+
+    - name: Checksum the script
+      ansible.builtin.set_fact:
+        kloudview_server_script_sha256: "{{ kloudview_server_script | hash('sha256') }}"
+
+    - name: Deploy
+      ansible.builtin.include_role:
+        name: kloudview_server
+        tasks_from: release_host.yml
+      when: kloudview_test_action == 'deploy'
+
+    - name: Roll back
+      ansible.builtin.include_role:
+        name: kloudview_server
+        tasks_from: rollback.yml
+      when: kloudview_test_action == 'rollback'

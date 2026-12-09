@@ -1,0 +1,14 @@
+# Restores the backup a release deploy took and starts what ran before it:
+#
+#   ansible-playbook rollback.yml -e kloudview_server_backup=<backup>
+#
+# The backups are listed by `kv-reload.sh status` on the server, and a failed
+# deploy prints the one it took. Everything written since is lost.
+- name: Roll the KloudView server back to a backup
+  hosts: kloudview_server
+  become: true
+  tasks:
+    - name: Roll back
+      ansible.builtin.include_role:
+        name: kloudview_server
+        tasks_from: rollback.yml

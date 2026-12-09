@@ -1,0 +1,93 @@
+# Restores a backup kv-reload.sh took before a deploy, and starts what was
+# running then. Everything written since that backup is lost; it asks first.
+- name: Name a backup
+  ansible.builtin.assert:
+    that: kloudview_server_backup is match('^[A-Za-z0-9][A-Za-z0-9._-]*$')
+    fail_msg: >-
+      Set kloudview_server_backup to a backup as `kv-reload.sh status` lists it,
+      e.g. -e kloudview_server_backup=20261209T070000Z-v0.4.0. A failed deploy
+      prints the one it took.
+    quiet: true
+
+- name: Restore one server at a time
+  ansible.builtin.assert:
+    that: ansible_play_hosts_all | length == 1
+    fail_msg: The play targets {{ ansible_play_hosts_all | length }} hosts; use --limit.
+    quiet: true
+
+- name: Find the installed kv-reload.sh
+  ansible.builtin.stat:
+    path: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh"
+  register: kloudview_server_script_now
+
+- name: Require kv-reload.sh
+  ansible.builtin.assert:
+    that: kloudview_server_script_now.stat.exists
+    fail_msg: >-
+      {{ kloudview_server_install_dir }}/bin/kv-reload.sh is not there, so no
+      release deploy took a backup here.
+    quiet: true
+
+- name: Find the backup
+  ansible.builtin.stat:
+    path: "{{ kloudview_server_install_dir }}/backups/{{ kloudview_server_backup }}/db.dump"
+  register: kloudview_server_backup_dump
+
+- name: Require the backup
+  ansible.builtin.assert:
+    that: kloudview_server_backup_dump.stat.exists
+    fail_msg: "No backup {{ kloudview_server_backup }} under {{ kloudview_server_install_dir }}/backups."
+    quiet: true
+
+- name: Read what runs now
+  ansible.builtin.command:
+    cmd: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh status"
+  environment:
+    KV_DIR: "{{ kloudview_server_install_dir }}"
+    KV_PROJECT: "{{ kloudview_server_compose_project }}"
+  register: kloudview_server_status
+  changed_when: false
+
+- name: Show the plan
+  ansible.builtin.debug:
+    msg: "{{ kloudview_server_status.stdout_lines + kloudview_server_plan }}"
+  vars:
+    kloudview_server_plan:
+      - ""
+      - "restore    {{ kloudview_server_backup }}: the database and data volume as they were, and the release that ran then"
+      - "loses      everything written since that backup"
+
+- name: Ask before restoring
+  ansible.builtin.pause:
+    prompt: "Type ROLLBACK to restore {{ kloudview_server_backup }} on {{ inventory_hostname }}"
+  register: kloudview_server_answer
+  when: kloudview_server_confirm != 'yes'
+
+- name: Require the answer
+  ansible.builtin.assert:
+    that: kloudview_server_answer.user_input | default('') | trim == 'ROLLBACK'
+    fail_msg: Not confirmed; nothing was changed.
+    quiet: true
+  when: kloudview_server_confirm != 'yes'
+
+- name: Roll back
+  ansible.builtin.command:
+    cmd: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh rollback {{ kloudview_server_backup }}"
+  environment:
+    KV_DIR: "{{ kloudview_server_install_dir }}"
+    KV_HEALTH_WAIT: "{{ kloudview_server_health_wait }}"
+    KV_YES: "1"
+  async: "{{ kloudview_server_deploy_timeout }}"
+  poll: 15
+  register: kloudview_server_rollback
+  failed_when: false
+  changed_when: true
+
+- name: Show the rollback
+  ansible.builtin.debug:
+    msg: "{{ kloudview_server_rollback.stdout_lines | default([]) + kloudview_server_rollback.stderr_lines | default([]) }}"
+
+- name: Fail when the restored server is not healthy
+  ansible.builtin.fail:
+    msg: "The rollback did not finish; see the output above and docker logs on the server."
+  when: kloudview_server_rollback.rc | default(1) != 0

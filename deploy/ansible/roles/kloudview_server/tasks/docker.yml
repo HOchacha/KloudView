@@ -1,0 +1,16 @@
+- name: Install Docker, Compose, rsync and curl
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose-v2
+      - rsync
+      - curl
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Start Docker
+  ansible.builtin.systemd_service:
+    name: docker
+    state: started
+    enabled: true
