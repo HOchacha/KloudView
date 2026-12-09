@@ -54,6 +54,10 @@ for extra in '{"KLOUDVIEW_POSTGRES_PASSWORD": "other"}' '{"KLOUDVIEW_PORT": "908
 	c=0; untouched || c=1; grep -q "It names $key" "$M/out" || c=1
 	check "deploy: an extra setting may not be $key" 2 "$rc" $c
 done
+# $ would also match before a final line break; the key has to end there.
+setup; rc=$(play -e kloudview_server_confirm=yes -e '{"kloudview_server_env_extra": {"KLOUDVIEW_X\n": "1"}}')
+c=0; untouched || c=1; grep -q 'It names KLOUDVIEW_X' "$M/out" || c=1
+check "deploy: an extra key ending in a line break stops it" 2 "$rc" $c
 setup; rc=$(play -e kloudview_server_confirm=yes -e '{"kloudview_server_env_extra": {"KLOUDVIEW_METRIC_RETENTION": "process=7/0\nKLOUDVIEW_POSTGRES_PASSWORD=x"}}')
 c=0; untouched || c=1; grep -q 'line break in the value of KLOUDVIEW_METRIC_RETENTION' "$M/out" || c=1
 grep -q 'KLOUDVIEW_POSTGRES_PASSWORD=x' "$M/out" && c=1
