@@ -392,7 +392,8 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 	if err != nil {
 		return err
 	}
-	metrics, metricCount := memory.pendingMetricBatch()
+	batch := memory.pendingMetricBatch()
+	metrics := batch.samples
 	changedResources, removedResources := memory.PendingResourceChanges()
 	changedInventories := memory.PendingInventories()
 	stateDigest := sha256.Sum256(stateData)
@@ -492,7 +493,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 		return err
 	}
 	p.stateDigest, p.accessDigest = stateDigest, accessDigest
-	memory.acknowledgeMetricBatch(metricCount)
+	memory.acknowledgeMetricBatch(batch)
 	memory.acknowledgeResourceChanges(changedResources, removedResources)
 	memory.acknowledgeInventories(changedInventories)
 	return nil
