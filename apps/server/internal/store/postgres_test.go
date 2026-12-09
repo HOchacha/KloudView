@@ -360,8 +360,8 @@ func TestSaveRecordsKindsAndSkipsUnrolledKinds(t *testing.T) {
 
 // Each kind keeps what its own retention says. A row written before kinds
 // were recorded takes its resource's kind while the resource exists, and the
-// default once it does not; a deleted resource's rows keep the kind they were
-// written with.
+// kind its ID was derived for once it does not, and the default when the ID
+// names none; a deleted resource's rows keep the kind they were written with.
 func TestPruneMetricsKeepsEachKindsOwnRetention(t *testing.T) {
 	database, ctx := openTestPostgres(t)
 	now := time.Now().UTC().Truncate(time.Second)
@@ -380,6 +380,12 @@ func TestPruneMetricsKeepsEachKindsOwnRetention(t *testing.T) {
 		{"proc-legacy", "", 20 * day, false},
 		{"gone-legacy", "", 35 * day, false},
 		{"gone-legacy", "", 20 * day, true},
+		{"process-node-a-42", "", 20 * day, false},
+		{"process-node-a-42", "", 10 * day, true},
+		{"vm-node-a-web", "", 35 * day, false},
+		{"vm-node-a-web", "", 20 * day, true},
+		{"node-gone", "", 35 * day, false},
+		{"node-gone", "", 20 * day, true},
 	}
 	for _, row := range raw {
 		insertSample(t, database, ctx, row.id, row.kind, now.Add(-row.age), 1)
@@ -396,6 +402,11 @@ func TestPruneMetricsKeepsEachKindsOwnRetention(t *testing.T) {
 		{"node-1", "node", 300 * day, true},
 		{"node-1", "node", 401 * day, false},
 		{"gone-legacy", "", 300 * day, true},
+		{"process-node-a-42", "", 2 * day, false},
+		{"vm-node-a-web", "", 100 * day, false},
+		{"vm-node-a-web", "", 50 * day, true},
+		{"container-node-a-db", "", 100 * day, false},
+		{"node-gone", "", 300 * day, true},
 	}
 	for _, row := range rollups {
 		insertRollup(t, database, ctx, row.id, row.kind, now.Add(-row.age))

@@ -530,7 +530,13 @@ var rollupOpenEnd = time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // sampleKind is a raw sample's kind: the one it was written with, or for a
 // row written before kinds were recorded, its resource's while that exists.
-const sampleKind = `coalesce(nullif(s.kind, ''), (SELECT r.payload->>'type' FROM resources r WHERE r.id = s.resource_id), '')`
+// Once the resource is gone, an ID the server derived from an inventory or a
+// metrics report still names the kind it was made for ("process-<node>-<pid>"
+// and so on); nodes and hypervisors share one prefix and take the default.
+const sampleKind = `coalesce(nullif(s.kind, ''), (SELECT r.payload->>'type' FROM resources r WHERE r.id = s.resource_id),
+  CASE WHEN starts_with(s.resource_id, 'process-') THEN 'process'
+       WHEN starts_with(s.resource_id, 'vm-') THEN 'vm'
+       WHEN starts_with(s.resource_id, 'container-') THEN 'container' END, '')`
 
 // rollupSQL summarises raw samples from $3 up to $4 into buckets of $1
 // seconds, leaving out the kinds in $2, which are never rolled up. Both
