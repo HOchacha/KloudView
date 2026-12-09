@@ -240,20 +240,42 @@ backup() {
 
 meta_value() { grep -E "^$2=" "$1/meta" | head -n 1 | cut -d= -f2-; }
 
+# KLOUDVIEW_PORT split into the address it names, brackets dropped, and the
+# port: "9080", "127.0.0.1:9080" and "[::1]:9080" as compose reads them.
+port_address() {
+	local value="${1:-8080}" address=""
+	[[ $value == *:* ]] && address="${value%:*}"
+	address="${address#[}"
+	printf '%s' "${address%]}"
+}
+port_number() {
+	local value="${1:-8080}"
+	printf '%s' "${value##*:}"
+}
+
+# Where the health check asks: the address the server is published on, or
+# the loopback when it is published on every address.
+healthz_url() {
+	local value address
+	value=$(env_value KLOUDVIEW_PORT)
+	address=$(port_address "$value")
+	case $address in
+	"" | 0.0.0.0 | ::) address=127.0.0.1 ;;
+	*:*) address="[$address]" ;;
+	esac
+	printf 'http://%s:%s/healthz' "$address" "$(port_number "$value")"
+}
+
 # The version the server reports, or its image tag when it is not answering.
 running_version() {
-	local port version
-	port=$(env_value KLOUDVIEW_PORT)
-	port="${port##*:}"
-	version=$(curl -fsS --max-time 3 "http://127.0.0.1:${port:-8080}/healthz" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') || true
+	local version
+	version=$(curl -fsS --max-time 3 "$(healthz_url)" 2>/dev/null | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') || true
 	if [[ -z $version && -n ${1:-} ]]; then version=$(docker inspect --format '{{.Config.Image}}' "$1" | sed -n 's/.*:\(v[0-9][^:]*\)$/\1/p'); fi
 	printf '%s' "${version:-unknown}"
 }
 
 wait_healthy() {
-	local project="$1" expected="$2" container status version port
-	port=$(env_value KLOUDVIEW_PORT)
-	port="${port##*:}"
+	local project="$1" expected="$2" container status version
 	# A server loading a large state takes a while to listen, and Docker can
 	# mark it unhealthy before it does. Unhealthy is not final; only a
 	# container that stopped is, and otherwise it has until the deadline.
@@ -262,7 +284,7 @@ wait_healthy() {
 		container=$(service_container "$project" server)
 		status=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' "$container" 2>/dev/null || true)
 		if [[ $status == healthy ]]; then
-			version=$(curl -fsS --max-time 3 "http://127.0.0.1:${port:-8080}/healthz" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') || true
+			version=$(curl -fsS --max-time 3 "$(healthz_url)" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p') || true
 			if [[ -z $expected || $version == "$expected" ]]; then return 0; fi
 			warn "healthy, but reports version '$version', not $expected"
 			return 1
@@ -339,13 +361,16 @@ check_port() {
 	running_addr="${binding%|*}" running_port="${binding##*|}"
 	wanted=$(env_value KLOUDVIEW_PORT)
 	wanted="${wanted:-8080}"
-	wanted_port="${wanted##*:}" wanted_addr=""
-	[[ $wanted == *:* ]] && wanted_addr="${wanted%:*}"
-	# No address and 0.0.0.0 both mean every interface.
-	[[ $running_addr == 0.0.0.0 ]] && running_addr=""
-	[[ $wanted_addr == 0.0.0.0 ]] && wanted_addr=""
+	wanted_port=$(port_number "$wanted")
+	wanted_addr=$(port_address "$wanted")
+	# No address, 0.0.0.0 and :: all mean every interface, as in healthz_url.
+	[[ $running_addr == 0.0.0.0 || $running_addr == :: ]] && running_addr=""
+	[[ $wanted_addr == 0.0.0.0 || $wanted_addr == :: ]] && wanted_addr=""
 	if [[ $running_port != "$wanted_port" || $running_addr != "$wanted_addr" ]]; then
-		die "the running server is published on ${running_addr:-every address}, port $running_port, but $ENV_FILE gives KLOUDVIEW_PORT=$wanted; set KLOUDVIEW_PORT=${running_addr:+$running_addr:}$running_port there. Nothing was changed"
+		# Written back the way compose reads it: an IPv6 address in brackets.
+		local suggested="$running_addr"
+		[[ $suggested == *:* ]] && suggested="[$suggested]"
+		die "the running server is published on ${running_addr:-every address}, port $running_port, but $ENV_FILE gives KLOUDVIEW_PORT=$wanted; set KLOUDVIEW_PORT=${suggested:+$suggested:}$running_port there. Nothing was changed"
 	fi
 }
 
