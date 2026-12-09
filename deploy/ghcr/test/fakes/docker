@@ -25,7 +25,8 @@ case "$1" in
    f="$3"; c="$4"
    case "$f" in
     "{{.Image}}") cat "$MOCK/runid";;
-    *PortBindings*) cat "$MOCK/port" 2>/dev/null || echo "8080 ";;
+    # HostIp|HostPort of the published 8080, as the inspect template prints it.
+    *PortBindings*) cat "$MOCK/port" 2>/dev/null || echo "|8080 ";;
     *State.Running*) echo true;;
     *Config.Env*) printf 'KLOUDVIEW_ENROLLMENT_TOKEN=tok123\nKLOUDVIEW_AGENT_CREDENTIAL_KEY=key456\nKLOUDVIEW_DATABASE_URL=postgres://kloudview:pw@postgres:5432/kloudview?sslmode=disable\n';;
     *Networks*) echo "kloudview_default ";;

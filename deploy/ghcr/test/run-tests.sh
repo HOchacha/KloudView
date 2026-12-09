@@ -138,12 +138,22 @@ check "remote: install makes a new directory root's alone" 0 "$rc" $c1
 unset KV_REMOTE_DIR KV_SUDO
 
 # The server is published on the port .env names, or nothing changes.
-setup; echo "9080 " >"$M/port"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
-grep -q "published on host port 9080" "$M/out"; c1=$?
+setup; echo "|9080 " >"$M/port"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "set KLOUDVIEW_PORT=9080 there" "$M/out"; c1=$?
 c2=0; [[ -d $M/kv/backups ]] && c2=1
 check "deploy refuses when KLOUDVIEW_PORT is not the running port" 1 "$rc" $((c1 + c2))
-setup; echo "9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+setup; echo "0.0.0.0|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 check "deploy goes ahead when KLOUDVIEW_PORT matches" 0 "$rc"
+
+# ... and on the address it names: a server kept to 127.0.0.1 behind a proxy
+# is not opened to every network, nor one the agents reach closed to them.
+setup; echo "127.0.0.1|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "set KLOUDVIEW_PORT=127.0.0.1:9080 there" "$M/out"; c1=$?
+check "deploy refuses to open a loopback-only server to every address" 1 "$rc" $c1
+setup; echo "|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=127.0.0.1:9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "deploy refuses to close a server to every other address" 1 "$rc"
+setup; echo "127.0.0.1|9080 " >"$M/port"; echo 'KLOUDVIEW_PORT=127.0.0.1:9080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "deploy goes ahead when address and port match" 0 "$rc"
 
 echo "passed $pass, failed $fail"
 [[ $fail == 0 ]]

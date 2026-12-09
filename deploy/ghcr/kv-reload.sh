@@ -326,18 +326,26 @@ runs_release() {
 	return 1
 }
 
-# The running server must be published on the host port .env names. Compose
-# publishes KLOUDVIEW_PORT (default 8080), so a mismatch moves the server off
-# the port agents and the console use, and the health check would then ask
-# whatever else listens there.
+# The running server must be published where .env says. Compose publishes
+# KLOUDVIEW_PORT (default 8080, or address:port). A different port moves the
+# server off the one agents and the console use, and the health check would
+# then ask whatever else listens there. A different address either opens a
+# server kept to one interface, such as 127.0.0.1 behind a proxy, to every
+# network, or closes it to the agents.
 check_port() {
-	local server="$1" running wanted
-	running=$(docker inspect --format '{{range $port, $bindings := .HostConfig.PortBindings}}{{if eq $port "8080/tcp"}}{{range $bindings}}{{.HostPort}} {{end}}{{end}}{{end}}' "$server" | awk '{print $1}')
+	local server="$1" binding running_port running_addr wanted wanted_port wanted_addr
+	binding=$(docker inspect --format '{{range $port, $bindings := .HostConfig.PortBindings}}{{if eq $port "8080/tcp"}}{{range $bindings}}{{.HostIp}}|{{.HostPort}} {{end}}{{end}}{{end}}' "$server" | awk '{print $1}')
+	[[ -n $binding ]] || return 0
+	running_addr="${binding%|*}" running_port="${binding##*|}"
 	wanted=$(env_value KLOUDVIEW_PORT)
 	wanted="${wanted:-8080}"
-	wanted="${wanted##*:}"
-	if [[ -n $running && $running != "$wanted" ]]; then
-		die "the running server is published on host port $running, but $ENV_FILE gives ${wanted}; set KLOUDVIEW_PORT=$running there. Nothing was changed"
+	wanted_port="${wanted##*:}" wanted_addr=""
+	[[ $wanted == *:* ]] && wanted_addr="${wanted%:*}"
+	# No address and 0.0.0.0 both mean every interface.
+	[[ $running_addr == 0.0.0.0 ]] && running_addr=""
+	[[ $wanted_addr == 0.0.0.0 ]] && wanted_addr=""
+	if [[ $running_port != "$wanted_port" || $running_addr != "$wanted_addr" ]]; then
+		die "the running server is published on ${running_addr:-every address}, port $running_port, but $ENV_FILE gives KLOUDVIEW_PORT=$wanted; set KLOUDVIEW_PORT=${running_addr:+$running_addr:}$running_port there. Nothing was changed"
 	fi
 }
 
