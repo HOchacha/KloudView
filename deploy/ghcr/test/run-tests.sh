@@ -166,6 +166,10 @@ check "the refusal names an IPv6 address the way compose reads it" 1 "$rc" $c1
 setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 grep -q "curl http://127.0.0.1:8080/healthz" "$M/calls"; c1=$?
 check "a server on every address is asked on the loopback" 0 "$rc" $c1
+setup; echo "::|8080 " >"$M/port"; echo 'KLOUDVIEW_PORT=8080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check ":: is every address, as no address is" 0 "$rc"
+setup; echo 'KLOUDVIEW_PORT=[::]:8080' >>"$M/kv/.env"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+check "[::] in .env is every address, as no address is" 0 "$rc"
 
 echo "passed $pass, failed $fail"
 [[ $fail == 0 ]]

@@ -363,9 +363,9 @@ check_port() {
 	wanted="${wanted:-8080}"
 	wanted_port=$(port_number "$wanted")
 	wanted_addr=$(port_address "$wanted")
-	# No address and 0.0.0.0 both mean every interface.
-	[[ $running_addr == 0.0.0.0 ]] && running_addr=""
-	[[ $wanted_addr == 0.0.0.0 ]] && wanted_addr=""
+	# No address, 0.0.0.0 and :: all mean every interface, as in healthz_url.
+	[[ $running_addr == 0.0.0.0 || $running_addr == :: ]] && running_addr=""
+	[[ $wanted_addr == 0.0.0.0 || $wanted_addr == :: ]] && wanted_addr=""
 	if [[ $running_port != "$wanted_port" || $running_addr != "$wanted_addr" ]]; then
 		# Written back the way compose reads it: an IPv6 address in brackets.
 		local suggested="$running_addr"
