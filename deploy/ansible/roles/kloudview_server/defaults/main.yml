@@ -1,0 +1,73 @@
+kloudview_server_install_dir: /opt/kloudview
+kloudview_server_install_docker: true
+
+# How the server is deployed:
+#   release  a published release: its image by digest, its compose file and its
+#            agent builds, moved in by deploy/ghcr/kv-reload.sh with a backup
+#            first. kloudview_server_release names it.
+#   source   a commit of this repository, built on the server. Only for
+#            development: nothing is backed up and the image is not a release.
+kloudview_server_mode: release
+
+# --- release mode -----------------------------------------------------------
+
+# The release to deploy, e.g. v0.4.1. Required; there is no "latest", so a
+# rerun never moves production somewhere nobody chose.
+kloudview_server_release: ""
+# Where releases are published, and the branch a release must come from.
+kloudview_server_repo: HOchacha/KloudView
+kloudview_server_release_branch: main
+kloudview_server_github_api: https://api.github.com
+# Optional; only raises the API's rate limit. Read from the control node's
+# environment so it is never written to a file.
+kloudview_server_github_token: "{{ lookup('ansible.builtin.env', 'GITHUB_TOKEN') }}"
+# Compose project that owns the database. Empty lets kv-reload.sh find it from
+# the database volume, which is right unless two deployments share the host.
+kloudview_server_compose_project: ""
+# Seconds a new server has to report healthy (kv-reload.sh KV_HEALTH_WAIT).
+kloudview_server_health_wait: 300
+# Longest a deploy or rollback may run, backup included. A large database
+# dumps for a long time.
+kloudview_server_deploy_timeout: 14400
+# Owner of .env and kv-reload.sh. root on a real server; the tests run as
+# whoever runs them.
+kloudview_server_file_owner: root
+# Set to yes (-e kloudview_server_confirm=yes) to deploy without typing the
+# release at the prompt. For automation that already has a person's approval.
+kloudview_server_confirm: ""
+# Backup to restore with rollback.yml, as kv-reload.sh status lists it.
+kloudview_server_backup: ""
+
+# --- source mode ------------------------------------------------------------
+
+# What is deployed is a commit, not the working tree: untracked files such as a
+# local .env never leave the control node.
+kloudview_server_repo_root: "{{ playbook_dir }}/../.."
+kloudview_server_git_ref: HEAD
+# Reported by GET /healthz and GET /api/v1/system/info. Release mode reports
+# the release.
+kloudview_server_version: dev
+# Agent builds the server offers. `make verify-agent-binaries VERSION=x.y.z`
+# writes them here on the control node; the installer cannot run without them.
+# Release mode takes them from the release.
+kloudview_server_agent_dist: "{{ kloudview_server_repo_root }}/dist"
+kloudview_server_require_agent_builds: true
+kloudview_server_source_compose_project: kloudview
+
+# --- both -------------------------------------------------------------------
+
+kloudview_server_agent_target_version: ""
+kloudview_server_agent_canary: ""
+kloudview_server_agent_canary_soak: 10m
+# Host port the server is published on, or address:port (127.0.0.1:8080) to
+# keep it to the host for a reverse proxy. Release mode writes it as
+# KLOUDVIEW_PORT and stops when the host's .env names another, since moving it
+# would cut agents off. kloudview_public_url names the same port unless a proxy
+# sits in front.
+kloudview_server_http_port: "8080"
+kloudview_server_healthz_url: "http://127.0.0.1:{{ kloudview_server_http_port | string | split(':') | last }}/healthz"
+# Further KLOUDVIEW_* settings for the server's .env, such as
+# KLOUDVIEW_METRIC_RETENTION. The .env is written whole from these variables,
+# so a setting made by hand on the host belongs here or it is removed; release
+# mode stops before removing one.
+kloudview_server_env_extra: {}

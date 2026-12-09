@@ -1,0 +1,137 @@
+# Everything about the release is settled from GitHub on the control node
+# before the server is touched: that it exists, what image it published, that
+# it was cut from the release branch, and the kv-reload.sh it shipped.
+- name: Name a release
+  ansible.builtin.assert:
+    that: kloudview_server_release is match('^v[0-9]+\.[0-9]+\.[0-9]+$')
+    fail_msg: >-
+      Set kloudview_server_release to the release to deploy, e.g.
+      -e kloudview_server_release=v0.4.1. There is no default, so a rerun never
+      moves the server somewhere nobody chose.
+    quiet: true
+
+- name: Settle the release on GitHub
+  run_once: true
+  delegate_to: localhost
+  become: false
+  vars:
+    kloudview_server_api_headers: >-
+      {{ {'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28'}
+         | combine({'Authorization': 'Bearer ' ~ kloudview_server_github_token}
+                   if kloudview_server_github_token | length > 0 else {}) }}
+    kloudview_server_api_repo: "{{ kloudview_server_github_api }}/repos/{{ kloudview_server_repo }}"
+  block:
+    - name: Find the release
+      ansible.builtin.uri:
+        url: "{{ kloudview_server_api_repo }}/releases/tags/{{ kloudview_server_release }}"
+        headers: "{{ kloudview_server_api_headers }}"
+        status_code: [200, 404]
+      register: kloudview_server_gh_release
+      no_log: "{{ kloudview_server_github_token | length > 0 }}"
+
+    - name: Require the release
+      ansible.builtin.assert:
+        that:
+          - kloudview_server_gh_release.status == 200
+          - not kloudview_server_gh_release.json.draft
+          - not kloudview_server_gh_release.json.prerelease
+        fail_msg: "{{ kloudview_server_repo }} has no published release {{ kloudview_server_release }}."
+        quiet: true
+
+    - name: Find the release's image asset
+      ansible.builtin.set_fact:
+        kloudview_server_image_asset: >-
+          {{ kloudview_server_gh_release.json.assets | selectattr('name', 'equalto', 'IMAGE') | list }}
+
+    - name: Require an image asset
+      ansible.builtin.assert:
+        that: kloudview_server_image_asset | length == 1
+        fail_msg: >-
+          {{ kloudview_server_release }} has no IMAGE asset, so the image it published
+          cannot be pinned. Releases from v0.3.2 on have one.
+        quiet: true
+
+    - name: Read the image the release published
+      ansible.builtin.uri:
+        url: "{{ kloudview_server_image_asset[0].browser_download_url }}"
+        return_content: true
+      register: kloudview_server_gh_image
+
+    - name: Keep the image digest
+      ansible.builtin.set_fact:
+        kloudview_server_image: "{{ kloudview_server_gh_image.content | trim }}"
+
+    - name: Require a pinned image
+      ansible.builtin.assert:
+        that: kloudview_server_image is match('^ghcr\.io/hochacha/kloudview-server@sha256:[0-9a-f]{64}$')
+        fail_msg: "The IMAGE asset names '{{ kloudview_server_image }}', not an image by digest."
+        quiet: true
+
+    # base...tag is "behind" when the tag's commit is on the branch, and
+    # "identical" when it is the branch's head.
+    - name: Compare the tag with {{ kloudview_server_release_branch }}
+      ansible.builtin.uri:
+        url: "{{ kloudview_server_api_repo }}/compare/{{ kloudview_server_release_branch }}...{{ kloudview_server_release }}"
+        headers: "{{ kloudview_server_api_headers }}"
+      register: kloudview_server_gh_compare
+      no_log: "{{ kloudview_server_github_token | length > 0 }}"
+
+    - name: Require the tag to be on {{ kloudview_server_release_branch }}
+      ansible.builtin.assert:
+        that: kloudview_server_gh_compare.json.status in ['behind', 'identical']
+        fail_msg: >-
+          {{ kloudview_server_release }} is {{ kloudview_server_gh_compare.json.status }} against
+          {{ kloudview_server_release_branch }}: it was cut from a commit the branch does
+          not contain, so it was not merged and reviewed there.
+        quiet: true
+
+    # By the commit, not the tag: the script read is the one the commit holds,
+    # whatever the tag is moved to afterwards. The tag being on the branch,
+    # their merge base is the tag's commit.
+    - name: Read kv-reload.sh from the release's commit
+      ansible.builtin.uri:
+        url: "{{ kloudview_server_api_repo }}/contents/deploy/ghcr/kv-reload.sh?ref={{ kloudview_server_gh_compare.json.merge_base_commit.sha }}"
+        headers: "{{ kloudview_server_api_headers }}"
+      register: kloudview_server_gh_script
+      no_log: "{{ kloudview_server_github_token | length > 0 }}"
+
+    - name: Keep the script
+      ansible.builtin.set_fact:
+        kloudview_server_script: "{{ kloudview_server_gh_script.json.content | b64decode }}"
+        kloudview_server_release_commit: "{{ kloudview_server_gh_compare.json.merge_base_commit.sha }}"
+
+    # The commit's tree names the file by its git blob hash; the decoded
+    # script must hash to it, so what is installed is byte for byte what the
+    # release's commit holds.
+    - name: Read the release commit's tree
+      ansible.builtin.uri:
+        url: "{{ kloudview_server_api_repo }}/git/trees/{{ kloudview_server_release_commit }}?recursive=1"
+        headers: "{{ kloudview_server_api_headers }}"
+      register: kloudview_server_gh_tree
+      no_log: "{{ kloudview_server_github_token | length > 0 }}"
+
+    - name: Hash the script as git does  # noqa: command-instead-of-module
+      ansible.builtin.command:
+        cmd: git hash-object --stdin
+        stdin: "{{ kloudview_server_script }}"
+        stdin_add_newline: false
+      register: kloudview_server_script_blob
+      changed_when: false
+
+    - name: Require the script the release's commit holds
+      ansible.builtin.assert:
+        that:
+          - not kloudview_server_gh_tree.json.truncated
+          - kloudview_server_script_blob.stdout == kloudview_server_tree_blob
+        fail_msg: >-
+          kv-reload.sh as read hashes to {{ kloudview_server_script_blob.stdout }}, but the
+          tree of {{ kloudview_server_release_commit }} names {{ kloudview_server_tree_blob }}.
+        quiet: true
+      vars:
+        kloudview_server_tree_blob: >-
+          {{ kloudview_server_gh_tree.json.tree | selectattr('path', 'equalto', 'deploy/ghcr/kv-reload.sh')
+             | map(attribute='sha') | first | default('none') }}
+
+    - name: Keep the script's checksum
+      ansible.builtin.set_fact:
+        kloudview_server_script_sha256: "{{ kloudview_server_script | hash('sha256') }}"

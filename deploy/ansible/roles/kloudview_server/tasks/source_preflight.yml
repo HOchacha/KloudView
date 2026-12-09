@@ -1,0 +1,34 @@
+- name: Look for agent builds on the control node
+  ansible.builtin.stat:
+    path: "{{ kloudview_server_agent_dist }}/SHA256SUMS"
+  delegate_to: localhost
+  become: false
+  register: kloudview_server_dist_sums
+
+- name: Require agent builds
+  ansible.builtin.assert:
+    that: kloudview_server_dist_sums.stat.exists
+    fail_msg: >-
+      No agent builds in {{ kloudview_server_agent_dist }}. The installer answers 503
+      without them. Run `make verify-agent-binaries VERSION=<version>` first, or
+      set kloudview_server_require_agent_builds=false to deploy the server alone.
+    quiet: true
+  when: kloudview_server_require_agent_builds | bool
+
+- name: Read the version the builds were stamped with
+  ansible.builtin.set_fact:
+    kloudview_server_dist_version: "{{ lookup('ansible.builtin.file', kloudview_server_agent_dist ~ '/VERSION') | trim }}"
+  when:
+    - kloudview_server_dist_sums.stat.exists
+    - kloudview_server_agent_target_version | length > 0
+
+- name: Check the target matches the builds
+  ansible.builtin.assert:
+    that: kloudview_server_dist_version == kloudview_server_agent_target_version
+    fail_msg: >-
+      The builds are stamped {{ kloudview_server_dist_version }} but the target is
+      {{ kloudview_server_agent_target_version }}. The server offers them to nobody.
+    quiet: true
+  when:
+    - kloudview_server_dist_sums.stat.exists
+    - kloudview_server_agent_target_version | length > 0

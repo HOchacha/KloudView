@@ -1,0 +1,32 @@
+# Each extra setting is one more KLOUDVIEW_ line in .env: never one the role
+# writes itself, which it would replace (a later line wins in compose and in
+# kv-reload.sh), so the checked secrets and port cannot be overridden; and
+# never a line break, which would add a line of its own.
+- name: Keep extra settings to settings of their own
+  ansible.builtin.assert:
+    that:
+      - kloudview_server_env_extra is mapping
+      - kloudview_server_env_extra_refused | length == 0
+    fail_msg: >-
+      kloudview_server_env_extra takes KLOUDVIEW_* keys other than the ones the
+      role writes itself ({{ kloudview_server_env_managed | join(', ') }}). It names
+      {{ kloudview_server_env_extra_refused | join(', ') }}.
+    quiet: true
+  vars:
+    kloudview_server_env_extra_refused: >-
+      {{ (kloudview_server_env_extra | list | reject('match', '^KLOUDVIEW_[A-Z0-9_]+$') | list)
+         + (kloudview_server_env_extra | list | intersect(kloudview_server_env_managed)) }}
+
+# Values may be secrets: only the keys are named.
+- name: Keep extra values to one line
+  ansible.builtin.assert:
+    that: kloudview_server_env_extra_multiline | length == 0
+    fail_msg: >-
+      kloudview_server_env_extra has a line break in the value of
+      {{ kloudview_server_env_extra_multiline | join(', ') }}.
+    quiet: true
+  vars:
+    kloudview_server_env_extra_multiline: >-
+      {{ kloudview_server_env_extra | dict2items
+         | selectattr('value', 'string') | selectattr('value', 'search', '[\r\n]')
+         | map(attribute='key') | list }}

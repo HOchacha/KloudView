@@ -1,0 +1,19 @@
+# release_github.yml against fake_github.py, which run-tests.sh starts.
+- name: Release preflight against a fake GitHub
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    kloudview_server_release: v0.3.1
+    kloudview_server_repo: owner/repo
+    kloudview_server_github_api: "{{ lookup('ansible.builtin.env', 'KV_FAKE_GITHUB') }}"
+    kloudview_server_github_token: ""
+  tasks:
+    - name: Settle the release
+      ansible.builtin.include_role:
+        name: kloudview_server
+        tasks_from: release_github.yml
+
+    - name: Report what was settled
+      ansible.builtin.debug:
+        msg: "settled {{ kloudview_server_image }} {{ kloudview_server_release_commit }} {{ kloudview_server_script_sha256 }}"

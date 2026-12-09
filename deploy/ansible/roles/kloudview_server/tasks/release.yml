@@ -1,0 +1,10 @@
+# A published release, moved in by kv-reload.sh: it backs up the database and
+# data volume, pulls the image by digest, starts it, checks it answers healthy
+# as that release and runs that image, and logs to history.log. This role
+# checks the release, writes .env and installs the release's kv-reload.sh;
+# it asks before changing anything.
+- name: Release preflight on GitHub
+  ansible.builtin.import_tasks: release_github.yml
+
+- name: Move the server to the release
+  ansible.builtin.import_tasks: release_host.yml

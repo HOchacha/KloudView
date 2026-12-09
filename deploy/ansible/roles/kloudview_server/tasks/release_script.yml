@@ -1,0 +1,31 @@
+# Root's only: the script runs as root and reads .env.
+# kloudview_server_install_dir itself is left as it is.
+- name: Create the script directory
+  ansible.builtin.file:
+    path: "{{ kloudview_server_install_dir }}/bin"
+    state: directory
+    owner: "{{ kloudview_server_file_owner }}"
+    group: "{{ kloudview_server_file_owner }}"
+    mode: "0700"
+
+- name: Install the release's kv-reload.sh
+  ansible.builtin.copy:
+    content: "{{ kloudview_server_script }}"
+    dest: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh"
+    owner: "{{ kloudview_server_file_owner }}"
+    group: "{{ kloudview_server_file_owner }}"
+    mode: "0700"
+
+- name: Read back the installed script
+  ansible.builtin.stat:
+    path: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh"
+    checksum_algorithm: sha256
+  register: kloudview_server_script_installed
+
+- name: Require the release's script
+  ansible.builtin.assert:
+    that: kloudview_server_script_installed.stat.checksum == kloudview_server_script_sha256
+    fail_msg: >-
+      The installed kv-reload.sh is {{ kloudview_server_script_installed.stat.checksum }},
+      not the release's {{ kloudview_server_script_sha256 }}.
+    quiet: true

@@ -89,6 +89,41 @@ jobs:
       - name: Scenario tests
         run: bash deploy/ghcr/test/run-tests.sh
 
+  ansible:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy/ansible
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Pinned: a new release of any of these must not fail an unrelated PR.
+      - name: Install Ansible
+        run: |
+          pip install ansible-core==2.21.7 ansible-lint==26.11.1
+          ansible-galaxy collection install community.docker:==5.4.1 community.general:==14.1.0 ansible.posix:==2.2.2
+      # The vault itself is not in the repository; a stand-in password file
+      # lets the playbooks parse.
+      - name: Syntax check
+        run: |
+          echo ci >"$RUNNER_TEMP/vault-pass"
+          export ANSIBLE_VAULT_PASSWORD_FILE="$RUNNER_TEMP/vault-pass"
+          for playbook in site.yml server.yml agents.yml rollback.yml; do
+            ansible-playbook --syntax-check -i inventory/hosts.example.yml "$playbook"
+          done
+      - name: Lint
+        run: |
+          echo ci >"$RUNNER_TEMP/vault-pass"
+          ANSIBLE_VAULT_PASSWORD_FILE="$RUNNER_TEMP/vault-pass" ansible-lint --offline .
+      # Release mode and rollback.yml against deploy/ghcr/test's fakes, and
+      # the GitHub preflight against a fake API.
+      - name: Release mode scenarios
+        run: |
+          shellcheck -S warning test/run-tests.sh test/github-fixture.sh
+          test/run-tests.sh
+
   static-agent:
     runs-on: ubuntu-latest
     steps:
@@ -104,7 +139,7 @@ jobs:
 
   image:
     runs-on: ubuntu-latest
-    needs: [test, web, postgres, static-agent, deploy-scripts]
+    needs: [test, web, postgres, static-agent, deploy-scripts, ansible]
     steps:
       - uses: actions/checkout@v4
       - name: Compose validation

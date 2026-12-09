@@ -1,0 +1,224 @@
+# On the server, with the release settled by release_github.yml.
+- name: Check the extra settings
+  ansible.builtin.import_tasks: env_extra.yml
+
+- name: Deploy one server at a time
+  ansible.builtin.assert:
+    that: ansible_play_hosts_all | length == 1
+    fail_msg: >-
+      The play targets {{ ansible_play_hosts_all | length }} hosts. Release mode
+      confirms one server and deploys it; use --limit.
+    quiet: true
+
+- name: Take a port, or an address and a port
+  ansible.builtin.assert:
+    that: kloudview_server_http_port | string is match('^([0-9.]+:)?[0-9]+$')
+    fail_msg: >-
+      kloudview_server_http_port is '{{ kloudview_server_http_port }}'; it takes a
+      port (9080) or an IPv4 address and a port (127.0.0.1:9080), as compose
+      publishes KLOUDVIEW_PORT.
+    quiet: true
+
+- name: Check Docker and Compose are there
+  ansible.builtin.command: docker compose version
+  changed_when: false
+
+- name: Look for the database volume
+  ansible.builtin.command: >-
+    docker volume ls --filter label=com.docker.compose.volume=kloudview-postgres-data
+    --format {% raw %}'{{.Label "com.docker.compose.project"}}'{% endraw %}
+  register: kloudview_server_projects
+  changed_when: false
+
+- name: Require a deployment to move
+  ansible.builtin.assert:
+    that: kloudview_server_projects.stdout_lines | length > 0
+    fail_msg: >-
+      No KloudView database on this host. Release mode moves a running
+      deployment to a release, backing it up first; it does not install one.
+      See docs/ansible-deployment.md, "First deployment".
+    quiet: true
+
+# .env is written whole. A setting only the host's copy has would be removed,
+# so it has to be in kloudview_server_env_extra first. Only names are compared.
+- name: Read the server's current .env
+  ansible.builtin.slurp:
+    path: "{{ kloudview_server_install_dir }}/.env"
+  register: kloudview_server_env_current
+  failed_when: false
+  no_log: true
+
+# Read as data, the way kv-reload.sh and compose read it: the last line for a
+# name wins and surrounding quotes are dropped.
+- name: Read the host's settings
+  ansible.builtin.set_fact:
+    kloudview_server_env_host: >-
+      {{ dict((kloudview_server_env_current.content | default('') | b64decode).splitlines()
+         | map('regex_search', '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*?)\r?$', '\1', '\2') | select
+         | map('map', 'regex_replace', '^"(.*)"$|^\'(.*)\'$', '\1\2') | map('list')) }}
+  no_log: true
+
+- name: Name the settings the host has and the inventory lacks
+  ansible.builtin.set_fact:
+    kloudview_server_env_dropped: >-
+      {{ kloudview_server_env_host.keys() | list
+         | difference(kloudview_server_env_managed + (kloudview_server_env_extra | list)) }}
+    # What compose publishes: KLOUDVIEW_PORT, or before it the older
+    # KLOUDVIEW_HTTP_PORT, or its default.
+    kloudview_server_env_port: >-
+      {{ kloudview_server_env_host.KLOUDVIEW_PORT | default(kloudview_server_env_host.KLOUDVIEW_HTTP_PORT | default(''), true)
+         | default('8080', true) }}
+
+- name: Keep every setting the host has
+  ansible.builtin.assert:
+    that: kloudview_server_env_dropped | length == 0
+    fail_msg: >-
+      {{ kloudview_server_install_dir }}/.env sets {{ kloudview_server_env_dropped | join(', ') }},
+      which this inventory does not. Add them to kloudview_server_env_extra
+      (secrets through the vault), or they would be removed.
+    quiet: true
+
+# kv-reload.sh refuses a .env whose secrets differ from the running server's,
+# but only after .env is written. So the vault is held to the host's .env here,
+# before anything is: the database keeps the password it was initialised with,
+# and enrolled agents hold credentials bound to the key.
+- name: Hold the vault to the host's secrets
+  ansible.builtin.assert:
+    that: kloudview_server_secrets_differ | length == 0
+    fail_msg: >-
+      The vault's {{ kloudview_server_secrets_differ | join(', ') }} differ from
+      {{ kloudview_server_install_dir }}/.env on the host. Nothing was changed.
+      Put the host's values in the vault; a new token, key or database password
+      cannot be applied by a deploy.
+    quiet: true
+  vars:
+    kloudview_server_vault_secrets:
+      KLOUDVIEW_ENROLLMENT_TOKEN: "{{ kloudview_enrollment_token }}"
+      KLOUDVIEW_AGENT_CREDENTIAL_KEY: "{{ kloudview_agent_credential_key }}"
+      KLOUDVIEW_POSTGRES_PASSWORD: "{{ kloudview_postgres_password }}"
+    kloudview_server_secrets_differ: >-
+      {%- set differ = [] -%}
+      {%- for key, value in kloudview_server_vault_secrets.items() -%}
+      {%- if key in kloudview_server_env_host and kloudview_server_env_host[key] != value -%}
+      {%- set _ = differ.append(key) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ differ }}
+  no_log: true
+
+- name: Keep the published port
+  ansible.builtin.assert:
+    that: >-
+      kloudview_server_env_port == kloudview_server_http_port | string
+    fail_msg: >-
+      The server is published on {{ kloudview_server_env_port }} and the inventory
+      says {{ kloudview_server_http_port }}. Agents and the proxy reach the old
+      port; set kloudview_server_http_port to it, or change it on purpose by
+      editing the host's .env first.
+    quiet: true
+
+# What would change, before anything does.
+- name: See whether .env changes
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ kloudview_server_install_dir }}/.env"
+    owner: "{{ kloudview_server_file_owner }}"
+    group: "{{ kloudview_server_file_owner }}"
+    mode: "0600"
+  check_mode: true
+  register: kloudview_server_env_plan
+  no_log: true
+
+- name: See whether kv-reload.sh changes
+  ansible.builtin.stat:
+    path: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh"
+    checksum_algorithm: sha256
+  register: kloudview_server_script_now
+
+# The release's own copy, read from standard input: nothing is installed yet.
+- name: Read what runs now
+  ansible.builtin.command:
+    cmd: bash -s -- status
+    stdin: "{{ kloudview_server_script }}"
+  environment:
+    KV_DIR: "{{ kloudview_server_install_dir }}"
+    KV_PROJECT: "{{ kloudview_server_compose_project }}"
+  register: kloudview_server_status
+  changed_when: false
+
+- name: Show the plan
+  ansible.builtin.debug:
+    msg: "{{ kloudview_server_status.stdout_lines + kloudview_server_plan }}"
+  vars:
+    kloudview_server_script_plan: >-
+      {{ 'unchanged' if kloudview_server_script_now.stat.checksum | default('') == kloudview_server_script_sha256
+         else 'installed or replaced' }}
+    kloudview_server_plan:
+      - ""
+      - "deploy     {{ kloudview_server_release }} (commit {{ kloudview_server_release_commit[:12] }})"
+      - "image      {{ kloudview_server_image }}"
+      - "kv-reload  {{ kloudview_server_script_sha256[:12] }} ({{ kloudview_server_script_plan }})"
+      - ".env       {{ 'rewritten from the inventory' if kloudview_server_env_plan.changed else 'unchanged' }}"
+      - "backup     {{ kloudview_server_install_dir }}/backups/<UTC time>-<running version>, before the server is replaced"
+
+- name: Ask before deploying
+  ansible.builtin.pause:
+    prompt: "Type {{ kloudview_server_release }} to deploy it to {{ inventory_hostname }}"
+  register: kloudview_server_answer
+  when: kloudview_server_confirm != 'yes'
+
+- name: Require the answer
+  ansible.builtin.assert:
+    that: kloudview_server_answer.user_input | default('') | trim == kloudview_server_release
+    fail_msg: Not confirmed; nothing was changed.
+    quiet: true
+  when: kloudview_server_confirm != 'yes'
+
+- name: Write the environment file
+  ansible.builtin.template:
+    src: env.j2
+    dest: "{{ kloudview_server_install_dir }}/.env"
+    owner: "{{ kloudview_server_file_owner }}"
+    group: "{{ kloudview_server_file_owner }}"
+    mode: "0600"
+    # The host's previous .env stays beside it, timestamped.
+    backup: true
+  no_log: true
+
+- name: Install kv-reload.sh
+  ansible.builtin.import_tasks: release_script.yml
+
+- name: Deploy
+  ansible.builtin.command:
+    cmd: "{{ kloudview_server_install_dir }}/bin/kv-reload.sh deploy {{ kloudview_server_release }}"
+  environment:
+    KV_DIR: "{{ kloudview_server_install_dir }}"
+    KV_PROJECT: "{{ kloudview_server_compose_project }}"
+    KV_REPO: "{{ kloudview_server_repo }}"
+    KV_HEALTH_WAIT: "{{ kloudview_server_health_wait }}"
+    KV_YES: "1"
+  async: "{{ kloudview_server_deploy_timeout }}"
+  poll: 15
+  register: kloudview_server_deploy
+  failed_when: false
+  changed_when: true
+
+- name: Show the deploy
+  ansible.builtin.debug:
+    msg: "{{ kloudview_server_deploy.stdout_lines | default([]) + kloudview_server_deploy.stderr_lines | default([]) }}"
+
+- name: Find the backup the failed deploy took
+  ansible.builtin.set_fact:
+    kloudview_server_failed_backup: >-
+      {{ (kloudview_server_deploy.stderr | default('')
+          | regex_findall('kv-reload\.sh rollback ([A-Za-z0-9][A-Za-z0-9._-]*)')) | last | default('') }}
+  when: kloudview_server_deploy.rc | default(1) != 0
+
+- name: Fail with the way back
+  ansible.builtin.fail:
+    msg: >-
+      {{ kloudview_server_release }} was not deployed.
+      {{ ('To restore the backup taken before it: ansible-playbook rollback.yml -e kloudview_server_backup='
+          ~ kloudview_server_failed_backup) if kloudview_server_failed_backup | length > 0
+         else 'Nothing was replaced; see the output above.' }}
+  when: kloudview_server_deploy.rc | default(1) != 0
