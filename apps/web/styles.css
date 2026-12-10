@@ -835,19 +835,35 @@ button {
 .option-filter {
   margin-bottom: 6px;
 }
-/* Operator, threshold, and its unit on one line. */
+/* Operator, threshold, and its unit on one line. Scoped under .form-row so
+   it outranks the full-width .form-row select declared later. */
 .condition-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.condition-row select {
+.form-row .condition-row select {
   flex: 0 0 auto;
   width: auto;
 }
-.condition-row input {
+.form-row .condition-row input {
   flex: 1;
   min-width: 0;
+}
+/* The rule read back as one sentence, set apart so it is read last. */
+.rule-preview {
+  margin: 2px 0 6px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.form-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
 }
 .unit-suffix {
   color: var(--muted);
