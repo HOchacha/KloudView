@@ -1030,6 +1030,10 @@ func (s *Memory) AggregatedMetrics(since time.Time, bucket time.Duration) []doma
 	return s.AggregatedMetricsFor(since, bucket, nil)
 }
 
+// AggregatedMetricsFor buckets the samples of the resources in allowed. A nil
+// allowed means every resource; an empty one means none. Callers narrow a
+// caller's visible set into allowed, so an empty map must never be read as
+// "no filter": that would widen a request that matched nothing to the fleet.
 func (s *Memory) AggregatedMetricsFor(since time.Time, bucket time.Duration, allowed map[string]bool) []domain.MetricPoint {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

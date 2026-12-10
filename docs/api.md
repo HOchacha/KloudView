@@ -106,7 +106,7 @@ The heatmap payload can be reduced server-side with `groupId`, `health`, `anomal
 
 Group health includes direct members, the members of all descendant groups, and child resources linked through `hosts`, `runs`, and `contains` relations, without duplication. As a result, VM and Container failures propagate to the health of the parent environment, data center, and rack. `depends_on` is not an ownership hierarchy, so it does not propagate group membership or scope.
 
-`GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the average CPU, Memory, and Disk per bucket for the specified interval. The network summary provides the counter delta of the last two samples as bytes/sec.
+`GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the average CPU, Memory, and Disk per bucket for the specified interval. `resourceIds=a,b,…` (at most 1000) narrows the series to those resources, such as one group's nodes; ids the caller may not read are left out rather than refused. The network summary provides the counter delta of the last two samples as bytes/sec.
 
 `GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
 

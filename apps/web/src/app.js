@@ -1310,6 +1310,43 @@ function unmanagedResourcesPage() {
 
 // Infrastructure map: nodes boxed by group, colored by load, expandable to
 // their VMs and containers.
+// Each map group's last hour, for the small charts in its header. Keyed by
+// the group's node ids, so a group that gains or loses a node is asked again;
+// an entry older than a minute is refreshed behind the one on screen.
+const mapTrends = new Map();
+function mapTrend(ids) {
+  const key = [...ids].sort().join(",");
+  let entry = mapTrends.get(key);
+  if (entry && (entry.loading || Date.now() - entry.at < 60000)) return entry.items;
+  if (mapTrends.size > 64) mapTrends.clear();
+  entry = { at: Date.now(), items: entry?.items || [], loading: true };
+  mapTrends.set(key, entry);
+  api(`/api/v1/metrics/timeseries?minutes=60&bucketSeconds=60&resourceIds=${encodeURIComponent(key)}`)
+    .then((result) => (entry.items = result.items || []))
+    .catch(() => {})
+    .finally(() => {
+      entry.loading = false;
+      entry.at = Date.now();
+      // Not under a focused field or an open modal: the next refresh draws it.
+      const active = document.activeElement;
+      if (state.page !== "infra-map" || document.querySelector(".modal")) return;
+      if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
+      render();
+    });
+  return entry.items;
+}
+
+// A line small enough to sit beside a number. It is scaled to its own peak, so
+// it shows the shape of the last hour rather than its level; the number beside
+// it gives the level.
+function tinySpark(values, color) {
+  if (values.length < 2) return "";
+  const peak = Math.max(...values) * 1.15 || 1;
+  const step = 60 / (values.length - 1);
+  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(17 - (v / peak) * 15).toFixed(1)}`).join(" ");
+  return `<svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
 function infraMapPage() {
   const head = pageHead(
     "Infrastructure Map",
@@ -1456,8 +1493,10 @@ function infraMapPage() {
       { cpu: 0, mem: 0, disk: 0, rx: 0, tx: 0 },
     );
     const n = list.length || 1;
-    const stat = `${list.length} nodes · CPU ${(agg.cpu / n).toFixed(0)}% · MEM ${(agg.mem / n).toFixed(0)}% · DSK ${(agg.disk / n).toFixed(0)}% · NET↓ ${formatBytes(agg.rx)}/s · NET↑ ${formatBytes(agg.tx)}/s`;
-    return `<div class="map-group"><div class="map-group-head"><div class="map-group-title"><span class="map-group-name">${escapeHTML(name)}</span>${type ? `<span class="map-type">${escapeHTML(type)}</span>` : ""}</div><div class="map-group-stat muted">${stat}</div></div><div class="map-nodes">${list.map(nodeTile).join("")}</div></div>`;
+    const trend = mapTrend(list.map((node) => node.id));
+    const spark = (key, color) => tinySpark(trend.map((point) => Number(point[key] || 0)), color);
+    const stat = `${list.length} nodes · CPU ${(agg.cpu / n).toFixed(0)}%${spark("cpu", "#629cf6")} · MEM ${(agg.mem / n).toFixed(0)}%${spark("memory", "#9d85f5")} · DSK ${(agg.disk / n).toFixed(0)}%${spark("disk", "#f2b84b")} · NET↓ ${formatBytes(agg.rx)}/s${spark("networkRxRate", "#45d49b")} · NET↑ ${formatBytes(agg.tx)}/s${spark("networkTxRate", "#3fb8c9")}`;
+    return `<div class="map-group"><div class="map-group-head"><div class="map-group-title"><span class="map-group-name">${escapeHTML(name)}</span>${type ? `<span class="map-type">${escapeHTML(type)}</span>` : ""}</div><div class="map-group-stat muted" title="Lines show the last hour">${stat}</div></div><div class="map-nodes">${list.map(nodeTile).join("")}</div></div>`;
   };
   const boxes = [...buckets.entries()]
     .sort((a, b) => b[1].length - a[1].length)
