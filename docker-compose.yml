@@ -16,11 +16,19 @@ services:
       POSTGRES_DB: kloudview
       POSTGRES_USER: kloudview
       POSTGRES_PASSWORD: ${KLOUDVIEW_POSTGRES_PASSWORD:-local-development-postgres-password}
+    # Stopping writes a shutdown checkpoint, and with a large database that
+    # takes longer than Docker's default 10s. A postgres killed before it
+    # finishes runs crash recovery on its next start.
+    stop_grace_period: 2m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U kloudview -d kloudview"]
       interval: 5s
       timeout: 3s
       retries: 10
+      # Crash recovery can outlast the 50s the retries allow. Failed checks
+      # inside start_period do not count, and the first passing check ends it,
+      # so a normal start is not slowed. The server waits on this check.
+      start_period: 5m
     restart: unless-stopped
     logging: *logging
     volumes:
