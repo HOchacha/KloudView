@@ -17,7 +17,8 @@
 # Environment: KV_DIR, KV_PROJECT (compose project, found from the database
 # volume when unset), KV_REPO (default HOchacha/KloudView), KV_KEEP (backups
 # kept, default 14), KV_YES=1 (no confirmation prompt), KV_HEALTH_WAIT
-# (seconds a new server has to report healthy, default 300).
+# (seconds a new server has to report healthy, default 300), KV_STOP_TIMEOUT
+# (seconds a replaced container has to stop, default 120).
 #
 # A rollback is a restore: migrations only go forward, and an older server
 # drops what it does not know when it rewrites its state. So every deploy
@@ -30,6 +31,11 @@ KV_DIR="${KV_DIR:-/opt/kloudview}"
 KV_REPO="${KV_REPO:-HOchacha/KloudView}"
 KV_KEEP="${KV_KEEP:-14}"
 KV_HEALTH_WAIT="${KV_HEALTH_WAIT:-300}"
+# Seconds compose gives a container it replaces to stop. Without it, Docker
+# uses the stop_grace_period the old container was created with, not the
+# one in the compose file being applied, and that is 10s for any container
+# created before compose set one.
+KV_STOP_TIMEOUT="${KV_STOP_TIMEOUT:-120}"
 IMAGE="ghcr.io/hochacha/kloudview-server"
 ENV_FILE="$KV_DIR/.env"
 REQUIRED_KEYS=(KLOUDVIEW_POSTGRES_PASSWORD KLOUDVIEW_ENROLLMENT_TOKEN KLOUDVIEW_AGENT_CREDENTIAL_KEY KLOUDVIEW_ADMIN_PASSWORD)
@@ -435,7 +441,7 @@ EOF
 	backup "$project" "$server" "$postgres" "$backup_dir"
 	say "Starting $version"
 	started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-	if release_compose "$project" "$version" up -d && wait_healthy "$project" "$version" && runs_release "$project" "$version"; then
+	if release_compose "$project" "$version" up -d --timeout "$KV_STOP_TIMEOUT" && wait_healthy "$project" "$version" && runs_release "$project" "$version"; then
 		report_errors "$(service_container "$project" server)" "$started"
 		log_history "deploy $previous -> $version OK backup=$(basename "$backup_dir")"
 		prune_backups
@@ -508,7 +514,7 @@ EOF
 		cd "${working_dir:-$KV_DIR}"
 		export KLOUDVIEW_AGENT_DIST="$agent_dist"
 		[[ $image == "$IMAGE":* ]] && export KLOUDVIEW_VERSION="${image##*:}"
-		docker compose "${args[@]}" --env-file "$env_file" up -d --no-build
+		docker compose "${args[@]}" --env-file "$env_file" up -d --no-build --timeout "$KV_STOP_TIMEOUT"
 	)
 	if wait_healthy "$project" ""; then
 		log_history "rollback to $version from $name OK"

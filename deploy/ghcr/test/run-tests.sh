@@ -27,6 +27,8 @@ STYLE=new setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 grep -q "from release" "$M/kv/releases/v0.3.1/compose.yml"; c1=$?
 ls "$M/kv/releases/v0.3.1/agent" | tr '\n' ' ' | grep -qx 'SHA256SUMS VERSION kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 '; c2=$?
 check "new-style release: compose and IMAGE from the checksummed assets; agent dir holds builds only" 0 "$rc" $((c1 + c2))
+grep -q -- " up -d --timeout 120" "$M/calls"; c1=$?
+check "deploy gives replaced containers 120s to stop, not the old container's 10s" 0 "$rc" $c1
 
 STYLE=new setup; echo 'services: {} # tampered' > "$M/fix/compose.yml"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 c1=0; [[ -d $M/kv/backups ]] && c1=1
@@ -94,6 +96,8 @@ mkdir -p "$M/old/dist"; echo 'services: {}' >"$M/old/docker-compose.yml"
 rc=$(KV_YES=1 run "$S" rollback "$B")
 grep -q RESTORED-DB "$M/calls"; c1=$?
 check "rollback restores and starts the old deployment" 0 "$rc" $c1
+grep -q -- "up -d --no-build --timeout 120" "$M/calls"; c1=$?
+check "rollback gives replaced containers 120s to stop" 0 "$rc" $c1
 rc=$(KV_YES=1 run "$S" rollback ../x)
 check "rollback refuses a path" 1 "$rc"
 
