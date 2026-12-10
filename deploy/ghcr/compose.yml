@@ -16,6 +16,17 @@
 # deploy/ghcr/kv-remote.sh does all of the above over SSH, with the backup.
 name: kloudview
 
+# Container logs are the only record of the server's maintenance (pruning
+# and the rollup sweep report when they finish) and of what a deploy started.
+# Request lines fill 100 MB in about half a day, so ten files keep about five
+# days: enough to read back a long first prune after a deploy. This replaces
+# the Docker daemon's default for these containers.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 100m
+    max-file: "10"
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -29,6 +40,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    logging: *logging
     volumes:
       - kloudview-postgres-data:/var/lib/postgresql/data
 
@@ -65,6 +77,7 @@ services:
       # window do not count toward unhealthy.
       start_period: 120s
     restart: unless-stopped
+    logging: *logging
     volumes:
       - ${KLOUDVIEW_AGENT_DIST:-../../dist}:/opt/kloudview/releases:ro
       - kloudview-data:/var/lib/kloudview
