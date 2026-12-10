@@ -1542,6 +1542,9 @@ func (s *Server) metricSummary(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.store.MetricSummaryFor(resourceID, s.currentMetricResourceIDs(r, time.Now().UTC())))
 }
 
+// maxTimeseriesResources bounds one narrowed timeseries request.
+const maxTimeseriesResources = 1000
+
 func (s *Server) metricTimeseries(w http.ResponseWriter, r *http.Request) {
 	minutes := 60
 	if value, err := strconv.Atoi(r.URL.Query().Get("minutes")); err == nil && value > 0 {
@@ -1552,7 +1555,24 @@ func (s *Server) metricTimeseries(w http.ResponseWriter, r *http.Request) {
 		bucketSeconds = min(value, 3600)
 	}
 	since := time.Now().UTC().Add(-time.Duration(minutes) * time.Minute)
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.AggregatedMetricsFor(since, time.Duration(bucketSeconds)*time.Second, s.visibleResourceIDs(r, "metrics"))})
+	allowed := s.visibleResourceIDs(r, "metrics")
+	// resourceIds narrows the series to some resources, a group's nodes for
+	// instance, and never widens it past what the caller may read.
+	if list := r.URL.Query().Get("resourceIds"); list != "" {
+		ids := strings.Split(list, ",")
+		if len(ids) > maxTimeseriesResources {
+			writeError(w, http.StatusBadRequest, "too_many_resources", fmt.Sprintf("resourceIds takes at most %d ids", maxTimeseriesResources))
+			return
+		}
+		narrowed := map[string]bool{}
+		for _, id := range ids {
+			if id = strings.TrimSpace(id); allowed[id] {
+				narrowed[id] = true
+			}
+		}
+		allowed = narrowed
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.AggregatedMetricsFor(since, time.Duration(bucketSeconds)*time.Second, allowed)})
 }
 
 func (s *Server) createAlert(w http.ResponseWriter, r *http.Request) {

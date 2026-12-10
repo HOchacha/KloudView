@@ -349,6 +349,7 @@ export const ko = {
   Nodes: "노드",
   "Trends & forecast": "추세·예측",
   "Receive / transmit": "수신 / 송신",
+  "Lines show the last hour": "선은 최근 1시간 추이입니다",
   Size: "크기",
   Model: "모델",
   State: "상태",
@@ -1766,6 +1767,13 @@ const patterns = [
     /^(\d+) nodes · (\d+) VMs · (\d+) containers$/,
     (m) => `노드 ${m[1]} · VM ${m[2]} · 컨테이너 ${m[3]}`,
   ],
+  // A map group's header, broken into pieces by the small charts between its
+  // figures. The leading "·" keeps these off the node tiles' own labels.
+  [/^(\d+) nodes · CPU (.+)%$/, (m) => `노드 ${m[1]} · CPU ${m[2]}%`],
+  [/^· MEM (.+)%$/, (m) => `· 메모리 ${m[1]}%`],
+  [/^· DSK (.+)%$/, (m) => `· 디스크 ${m[1]}%`],
+  [/^· NET↓ (.+)$/, (m) => `· 네트워크↓ ${m[1]}`],
+  [/^· NET↑ (.+)$/, (m) => `· 네트워크↑ ${m[1]}`],
   [
     /^(\d+) nodes · CPU (.+)% · MEM (.+)% · DSK (.+)% · NET↓ (.+) · NET↑ (.+)$/,
     (m) =>

@@ -462,6 +462,20 @@ func TestReadAPIsFilterResourcesByAssignedScope(t *testing.T) {
 	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"count":1`) || !strings.Contains(recorder.Body.String(), `"cpuAvg":11`) {
 		t.Fatalf("metric scope response = %s", recorder.Body.String())
 	}
+	// A narrowed series keeps to the ids asked for, and never reaches past the scope.
+	for path, want := range map[string]string{
+		"/api/v1/metrics/timeseries?resourceIds=node-production": `"cpu":11`,
+		"/api/v1/metrics/timeseries?resourceIds=node-staging":    `"items":[]`,
+	} {
+		request = httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("X-KloudView-Subject", "test-operator")
+		request.Header.Set("X-KloudView-Scope", "production")
+		recorder = httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), want) {
+			t.Fatalf("%s = %d %s, want %s", path, recorder.Code, recorder.Body.String(), want)
+		}
+	}
 	request = httptest.NewRequest(http.MethodGet, "/api/v1/resources/vm-production", nil)
 	request.Header.Set("X-KloudView-Subject", "test-operator")
 	request.Header.Set("X-KloudView-Scope", "production")
