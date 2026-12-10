@@ -9,6 +9,7 @@ import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
   alertPickNoun,
+  pickedForDelete,
   batchProgress,
   bulkOutcome,
   chartMarks,
@@ -5048,7 +5049,10 @@ async function action(a, el) {
     if (!picked.length) return;
     modal(
       "Delete selected alerts",
-      `<p class="confirm-target"><strong class="mono">${picked.length}</strong> <span>${alertPickNoun(picked.length)}</span></p><p>The selected alert records will be removed.</p>`,
+      (() => {
+        const { names, more, hidden } = pickedForDelete(picked, alertsShown().map((alert) => alert.id));
+        return `<p class="confirm-target"><strong class="mono">${picked.length}</strong> <span>${alertPickNoun(picked.length)}</span></p><ul class="confirm-list">${names.map((name) => `<li data-i18n-skip>${escapeHTML(name)}</li>`).join("")}${more ? `<li class="muted"><span>${escapeHTML(`and ${more} more`)}</span></li>` : ""}</ul>${hidden ? `<div class="warning-box">${escapeHTML(`${hidden} of them are not in the current filter.`)}</div>` : ""}<p>The selected alert records will be removed.</p>`;
+      })(),
       "Delete",
       true,
       async () => {
