@@ -2881,6 +2881,20 @@ function pageContent() {
                                                   : generic(state.page);
 }
 
+// Remote shell is something agents offer, each only when started with it
+// (KLOUDVIEW_TERMINAL_ENABLED). With no agent offering it and no session
+// waiting or open, the menu leaves it out; its page and recordings stay
+// reachable by address. Before the agents have loaded nothing is hidden, so
+// the menu does not shift under the first click.
+function shownNav() {
+  if (!state.liveAgents.length) return nav;
+  const offered = state.liveAgents.some((agent) => (agent.capabilities || []).includes("terminal"));
+  const open = state.liveTerminals.some((session) =>
+    ["awaiting_approval", "approved", "active"].includes(session.status),
+  );
+  return offered || open ? nav : nav.filter((item) => item.page !== "terminal");
+}
+
 function render() {
   // Late replies must not paint the console over the sign-in screen.
   if (sessionEnded) return;
@@ -2895,7 +2909,7 @@ function render() {
   let contentEl = $(".content");
   let scrollTop = contentEl && renderState.page === state.page ? contentEl.scrollTop : 0;
   try {
-    setHTML($("#app"), renderShell(content, state, nav) + terminalDockPanel());
+    setHTML($("#app"), renderShell(content, state, shownNav()) + terminalDockPanel());
   } catch (error) {
     // The shell or the docked terminal failed rather than the page. Draw the
     // plain shell so the sidebar is still there to navigate away with.
