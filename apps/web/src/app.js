@@ -797,7 +797,7 @@ function alertPickBar(hasAlerts) {
     return `<div class="filterbar attach-bar quiet"><span class="muted">Tick the alerts an outage is showing through, then declare them as one incident.</span></div>`;
   }
   const resources = new Set(picked.map((alert) => alert.resourceId).filter(Boolean));
-  return `<div class="filterbar attach-bar"><span><b class="mono">${picked.length}</b> <span>${alertPickNoun(picked.length)}</span>${resources.size > 1 ? ` · <b class="mono">${resources.size}</b> <span>resources</span>` : ""}</span><button class="btn btn-primary" data-action="declare-from-alerts">Declare one incident</button><button class="btn" data-action="clear-alert-picks">Clear</button></div>`;
+  return `<div class="filterbar attach-bar"><span><b class="mono">${picked.length}</b> <span>${alertPickNoun(picked.length)}</span>${resources.size > 1 ? ` · <b class="mono">${resources.size}</b> <span>resources</span>` : ""}</span><button class="btn btn-primary" data-action="declare-from-alerts">Declare one incident</button><button class="btn btn-danger" data-action="delete-picked-alerts">Delete selected</button><button class="btn" data-action="clear-alert-picks">Clear</button></div>`;
 }
 
 // Picked alerts in server order, skipping any that have since gone away.
@@ -805,28 +805,40 @@ function pickedAlerts() {
   return state.liveAlerts.filter((alert) => state.alertsPicked.includes(alert.id));
 }
 
+const ALERT_FILTERS = {
+  firing: (a) => a.status === "firing",
+  acknowledged: (a) => a.status === "acknowledged",
+  critical: (a) => a.severity === "critical" && a.status !== "resolved",
+  resolved: (a) => a.status === "resolved",
+};
+
+// The alerts the current filter chip lets through, across every page.
+function alertsShown() {
+  const filter = state.alertFilter || "all";
+  return filter === "all"
+    ? state.liveAlerts
+    : state.liveAlerts.filter(ALERT_FILTERS[filter] || (() => true));
+}
+
 function alertsPage() {
   const all = state.liveAlerts;
   const filter = state.alertFilter || "all";
-  const match = {
-    firing: (a) => a.status === "firing",
-    acknowledged: (a) => a.status === "acknowledged",
-    critical: (a) => a.severity === "critical" && a.status !== "resolved",
-    resolved: (a) => a.status === "resolved",
-  };
-  const data = filter === "all" ? all : all.filter(match[filter] || (() => true));
-  const count = (key) => all.filter(match[key]).length;
+  const data = alertsShown();
+  const count = (key) => all.filter(ALERT_FILTERS[key]).length;
   const tile = (key, label, value, sub, tone) =>
     `<button class="kpi-filter ${filter === key ? "active" : ""}" data-alert-filter="${key}">${kpi(label, value, sub, tone)}</button>`;
   const ruleNames = new Map(state.liveAlertRules.map((r) => [r.id, r.name]));
   const { slice, bar } = pagedList(data, "alerts");
+  // The header box covers every alert the filter shows, not just this page.
+  const shownPicked = data.filter((a) => state.alertsPicked.includes(a.id)).length;
+  const pickAll = `<input type="checkbox" data-alert-pick-all aria-label="Select every alert in this filter" title="Select every alert in this filter" ${data.length && shownPicked === data.length ? "checked" : ""} ${shownPicked && shownPicked < data.length ? "data-indeterminate" : ""} ${data.length ? "" : "disabled"}>`;
   return (
     pageHead(
       "Alerts",
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col"></th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}">${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}">${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -5031,6 +5043,25 @@ async function action(a, el) {
       },
       { help: "incident" },
     );
+  } else if (a === "delete-picked-alerts") {
+    const picked = pickedAlerts();
+    if (!picked.length) return;
+    modal(
+      "Delete selected alerts",
+      `<p class="confirm-target"><strong class="mono">${picked.length}</strong> <span>${alertPickNoun(picked.length)}</span></p><p>The selected alert records will be removed.</p>`,
+      "Delete",
+      true,
+      async () => {
+        const { done, failed } = await settleEach(
+          picked.map((alert) => alert.id),
+          (id) => api("/api/v1/alerts/" + encodeURIComponent(id), { method: "DELETE" }),
+        );
+        // The ones left behind stay ticked, so the operator can see which.
+        state.alertsPicked = state.alertsPicked.filter((id) => !done.includes(id));
+        await hydrate();
+        toast("Alerts deleted", bulkOutcome(done.length, failed));
+      },
+    );
   } else if (a === "clear-alert-picks") {
     state.alertsPicked = [];
     render();
@@ -6231,8 +6262,13 @@ function bind() {
   // Picking an alert keeps it by id, so a choice survives the filter chips,
   // paging, and the refresh that rebuilds the table underneath it.
   // The pick boxes sit in rows that open the resource; a tick is not a visit.
+  // The whole cell is the target, so a click beside the box ticks it too.
   document.querySelectorAll(".pick-col").forEach((cell) => {
-    cell.onclick = (event) => event.stopPropagation();
+    cell.onclick = (event) => {
+      event.stopPropagation();
+      if (event.target === cell)
+        cell.querySelector('input[type="checkbox"]:not(:disabled)')?.click();
+    };
   });
   document.querySelectorAll("[data-resource-pick]").forEach(
     (box) =>
@@ -6280,6 +6316,16 @@ function bind() {
         render();
       }),
   );
+  const pickAll = document.querySelector("[data-alert-pick-all]");
+  if (pickAll) {
+    pickAll.indeterminate = pickAll.hasAttribute("data-indeterminate");
+    pickAll.onchange = () => {
+      const shown = new Set(alertsShown().map((alert) => alert.id));
+      const rest = state.alertsPicked.filter((id) => !shown.has(id));
+      state.alertsPicked = pickAll.checked ? [...rest, ...shown] : rest;
+      render();
+    };
+  }
   document.querySelectorAll("[data-log-pick]").forEach(
     (box) =>
       (box.onchange = () => {
