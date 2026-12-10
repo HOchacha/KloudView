@@ -113,6 +113,19 @@ export function alertPickNoun(count) {
   return count === 1 ? "alert selected" : "alerts selected";
 }
 
+// What a bulk delete is about to remove, for its confirmation: the first few
+// names, how many more, and how many of them the current filter hides. A pick
+// survives a change of filter, so "3 selected" can include alerts that are no
+// longer on screen, and the dialog has to say so before they go.
+export function pickedForDelete(picked, shownIds, listed = 5) {
+  const shown = new Set(shownIds);
+  return {
+    names: picked.slice(0, listed).map((alert) => alert.name || alert.resourceId || alert.id),
+    more: Math.max(0, picked.length - listed),
+    hidden: picked.filter((alert) => !shown.has(alert.id)).length,
+  };
+}
+
 // How much a mark explains, most first. A cluster is shown in the colour of
 // the most telling thing in it: a restart that sits inside the minute an
 // alert cleared should not be read as "an alert cleared, and also something".

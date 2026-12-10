@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   alertPickNoun,
+  pickedForDelete,
   batchProgress,
   bulkOutcome,
   chunked,
@@ -150,6 +151,15 @@ test("the heatmap opens on a tier that has something in it", () => {
   const empty = fleet.map((tier) => ({ ...tier, count: 0 }));
   assert.equal(heatmapTier(empty, "vm", false), "vm");
   assert.equal(heatmapTier([], "node", false), "node");
+});
+
+test("a bulk delete names what it removes and counts what the filter hides", () => {
+  const picked = ["a", "b", "c", "d", "e", "f", "g"].map((id) => ({ id, name: `alert ${id}` }));
+  const result = pickedForDelete(picked, ["a", "b", "x"]);
+  assert.deepEqual(result.names, ["alert a", "alert b", "alert c", "alert d", "alert e"]);
+  assert.equal(result.more, 2);
+  assert.equal(result.hidden, 5);
+  assert.deepEqual(pickedForDelete([{ id: "z", resourceId: "node-1" }], ["z"]), { names: ["node-1"], more: 0, hidden: 0 });
 });
 
 test("the alert selection bar counts one alert as one alert", () => {

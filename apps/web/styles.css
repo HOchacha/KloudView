@@ -2674,6 +2674,12 @@ textarea:focus-visible,
   height: 70px;
   resize: none;
 }
+/* The records a bulk delete is about to remove, named. */
+.confirm-list {
+  margin: 4px 0 10px;
+  padding-left: 18px;
+  font-size: 13px;
+}
 .warning-box {
   padding: 10px;
   border: 1px solid #5d4927;
