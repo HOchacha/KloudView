@@ -3215,9 +3215,22 @@ textarea:focus-visible,
 }
 
 /* ---- Log lines picked as incident evidence ---- */
+/* The whole cell picks, not just the box: a 13px box beside a wide row is
+   easy to miss. bind() passes a click on the cell to its checkbox. */
 .pick-col {
-  width: 32px;
+  width: 44px;
   text-align: center;
+  cursor: pointer;
+}
+.pick-col input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.pick-col:hover input[type="checkbox"]:not(:disabled) {
+  outline: 2px solid color-mix(in srgb, var(--blue) 40%, transparent);
+  outline-offset: 2px;
 }
 .table tr.picked {
   background: color-mix(in srgb, var(--blue) 12%, transparent);
