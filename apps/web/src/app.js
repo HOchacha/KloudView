@@ -1183,12 +1183,31 @@ function workloadUsage() {
   const metrics = new Map(
     (state.liveOverview?.cells || []).map((cell) => [cell.id, cell]),
   );
-  const nodeName = new Map(state.liveResources.map((r) => [r.id, r.name]));
+  const byId = new Map(state.liveResources.map((r) => [r.id, r]));
   const parent = new Map(
     state.liveRelations
       .filter((relation) => ["hosts", "runs"].includes(relation.type))
       .map((relation) => [relation.targetId, relation.sourceId]),
   );
+  // Process relations are left out of the refresh, there being tens of
+  // thousands, so a process with none is placed on the node of the agent that
+  // reported it.
+  const agentNode = new Map(
+    state.liveResources
+      .filter((r) => r.agentId && ["node", "hypervisor"].includes(r.type))
+      .map((r) => [r.agentId, r.id]),
+  );
+  // Where a workload runs, outermost first: "node › vm" for a container in a
+  // guest, "node" for a VM or a process on the host.
+  const placement = (resource) => {
+    const path = [];
+    let id = parent.get(resource.id) || agentNode.get(resource.agentId);
+    while (id && path.length < 4 && !path.includes(id)) {
+      path.unshift(id);
+      id = parent.get(id);
+    }
+    return path.map((x) => byId.get(x)?.name || x).join(" › ");
+  };
   return allResources()
     .filter((resource) => ["vm", "container", "process"].includes(resource.type))
     .map((resource) => {
@@ -1199,7 +1218,7 @@ function workloadUsage() {
         name: resource.name,
         type: resource.type,
         health: cell.health || resource.health || "unknown",
-        node: nodeName.get(parent.get(resource.id)) || "—",
+        node: placement(resource) || "—",
         cpu: Number(cell.cpu || 0),
         memory: Number(cell.memory || 0),
         memoryBytes: Number(attributes.memoryBytes || 0),
@@ -1243,7 +1262,7 @@ function workloadsSection(workloads, tone, badge) {
     ? page.slice
         .map(
           (item) =>
-            `<tr data-live-resource="${item.id}"><td><div class="resource"><span class="resource-icon">${String(item.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(item.name)}<div class="muted mono">${escapeHTML(item.node)}</div></div></div></td><td class="mono">${item.type}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${item.health}</td>${
+            `<tr data-live-resource="${item.id}"><td><div class="resource"><span class="resource-icon">${String(item.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(item.name)}<div class="muted mono workload-host" title="${escapeHTML(item.node === "—" ? "Where this runs is not known" : `Runs on ${item.node}`)}">${item.node === "—" ? "—" : `↳ ${escapeHTML(item.node)}`}</div></div></div></td><td class="mono">${item.type}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${item.health}</td>${
               item.measured
                 ? `<td class="mono num ${tone(item.cpu)}">${item.cpu.toFixed(1)}%</td><td class="mono num ${tone(item.memory)}">${item.memory.toFixed(1)}%</td>`
                 : `<td class="mono num muted" title="This resource type does not report usage yet">—</td><td class="mono num muted">—</td>`
