@@ -29,6 +29,7 @@ export const actionPermissions = {
   "bulk-add-group": ["groups", "update"],
   "bulk-delete-resources": ["resources", "delete"],
   "remove-picked-agents": ["agents", "delete"],
+  "delete-picked-alerts": ["alerts", "delete"],
   "create-incident": ["incidents", "create"],
   "delete-incident": ["incidents", "delete"],
   "edit-incident": ["incidents", "update"],

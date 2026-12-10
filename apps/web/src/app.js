@@ -797,7 +797,7 @@ function alertPickBar(hasAlerts) {
     return `<div class="filterbar attach-bar quiet"><span class="muted">Tick the alerts an outage is showing through, then declare them as one incident.</span></div>`;
   }
   const resources = new Set(picked.map((alert) => alert.resourceId).filter(Boolean));
-  return `<div class="filterbar attach-bar"><span><b class="mono">${picked.length}</b> <span>${alertPickNoun(picked.length)}</span>${resources.size > 1 ? ` · <b class="mono">${resources.size}</b> <span>resources</span>` : ""}</span><button class="btn btn-primary" data-action="declare-from-alerts">Declare one incident</button><button class="btn" data-action="clear-alert-picks">Clear</button></div>`;
+  return `<div class="filterbar attach-bar"><span><b class="mono">${picked.length}</b> <span>${alertPickNoun(picked.length)}</span>${resources.size > 1 ? ` · <b class="mono">${resources.size}</b> <span>resources</span>` : ""}</span><button class="btn btn-primary" data-action="declare-from-alerts">Declare one incident</button><button class="btn btn-danger" data-action="delete-picked-alerts">Delete selected</button><button class="btn" data-action="clear-alert-picks">Clear</button></div>`;
 }
 
 // Picked alerts in server order, skipping any that have since gone away.
@@ -805,28 +805,40 @@ function pickedAlerts() {
   return state.liveAlerts.filter((alert) => state.alertsPicked.includes(alert.id));
 }
 
+const ALERT_FILTERS = {
+  firing: (a) => a.status === "firing",
+  acknowledged: (a) => a.status === "acknowledged",
+  critical: (a) => a.severity === "critical" && a.status !== "resolved",
+  resolved: (a) => a.status === "resolved",
+};
+
+// The alerts the current filter chip lets through, across every page.
+function alertsShown() {
+  const filter = state.alertFilter || "all";
+  return filter === "all"
+    ? state.liveAlerts
+    : state.liveAlerts.filter(ALERT_FILTERS[filter] || (() => true));
+}
+
 function alertsPage() {
   const all = state.liveAlerts;
   const filter = state.alertFilter || "all";
-  const match = {
-    firing: (a) => a.status === "firing",
-    acknowledged: (a) => a.status === "acknowledged",
-    critical: (a) => a.severity === "critical" && a.status !== "resolved",
-    resolved: (a) => a.status === "resolved",
-  };
-  const data = filter === "all" ? all : all.filter(match[filter] || (() => true));
-  const count = (key) => all.filter(match[key]).length;
+  const data = alertsShown();
+  const count = (key) => all.filter(ALERT_FILTERS[key]).length;
   const tile = (key, label, value, sub, tone) =>
     `<button class="kpi-filter ${filter === key ? "active" : ""}" data-alert-filter="${key}">${kpi(label, value, sub, tone)}</button>`;
   const ruleNames = new Map(state.liveAlertRules.map((r) => [r.id, r.name]));
   const { slice, bar } = pagedList(data, "alerts");
+  // The header box covers every alert the filter shows, not just this page.
+  const shownPicked = data.filter((a) => state.alertsPicked.includes(a.id)).length;
+  const pickAll = `<input type="checkbox" data-alert-pick-all aria-label="Select every alert in this filter" title="Select every alert in this filter" ${data.length && shownPicked === data.length ? "checked" : ""} ${shownPicked && shownPicked < data.length ? "data-indeterminate" : ""} ${data.length ? "" : "disabled"}>`;
   return (
     pageHead(
       "Alerts",
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col"></th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}">${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}">${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -1171,12 +1183,31 @@ function workloadUsage() {
   const metrics = new Map(
     (state.liveOverview?.cells || []).map((cell) => [cell.id, cell]),
   );
-  const nodeName = new Map(state.liveResources.map((r) => [r.id, r.name]));
+  const byId = new Map(state.liveResources.map((r) => [r.id, r]));
   const parent = new Map(
     state.liveRelations
       .filter((relation) => ["hosts", "runs"].includes(relation.type))
       .map((relation) => [relation.targetId, relation.sourceId]),
   );
+  // Process relations are left out of the refresh, there being tens of
+  // thousands, so a process with none is placed on the node of the agent that
+  // reported it.
+  const agentNode = new Map(
+    state.liveResources
+      .filter((r) => r.agentId && ["node", "hypervisor"].includes(r.type))
+      .map((r) => [r.agentId, r.id]),
+  );
+  // Where a workload runs, outermost first: "node › vm" for a container in a
+  // guest, "node" for a VM or a process on the host.
+  const placement = (resource) => {
+    const path = [];
+    let id = parent.get(resource.id) || agentNode.get(resource.agentId);
+    while (id && path.length < 4 && !path.includes(id)) {
+      path.unshift(id);
+      id = parent.get(id);
+    }
+    return path.map((x) => byId.get(x)?.name || x).join(" › ");
+  };
   return allResources()
     .filter((resource) => ["vm", "container", "process"].includes(resource.type))
     .map((resource) => {
@@ -1187,7 +1218,7 @@ function workloadUsage() {
         name: resource.name,
         type: resource.type,
         health: cell.health || resource.health || "unknown",
-        node: nodeName.get(parent.get(resource.id)) || "—",
+        node: placement(resource) || "—",
         cpu: Number(cell.cpu || 0),
         memory: Number(cell.memory || 0),
         memoryBytes: Number(attributes.memoryBytes || 0),
@@ -1231,7 +1262,7 @@ function workloadsSection(workloads, tone, badge) {
     ? page.slice
         .map(
           (item) =>
-            `<tr data-live-resource="${item.id}"><td><div class="resource"><span class="resource-icon">${String(item.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(item.name)}<div class="muted mono">${escapeHTML(item.node)}</div></div></div></td><td class="mono">${item.type}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${item.health}</td>${
+            `<tr data-live-resource="${item.id}"><td><div class="resource"><span class="resource-icon">${String(item.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(item.name)}<div class="muted mono workload-host" title="${escapeHTML(item.node === "—" ? "Where this runs is not known" : `Runs on ${item.node}`)}">${item.node === "—" ? "—" : `↳ ${escapeHTML(item.node)}`}</div></div></div></td><td class="mono">${item.type}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${item.health}</td>${
               item.measured
                 ? `<td class="mono num ${tone(item.cpu)}">${item.cpu.toFixed(1)}%</td><td class="mono num ${tone(item.memory)}">${item.memory.toFixed(1)}%</td>`
                 : `<td class="mono num muted" title="This resource type does not report usage yet">—</td><td class="mono num muted">—</td>`
@@ -1976,7 +2007,7 @@ function alertRulesPage() {
       "Manage metric thresholds, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${r.threshold}${["cpu", "memory", "disk"].includes(r.metric) ? "%" : "/s"}</span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -2908,6 +2939,20 @@ function pageContent() {
                                                   : generic(state.page);
 }
 
+// Remote shell is something agents offer, each only when started with it
+// (KLOUDVIEW_TERMINAL_ENABLED). With no agent offering it and no session
+// waiting or open, the menu leaves it out; its page and recordings stay
+// reachable by address. Before the agents have loaded nothing is hidden, so
+// the menu does not shift under the first click.
+function shownNav() {
+  if (!state.liveAgents.length) return nav;
+  const offered = state.liveAgents.some((agent) => (agent.capabilities || []).includes("terminal"));
+  const open = state.liveTerminals.some((session) =>
+    ["awaiting_approval", "approved", "active"].includes(session.status),
+  );
+  return offered || open ? nav : nav.filter((item) => item.page !== "terminal");
+}
+
 function render() {
   // Late replies must not paint the console over the sign-in screen.
   if (sessionEnded) return;
@@ -2922,7 +2967,7 @@ function render() {
   let contentEl = $(".content");
   let scrollTop = contentEl && renderState.page === state.page ? contentEl.scrollTop : 0;
   try {
-    setHTML($("#app"), renderShell(content, state, nav) + terminalDockPanel());
+    setHTML($("#app"), renderShell(content, state, shownNav()) + terminalDockPanel());
   } catch (error) {
     // The shell or the docked terminal failed rather than the page. Draw the
     // plain shell so the sidebar is still there to navigate away with.
@@ -3089,8 +3134,35 @@ function modal(
       $("#rule-threshold").max = spec.max ?? "";
       setHTML($("#rule-metric-hint"), spec.hint);
     };
-    metricSelect.onchange = applyUnit;
+    // The whole condition read back as one sentence, so the operator, the
+    // number, its unit, and the duration are seen together.
+    const preview = () => {
+      const spec = METRIC_UNITS[metricSelect.value] || METRIC_UNITS.cpu;
+      const raw = $("#rule-threshold").value.trim();
+      const unit =
+        spec.unit === "rate"
+          ? " " + $("#rule-threshold-unit").selectedOptions[0]?.textContent
+          : spec.unit === "count"
+            ? ""
+            : "%";
+      const duration = $("#rule-duration")?.value.trim() || "0s";
+      setHTML(
+        $("#rule-preview"),
+        raw === ""
+          ? "Enter a threshold to see when this rule fires."
+          : escapeHTML(
+              `Fires when ${metricLabel(metricSelect.value)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
+            ),
+      );
+    };
+    metricSelect.onchange = () => {
+      applyUnit();
+      preview();
+    };
+    ["#rule-operator", "#rule-threshold-unit"].forEach((s) => ($(s).onchange = preview));
+    ["#rule-threshold", "#rule-duration"].forEach((s) => $(s) && ($(s).oninput = preview));
     applyUnit();
+    preview();
   }
   // Option filters: rebuild the list from the full set, always keeping the
   // options already chosen so a filtered-out selection is never dropped.
@@ -3413,6 +3485,14 @@ const METRIC_UNITS = {
   throttled_usec: { unit: "count", hint: "Microseconds the kernel held this container off the CPU for exceeding its quota." },
   throttled_count: { unit: "count", hint: "Periods in which this container was held off the CPU." },
 };
+// A stored threshold in the unit its metric is read in: a share as a
+// percentage, a rate as bytes per second scaled to KB/MB/GB, a counter bare.
+function thresholdLabel(rule) {
+  const spec = METRIC_UNITS[rule.metric];
+  if (!spec || spec.unit === "count") return String(rule.threshold);
+  if (spec.unit === "rate") return `${formatBytes(rule.threshold)}/s`;
+  return `${rule.threshold}%`;
+}
 const RATE_UNITS = [
   ["B/s", 1],
   ["KB/s", 1024],
@@ -4006,7 +4086,15 @@ function alertRuleFields(rule = {}) {
   const parts = isRate ? rateParts(rule.threshold) : null;
   const thresholdValue = isRate ? parts.value : (rule.threshold ?? 90);
   const thresholdScale = isRate ? parts.scale : 1;
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-row"><label>METRIC</label><select id="rule-metric">${Object.keys(METRIC_LABELS).map((x) => `<option value="${x}" ${x === (rule.metric || "cpu") ? "selected" : ""}>${metricLabel(x)}</option>`).join("")}</select></div><div class="form-row"><label>CONDITION</label><div class="condition-row"><select id="rule-operator">${[">", ">=", "<", "<="].map((x) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${x}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div><div class="field-hint" id="rule-metric-hint">${METRIC_UNITS[rule.metric || "cpu"].hint}</div></div><div class="form-row"><label>DURATION</label><input id="rule-duration" value="${rule.duration || "5m"}"></div><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div>`;
+  // Read top to bottom as the rule reads: what it watches and when it fires,
+  // what it applies to, then how loud it is.
+  const operators = [
+    [">", "> above"],
+    [">=", "≥ at or above"],
+    ["<", "< below"],
+    ["<=", "≤ at or below"],
+  ];
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>METRIC</label><select id="rule-metric">${Object.keys(METRIC_LABELS).map((x) => `<option value="${x}" ${x === (rule.metric || "cpu") ? "selected" : ""}>${metricLabel(x)}</option>`).join("")}</select><div class="field-hint" id="rule-metric-hint">${METRIC_UNITS[rule.metric || "cpu"].hint}</div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 function alertRulePayload(rule = {}) {
   return {
@@ -5069,6 +5157,25 @@ async function action(a, el) {
         await hydrate();
       },
       { help: "incident" },
+    );
+  } else if (a === "delete-picked-alerts") {
+    const picked = pickedAlerts();
+    if (!picked.length) return;
+    modal(
+      "Delete selected alerts",
+      `<p class="confirm-target"><strong class="mono">${picked.length}</strong> <span>${alertPickNoun(picked.length)}</span></p><p>The selected alert records will be removed.</p>`,
+      "Delete",
+      true,
+      async () => {
+        const { done, failed } = await settleEach(
+          picked.map((alert) => alert.id),
+          (id) => api("/api/v1/alerts/" + encodeURIComponent(id), { method: "DELETE" }),
+        );
+        // The ones left behind stay ticked, so the operator can see which.
+        state.alertsPicked = state.alertsPicked.filter((id) => !done.includes(id));
+        await hydrate();
+        toast("Alerts deleted", bulkOutcome(done.length, failed));
+      },
     );
   } else if (a === "clear-alert-picks") {
     state.alertsPicked = [];
@@ -6270,8 +6377,13 @@ function bind() {
   // Picking an alert keeps it by id, so a choice survives the filter chips,
   // paging, and the refresh that rebuilds the table underneath it.
   // The pick boxes sit in rows that open the resource; a tick is not a visit.
+  // The whole cell is the target, so a click beside the box ticks it too.
   document.querySelectorAll(".pick-col").forEach((cell) => {
-    cell.onclick = (event) => event.stopPropagation();
+    cell.onclick = (event) => {
+      event.stopPropagation();
+      if (event.target === cell)
+        cell.querySelector('input[type="checkbox"]:not(:disabled)')?.click();
+    };
   });
   document.querySelectorAll("[data-resource-pick]").forEach(
     (box) =>
@@ -6319,6 +6431,16 @@ function bind() {
         render();
       }),
   );
+  const pickAll = document.querySelector("[data-alert-pick-all]");
+  if (pickAll) {
+    pickAll.indeterminate = pickAll.hasAttribute("data-indeterminate");
+    pickAll.onchange = () => {
+      const shown = new Set(alertsShown().map((alert) => alert.id));
+      const rest = state.alertsPicked.filter((id) => !shown.has(id));
+      state.alertsPicked = pickAll.checked ? [...rest, ...shown] : rest;
+      render();
+    };
+  }
   document.querySelectorAll("[data-log-pick]").forEach(
     (box) =>
       (box.onchange = () => {

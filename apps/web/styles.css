@@ -835,19 +835,35 @@ button {
 .option-filter {
   margin-bottom: 6px;
 }
-/* Operator, threshold, and its unit on one line. */
+/* Operator, threshold, and its unit on one line. Scoped under .form-row so
+   it outranks the full-width .form-row select declared later. */
 .condition-row {
   display: flex;
   align-items: center;
   gap: 8px;
 }
-.condition-row select {
+.form-row .condition-row select {
   flex: 0 0 auto;
   width: auto;
 }
-.condition-row input {
+.form-row .condition-row input {
   flex: 1;
   min-width: 0;
+}
+/* The rule read back as one sentence, set apart so it is read last. */
+.rule-preview {
+  margin: 2px 0 6px;
+  padding: 9px 11px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--blue) 10%, transparent);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.form-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
 }
 .unit-suffix {
   color: var(--muted);
@@ -3228,9 +3244,22 @@ textarea:focus-visible,
 }
 
 /* ---- Log lines picked as incident evidence ---- */
+/* The whole cell picks, not just the box: a 13px box beside a wide row is
+   easy to miss. bind() passes a click on the cell to its checkbox. */
 .pick-col {
-  width: 32px;
+  width: 44px;
   text-align: center;
+  cursor: pointer;
+}
+.pick-col input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.pick-col:hover input[type="checkbox"]:not(:disabled) {
+  outline: 2px solid color-mix(in srgb, var(--blue) 40%, transparent);
+  outline-offset: 2px;
 }
 .table tr.picked {
   background: color-mix(in srgb, var(--blue) 12%, transparent);
