@@ -1,3 +1,14 @@
+# Container logs are the only record of the server's maintenance (pruning
+# and the rollup sweep report when they finish) and of what a deploy started.
+# Request lines fill 100 MB in about half a day, so ten files keep about five
+# days: enough to read back a long first prune after a deploy. This replaces
+# the Docker daemon's default for these containers.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 100m
+    max-file: "10"
+
 services:
   postgres:
     image: postgres:17-alpine
@@ -11,6 +22,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    logging: *logging
     volumes:
       - kloudview-postgres-data:/var/lib/postgresql/data
 
@@ -60,6 +72,7 @@ services:
       retries: 3
       start_period: 5s
     restart: unless-stopped
+    logging: *logging
     volumes:
       - ./apps/web:/opt/kloudview/web:ro
       - ./dist:/opt/kloudview/releases:ro
