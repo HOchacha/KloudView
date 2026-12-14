@@ -15,6 +15,7 @@ import {
   windowFrom,
   chartMarks,
   escapeHTML,
+  labelCardCells,
   failureCard,
   fleetVerdict,
   formatBytes,
@@ -533,6 +534,30 @@ test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () =
   assert.doesNotMatch(rate, /stroke-dasharray/);
   assert.match(rate, /title="NET↓ last hour 1 B\/s–4 B\/s · scale 0 to peak"/);
   assert.equal(tinySpark([5], "#000", { percent: true }), "");
+});
+
+// A minimal table as the parsed page holds it: headers, then rows of cells.
+function cardTable(headers, rows) {
+  const cell = (colSpan = 1) => ({ colSpan, dataset: {} });
+  const body = rows.map((spans) => ({ children: spans.map(cell) }));
+  return {
+    table: {
+      querySelectorAll: (selector) =>
+        selector === "thead th" ? headers.map((text) => ({ textContent: ` ${text} ` })) : body,
+    },
+    body,
+  };
+}
+
+// On a phone the header row is hidden, so each card value names its column.
+test("each cell of a card table carries its column's label", () => {
+  const { table, body } = cardTable(["", "Resource", "Health", "Actions"], [[1, 1, 1, 1], [4]]);
+  labelCardCells({ querySelectorAll: (selector) => (selector === "table.table-cards" ? [table] : []) });
+  assert.deepEqual(
+    body[0].children.map((c) => c.dataset.label),
+    [undefined, "Resource", "Health", "Actions"],
+  );
+  assert.equal(body[1].children[0].dataset.label, undefined, "an empty-state row spans the table");
 });
 
 // Each axis label sits on the height its value is drawn at (y = 118 - v/top *

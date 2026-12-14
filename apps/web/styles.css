@@ -2896,6 +2896,15 @@ textarea:focus-visible,
   .table.table-cards td:last-child:empty {
     display: none;
   }
+  /* The name and the controls explain themselves; a figure needs its column. */
+  .table.table-cards td[data-label]:not(.row-head):not(:last-child)::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: 10px;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
 }
 .pagination {
   align-items: center;

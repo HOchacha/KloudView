@@ -42,3 +42,24 @@ test("free text inside an attribute is escaped, or it closes the attribute", () 
   });
   assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
 });
+
+// Ids and scope paths come from the API like any other field.
+test("rule and silence ids and scope paths are escaped where interpolated", () => {
+  const raw = [
+    ...source.matchAll(/data-(?:rule|silence)-id="\$\{(?!escapeHTML\()[^}]*\}"/g),
+    ...source.matchAll(/>\$\{[a-z]\.scopePath[^}]*\}</g),
+  ].map((m) => m[0]);
+  assert.deepEqual(raw, []);
+});
+
+// The rule form's name suggestion follows what the rule watches.
+test("the rule name example fits the rule kind and reads in Korean", async () => {
+  const examples = source.match(/const RULE_NAME_EXAMPLE = (\{[^}]*\})/);
+  assert.ok(examples, "the rule form names an example per kind");
+  const byKind = Function(`return ${examples[1]}`)();
+  assert.deepEqual(Object.keys(byKind).sort(), ["metric", "service", "vm-state"]);
+  assert.equal(new Set(Object.values(byKind)).size, 3, "each kind has its own example");
+  assert.doesNotMatch(source, /id="rule-name"[^>]*placeholder="[A-Z]/, "the placeholder comes from the table");
+  const { ko } = await import("../src/i18n.js");
+  for (const example of Object.values(byKind)) assert.ok(ko[example], `no Korean for ${example}`);
+});

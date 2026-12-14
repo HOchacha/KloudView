@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { readFileSync } from "node:fs";
 
-import { auditEventsQuery, auditFilterBar, card, checkPicker, kpi, pageHead, pager, renderShell } from "../src/components.js";
+import { auditEventsQuery, auditFilterBar, card, checkPicker, kpi, pageHead, pager, pickerRowShown, renderShell } from "../src/components.js";
 
 const shellState = {
   mobileSidebarOpen: false,
@@ -166,6 +166,20 @@ test("the audit filter bar starts on people and says so in Korean", async () => 
   } finally {
     setLang("en");
   }
+});
+
+// "Selected" is for reviewing what is ticked, so a search or kind chip left
+// set from before must not hide a tick: the picker said 0 with items ticked.
+test("the picker's Selected chip shows every ticked row and nothing else", () => {
+  const rows = [
+    { kind: "node", text: "web-01", checked: true },
+    { kind: "vm", text: "db-01", checked: true },
+    { kind: "node", text: "web-02", checked: false },
+  ];
+  const shown = (filters) => rows.filter((row) => pickerRowShown(row, filters)).map((row) => row.text);
+  assert.deepEqual(shown({ onlyPicked: true, kind: "node", query: "nothing-matches" }), ["web-01", "db-01"]);
+  assert.deepEqual(shown({ kind: "node", query: "web" }), ["web-01", "web-02"]);
+  assert.deepEqual(shown({ query: "02" }), ["web-02"]);
 });
 
 // The audit page fetches what the lit chips say. Each chip's value is what the
