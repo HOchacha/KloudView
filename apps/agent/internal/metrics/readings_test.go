@@ -56,9 +56,9 @@ var mountinfo = strings.Join([]string{
 
 func TestMountsAreRealFilesystemsOncePerDevice(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, filepath.Join(root, "mountinfo"), mountinfo)
+	writeFile(t, filepath.Join(root, "self/mountinfo"), mountinfo)
 	var points []string
-	for _, item := range readMounts(filepath.Join(root, "mountinfo")) {
+	for _, item := range readMounts(root) {
 		points = append(points, fmt.Sprintf("%s nfs=%v", item.point, item.nfs))
 	}
 	want := []string{"/ nfs=false", "/boot nfs=false", "/boot/efi nfs=false", "/data disk nfs=false",
@@ -69,7 +69,7 @@ func TestMountsAreRealFilesystemsOncePerDevice(t *testing.T) {
 }
 
 func TestMountReadingsAreNamedForTheirPathAndFitTheServer(t *testing.T) {
-	mounts := []mount{{point: "/", device: "a"}, {point: "/var/lib/mysql", device: "b"}, {point: longMount, device: "c"}}
+	mounts := []mount{{point: "/", path: "/", device: "a"}, {point: "/var/lib/mysql", path: "/var/lib/mysql", device: "b"}, {point: longMount, path: longMount, device: "c"}}
 	statfs := fakeStatfs(map[string][2]uint64{"/": {850, 10}, "/var/lib/mysql": {400, 95}, longMount: {100, 1}})
 	got := map[string]float64{}
 	result := filesystemUsage(mounts, statfs, newNFSProbe(), time.Second)
@@ -151,6 +151,109 @@ func TestAHungNFSMountDoesNotHoldUpCollect(t *testing.T) {
 			t.Fatalf("after the server came back, values = %v", values)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The host's namespace, init's: an NFS /home with a local disk below it, a
+// data disk, and /mnt/late mounted after the agent started and never
+// propagated to it.
+const hostMountinfo = `25 1 252:1 / / rw - ext4 /dev/vda1 rw
+40 25 0:60 / /home rw - nfs4 10.0.0.5:/home rw
+42 40 8:32 / /home/big rw - xfs /dev/sdc rw
+41 25 8:16 / /data rw - xfs /dev/sdb rw
+43 25 8:48 / /mnt/late rw - ext4 /dev/sdd rw
+`
+
+// The agent's namespace under ProtectHome=true: the same mounts, with an
+// empty tmpfs laid over /home that hides it and everything below it.
+const agentMountinfo = `125 101 252:1 / / ro - ext4 /dev/vda1 rw
+140 125 0:60 / /home ro - nfs4 10.0.0.5:/home rw
+142 140 8:32 / /home/big ro - xfs /dev/sdc rw
+141 125 8:16 / /data ro - xfs /dev/sdb rw
+150 140 0:25 / /home ro - tmpfs tmpfs ro
+`
+
+// overlayStatfs answers the agent's own paths as the overlay would: / and
+// /data with their real usage, and /home and below with the near-empty tmpfs
+// laid over them. Paths under init's root answer from host, or are refused
+// as they are to an agent without CAP_SYS_PTRACE when host is nil.
+func overlayStatfs(initRoot string, host map[string][2]uint64) statfsFunc {
+	own := fakeStatfs(map[string][2]uint64{"/": {500, 50}, "/data": {300, 30}, "/home": {1, 1}, "/home/big": {1, 1}})
+	return func(path string, stat *syscall.Statfs_t) error {
+		point, underInit := strings.CutPrefix(path, initRoot)
+		if !underInit {
+			return own(path, stat)
+		}
+		if host == nil {
+			return syscall.EACCES
+		}
+		return fakeStatfs(host)(point, stat)
+	}
+}
+
+func collectMounts(t *testing.T, root string, statfs statfsFunc) map[string]float64 {
+	t.Helper()
+	values := newCollector(root, statfs, time.Second).Collect().Values
+	for name, value := range values {
+		if value == 0.1 || (strings.HasPrefix(name, "inode_") && value == 1) {
+			t.Errorf("%s = %v comes from the tmpfs over /home", name, value)
+		}
+	}
+	return values
+}
+
+// With the right to read init's root, the mounts the agent's namespace hides
+// or never got are read there, and each reading is the host's filesystem.
+func TestMountsTheAgentCannotReachAreReadThroughInitsRoot(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "proc/1/mountinfo"), hostMountinfo)
+	writeFile(t, filepath.Join(root, "proc/self/mountinfo"), agentMountinfo)
+	initRoot := filepath.Join(root, "proc/1/root")
+	values := collectMounts(t, root, overlayStatfs(initRoot, map[string][2]uint64{
+		"/home": {900, 0}, "/home/big": {700, 70}, "/mnt/late": {200, 20},
+	}))
+	for name, want := range map[string]float64{
+		"fs_root": 50, "fs_data": 30, "nfs_home": 90, "fs_home_big": 70, "inode_home_big": 70,
+		"fs_mnt_late": 20, "nfs_stalled": 0,
+	} {
+		if got, found := values[name]; !found || got != want {
+			t.Errorf("%s = %v (found %v), want %v", name, got, found, want)
+		}
+	}
+}
+
+// Without that right, what the agent's namespace hides has no reading at all:
+// unknown, rather than the tmpfs laid over it.
+func TestMountsHiddenFromTheAgentHaveNoReading(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "proc/1/mountinfo"), hostMountinfo)
+	writeFile(t, filepath.Join(root, "proc/self/mountinfo"), agentMountinfo)
+	values := collectMounts(t, root, overlayStatfs(filepath.Join(root, "proc/1/root"), nil))
+	if values["fs_root"] != 50 || values["fs_data"] != 30 {
+		t.Fatalf("values = %v, want fs_root 50 and fs_data 30", values)
+	}
+	for _, name := range []string{"nfs_home", "fs_home_big", "inode_home_big", "fs_mnt_late"} {
+		if value, found := values[name]; found {
+			t.Errorf("%s = %v, want no reading", name, value)
+		}
+	}
+}
+
+// Where init's mount table cannot be read, the agent's own is all there is,
+// and the mounts the tmpfs covers in it have no reading.
+func TestMountsCoveredInTheAgentsOwnTableHaveNoReading(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "proc/self/mountinfo"), agentMountinfo)
+	values := collectMounts(t, root, overlayStatfs(filepath.Join(root, "proc/1/root"), map[string][2]uint64{
+		"/home": {900, 0}, "/home/big": {700, 70},
+	}))
+	if values["fs_root"] != 50 || values["fs_data"] != 30 {
+		t.Fatalf("values = %v, want fs_root 50 and fs_data 30", values)
+	}
+	for _, name := range []string{"nfs_home", "fs_home_big", "inode_home_big"} {
+		if value, found := values[name]; found {
+			t.Errorf("%s = %v, want no reading", name, value)
+		}
 	}
 }
 

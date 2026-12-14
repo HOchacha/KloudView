@@ -3,9 +3,12 @@ package metrics
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -30,17 +33,34 @@ var networkFilesystems = map[string]bool{"nfs": true, "nfs4": true}
 const metricNameMax = 48
 
 type mount struct {
-	point  string
+	point  string // where the host mounts it, which names the reading
+	path   string // what the agent calls statfs on to reach it
 	device string
 	nfs    bool
 }
 
-// MountEntry is one line of mountinfo: where a filesystem is mounted, the
-// device it is on and its type.
+// MountEntry is one line of mountinfo: the mount's ID and the ID of the mount
+// it sits on, where it is mounted, the device it is on and its type.
 type MountEntry struct {
+	ID     string
+	Parent string
 	Point  string
 	Device string
 	Type   string
+}
+
+// HostMountTable reads the mounts of the host's namespace, init's, from
+// procRoot/1/mountinfo. The agent's own namespace differs from it: its
+// systemd unit lays empty mounts over /home, /root, /run/user, /tmp and
+// /var/tmp. Where init's table cannot be read, as with hidepid, the agent's
+// own is returned instead, with host false.
+func HostMountTable(procRoot string) (entries []MountEntry, host bool, err error) {
+	entries, err = ReadMountTable(filepath.Join(procRoot, "1", "mountinfo"))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+		entries, err = ReadMountTable(filepath.Join(procRoot, "self", "mountinfo"))
+		return entries, false, err
+	}
+	return entries, true, err
 }
 
 // ReadMountTable reads every line of a mountinfo file, in mount order. An
@@ -61,18 +81,29 @@ func ReadMountTable(path string) ([]MountEntry, error) {
 		if !found || len(fields) < 5 || len(tail) < 1 {
 			continue
 		}
-		entries = append(entries, MountEntry{Point: unescapeMountPoint(fields[4]), Device: fields[2], Type: tail[0]})
+		entries = append(entries, MountEntry{ID: fields[0], Parent: fields[1], Point: unescapeMountPoint(fields[4]), Device: fields[2], Type: tail[0]})
 	}
 	return entries, scanner.Err()
 }
 
-// readMounts lists the mounts worth a usage reading, once per filesystem,
-// sorted by mount point. A bind mount, or a second btrfs subvolume, shares its
-// device with the mount it came from and would only repeat its numbers, so
-// the first in mount order is kept. A mount point mounted over twice is the
-// last mount, the one a path there reaches.
-func readMounts(path string) []mount {
-	entries, _ := ReadMountTable(path)
+// readMounts lists the host's mounts worth a usage reading, once per
+// filesystem, sorted by mount point. A bind mount, or a second btrfs
+// subvolume, shares its device with the mount it came from and would only
+// repeat its numbers, so the first in mount order is kept. A mount point
+// mounted over twice is the last mount, the one a path there reaches.
+//
+// Each is read where the agent's own namespace reaches that same mount, and
+// otherwise through init's root, procRoot/1/root, which takes CAP_SYS_PTRACE.
+// A mount reachable neither way, such as an NFS /home under the unit's
+// ProtectHome=true, gets no path and so no reading: a statfs on its path in
+// the agent's namespace would measure the empty mount laid over it.
+func readMounts(procRoot string) []mount {
+	entries, host, _ := HostMountTable(procRoot)
+	own := entries
+	if host {
+		own, _ = ReadMountTable(filepath.Join(procRoot, "self", "mountinfo"))
+	}
+	reached := reachedDevices(own)
 	byPoint := map[string]mount{}
 	var order []string
 	for _, entry := range entries {
@@ -82,7 +113,14 @@ func readMounts(path string) []mount {
 		if _, seen := byPoint[entry.Point]; !seen {
 			order = append(order, entry.Point)
 		}
-		byPoint[entry.Point] = mount{point: entry.Point, device: entry.Device, nfs: networkFilesystems[entry.Type]}
+		item := mount{point: entry.Point, device: entry.Device, nfs: networkFilesystems[entry.Type]}
+		switch {
+		case reached[entry.Point] == entry.Device:
+			item.path = entry.Point
+		case host:
+			item.path = filepath.Join(procRoot, "1", "root") + entry.Point
+		}
+		byPoint[entry.Point] = item
 	}
 	devices := map[string]bool{}
 	mounts := []mount{}
@@ -92,10 +130,44 @@ func readMounts(path string) []mount {
 			continue
 		}
 		devices[item.device] = true
-		mounts = append(mounts, item)
+		if item.path != "" {
+			mounts = append(mounts, item)
+		}
 	}
 	sort.Slice(mounts, func(i, j int) bool { return mounts[i].point < mounts[j].point })
 	return mounts
+}
+
+// reachedDevices maps each mount point in a mount table to the device a path
+// there reaches in that table's namespace. A mount is out of reach when a
+// mount has been laid over it, or over any mount it sits below.
+func reachedDevices(entries []MountEntry) map[string]string {
+	byID := map[string]MountEntry{}
+	for _, entry := range entries {
+		byID[entry.ID] = entry
+	}
+	covered := map[string]bool{}
+	for _, entry := range entries {
+		if parent, found := byID[entry.Parent]; found && parent.ID != entry.ID && parent.Point == entry.Point {
+			covered[parent.ID] = true
+		}
+	}
+	reached := map[string]string{}
+	for _, entry := range entries {
+		visible := true
+		for at, steps := entry, 0; visible && steps <= len(entries); steps++ {
+			visible = !covered[at.ID]
+			parent, found := byID[at.Parent]
+			if !found || parent.ID == at.ID {
+				break
+			}
+			at = parent
+		}
+		if visible {
+			reached[entry.Point] = entry.Device
+		}
+	}
+	return reached
 }
 
 // unescapeMountPoint undoes the octal escapes mountinfo writes for a space,
@@ -161,7 +233,7 @@ func filesystemUsage(mounts []mount, statfs statfsFunc, probe *nfsProbe, timeout
 			continue
 		}
 		var stat syscall.Statfs_t
-		if statfs(item.point, &stat) != nil {
+		if statfs(item.path, &stat) != nil {
 			continue
 		}
 		if used, ok := spaceUsed(stat); ok {
@@ -184,7 +256,7 @@ func filesystemUsage(mounts []mount, statfs statfsFunc, probe *nfsProbe, timeout
 	}
 	calls := make([]<-chan statfsResult, len(nfs))
 	for i, item := range nfs {
-		calls[i] = probe.start(item.point, statfs)
+		calls[i] = probe.start(item.path, statfs)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()

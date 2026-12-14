@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
-	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -152,10 +150,9 @@ var ephemeralTmpfs = []string{"/run/", "/var/lib/kubelet/"}
 // hidden so the server takes them as unknown. Nil when no mountinfo could be
 // read whole.
 func mounts(procRoot string) (list []Mount, truncated bool, hidden []string) {
-	entries, err := metrics.ReadMountTable(filepath.Join(procRoot, "1", "mountinfo"))
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+	entries, host, err := metrics.HostMountTable(procRoot)
+	if !host {
 		hidden = hiddenPaths
-		entries, err = metrics.ReadMountTable(filepath.Join(procRoot, "self", "mountinfo"))
 	}
 	if err != nil {
 		return nil, false, nil

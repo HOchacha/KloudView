@@ -250,7 +250,7 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `ntp_synced` | bool | 1 while the kernel clock is synchronized |
 | `ntp_maxerror_ms` | ms | The kernel's upper bound on clock error, not the error itself |
 | `oom_kills`, `throttled_usec`, `throttled_count` | count | Container counters since the container started |
-| `fs_<mount>`, `inode_<mount>`, `nfs_<mount>` | percent | One mount's space or inodes in use |
+| `fs_<mount>`, `inode_<mount>`, `nfs_<mount>` | percent | One mount's space or inodes in use. Mounts come from the host's namespace; one the agent's namespace hides, such as an NFS `/home` under the unit's `ProtectHome=true`, sends nothing rather than the empty mount laid over it |
 | `disk_util_<dev>` | percent | One physical disk's busy time |
 | `link_<nic>` | bool | 1 while the NIC has carrier |
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |

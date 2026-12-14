@@ -123,7 +123,7 @@ Inventory VMs are reconciled as `hosts` child resources of the host, and Contain
 
 Inventory also lists the host's listening sockets, read from `/proc/net/tcp`, `tcp6`, `udp` and `udp6` (TCP in LISTEN, UDP bound with no peer), and its mounts, read from `/proc/1/mountinfo` without kernel filesystems such as `proc`, `cgroup2` and `overlay` or tmpfs under `/run` and `/var/lib/kubelet`. No `ss` or `netstat` is run. Each list stops at 1024 entries. Port and mount alert rules are matched against these lists on the server; see `docs/api.md`.
 
-The mount list is read from init's mount namespace because the agent's own one differs: the unit's `ProtectHome=true` and `PrivateTmp=true` lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, so from inside the unit a dropped NFS `/home` still looks mounted. If `/proc/1/mountinfo` cannot be read, for example with `/proc` mounted `hidepid=2` or a unit given `ProtectProc=invisible`, the agent falls back to its own namespace and reports those five paths as hidden. Mount rules on them, or on anything below them, then show `unknown` and never fire. The same five paths are also why the filesystem usage readings (`fs_<mount>`, `nfs_<mount>`) do not cover mounts there.
+The mount list is read from init's mount namespace because the agent's own one differs: the unit's `ProtectHome=true` and `PrivateTmp=true` lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, so from inside the unit a dropped NFS `/home` still looks mounted. If `/proc/1/mountinfo` cannot be read, for example with `/proc` mounted `hidepid=2` or a unit given `ProtectProc=invisible`, the agent falls back to its own namespace and reports those five paths as hidden. Mount rules on them, or on anything below them, then show `unknown` and never fire.
 
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
@@ -219,6 +219,15 @@ an 8-character hash of the full path.
   first mount of its device.
 - A btrfs or vfat mount has no inode reading, because those filesystems report no inode
   total.
+- Mounts are listed from init's mount namespace, as for mount rules above, and each is
+  read where the agent's own namespace reaches that same filesystem. A mount the
+  agent's namespace does not reach is read through `/proc/1/root/<mount>` instead. Under
+  the shipped unit that is refused, because it takes `CAP_SYS_PTRACE` and the agent runs
+  as `kloudview` with no capabilities. So a mount at or below `/home`, `/root`,
+  `/run/user`, `/tmp` or `/var/tmp`, which the unit lays an empty mount over, sends no
+  `fs_<mount>`, `inode_<mount>` or `nfs_<mount>` reading, and a rule on it never fires.
+  It never sends the usage of the empty mount laid over it. Neither does a mount made
+  on the host after the agent started that never reached the agent's namespace.
 - An NFS mount whose `statfs` has not returned is not asked again until that call
   returns. Until then it has no `nfs_<mount>` reading and counts in `nfs_stalled`.
 - Physical disks are whole disks with hardware behind them. Partitions, loop, ram,

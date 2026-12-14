@@ -91,7 +91,7 @@ func (c *Collector) Collect() Sample {
 	rx, tx := nodeTotals(interfaces)
 	sample := Sample{CPU: busy, Memory: memoryPercentFromValues(meminfo), Disk: diskPercent(), NetworkRx: rx, NetworkTx: tx}
 
-	filesystems := filesystemUsage(readMounts(c.path("proc/self/mountinfo")), c.statfs, c.nfs, c.nfsTimeout)
+	filesystems := filesystemUsage(readMounts(c.path("proc")), c.statfs, c.nfs, c.nfsTimeout)
 	disks := diskUtilisation(c.root, c.disks, now)
 	c.disks = disks.next
 	links := linkReadings(c.path(sysClassNet), interfaces, c.nics, now)
