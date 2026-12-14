@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -178,15 +180,42 @@ func (s *Server) exportAlertConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, config)
 }
 
+// alertConfigWrite runs a write to the alert configuration alone among
+// them. An import holds it from its check to its last write, so no other
+// write lands between the two.
+func (s *Server) alertConfigWrite(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.alertConfigMu.Lock()
+		defer s.alertConfigMu.Unlock()
+		next.ServeHTTP(w, r)
+	})
+}
+
 // importStep is one item of an import: what it is, what the import does to
-// it, and the write that does it. Every step is checked before any runs.
+// it, the stored item it was decided against, and the write that does it.
+// Every step is checked before any runs.
 type importStep struct {
 	Kind   string `json:"kind"`
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Action string `json:"action"`
 	Reason string `json:"reason,omitempty"`
+	stored any
 	apply  func()
+}
+
+// planDigest names a plan and the stored items it was made against. A dry
+// run returns it; an apply that sends it back is refused when the plan made
+// now differs, as it does when an item was edited, created or deleted since
+// the check. A channel enters masked: the digest is handed to callers who may
+// not read its secrets, and its updatedAt still moves when only they change.
+func planDigest(steps []importStep) string {
+	hash := sha256.New()
+	for _, step := range steps {
+		stored, _ := json.Marshal(step.stored)
+		fmt.Fprintf(hash, "%s\x00%s\x00%s\x00%s\x00%s\n", step.Kind, step.ID, step.Action, step.Reason, stored)
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 // importAlertConfig merges a file into the running setup by ID: an item whose
@@ -202,6 +231,8 @@ func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	// The route holds alertConfigMu, so the plan is made against the state
+	// its writes land on.
 	steps, problems := s.planAlertImport(r, config, time.Now().UTC())
 	if len(problems) > 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
@@ -210,7 +241,12 @@ func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	digest := planDigest(steps)
 	dryRun := r.URL.Query().Get("dryRun") == "true"
+	if checked := r.URL.Query().Get("plan"); !dryRun && checked != "" && checked != digest {
+		writeError(w, http.StatusConflict, "import_changed", "the alert config changed after the file was checked; nothing was imported, check the file again")
+		return
+	}
 	if !dryRun {
 		for _, step := range steps {
 			if step.apply != nil {
@@ -224,7 +260,7 @@ func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
 	for _, step := range steps {
 		counts[step.Action]++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "created": counts["create"], "updated": counts["update"], "unchanged": counts["unchanged"], "skipped": counts["skip"], "items": steps})
+	writeJSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "plan": digest, "created": counts["create"], "updated": counts["update"], "unchanged": counts["unchanged"], "skipped": counts["skip"], "items": steps})
 }
 
 func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.Time) ([]importStep, []string) {
@@ -269,6 +305,9 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 	// settle adds a checked item: unchanged when it equals what is stored,
 	// otherwise with the write that applies it.
 	settle := func(plan importStep, existed bool, next, stored any, apply func()) {
+		if plan.stored == nil {
+			plan.stored = stored
+		}
 		if existed && sameConfig(next, stored) {
 			plan.Action = "unchanged"
 		} else {
@@ -294,6 +333,7 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 			continue
 		}
 		channels[item.ID] = true
+		plan.stored = maskChannel(previous)
 		settle(plan, existed, item, previous, func() { s.store.PutNotificationChannel(item) })
 	}
 
@@ -352,7 +392,7 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 		// A window that has closed silences nothing; after a reinstall its
 		// hosts may not even be known yet.
 		if !item.EndsAt.After(now) {
-			plan.Action, plan.Reason = "skip", "ended"
+			plan.Action, plan.Reason, plan.stored = "skip", "ended", previous
 			steps = append(steps, plan)
 			continue
 		}

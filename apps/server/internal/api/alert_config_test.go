@@ -341,3 +341,67 @@ func TestAMaskedSecretIsNotCarriedToANewURL(t *testing.T) {
 		t.Fatalf("rewritten secret not stored: %+v", stored)
 	}
 }
+
+// What was checked is what is applied. An apply that sends back the dry
+// run's plan is refused, with nothing written, once the stored config has
+// moved under it; and every item is checked again, so a reference deleted
+// since the check refuses the whole file.
+func TestAnImportIsRefusedWhenTheConfigChangedAfterItsCheck(t *testing.T) {
+	f := newExportFixture(t)
+	f.configure()
+	file, _ := f.export("?secrets=include")
+	file.Rules[0].Threshold = 95
+	body, _ := json.Marshal(file)
+	check := func() string {
+		dry := f.call(http.MethodPost, "/api/v1/alert-config/import?dryRun=true", string(body))
+		var plan struct{ Plan string }
+		_ = json.Unmarshal(dry.Body.Bytes(), &plan)
+		if dry.Code != http.StatusOK || plan.Plan == "" {
+			t.Fatalf("dry run = %d %s", dry.Code, dry.Body.String())
+		}
+		return plan.Plan
+	}
+	stored := func() alertConfig { config, _ := f.export("?secrets=include"); return config }
+
+	checked := check()
+	// Someone renames the channel the plan left unchanged.
+	channel := file.Channels[0]
+	if got := f.call(http.MethodPut, "/api/v1/notification-channels/"+channel.ID, `{"name":"ops-renamed","type":"webhook","url":"`+slackHook+`","bodyTemplate":"***","enabled":true}`); got.Code != http.StatusOK {
+		t.Fatalf("rename = %d %s", got.Code, got.Body.String())
+	}
+	got := f.call(http.MethodPost, "/api/v1/alert-config/import?plan="+checked, string(body))
+	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "import_changed") {
+		t.Fatalf("stale apply = %d %s, want 409 import_changed", got.Code, got.Body.String())
+	}
+	if now := stored(); now.Rules[0].Threshold != 90 || now.Channels[0].Name != "ops-renamed" {
+		t.Fatalf("a refused apply wrote: rule %v, channel %q", now.Rules[0].Threshold, now.Channels[0].Name)
+	}
+
+	// Checked again, the same file applies.
+	if got := f.call(http.MethodPost, "/api/v1/alert-config/import?plan="+check(), string(body)); got.Code != http.StatusOK {
+		t.Fatalf("fresh apply = %d %s", got.Code, got.Body.String())
+	}
+	if now := stored(); now.Rules[0].Threshold != 95 || now.Channels[0].Name != "ops" {
+		t.Fatalf("after apply: rule %v, channel %q", now.Rules[0].Threshold, now.Channels[0].Name)
+	}
+
+	// A new route names a channel that is deleted after the check.
+	file.Rules[0].Threshold = 80
+	file.Channels = nil
+	file.Routes = append(file.Routes, domain.NotificationRoute{ID: "route-new", Name: "new", ChannelIDs: []string{channel.ID}, Severities: []string{"critical"}, Enabled: true})
+	body, _ = json.Marshal(file)
+	checked = check()
+	for _, route := range file.Routes[:len(file.Routes)-1] {
+		f.call(http.MethodDelete, "/api/v1/notification-routes/"+route.ID, "")
+	}
+	if got := f.call(http.MethodDelete, "/api/v1/notification-channels/"+channel.ID, ""); got.Code != http.StatusNoContent {
+		t.Fatalf("delete channel = %d %s", got.Code, got.Body.String())
+	}
+	got = f.call(http.MethodPost, "/api/v1/alert-config/import?plan="+checked, string(body))
+	if got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "route-new") {
+		t.Fatalf("apply after its channel was deleted = %d %s, want 400 naming route-new", got.Code, got.Body.String())
+	}
+	if now := stored(); now.Rules[0].Threshold != 95 || len(now.Routes) != 0 {
+		t.Fatalf("a refused apply wrote: rule %v, routes %+v", now.Rules[0].Threshold, now.Routes)
+	}
+}
