@@ -68,3 +68,19 @@ func TestABusyNodeKeepsTheDayOfCounts(t *testing.T) {
 		t.Fatalf("23 hours of counts sum to %d, want %d", total, reports)
 	}
 }
+
+// A rule over most of a day counts all of it for a node that reports every
+// few seconds, as for one that reports once a minute.
+func TestABusyNodesCountCoversTheRulesWholeDuration(t *testing.T) {
+	memory := NewMemory()
+	now := time.Now().UTC()
+	for at := now.Add(-23*time.Hour - 30*time.Minute); at.Before(now); at = at.Add(5 * time.Second) {
+		memory.AddLogBatch("node-busy", "agent-busy", domain.LogCounters{From: at.Add(-5 * time.Second), To: at, Counts: map[string]int{"err": 1}}, nil)
+	}
+	count, known := memory.LogCount("node-busy", "log_err", now.Add(-23*time.Hour), now)
+	// Twelve reports a minute for 23 hours, and up to a minute more: the
+	// count reaches back to the start of its first minute.
+	if !known || count < 23*60*12 || count > 23*60*12+12 {
+		t.Fatalf("23 hours of errors counted %v (known %v), want about %d", count, known, 23*60*12)
+	}
+}

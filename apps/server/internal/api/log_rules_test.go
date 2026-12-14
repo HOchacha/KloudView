@@ -67,6 +67,13 @@ func (h logRuleHarness) report(to time.Time, counters string, lines ...map[strin
 	}
 }
 
+// held has the server hold the node's reports for the past span, as it has
+// once it has been running that long.
+func (h logRuleHarness) held(span time.Duration) {
+	h.t.Helper()
+	h.report(time.Now().UTC().Add(-span-time.Minute), `{}`)
+}
+
 func (h logRuleHarness) firing() map[string]string {
 	h.t.Helper()
 	var body struct{ Items []domain.Alert }
@@ -117,6 +124,7 @@ func TestALogCountRuleFiresOnTheCountOverItsDuration(t *testing.T) {
 func TestFailedLoginsAreCountedOncePerAttempt(t *testing.T) {
 	h := newLogRuleHarness(t)
 	h.rule(`{"name":"Login failures","metric":"log_auth_failures","operator":">=","threshold":6,"duration":"10m","severity":"warning","enabled":true}`)
+	h.held(10 * time.Minute)
 	h.report(time.Now().UTC(), `{"warning":1,"notice":4}`,
 		line("sshd", "Failed password for invalid user admin from 203.0.113.9 port 4242 ssh2", 6, 2),
 		line("sshd", "pam_unix(sshd:auth): authentication failure; logname= uid=0 euid=0 tty=ssh ruser= rhost=203.0.113.9", 5, 2),
@@ -135,6 +143,7 @@ func TestFailedLoginsAreCountedOncePerAttempt(t *testing.T) {
 func TestKernelIOErrorsAreCountedFromKernelLines(t *testing.T) {
 	h := newLogRuleHarness(t)
 	h.rule(`{"name":"Disk I/O","metric":"log_kernel_io_errors","operator":">","threshold":0,"duration":"1m","severity":"critical","enabled":true}`)
+	h.held(time.Minute)
 	h.report(time.Now().UTC(), `{"err":1}`, line("smartd", "Device: /dev/sda, I/O error reading SMART data", 3, 0))
 	if firing := h.firing(); len(firing) != 0 {
 		t.Fatalf("a line from another sender fired: %v", firing)
@@ -159,5 +168,25 @@ func TestALogCountRuleIgnoresSamples(t *testing.T) {
 	}
 	if firing := h.firing(); len(firing) != 0 {
 		t.Fatalf("a sample fired a log count rule: %v", firing)
+	}
+}
+
+// Right after a start the server has held a node's reports for less than a
+// rule's duration. The count is unknown until it has: the minutes since the
+// start are not the count over the duration, and a rule on "fewer than" would
+// fire on the minutes it never saw.
+func TestALogCountIsUnknownUntilTheServerHeldTheWholeDuration(t *testing.T) {
+	h := newLogRuleHarness(t)
+	h.rule(`{"name":"Journal went quiet","metric":"log_info","operator":"<","threshold":1,"duration":"1h","severity":"warning","enabled":true}`)
+	now := time.Now().UTC()
+	h.report(now, `{"err":1}`)
+	if firing := h.firing(); len(firing) != 0 {
+		t.Fatalf("ten seconds of reports fired a rule over an hour: %v", firing)
+	}
+	// Held since before the hour began, the hour's count is known: no info.
+	h.report(now.Add(-61*time.Minute), `{}`)
+	h.report(now, `{"err":1}`)
+	if summary, fired := h.firing()["Journal went quiet"]; !fired || !strings.Contains(summary, "observed 0") {
+		t.Fatalf("an hour without info did not fire: %q", summary)
 	}
 }

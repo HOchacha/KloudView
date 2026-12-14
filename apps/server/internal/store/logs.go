@@ -142,6 +142,16 @@ func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters
 	s.logLines[nodeID], lost = trimLogLines(s.logLines[nodeID], cutoff, s.owedAfter())
 	s.logHistoryLost += lost
 
+	if s.logHeldSince == nil {
+		s.logHeldSince = map[string]time.Time{}
+	}
+	start := counters.To
+	if !counters.From.IsZero() && counters.From.Before(start) {
+		start = counters.From
+	}
+	if since, ok := s.logHeldSince[nodeID]; !ok || start.Before(since) {
+		s.logHeldSince[nodeID] = start
+	}
 	at, counts := windowMinute(counters), windowCounts(counters)
 	s.logMinutes[nodeID] = addLogMinute(s.logMinutes[nodeID], at, counts, cutoff)
 	if s.logHistory {
@@ -356,9 +366,17 @@ func (s *Memory) LogCounterWindows(allowed map[string]bool, from, to time.Time) 
 // to to, so the count reaches back to the start of from's minute. Memory
 // holds a day of minutes, which bounds how long a rule's duration may be,
 // and at most one entry per minute is read however often the node reports.
+//
+// The count is unknown until this server has held the node's reports since
+// from. Right after a start it holds only the minutes since, and their sum
+// would read as a fall: a rule on "more than" would resolve and fire again,
+// and one on "fewer than" would fire on nothing.
 func (s *Memory) LogCount(nodeID, metric string, from, to time.Time) (float64, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if since, ok := s.logHeldSince[nodeID]; !ok || since.After(from) {
+		return 0, false
+	}
 	minutes := s.logMinutes[nodeID]
 	total, known := 0, false
 	for _, minute := range minutes[sort.Search(len(minutes), func(i int) bool { return minutes[i].at.Add(time.Minute).After(from) }):] {
