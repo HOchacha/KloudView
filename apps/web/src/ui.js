@@ -361,3 +361,34 @@ export function uplinkRates(values) {
     (a, b) => b.rx + b.tx - (a.rx + a.tx) || a.name.localeCompare(b.name),
   );
 }
+
+// The catalog entry a rule's metric falls under, read the way the server reads
+// it: a fixed name first, so link_down is a count rather than the link of a
+// NIC called "down", then the family whose prefix it extends.
+export function metricReading(catalog, name) {
+  const metric = String(name || "");
+  return (
+    catalog.find((reading) => !reading.family && reading.name === metric) ||
+    catalog.find(
+      (reading) =>
+        reading.family && metric.length > reading.name.length && metric.startsWith(reading.name),
+    )
+  );
+}
+
+// The per-mount, per-disk and per-NIC names a rule form can offer, grouped
+// under their family: what the nodes reported, plus the name the rule being
+// edited already carries so editing never drops it. Families nobody reported
+// are left out.
+export function familyChoices(catalog, reported, current = "") {
+  const groups = new Map();
+  for (const name of new Set([...(reported || []), current].filter(Boolean))) {
+    const reading = metricReading(catalog, name);
+    if (!reading?.family) continue;
+    if (!groups.has(reading)) groups.set(reading, []);
+    groups.get(reading).push(name);
+  }
+  return catalog
+    .filter((reading) => groups.has(reading))
+    .map((reading) => ({ reading, names: groups.get(reading).sort() }));
+}

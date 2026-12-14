@@ -19,6 +19,8 @@ import {
   heatmapTier,
   incidentTitleFor,
   keyValues,
+  familyChoices,
+  metricReading,
   statusClass,
   terminalDockView,
 } from "../src/ui.js";
@@ -285,4 +287,44 @@ test("uplinkRates pairs each NIC's readings, busiest first", () => {
     ],
   );
   assert.deepEqual(uplinkRates(undefined), []);
+});
+
+// A slice of the server's catalog, in its shape.
+const catalog = [
+  { name: "cpu", unit: "percent", label: "CPU" },
+  { name: "link_down", unit: "count", label: "NICs without link" },
+  { name: "fs_max", unit: "percent", label: "Fullest filesystem" },
+  { name: "fs_", family: true, unit: "percent", label: "Filesystem used, per mount" },
+  { name: "link_", family: true, unit: "bool", label: "NIC link, per NIC" },
+  { name: "net_rx_", family: true, unit: "rate", label: "Inbound throughput, per NIC" },
+];
+
+test("metricReading reads a name the way the server does", () => {
+  assert.equal(metricReading(catalog, "cpu").unit, "percent");
+  assert.equal(metricReading(catalog, "fs_var_lib_mysql").name, "fs_");
+  assert.equal(metricReading(catalog, "net_rx_eth0").unit, "rate");
+  // A fixed name wins over the family it also starts with.
+  assert.equal(metricReading(catalog, "link_down").unit, "count");
+  assert.equal(metricReading(catalog, "link_eth0").unit, "bool");
+  // A bare prefix names no mount or NIC.
+  assert.equal(metricReading(catalog, "fs_"), undefined);
+  assert.equal(metricReading(catalog, "foo"), undefined);
+});
+
+test("familyChoices offers reported per-mount and per-NIC names under their family", () => {
+  const groups = familyChoices(
+    catalog,
+    ["link_eth0", "fs_var", "cpu", "fs_root", "fs_max", "unknown_x"],
+    "net_rx_bond0",
+  );
+  assert.deepEqual(
+    groups.map(({ reading, names }) => [reading.name, names]),
+    [
+      ["fs_", ["fs_root", "fs_var"]],
+      ["link_", ["link_eth0"]],
+      // The rule being edited keeps its name even when no node reports it now.
+      ["net_rx_", ["net_rx_bond0"]],
+    ],
+  );
+  assert.deepEqual(familyChoices(catalog, [], "cpu"), []);
 });

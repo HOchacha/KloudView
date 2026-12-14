@@ -184,9 +184,30 @@ Every resource's network is stored as cumulative byte counters (`networkRx`, `ne
 - **VMs** report rates. The server turns them into counters by adding rate × elapsed time to the previous sample, so the rate read back equals the rate that was sent. A rate that is not a number or is negative counts as 0. A rate above 10¹² B/s (about 8 Tbit/s) is held at that value, and the counter saturates instead of wrapping.
 - **Fleet totals** (`/metrics/summary` with no resource, and `/metrics/timeseries`) sum nodes and hypervisors only. A guest's traffic leaves through its host's NIC and is already in the host's number. A guest requested by ID reports its own traffic.
 
-Alert rule metrics support `cpu`, `memory`, `disk`, `network_rx_rate`, and `network_tx_rate`. The network rate threshold unit is bytes/sec.
+An alert rule's `metric` names one reading from the metric catalog (`apps/server/internal/domain/metrics_catalog.go`). Any other name is refused with 400. A fixed name is used as is. A family is a prefix plus one mount, disk or NIC, as the agent names it: `/` is `fs_root` and `/var/lib/mysql` is `fs_var_lib_mysql`. A fixed name wins over a family it also starts with, so `link_down` is the count, not the link of a NIC called `down`. Names follow the sample rule: lowercase letters, digits and `_`, at most 48 characters.
 
-Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. CPU, Memory, and Disk thresholds must be 0–100, the Network threshold must be 0 or greater, and severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
+| Name | Unit | Reading |
+|---|---|---|
+| `cpu`, `memory`, `disk` | percent | Share of cores, memory, and the root filesystem |
+| `network_rx_rate`, `network_tx_rate` | rate | Node throughput across physical NICs, bytes/sec |
+| `swap` | percent | Swap in use. A host without swap sends nothing |
+| `cpu_iowait` | percent | CPU time spent waiting on disk I/O |
+| `fs_max`, `inode_max` | percent | The fullest local mount, so one rule covers every mount |
+| `disk_util_max` | percent | Busy time of the busiest physical disk |
+| `nfs_stalled` | count | NFS mounts that did not answer within 2 seconds |
+| `link_down` | count | Physical NICs without carrier |
+| `ntp_synced` | bool | 1 while the kernel clock is synchronized |
+| `ntp_maxerror_ms` | ms | The kernel's upper bound on clock error, not the error itself |
+| `oom_kills`, `throttled_usec`, `throttled_count` | count | Container counters since the container started |
+| `fs_<mount>`, `inode_<mount>`, `nfs_<mount>` | percent | One mount's space or inodes in use |
+| `disk_util_<dev>` | percent | One physical disk's busy time |
+| `link_<nic>` | bool | 1 while the NIC has carrier |
+| `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
+| `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+
+A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
+
+Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
 `/api/v1/alert-silences` suppresses alerts based on a time window of up to 30 days, a hierarchical scope, a tag selector, and optionally `resourceIds` (up to 500 resources, each of which must exist and be in the caller's scope; empty means no narrowing). A resource covered by an active silence, or set to `maintenance` by hand, reports `health: maintenance`, ahead of alert-derived and stale health. When an active window is created, existing matching alerts transition to `silenced`, and new matching alerts are not created within the window.
 
