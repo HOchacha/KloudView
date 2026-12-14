@@ -1636,7 +1636,7 @@ func TestRoleRejectsInvalidAndDuplicatePermissions(t *testing.T) {
 func TestAuditEventsSupportBoundedPagination(t *testing.T) {
 	memory := store.NewMemory()
 	for index := 0; index < 3; index++ {
-		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("audit-%d", index), Timestamp: time.Date(2026, 1, 1, 0, 0, index, 0, time.UTC), Actor: "operator"})
+		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("audit-%d", index), Timestamp: time.Now().Add(time.Duration(index-3) * time.Second), Actor: "operator"})
 	}
 	handler := New(memory, "test-token", "").Handler()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/audit-events?limit=2&offset=1", nil)

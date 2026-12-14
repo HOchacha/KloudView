@@ -1,41 +1,154 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
 
-// Empty work polls are not events: recorded, they push what people did out of
-// the ring buffer.
-func TestAnEmptyPollIsNotAuditable(t *testing.T) {
-	cases := []struct {
-		path   string
-		status int
-		want   bool
-	}{
-		{"/api/v1/agents/agent-1/terminal/claim", http.StatusNoContent, false},
-		{"/api/v1/agents/agent-1/operations/claim", http.StatusNoContent, false},
-		// A poll that handed out work is the start of something.
-		{"/api/v1/agents/agent-1/terminal/claim", http.StatusOK, true},
-		{"/api/v1/agents/agent-1/operations/claim", http.StatusOK, true},
-		// Actions are always recorded.
-		{"/api/v1/terminal-sessions/session-1/approve", http.StatusOK, true},
-		{"/api/v1/resources", http.StatusCreated, true},
-		{"/api/v1/resources/resource-1", http.StatusForbidden, true},
+// auditFixture enrols agent-node-01 and returns the handler the way main wires it.
+func auditFixture(t *testing.T) (*store.Memory, http.Handler) {
+	t.Helper()
+	memory := store.NewMemory()
+	handler := New(memory, "test-token", "").Handler()
+	enroll := httptest.NewRequest(http.MethodPost, "/api/v1/agents/enroll", strings.NewReader(`{"token":"test-token","hostname":"node-01","version":"0.1.0"}`))
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, enroll)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("enroll status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	for _, test := range cases {
-		request, err := http.NewRequest(http.MethodPost, test.path, nil)
-		if err != nil {
-			t.Fatal(err)
+	return memory, handler
+}
+
+func serve(handler http.Handler, method, path, body string, credentials func(*http.Request)) *httptest.ResponseRecorder {
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	if credentials != nil {
+		credentials(request)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func auditTargets(memory *store.Memory) []string {
+	var targets []string
+	for _, event := range memory.Audit() {
+		targets = append(targets, event.Actor+" "+event.Action+" "+event.Target+" "+event.Result)
+	}
+	return targets
+}
+
+// What an agent reports every few seconds, each accepted.
+func telemetryReports() []struct{ path, body string } {
+	now := time.Now().UTC().Format(time.RFC3339)
+	return []struct{ path, body string }{
+		{"/api/v1/agents/agent-node-01/heartbeat", `{"nodeId":"node-node-01","hostname":"node-01","version":"0.1.0","protocolVersion":"1"}`},
+		{"/api/v1/agents/agent-node-01/metrics", `{"resourceId":"node-node-01","cpu":10}`},
+		{"/api/v1/agents/agent-node-01/inventory", `{"hostname":"node-01","processes":[{"pid":42,"name":"worker"}]}`},
+		{"/api/v1/agents/agent-node-01/logs", `{"nodeId":"node-node-01","from":"` + now + `","to":"` + now + `","counters":{"info":1},"lines":[]}`},
+	}
+}
+
+func TestAnAgentTelemetryFloodKeepsEveryPersonsEvent(t *testing.T) {
+	memory, handler := auditFixture(t)
+	if recorder := serve(handler, http.MethodPost, "/api/v1/groups", `{"name":"Rack-01","type":"rack"}`, authorize); recorder.Code != http.StatusCreated {
+		t.Fatalf("person's POST status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	before := auditTargets(memory)
+	reports := telemetryReports()
+	for index := 0; index < 20000; index++ {
+		report := reports[index%len(reports)]
+		if recorder := serve(handler, http.MethodPost, report.path, report.body, agentAuthorize); recorder.Code >= 400 {
+			t.Fatalf("report %d to %s refused: %d %s", index, report.path, recorder.Code, recorder.Body.String())
 		}
-		if got := shouldAudit(request, test.status); got != test.want {
-			t.Errorf("shouldAudit(POST %s, %d) = %v, want %v", test.path, test.status, got, test.want)
+	}
+	after := auditTargets(memory)
+	if strings.Join(after, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("accepted telemetry changed the audit log:\nbefore %q\nafter  %q", before, after)
+	}
+	found := false
+	for _, target := range after {
+		found = found || target == "admin POST /api/v1/groups succeeded"
+	}
+	if !found {
+		t.Fatalf("the person's POST is not in the audit log: %q", after)
+	}
+}
+
+func TestARefusedAgentCredentialIsAuditedOnEveryTelemetryRoute(t *testing.T) {
+	memory, handler := auditFixture(t)
+	wrong := func(request *http.Request) { request.Header.Set("Authorization", "Bearer not-the-credential") }
+	for _, report := range telemetryReports() {
+		if recorder := serve(handler, http.MethodPost, report.path, report.body, wrong); recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("%s with a wrong credential: status %d", report.path, recorder.Code)
+		}
+	}
+	targets := auditTargets(memory)
+	for _, report := range telemetryReports() {
+		want := "anonymous POST " + report.path + " failed"
+		found := false
+		for _, target := range targets {
+			found = found || target == want
+		}
+		if !found {
+			t.Errorf("missing %q in %q", want, targets)
+		}
+	}
+}
+
+func TestAnAcceptedAgentWhoseReportFailsIsAudited(t *testing.T) {
+	memory, handler := auditFixture(t)
+	if recorder := serve(handler, http.MethodPost, "/api/v1/agents/agent-node-01/metrics", `{"unknownField":true}`, agentAuthorize); recorder.Code < 400 {
+		t.Fatalf("malformed report accepted: %d", recorder.Code)
+	}
+	events := memory.Audit()
+	if len(events) == 0 || events[0].Actor != domain.AuditActorAgent || events[0].Result != "failed" || events[0].Target != "/api/v1/agents/agent-node-01/metrics" {
+		t.Fatalf("audit = %q", auditTargets(memory))
+	}
+}
+
+// An empty poll is not an event; a poll that hands out work and the report
+// that completes it are.
+func TestAgentPollsAreAuditedOnlyWhenTheyCarryWork(t *testing.T) {
+	memory, handler := auditFixture(t)
+	enrolled := len(memory.Audit())
+	if recorder := serve(handler, http.MethodPost, "/api/v1/agents/agent-node-01/operations/claim", "", agentAuthorize); recorder.Code != http.StatusNoContent {
+		t.Fatalf("empty claim status = %d", recorder.Code)
+	}
+	if recorder := serve(handler, http.MethodPost, "/api/v1/agents/agent-node-01/terminal/claim", "", agentAuthorize); recorder.Code != http.StatusNoContent {
+		t.Fatalf("empty terminal claim status = %d", recorder.Code)
+	}
+	if targets := auditTargets(memory); len(targets) != enrolled {
+		t.Fatalf("empty polls were recorded: %q", targets)
+	}
+	created := serve(handler, http.MethodPost, "/api/v1/operations", `{"type":"inventory.refresh","targetIds":["node-node-01"],"reason":"Inventory reconciliation"}`, authorize)
+	var operation struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(created.Body.Bytes(), &operation); err != nil || created.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", created.Code, created.Body.String())
+	}
+	if recorder := serve(handler, http.MethodPost, "/api/v1/agents/agent-node-01/operations/claim", "", agentAuthorize); recorder.Code != http.StatusOK {
+		t.Fatalf("claim status = %d", recorder.Code)
+	}
+	if recorder := serve(handler, http.MethodPut, "/api/v1/agents/agent-node-01/operations/"+operation.ID, `{"status":"succeeded","result":"ok"}`, agentAuthorize); recorder.Code != http.StatusOK {
+		t.Fatalf("complete status = %d", recorder.Code)
+	}
+	got := strings.Join(auditTargets(memory), "\n")
+	for _, want := range []string{
+		"admin POST /api/v1/operations succeeded",
+		"agent POST /api/v1/agents/agent-node-01/operations/claim succeeded",
+		"agent PUT /api/v1/agents/agent-node-01/operations/" + operation.ID + " succeeded",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in\n%s", want, got)
 		}
 	}
 }
@@ -47,32 +160,70 @@ func TestAnUnauthenticatedRequestIsNotCalledAnAgent(t *testing.T) {
 	handler := NewWithAccess(memory, access.NewEngine(), "test-token", "").Handler()
 
 	// A sign-in attempt from nobody.
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login",
-		strings.NewReader(`{"username":"nobody","password":"wrong-password"}`)))
+	serve(handler, http.MethodPost, "/api/v1/auth/login", `{"username":"nobody","password":"wrong-password"}`, nil)
+	// An agent path without a credential.
+	serve(handler, http.MethodPost, "/api/v1/agents/agent-1/terminal/claim", "", nil)
 
 	events := memory.Audit()
-	if len(events) == 0 {
-		t.Fatal("the attempt was not recorded at all")
+	if len(events) != 2 {
+		t.Fatalf("audit = %q, want both attempts", auditTargets(memory))
 	}
 	for _, event := range events {
-		if event.Actor == "agent" {
-			t.Errorf("an unauthenticated %s %s was recorded as an agent", event.Action, event.Target)
+		if event.Actor != domain.AuditActorAnonymous {
+			t.Errorf("%s %s recorded as %q, want anonymous", event.Action, event.Target, event.Actor)
 		}
 	}
-	if events[0].Actor != "anonymous" {
-		t.Errorf("actor = %q, want anonymous", events[0].Actor)
-	}
+}
 
-	// An agent path without a credential.
-	memory2 := store.NewMemory()
-	memory2.UpsertAgent(domain.Agent{ID: "agent-1", Hostname: "node-1", NodeID: "node-1"})
-	handler2 := NewWithAccess(memory2, access.NewEngine(), "test-token", "").Handler()
-	recorder2 := httptest.NewRecorder()
-	handler2.ServeHTTP(recorder2, httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-1/terminal/claim", nil))
-	for _, event := range memory2.Audit() {
-		if event.Actor == "agent" {
-			t.Errorf("a claim with no credential was recorded as an agent: %+v", event)
+func TestAuditEventsFilterByActorAndAction(t *testing.T) {
+	memory := store.NewMemory()
+	now := time.Now().UTC()
+	for _, event := range []domain.AuditEvent{
+		{ID: "person-post", Actor: "operator", Action: http.MethodPost},
+		{ID: "person-delete", Actor: "admin", Action: http.MethodDelete},
+		{ID: "agent-claim", Actor: domain.AuditActorAgent, Action: http.MethodPost},
+		{ID: "anonymous-login", Actor: domain.AuditActorAnonymous, Action: http.MethodPost},
+	} {
+		now = now.Add(-time.Second)
+		event.Timestamp = now
+		memory.AddAudit(event)
+	}
+	handler := New(memory, "test-token", "").Handler()
+	for query, want := range map[string]string{
+		"":                           "person-post,person-delete,agent-claim,anonymous-login",
+		"?actor=people":              "person-post,person-delete",
+		"?actor=agent":               "agent-claim",
+		"?actor=anonymous":           "anonymous-login",
+		"?actor=admin":               "person-delete",
+		"?action=DELETE":             "person-delete",
+		"?actor=people&action=post":  "person-post",
+		"?actor=agent&action=DELETE": "",
+	} {
+		recorder := serve(handler, http.MethodGet, "/api/v1/audit-events"+query, "", authorize)
+		var result struct {
+			Items []domain.AuditEvent `json:"items"`
+			Total int                 `json:"total"`
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, item := range result.Items {
+			ids = append(ids, item.ID)
+		}
+		if got := strings.Join(ids, ","); got != want || result.Total != len(ids) {
+			t.Errorf("%q: got %q (total %d), want %q", query, got, result.Total, want)
+		}
+	}
+}
+
+// A person named like the machine would have their actions filed as its.
+func TestTheMachineActorNamesAreReservedUsernames(t *testing.T) {
+	_, handler := auditFixture(t)
+	for _, name := range []string{domain.AuditActorAgent, domain.AuditActorAnonymous} {
+		recorder := serve(handler, http.MethodPost, "/api/v1/users", `{"username":"`+name+`","password":"long-enough-password"}`, authorize)
+		if recorder.Code != http.StatusBadRequest {
+			t.Errorf("creating user %q: status %d, body %s", name, recorder.Code, recorder.Body.String())
 		}
 	}
 }

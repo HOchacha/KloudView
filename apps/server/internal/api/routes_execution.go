@@ -29,7 +29,7 @@ func (s *Server) registerExecutionRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/v1/terminal-sessions/{id}/recording", s.require("terminal", "close", http.HandlerFunc(s.deleteTerminalRecording)))
 	mux.Handle("GET /api/v1/terminal-sessions/{id}/commands", s.require("terminal", "read", http.HandlerFunc(s.listTerminalCommands)))
 	mux.Handle("POST /api/v1/terminal-sessions/{id}/commands", s.require("terminal", "create", http.HandlerFunc(s.createTerminalCommand)))
-	mux.Handle("POST /api/v1/agents/{id}/terminal/claim", s.requireAgentKey(http.HandlerFunc(s.claimTerminalCommand)))
-	mux.Handle("PUT /api/v1/agents/{id}/terminal/commands/{commandId}", s.requireAgentKey(http.HandlerFunc(s.completeTerminalCommand)))
-	mux.Handle("GET /api/v1/agents/{id}/terminal/stream", s.requireAgentKey(http.HandlerFunc(s.terminalAgentStream)))
+	mux.Handle("POST /api/v1/agents/{id}/terminal/claim", s.requireAgentKey(agentPoll, s.claimTerminalCommand))
+	mux.Handle("PUT /api/v1/agents/{id}/terminal/commands/{commandId}", s.requireAgentKey(agentAction, s.completeTerminalCommand))
+	mux.Handle("GET /api/v1/agents/{id}/terminal/stream", s.requireAgentKey(agentAction, s.terminalAgentStream))
 }
