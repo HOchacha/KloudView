@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -2034,7 +2035,26 @@ func (s *Server) listAlertRules(w http.ResponseWriter, r *http.Request) {
 			items = append(items, rule)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r)})
+}
+
+// reportedFamilyReadings are the per-mount, per-disk and per-NIC names the
+// caller's nodes sent in their latest sample, so the rule form can offer
+// fs_var_lib_mysql rather than make the operator spell it.
+func (s *Server) reportedFamilyReadings(r *http.Request) []string {
+	visible := s.visibleResourceIDs(r, "metrics")
+	names := map[string]bool{}
+	for resourceID, sample := range s.store.LatestMetrics() {
+		if !visible[resourceID] {
+			continue
+		}
+		for name := range sample.Values {
+			if reading, ok := domain.LookupMetric(name); ok && reading.Family {
+				names[name] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(names))
 }
 func (s *Server) deleteAlertRule(w http.ResponseWriter, r *http.Request) {
 	rule, ok := s.store.AlertRule(r.PathValue("id"))

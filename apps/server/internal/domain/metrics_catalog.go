@@ -1,0 +1,102 @@
+package domain
+
+import (
+	"regexp"
+	"strings"
+)
+
+// MetricUnit is what a reading counts, and so what a threshold on it is
+// written in.
+type MetricUnit string
+
+const (
+	UnitPercent MetricUnit = "percent"
+	UnitCount   MetricUnit = "count"
+	UnitRate    MetricUnit = "rate" // bytes per second
+	UnitBool    MetricUnit = "bool" // 1 or 0
+	UnitMs      MetricUnit = "ms"
+)
+
+// unitCeiling is the largest value a unit can take. A threshold above it can
+// never be crossed, so a rule carrying one is a mistake.
+var unitCeiling = map[MetricUnit]float64{UnitPercent: 100, UnitBool: 1}
+
+// Ceiling is the largest value a reading in this unit can take, if it has one.
+func (u MetricUnit) Ceiling() (float64, bool) {
+	ceiling, ok := unitCeiling[u]
+	return ceiling, ok
+}
+
+// MetricReading is one entry of what an alert rule may be written against.
+// A family stands for one reading per mount, disk or NIC: Name is its prefix
+// and the agent appends the instance, as in fs_root or link_eth0.
+type MetricReading struct {
+	Name   string     `json:"name"`
+	Family bool       `json:"family,omitempty"`
+	Unit   MetricUnit `json:"unit"`
+	Label  string     `json:"label"`
+	Hint   string     `json:"hint"`
+}
+
+// MetricCatalog is every reading a rule may name. Validation, the rule form
+// and docs/api.md all read this table.
+var MetricCatalog = []MetricReading{
+	{Name: "cpu", Unit: UnitPercent, Label: "CPU", Hint: "Share of all cores, averaged over the sample."},
+	{Name: "memory", Unit: UnitPercent, Label: "Memory", Hint: "Share of installed memory in use."},
+	{Name: "disk", Unit: UnitPercent, Label: "Disk", Hint: "Share of the root filesystem in use."},
+	{Name: "network_rx_rate", Unit: UnitRate, Label: "Network (RX rate)", Hint: "Inbound throughput on the node's physical NICs."},
+	{Name: "network_tx_rate", Unit: UnitRate, Label: "Network (TX rate)", Hint: "Outbound throughput on the node's physical NICs."},
+	{Name: "swap", Unit: UnitPercent, Label: "Swap", Hint: "Share of swap in use. A host without swap reports nothing."},
+	{Name: "cpu_iowait", Unit: UnitPercent, Label: "CPU iowait", Hint: "Share of CPU time spent waiting on disk I/O."},
+	{Name: "fs_max", Unit: UnitPercent, Label: "Fullest filesystem", Hint: "The fullest local mount, so one rule covers every mount on the node."},
+	{Name: "inode_max", Unit: UnitPercent, Label: "Fullest inode table", Hint: "Inodes used on the local mount that has used the most."},
+	{Name: "disk_util_max", Unit: UnitPercent, Label: "Busiest disk", Hint: "Share of time the busiest physical disk was busy."},
+	{Name: "nfs_stalled", Unit: UnitCount, Label: "NFS mounts not responding", Hint: "NFS mounts that did not answer within 2 seconds."},
+	{Name: "link_down", Unit: UnitCount, Label: "NICs without link", Hint: "Physical NICs that have no carrier."},
+	{Name: "ntp_synced", Unit: UnitBool, Label: "Clock synchronized", Hint: "1 while the kernel clock is synchronized, 0 when it is not. Fire on below 1."},
+	{Name: "ntp_maxerror_ms", Unit: UnitMs, Label: "Clock error bound (ms)", Hint: "The kernel's upper bound on clock error, not the error itself."},
+	// Counters, not shares. They only rise, so "> 0" means it has happened at all.
+	{Name: "oom_kills", Unit: UnitCount, Label: "OOM kills", Hint: "Times the kernel killed something in this container. Over 0 means it has happened at all."},
+	{Name: "throttled_usec", Unit: UnitCount, Label: "CPU throttled (µs)", Hint: "Microseconds the kernel held this container off the CPU for exceeding its quota."},
+	{Name: "throttled_count", Unit: UnitCount, Label: "CPU throttled (periods)", Hint: "Periods in which this container was held off the CPU."},
+	{Name: "fs_", Family: true, Unit: UnitPercent, Label: "Filesystem used, per mount", Hint: "Share of one mount in use. / is fs_root and /var/lib/mysql is fs_var_lib_mysql."},
+	{Name: "inode_", Family: true, Unit: UnitPercent, Label: "Inodes used, per mount", Hint: "Share of one mount's inodes in use, named like fs_."},
+	{Name: "nfs_", Family: true, Unit: UnitPercent, Label: "NFS used, per mount", Hint: "Share of one NFS mount in use, named like fs_."},
+	{Name: "disk_util_", Family: true, Unit: UnitPercent, Label: "Disk busy, per disk", Hint: "Share of time one physical disk was busy, such as disk_util_sda."},
+	{Name: "link_", Family: true, Unit: UnitBool, Label: "NIC link, per NIC", Hint: "1 while the NIC has carrier, 0 when it does not, such as link_eth0."},
+	{Name: "nic_errors_", Family: true, Unit: UnitCount, Label: "NIC errors, per NIC", Hint: "Errors per second since the previous sample. Over 0 means they are rising."},
+	{Name: "nic_drops_", Family: true, Unit: UnitCount, Label: "NIC drops, per NIC", Hint: "Dropped packets per second since the previous sample. Over 0 means they are rising."},
+	{Name: "net_rx_", Family: true, Unit: UnitRate, Label: "Inbound throughput, per NIC", Hint: "Inbound throughput on one physical NIC, such as net_rx_eth0."},
+	{Name: "net_tx_", Family: true, Unit: UnitRate, Label: "Outbound throughput, per NIC", Hint: "Outbound throughput on one physical NIC, such as net_tx_eth0."},
+}
+
+// ReadingNameMaxLength and readingNamePattern bound a named reading as the
+// ingest path accepts it, so a rule cannot name a reading no sample can carry.
+const ReadingNameMaxLength = 48
+
+var readingNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// ValidReadingName reports whether a sample may carry a reading by this name.
+func ValidReadingName(name string) bool {
+	return len(name) <= ReadingNameMaxLength && readingNamePattern.MatchString(name)
+}
+
+// LookupMetric finds the catalog entry for a name a rule is written against.
+// A fixed name wins over a family it also starts with: link_down is a count,
+// not the link of a NIC called "down".
+func LookupMetric(name string) (MetricReading, bool) {
+	if !ValidReadingName(name) {
+		return MetricReading{}, false
+	}
+	for _, reading := range MetricCatalog {
+		if !reading.Family && reading.Name == name {
+			return reading, true
+		}
+	}
+	for _, reading := range MetricCatalog {
+		if reading.Family && len(name) > len(reading.Name) && strings.HasPrefix(name, reading.Name) {
+			return reading, true
+		}
+	}
+	return MetricReading{}, false
+}
