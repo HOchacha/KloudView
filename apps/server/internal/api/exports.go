@@ -283,8 +283,9 @@ func (s *Server) exportCoverage(w http.ResponseWriter, r *http.Request) {
 	}
 	found := map[string]bool{}
 	items := []coverageRecord{}
+	allowed := s.resourceAuthorizer(r, "resources", "read")
 	for _, agent := range s.store.ListAgents() {
-		if !s.authorizeResourceTarget(r, "resources", "read", agent.NodeID) {
+		if !allowed(agent.NodeID) {
 			continue
 		}
 		status := "online"

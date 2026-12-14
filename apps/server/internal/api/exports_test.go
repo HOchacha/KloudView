@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
@@ -208,6 +209,44 @@ func TestCoverageMarksExpectedHostsWithNoAgent(t *testing.T) {
 	rows := f.table("/api/v1/agents/coverage?format=csv")
 	if len(rows) != 1 || rows[0]["version"] != "0.1.0" || rows[0]["lastSeenAt"] == "" || rows[0]["expected"] != "" {
 		t.Fatalf("rows without a list = %v", rows)
+	}
+}
+
+// A user whose scope is production gets the production agent and not the
+// staging one, as the resource list would show them.
+func TestCoverageExportKeepsAScopedUserInTheirScope(t *testing.T) {
+	memory := store.NewMemory()
+	for _, env := range []string{"production", "staging"} {
+		memory.PutGroup(domain.Group{ID: env, Name: env, Path: env})
+		memory.UpsertResource(domain.Resource{ID: "node-" + env, Name: env + "-node", Type: domain.ResourceNode})
+		memory.PutMembership(domain.GroupMembership{ID: env + "-member", GroupID: env, ResourceID: "node-" + env})
+		memory.UpsertAgent(domain.Agent{ID: "agent-" + env, NodeID: "node-" + env, Hostname: env + "-host", LastSeenAt: time.Now().UTC()})
+	}
+	engine := access.NewEngine()
+	engine.PutRole(access.Role{ID: "scoped-reader", Name: "Scoped reader", Permissions: []access.Permission{{Resource: "resources", Action: "read"}}})
+	engine.PutScope(access.Scope{ID: "production-only", Name: "Production", Paths: []string{"production"}})
+	engine.PutBinding(access.Binding{ID: "scoped-binding", SubjectID: "scoped-user", RoleID: "scoped-reader", ScopeID: "production-only"})
+	f := &exportFixture{t: t, memory: memory}
+	f.server = NewWithAccess(memory, engine, "test-token", "")
+	f.handler = f.server.Handler()
+
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/agents/coverage", nil)
+	request.Header.Set("X-KloudView-Subject", "scoped-user")
+	request.Header.Set("X-KloudView-Scope", "production")
+	got := httptest.NewRecorder()
+	f.handler.ServeHTTP(got, request)
+	if got.Code != http.StatusOK {
+		t.Fatalf("coverage = %d %s", got.Code, got.Body.String())
+	}
+	var body struct{ Items []coverageRecord }
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Items) != 1 || body.Items[0].AgentID != "agent-production" {
+		t.Fatalf("scoped coverage = %+v, want only the production agent", body.Items)
+	}
+	if rows := f.table("/api/v1/agents/coverage?format=csv"); len(rows) != 2 {
+		t.Fatalf("admin coverage = %v, want both agents", rows)
 	}
 }
 
