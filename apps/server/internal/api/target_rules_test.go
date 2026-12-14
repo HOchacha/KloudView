@@ -261,6 +261,8 @@ func TestANodeListsItsWatchedTargets(t *testing.T) {
 	f.rule(`{"name":"Database ports","kind":"port","ports":[{"protocol":"tcp","port":55432},{"protocol":"tcp","port":9999}],"duration":"0s","severity":"critical","enabled":true}`)
 	f.rule(`{"name":"Data disk","kind":"mount","mounts":["/data"],"duration":"0s","severity":"warning","enabled":true}`)
 	f.rule(`{"name":"Other nodes","kind":"process","processes":[{"name":"mysqld"}],"duration":"0s","severity":"warning","selector":{"role":"db"},"enabled":true}`)
+	// A vm-state rule reads the node's guests, not its inventory, so it has no row here.
+	f.rule(`{"name":"VM crashed","kind":"vm-state","duration":"0s","severity":"critical","enabled":true}`)
 	f.inventory(`"listeners":[{"protocol":"tcp","address":"127.0.0.1","port":55432}]`)
 
 	got := f.call(http.MethodGet, "/api/v1/resources/"+f.agent.Agent.NodeID+"/watches", "")

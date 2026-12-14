@@ -354,7 +354,7 @@ func inventoryStale(inventory domain.AgentInventory, now time.Time) bool {
 // or resolved on it.
 func (s *Server) evaluateWatchRules(agentID string, now time.Time) {
 	rules := slices.DeleteFunc(s.store.ListAlertRules(), func(rule domain.AlertRule) bool {
-		return !rule.Enabled || rule.IsMetric()
+		return !rule.Enabled || !rule.WatchesInventory()
 	})
 	if len(rules) == 0 {
 		return
@@ -423,7 +423,7 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled || rule.IsMetric() || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) || !s.mayReadAlertRule(r, rule) {
+		if !rule.Enabled || !rule.WatchesInventory() || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) || !s.mayReadAlertRule(r, rule) {
 			continue
 		}
 		row := watchedTarget{RuleID: rule.ID, RuleName: rule.Name, Kind: rule.Kind, Severity: rule.Severity, Duration: rule.Duration}

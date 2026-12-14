@@ -357,8 +357,18 @@ const (
 )
 
 // IsMetric reports whether the rule compares a reading from metric samples.
-// Every other kind watches targets in the node's inventory.
 func (r AlertRule) IsMetric() bool { return r.Kind == "" || r.Kind == RuleKindMetric }
+
+// WatchesInventory reports whether the rule watches targets in a node's
+// inventory: services, processes, ports or mounts. A vm-state rule reads the
+// node's guests instead.
+func (r AlertRule) WatchesInventory() bool {
+	switch r.Kind {
+	case RuleKindService, RuleKindProcess, RuleKindPort, RuleKindMount:
+		return true
+	}
+	return false
+}
 
 // ProcessTarget is a process a rule expects to run: one called Name, or one
 // whose command line matches the regular expression Command. Exactly one is
