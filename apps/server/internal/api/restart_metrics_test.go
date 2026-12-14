@@ -130,6 +130,46 @@ func TestARestartServesBeforeTheDayIsReadBack(t *testing.T) {
 	if items, loading := series(); len(items) != 4 || loading {
 		t.Fatalf("vm series while loading = %d samples (loading %v), want the 3 stored and the 1 since", len(items), loading)
 	}
+
+	// Two database reads at once while loading; a third answers from memory
+	// at once instead of queueing behind them.
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	blocked := New(after, "test-token", "").WithRecentMetrics(func(ctx context.Context, id string) ([]domain.MetricSample, error) {
+		started <- struct{}{}
+		<-release
+		return database.RecentMetrics(ctx, id)
+	}).Handler()
+	done := make(chan struct{}, 2)
+	for range 2 {
+		go func() {
+			send(blocked, http.MethodGet, "/api/v1/resources/"+vmID+"/metrics", "")
+			done <- struct{}{}
+		}()
+	}
+	<-started
+	<-started
+	var crowded struct {
+		Items   []domain.MetricSample
+		Loading bool
+	}
+	third := make(chan []byte, 1)
+	go func() { third <- send(blocked, http.MethodGet, "/api/v1/resources/"+vmID+"/metrics", "").Body.Bytes() }()
+	select {
+	case body := <-third:
+		if err := json.Unmarshal(body, &crowded); err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("a third read queued behind two running database reads instead of answering from memory")
+	}
+	if !crowded.Loading {
+		t.Fatal("a third read while two database reads run did not answer from memory with loading: true")
+	}
+	close(release)
+	<-done
+	<-done
 	flag := func(path string) bool {
 		t.Helper()
 		var body struct{ Loading bool }

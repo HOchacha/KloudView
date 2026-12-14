@@ -36,16 +36,20 @@ type Server struct {
 	// alertConfigMu orders every write to alert rules, silences,
 	// inhibitions, channels and routes, so an import's check and its writes
 	// see the same configuration.
-	alertConfigMu      sync.Mutex
-	breaches           map[string]time.Time
-	activeAlerts       map[string]string
-	terminal           *terminalHub
-	storageHealth      func(context.Context) error
-	saveMu             sync.Mutex
-	saveHealth         saveHealth
-	logFlushHealth     logFlushHealth
-	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
-	recentMetrics      func(context.Context, string) ([]domain.MetricSample, error)
+	alertConfigMu  sync.Mutex
+	breaches       map[string]time.Time
+	activeAlerts   map[string]string
+	terminal       *terminalHub
+	storageHealth  func(context.Context) error
+	saveMu         sync.Mutex
+	saveHealth     saveHealth
+	logFlushHealth logFlushHealth
+	metricHistory  func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
+	recentMetrics  func(context.Context, string) ([]domain.MetricSample, error)
+	// recentReads bounds how many requests read a resource's day from the
+	// database at once while a restart loads it, so open consoles cannot
+	// crowd out the load itself.
+	recentReads        chan struct{}
 	logHistory         LogHistory
 	notificationClient *http.Client
 	overviewCacheMu    sync.RWMutex
@@ -120,10 +124,15 @@ func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time,
 	return s
 }
 
+// recentMetricReads is how many database reads of a resource's day may run
+// at once while a restart loads metrics; one costs about 0.3 s.
+const recentMetricReads = 2
+
 // WithRecentMetrics supplies the reader for a resource's last day while a
 // restart is still loading it into memory.
 func (s *Server) WithRecentMetrics(read func(context.Context, string) ([]domain.MetricSample, error)) *Server {
 	s.recentMetrics = read
+	s.recentReads = make(chan struct{}, recentMetricReads)
 	return s
 }
 
@@ -1638,6 +1647,13 @@ func (s *Server) listMetrics(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listRecentMetrics(w http.ResponseWriter, r *http.Request, resourceID string) {
 	if s.recentMetrics == nil || !s.store.RecentMetricsLoading() {
 		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID)})
+		return
+	}
+	select {
+	case s.recentReads <- struct{}{}:
+		defer func() { <-s.recentReads }()
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID), "loading": true})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
