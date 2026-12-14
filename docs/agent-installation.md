@@ -47,6 +47,7 @@ All are on by default; each option turns one off.
 | `--auto-update` | Lets the server replace the agent binary. Off unless given |
 | `--no-containers` | Container discovery and cgroup usage. Skips the container runtime group |
 | `--no-terminal` | Approval-gated shell sessions |
+| `--no-persistent-journal` | Keeping the journal across reboots. See [Reboot logs](#reboot-logs) |
 
 ```bash
 curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s -- <token> --no-logs
@@ -71,6 +72,35 @@ its registration and the fresh token goes unused.
 
 The binary lives under the state directory rather than `/usr/local/bin` so the agent
 can replace it during a self-update without running as root.
+
+### Reboot logs
+
+The logs that say why a node rebooted are only there after the reboot if journald
+writes them to disk. With its default `Storage=auto`, journald does that only when
+`/var/log/journal` exists; otherwise it writes to `/run`, which the reboot empties.
+Ubuntu's systemd package creates the directory on a fresh install (Debian 244.1-2,
+so Ubuntu 20.04 and later), but a minimal image, a container-built host or an
+operator can leave a node without it.
+
+By default the installer:
+
+- creates `/var/log/journal` when it is missing, with the ownership, mode and ACLs
+  systemd's own `tmpfiles.d` sets, and runs `journalctl --flush` to move the
+  current journal there;
+- caps the journal at 1G with `/etc/systemd/journald.conf.d/60-kloudview.conf`
+  (`SystemMaxUse=1G`), and restarts journald when it writes or removes that file.
+
+It leaves a host's own settings alone. If `journald.conf` or any `journald.conf.d`
+file already sets `Storage=`, the directory is not created; if one sets
+`SystemMaxUse=`, the installer writes no cap and removes the one an earlier run
+wrote. Either is printed. A rerun with nothing to change restarts nothing.
+`--no-persistent-journal` (the install dialog's "Reboot logs" toggle, or
+`kloudview_agent_persistent_journal: false` in Ansible) skips all of this.
+
+Each node's detail page shows **Reboot logs**: "Kept across reboots" when journald
+writes under `/var/log/journal`, "Lost at reboot" when it writes under `/run`, and
+"Unknown" for an agent older than this check. The uninstaller removes the cap file
+and leaves `/var/log/journal`, which holds the host's own logs.
 
 ## Virtual machines
 
@@ -295,8 +325,9 @@ reporting an empty list.
 curl -fsSL https://kloudview.example.com/api/v1/agent-uninstall.sh | sudo sh
 ```
 
-Stops and disables the unit, removes it, `/etc/kloudview`, `/var/lib/kloudview`, and
-the `kloudview` account with the group memberships that came with it. It is safe to
+Stops and disables the unit, removes it, `/etc/kloudview`, `/var/lib/kloudview`, the
+installer's journal cap, and the `kloudview` account with the group memberships that
+came with it. `/var/log/journal` stays. It is safe to
 run on a host that never had the agent, and safe to run twice.
 
 Nothing is kept, identity included. `--dry-run` prints what it would remove and

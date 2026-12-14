@@ -11,6 +11,12 @@ kloudview_agent_validate_certs: true
 # kloudview_agent_reinstall=true to move hosts to a new build.
 kloudview_agent_options: []
 
+# The installer keeps the journal across reboots, so the logs that say why a
+# host went down survive it: it creates /var/log/journal where it is missing
+# and caps the journal at 1G. A Storage= or SystemMaxUse= the host already sets
+# is left alone. false passes --no-persistent-journal and leaves journald as it is.
+kloudview_agent_persistent_journal: true
+
 # The installer is safe to rerun and keeps the host's identity. Off, a host
 # that has already enrolled is left alone.
 kloudview_agent_reinstall: false

@@ -49,6 +49,9 @@ type Host struct {
 	// than quiet. Null when the mount table could not be read.
 	Unreadable          []metrics.UnreadableMount `json:"unreadable"`
 	UnreadableTruncated bool                      `json:"unreadableTruncated,omitempty"`
+	// JournalStorage is persistent when the journal survives a reboot and
+	// volatile when it does not. Absent when the agent cannot tell.
+	JournalStorage string `json:"journalStorage,omitempty"`
 }
 
 type Disk struct {
@@ -129,7 +132,8 @@ func Collect() Host {
 	if mounted != nil {
 		unreadable, unreadableTruncated = capped(metrics.UnreadableMounts(procRoot))
 	}
-	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated}
+	machineID := readTrimmed("/etc/machine-id")
+	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 
 func osName() string {

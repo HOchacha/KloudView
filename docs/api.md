@@ -344,6 +344,12 @@ The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which la
 
 A metric rule on one of those readings neither fires nor resolves on that node, because the reading never arrives. An alert already firing from before stays firing. The node's watch list shows the rule as `unreadable`.
 
+`journalStorage` says whether the node keeps its journal across a reboot: `persistent` when journald writes this machine's journal under `/var/log/journal`, `volatile` when it writes it under `/run/log/journal`, which a reboot empties. It is absent when the agent finds neither, and agents older than the field do not send it; the console shows both as unknown.
+
+```json
+"journalStorage": "persistent"
+```
+
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
 
 `GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
