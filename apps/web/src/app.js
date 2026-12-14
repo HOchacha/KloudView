@@ -3404,7 +3404,11 @@ function modal(
         raw === ""
           ? "Enter a threshold to see when this rule fires."
           : escapeHTML(
-              `Fires when ${metricLabel(metric)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
+              // A log count is a total over the duration, not a level that
+              // has to hold for it.
+              spec.source === "logs"
+                ? `Fires when ${metricLabel(metric)} within ${duration} is ${$("#rule-operator").value} ${raw}`
+                : `Fires when ${metricLabel(metric)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
             ),
       );
     };

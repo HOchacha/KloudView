@@ -56,6 +56,9 @@ type Memory struct {
 	logLines           map[string][]domain.LogLine
 	// logMinutes holds each node's counts by minute, oldest first.
 	logMinutes map[string][]nodeMinute
+	// logHeldSince is, per node, the start of the earliest report this
+	// process received: counts before it were never held here.
+	logHeldSince map[string]time.Time
 	// logSeq numbers every line as it arrives. With history on,
 	// logFlushedSeq is how far the database has them; everything past it is
 	// still to be written, and is held here until it is. logOwed is the counts

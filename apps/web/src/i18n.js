@@ -489,6 +489,21 @@ export const ko = {
   "Clock error bound (ms)": "시각 오차 상한 (ms)",
   "The kernel's upper bound on clock error, not the error itself.": "커널이 보고하는 시각 오차의 상한. 실제 오차가 아닙니다.",
   "OOM kills": "OOM 종료",
+  "Journal: emergency": "저널: 긴급",
+  "Journal: alert": "저널: 경보",
+  "Journal: critical": "저널: 치명",
+  "Journal: error": "저널: 오류",
+  "Journal: warning": "저널: 경고",
+  "Journal: notice": "저널: 알림",
+  "Journal: info": "저널: 정보",
+  "Journal: debug": "저널: 디버그",
+  "Failed logins": "로그인 실패",
+  "Kernel I/O errors": "커널 I/O 오류",
+  "Entries the node's own journal logged at this priority within the rule's duration. Container output is not counted. Counts are kept by the minute, so a count can reach up to a minute further back than the duration.":
+    "규칙의 지속 시간 동안 노드 자체 저널에 이 우선순위로 기록된 항목 수. 컨테이너 출력은 세지 않습니다. 수는 분 단위로 보관하므로 지속 시간보다 최대 1분 더 이전까지 셀 수 있습니다.",
+  "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the lines the node streams. Any local user can write such a line with logger, so a count is a lead, not proof. Lines the agent's rate cap dropped are not counted. Counts are kept by the minute, so a count can reach up to a minute further back than the duration.":
+    "규칙의 지속 시간 동안 실패한 SSH 비밀번호와 sudo, su, login 인증 횟수. 노드가 보내는 줄에서 셉니다. 로컬 사용자 누구나 logger로 이런 줄을 남길 수 있으니 이 수는 증거가 아니라 단서입니다. 에이전트의 전송 한도에 걸려 버려진 줄은 세지 않습니다. 수는 분 단위로 보관하므로 지속 시간보다 최대 1분 더 이전까지 셀 수 있습니다.",
+  "Kernel lines reporting an I/O error within the rule's duration. Counts are kept by the minute, so a count can reach up to a minute further back than the duration.": "규칙의 지속 시간 동안 I/O 오류를 알린 커널 줄 수. 수는 분 단위로 보관하므로 지속 시간보다 최대 1분 더 이전까지 셀 수 있습니다.",
   "Times the kernel killed something in this container. Over 0 means it has happened at all.":
     "커널이 이 컨테이너의 프로세스를 종료한 횟수. 0 초과면 한 번이라도 있었다는 뜻입니다.",
   "CPU throttled (µs)": "CPU 제한 (µs)",
@@ -1924,6 +1939,10 @@ const patterns = [
   [
     /^Fires when (.+) stays (>=|<=|>|<) (.+) for (.+)$/,
     (m) => `${ko[m[1]] ?? m[1]}이(가) ${m[4]} 동안 ${m[3]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[2]]}이면 발동`,
+  ],
+  [
+    /^Fires when (.+) within (\S+) is (>=|<=|>|<) (.+)$/,
+    (m) => `${m[2]} 동안 ${ko[m[1]] ?? m[1]}이(가) ${m[4]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[3]]}이면 발동`,
   ],
   [
     /^Fires when any of (.+) is not (active|running|listening|mounted) for (.+)$/,

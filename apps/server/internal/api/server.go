@@ -1447,7 +1447,9 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 	defer s.alertMu.Unlock()
 	now := time.Now().UTC()
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled || !rule.IsMetric() {
+		// A log count is summed from log reports, never read off a sample,
+		// even one that carries a value by the same name.
+		if !rule.Enabled || !rule.IsMetric() || logCountRule(rule) {
 			continue
 		}
 		if !s.store.ResourceMatchesScope(sample.ResourceID, rule.ScopePath, rule.Selector) {
@@ -1497,8 +1499,14 @@ func (s *Server) observeCondition(rule domain.AlertRule, resourceID, unit string
 		s.breaches[key] = now
 		started = now
 	}
-	duration, err := time.ParseDuration(rule.Duration)
-	if err != nil || now.Sub(started) < duration {
+	// A log count's duration is the window it is counted over, so it fires
+	// as soon as the count crosses; holding it for the duration again would
+	// wait out a burst before reporting it.
+	hold, err := time.ParseDuration(rule.Duration)
+	if logCountRule(rule) {
+		hold = 0
+	}
+	if err != nil || now.Sub(started) < hold {
 		return
 	}
 	if _, exists := s.activeAlerts[key]; exists {

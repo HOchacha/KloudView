@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -26,6 +27,9 @@ const (
 type logMinute struct {
 	counts  [2 * len(domain.LogPriorityNames)]int
 	dropped int
+	// authFailures and kernelIOErrors are counted by the server from the
+	// lines, for rules. The history keeps the lines rather than these.
+	authFailures, kernelIOErrors int
 }
 
 func (m *logMinute) add(other *logMinute) {
@@ -33,6 +37,28 @@ func (m *logMinute) add(other *logMinute) {
 		m.counts[index] += count
 	}
 	m.dropped += other.dropped
+	m.authFailures += other.authFailures
+	m.kernelIOErrors += other.kernelIOErrors
+}
+
+// value is the minute's share of a log count reading, as the catalog names
+// it: a host journal priority, or one of the counts read from lines.
+func (m *logMinute) value(metric string) (int, bool) {
+	switch metric {
+	case "log_auth_failures":
+		return m.authFailures, true
+	case "log_kernel_io_errors":
+		return m.kernelIOErrors, true
+	}
+	priority, ok := strings.CutPrefix(metric, "log_")
+	if !ok {
+		return 0, false
+	}
+	position := slices.Index(domain.LogPriorityNames[:], priority)
+	if position < 0 {
+		return 0, false
+	}
+	return m.counts[position], true
 }
 
 // nodeMinute is one minute of a node's counts as memory holds them.
@@ -78,7 +104,7 @@ func windowMinute(window domain.LogCounters) time.Time {
 
 // windowCounts is a window's counts in logMinute's layout.
 func windowCounts(window domain.LogCounters) *logMinute {
-	minute := &logMinute{dropped: window.Dropped}
+	minute := &logMinute{dropped: window.Dropped, authFailures: window.AuthFailures, kernelIOErrors: window.KernelIOErrors}
 	for position, name := range domain.LogPriorityNames {
 		minute.counts[position] = window.Counts[name]
 		minute.counts[len(domain.LogPriorityNames)+position] = window.Containers[name]
@@ -116,6 +142,16 @@ func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters
 	s.logLines[nodeID], lost = trimLogLines(s.logLines[nodeID], cutoff, s.owedAfter())
 	s.logHistoryLost += lost
 
+	if s.logHeldSince == nil {
+		s.logHeldSince = map[string]time.Time{}
+	}
+	start := counters.To
+	if !counters.From.IsZero() && counters.From.Before(start) {
+		start = counters.From
+	}
+	if since, ok := s.logHeldSince[nodeID]; !ok || start.Before(since) {
+		s.logHeldSince[nodeID] = start
+	}
 	at, counts := windowMinute(counters), windowCounts(counters)
 	s.logMinutes[nodeID] = addLogMinute(s.logMinutes[nodeID], at, counts, cutoff)
 	if s.logHistory {
@@ -324,4 +360,34 @@ func (s *Memory) LogCounterWindows(allowed map[string]bool, from, to time.Time) 
 		return items[i].NodeID < items[j].NodeID
 	})
 	return items
+}
+
+// LogCount sums a log count reading over a node's minutes that overlap from
+// to to, so the count reaches back to the start of from's minute. Memory
+// holds a day of minutes, which bounds how long a rule's duration may be,
+// and at most one entry per minute is read however often the node reports.
+//
+// The count is unknown until this server has held the node's reports since
+// from. Right after a start it holds only the minutes since, and their sum
+// would read as a fall: a rule on "more than" would resolve and fire again,
+// and one on "fewer than" would fire on nothing.
+func (s *Memory) LogCount(nodeID, metric string, from, to time.Time) (float64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if since, ok := s.logHeldSince[nodeID]; !ok || since.After(from) {
+		return 0, false
+	}
+	minutes := s.logMinutes[nodeID]
+	total, known := 0, false
+	for _, minute := range minutes[sort.Search(len(minutes), func(i int) bool { return minutes[i].at.Add(time.Minute).After(from) }):] {
+		if minute.at.After(to) {
+			break
+		}
+		value, ok := minute.value(metric)
+		if !ok {
+			return 0, false
+		}
+		total, known = total+value, true
+	}
+	return float64(total), known
 }

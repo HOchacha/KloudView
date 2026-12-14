@@ -167,6 +167,13 @@ func validateMetricCondition(rule domain.AlertRule) error {
 	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" {
 		return fmt.Errorf("unsupported operator")
 	}
+	// A log count is summed over the duration from the day of reports memory
+	// holds, and a count over no time at all is always zero.
+	if reading.Source == domain.ReadingFromLogs {
+		if window, _ := time.ParseDuration(rule.Duration); window < time.Minute || window > 24*time.Hour {
+			return fmt.Errorf("a log count is counted over a duration from 1m to 24h")
+		}
+	}
 	// A share cannot exceed 100, nor a link state 1. A rate or a counter has no
 	// such ceiling: "the kernel has killed something twice" and "held off the
 	// CPU for 4,000,000 microseconds" are both ordinary numbers.

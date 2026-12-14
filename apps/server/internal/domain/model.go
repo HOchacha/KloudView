@@ -688,6 +688,11 @@ type LogCounters struct {
 	// anyone can make.
 	Containers map[string]int `json:"containers,omitempty"`
 	Dropped    int            `json:"dropped,omitempty"`
+	// AuthFailures and KernelIOErrors are counted by the server from the
+	// window's lines, for the rules on log_auth_failures and
+	// log_kernel_io_errors. They are not kept in the history: the lines are.
+	AuthFailures   int `json:"-"`
+	KernelIOErrors int `json:"-"`
 }
 
 type AgentInventory struct {
