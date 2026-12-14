@@ -1,27 +1,29 @@
 package store
 
 import (
+	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
 // AuditRetention is how long the audit log keeps an event, and the most it
-// keeps of each kind so the state document stays bounded. People's events and
-// machine events (agents and anonymous callers) are capped apart: a revoked
-// agent retrying every few seconds fills its own cap, never people's.
+// keeps of each kind. People's events and machine events (agents and anonymous
+// callers) are capped apart: a revoked agent retrying every few seconds fills
+// its own cap, never people's. With a database, people's events are bounded by
+// MaxAge alone and MaxPeople only bounds what waits to be written.
 type AuditRetention struct {
 	MaxAge     time.Duration
 	MaxPeople  int
 	MaxMachine int
 }
 
-// DefaultAuditRetention keeps 90 days. An event is 250 to 320 bytes of the
-// state document, which is rewritten whole every few seconds, so the caps hold
-// the audit part of it near 9 MB. 25,000 is about 280 of people's actions a day
-// for the whole window.
-var DefaultAuditRetention = AuditRetention{MaxAge: 90 * 24 * time.Hour, MaxPeople: 25000, MaxMachine: 5000}
+// DefaultAuditRetention keeps a year. Without a database the log lives in
+// memory and in the state file, and the caps hold it near 9 MB: an event is
+// 250 to 320 bytes.
+var DefaultAuditRetention = AuditRetention{MaxAge: 365 * 24 * time.Hour, MaxPeople: 25000, MaxMachine: 5000}
 
 // MaxAuditRetentionDays bounds a configured window. Days past about 106,000
 // overflow time.Duration into a negative age, which puts the cutoff in the
@@ -83,6 +85,66 @@ func (s *Memory) SetAuditRetention(retention AuditRetention) {
 	defer s.mu.Unlock()
 	s.audit.retention = retention
 	s.audit.prune(time.Now())
+}
+
+// AuditQuery asks for one page of the audit log, newest first.
+type AuditQuery struct {
+	// Actor is "" for everyone, "people" for every signed-in person, or one
+	// actor by name.
+	Actor string
+	// Action is an HTTP method in any case, or "" for every action.
+	Action        string
+	Limit, Offset int
+	// Visible says whether the reader may see events with this key. It is asked
+	// once per distinct key, not once per event.
+	Visible func(AuditKey) bool
+}
+
+// AuditKey is what an event is authorized by: the resource it names, or failing
+// that the scope it was made in.
+type AuditKey struct {
+	ResourceID string
+	Scope      string
+}
+
+func auditKey(event domain.AuditEvent) AuditKey {
+	return AuditKey{ResourceID: event.Metadata["resourceId"], Scope: event.Metadata["scope"]}
+}
+
+// AuditPage is one page and how many events match in all. Offset is the
+// query's, no further than Total.
+type AuditPage struct {
+	Items  []domain.AuditEvent
+	Total  int
+	Offset int
+}
+
+func (q AuditQuery) matches(event domain.AuditEvent) bool {
+	switch q.Actor {
+	case "":
+	case "people":
+		if !event.ByPerson() {
+			return false
+		}
+	default:
+		if event.Actor != q.Actor {
+			return false
+		}
+	}
+	return q.Action == "" || strings.EqualFold(event.Action, q.Action)
+}
+
+// AuditPage answers the query from what memory holds.
+func (s *Memory) AuditPage(_ context.Context, query AuditQuery) (AuditPage, error) {
+	items := []domain.AuditEvent{}
+	for _, event := range s.Audit() {
+		if query.matches(event) && query.Visible(auditKey(event)) {
+			items = append(items, event)
+		}
+	}
+	offset := min(query.Offset, len(items))
+	end := min(offset+query.Limit, len(items))
+	return AuditPage{Items: items[offset:end], Total: len(items), Offset: offset}, nil
 }
 
 // Audit is every event held, newest first.

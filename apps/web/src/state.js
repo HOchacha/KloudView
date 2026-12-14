@@ -19,6 +19,8 @@ export const state = {
   selectedIncidentId: null,
   incidentEvents: [],
   resourceMetrics: [],
+  // What the selected node's rules watch on it: { items, observedAt }.
+  resourceWatches: { items: [], observedAt: null },
   detailTab: "summary",
   agentTab: "hardware",
   subFilter: "",
@@ -121,10 +123,14 @@ export const state = {
   liveBatches: [],
   liveAlertRules: [],
   // What a rule may be written against, from the server, the per-mount and
-  // per-NIC names nodes reported, and the service units they run.
+  // per-NIC names nodes reported, and the services, processes, ports and
+  // mounts they have.
   metricCatalog: [],
   reportedMetrics: [],
   reportedServices: [],
+  reportedProcesses: [],
+  reportedPorts: [],
+  reportedMounts: [],
   liveAlertSilences: [],
   liveAlertInhibitions: [],
   liveNotificationChannels: [],

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,14 +19,20 @@ import (
 func auditFixture(t *testing.T) (*store.Memory, http.Handler) {
 	t.Helper()
 	memory := store.NewMemory()
-	handler := New(memory, "test-token", "").Handler()
+	return memory, auditFixtureOn(t, memory, memory)
+}
+
+// auditFixtureOn is auditFixture with the audit log kept in log.
+func auditFixtureOn(t *testing.T, memory *store.Memory, log auditLog) http.Handler {
+	t.Helper()
+	handler := New(memory, "test-token", "").WithAuditLog(log).Handler()
 	enroll := httptest.NewRequest(http.MethodPost, "/api/v1/agents/enroll", strings.NewReader(`{"token":"test-token","hostname":"node-01","version":"0.1.0"}`))
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, enroll)
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("enroll status = %d, body = %s", recorder.Code, recorder.Body.String())
 	}
-	return memory, handler
+	return handler
 }
 
 func serve(handler http.Handler, method, path, body string, credentials func(*http.Request)) *httptest.ResponseRecorder {
@@ -232,23 +240,51 @@ func TestTheMachineActorNamesAreReservedUsernames(t *testing.T) {
 // every render. More of those than people's cap holds must not push out what a
 // person did, and none of them is an event.
 func TestConsoleAccessQuestionsKeepEveryPersonsEvent(t *testing.T) {
-	memory, handler := auditFixture(t)
-	if recorder := serve(handler, http.MethodPost, "/api/v1/groups", `{"name":"Rack-01","type":"rack"}`, authorize); recorder.Code != http.StatusCreated {
-		t.Fatalf("person's POST status = %d, body = %s", recorder.Code, recorder.Body.String())
+	backends := map[string]func(t *testing.T) (auditLog, func() []string){
+		"memory": func(*testing.T) (auditLog, func() []string) {
+			memory := store.NewMemory()
+			return memory, func() []string { return auditTargets(memory) }
+		},
+		"postgres": func(t *testing.T) (auditLog, func() []string) {
+			table := openAuditTable(t)
+			return table, func() []string {
+				page, err := table.AuditPage(context.Background(), store.AuditQuery{Limit: 1000, Visible: func(store.AuditKey) bool { return true }})
+				if err != nil {
+					t.Fatal(err)
+				}
+				targets := []string{fmt.Sprintf("total %d", page.Total)}
+				for _, event := range page.Items {
+					targets = append(targets, event.Actor+" "+event.Action+" "+event.Target+" "+event.Result)
+				}
+				return targets
+			}
+		},
 	}
-	before := auditTargets(memory)
-	for index := 0; index < store.DefaultAuditRetention.MaxPeople+1000; index++ {
-		path, question := "/api/v1/access/evaluate-batch", `{"requests":[{"resource":"resources","action":"read"},{"resource":"roles","action":"update"}]}`
-		if index%2 == 1 {
-			path, question = "/api/v1/access/evaluate", `{"resource":"resources","action":"read"}`
-		}
-		if recorder := serve(handler, http.MethodPost, path, question, authorize); recorder.Code != http.StatusOK {
-			t.Fatalf("question %d to %s: %d %s", index, path, recorder.Code, recorder.Body.String())
-		}
-	}
-	after := auditTargets(memory)
-	if strings.Join(after, "\n") != strings.Join(before, "\n") {
-		t.Fatalf("the questions changed the audit log: %d events before, %d after, newest %q", len(before), len(after), after[:min(len(after), 3)])
+	for name, open := range backends {
+		t.Run(name, func(t *testing.T) {
+			log, targets := open(t)
+			handler := auditFixtureOn(t, store.NewMemory(), log)
+			if recorder := serve(handler, http.MethodPost, "/api/v1/groups", `{"name":"Rack-01","type":"rack"}`, authorize); recorder.Code != http.StatusCreated {
+				t.Fatalf("person's POST status = %d, body = %s", recorder.Code, recorder.Body.String())
+			}
+			before := targets()
+			if len(before) < 2 {
+				t.Fatalf("the person's POST was not recorded: %q", before)
+			}
+			for index := 0; index < store.DefaultAuditRetention.MaxPeople+1000; index++ {
+				path, question := "/api/v1/access/evaluate-batch", `{"requests":[{"resource":"resources","action":"read"},{"resource":"roles","action":"update"}]}`
+				if index%2 == 1 {
+					path, question = "/api/v1/access/evaluate", `{"resource":"resources","action":"read"}`
+				}
+				if recorder := serve(handler, http.MethodPost, path, question, authorize); recorder.Code != http.StatusOK {
+					t.Fatalf("question %d to %s: %d %s", index, path, recorder.Code, recorder.Body.String())
+				}
+			}
+			after := targets()
+			if strings.Join(after, "\n") != strings.Join(before, "\n") {
+				t.Fatalf("the questions changed the audit log: before %q, after (newest) %q", before, after[:min(len(after), 4)])
+			}
+		})
 	}
 }
 

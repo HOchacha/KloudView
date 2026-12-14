@@ -35,34 +35,54 @@ type mount struct {
 	nfs    bool
 }
 
-// readMounts lists the mounts worth a usage reading, once per filesystem,
-// sorted by mount point. A bind mount, or a second btrfs subvolume, shares its
-// device with the mount it came from and would only repeat its numbers, so
-// the first in mount order is kept. A mount point mounted over twice is the
-// last mount, the one a path there reaches.
-func readMounts(path string) []mount {
+// MountEntry is one line of mountinfo: where a filesystem is mounted, the
+// device it is on and its type.
+type MountEntry struct {
+	Point  string
+	Device string
+	Type   string
+}
+
+// ReadMountTable reads every line of a mountinfo file, in mount order. An
+// overlay mount with many layers prints a line far past bufio's 64 KiB
+// default, so lines up to 1 MiB are read. A longer one stops the scan with an
+// error, and the entries before it are returned beside that error.
+func ReadMountTable(path string) ([]MountEntry, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	byPoint := map[string]mount{}
-	var order []string
+	entries := []MountEntry{}
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
 		before, after, found := strings.Cut(scanner.Text(), " - ")
 		fields, tail := strings.Fields(before), strings.Fields(after)
 		if !found || len(fields) < 5 || len(tail) < 1 {
 			continue
 		}
-		kind := tail[0]
-		if !localFilesystems[kind] && !networkFilesystems[kind] {
+		entries = append(entries, MountEntry{Point: unescapeMountPoint(fields[4]), Device: fields[2], Type: tail[0]})
+	}
+	return entries, scanner.Err()
+}
+
+// readMounts lists the mounts worth a usage reading, once per filesystem,
+// sorted by mount point. A bind mount, or a second btrfs subvolume, shares its
+// device with the mount it came from and would only repeat its numbers, so
+// the first in mount order is kept. A mount point mounted over twice is the
+// last mount, the one a path there reaches.
+func readMounts(path string) []mount {
+	entries, _ := ReadMountTable(path)
+	byPoint := map[string]mount{}
+	var order []string
+	for _, entry := range entries {
+		if !localFilesystems[entry.Type] && !networkFilesystems[entry.Type] {
 			continue
 		}
-		point := unescapeMountPoint(fields[4])
-		if _, seen := byPoint[point]; !seen {
-			order = append(order, point)
+		if _, seen := byPoint[entry.Point]; !seen {
+			order = append(order, entry.Point)
 		}
-		byPoint[point] = mount{point: point, device: fields[2], nfs: networkFilesystems[kind]}
+		byPoint[entry.Point] = mount{point: entry.Point, device: entry.Device, nfs: networkFilesystems[entry.Type]}
 	}
 	devices := map[string]bool{}
 	mounts := []mount{}
