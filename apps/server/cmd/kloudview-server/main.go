@@ -28,6 +28,11 @@ func main() {
 		slog.Error("invalid server secrets", "error", err)
 		os.Exit(1)
 	}
+	heartbeat, heartbeatErr := api.ParseHeartbeatConfig(os.Getenv("KLOUDVIEW_HEARTBEAT_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_METHOD"), os.Getenv("KLOUDVIEW_HEARTBEAT_INTERVAL"), os.Getenv("KLOUDVIEW_HEARTBEAT_TIMEOUT"))
+	if heartbeatErr != nil {
+		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
+		os.Exit(1)
+	}
 	webRoot := os.Getenv("KLOUDVIEW_WEB_ROOT")
 	statePath := os.Getenv("KLOUDVIEW_STATE_PATH")
 	accessPath := os.Getenv("KLOUDVIEW_ACCESS_STATE_PATH")
@@ -118,6 +123,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go apiServer.WatchConnectivity(ctx)
+	go apiServer.SendHeartbeats(ctx, heartbeat)
 	var persistDone chan struct{}
 	if statePath != "" || database != nil {
 		persistDone = make(chan struct{})
