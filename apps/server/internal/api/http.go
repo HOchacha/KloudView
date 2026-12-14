@@ -246,6 +246,8 @@ type auditName struct {
 	actor string
 	// attempted is the username a refused sign-in gave.
 	attempted string
+	// unrecorded keeps the request out of the audit log.
+	unrecorded bool
 }
 
 // maxAttemptedUser bounds what a stranger can write into the audit log.
@@ -270,7 +272,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		named := new(auditName)
 		r = r.WithContext(context.WithValue(ctx, auditNameKey{}, named))
 		next.ServeHTTP(writer, r)
-		if shouldAudit(r, writer.status) {
+		if !named.unrecorded && shouldAudit(r, writer.status) {
 			actor := cmp.Or(named.actor, s.subjectFromRequest(r))
 			metadata := map[string]string{"status": fmt.Sprintf("%d", writer.status)}
 			if named.attempted != "" {

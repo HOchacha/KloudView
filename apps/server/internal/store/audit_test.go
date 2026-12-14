@@ -104,3 +104,27 @@ func TestAHugeRetentionWindowKeepsRecentEvents(t *testing.T) {
 		t.Fatal("a recent event was dropped under a huge retention window")
 	}
 }
+
+// Anyone can make refused sign-ins, so a guessing run evicts its own kind and
+// leaves people's actions alone.
+func TestRefusedSignInsEvictTheirOwnKindBeforePeoplesEvents(t *testing.T) {
+	memory := NewMemory()
+	memory.SetAuditRetention(AuditRetention{MaxAge: time.Hour, MaxPeople: 10, MaxMachine: 10})
+	now := time.Now().UTC()
+	for index := 0; index < 10; index++ {
+		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("person-%d", index), Timestamp: now, Actor: "operator", Action: "PUT"})
+	}
+	flood := MaxRefusedSignIns + 50
+	for index := 0; index < flood; index++ {
+		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("refused-%d", index), Timestamp: now, Actor: domain.AuditActorAnonymous, Result: "failed", Metadata: map[string]string{domain.AuditAttemptedUser: "admin"}})
+	}
+	ids := auditIDs(memory)
+	for index := 0; index < 10; index++ {
+		if !ids[fmt.Sprintf("person-%d", index)] {
+			t.Fatalf("person-%d was evicted by refused sign-ins", index)
+		}
+	}
+	if len(ids) != 10+MaxRefusedSignIns || ids["refused-0"] || !ids[fmt.Sprintf("refused-%d", flood-1)] {
+		t.Fatalf("held %d events, want the 10 people's and the newest %d refused sign-ins", len(ids), MaxRefusedSignIns)
+	}
+}
