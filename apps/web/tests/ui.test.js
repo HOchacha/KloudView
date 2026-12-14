@@ -3,6 +3,8 @@ import test from "node:test";
 
 import {
   alertPickNoun,
+  watchCondition,
+  watchTargetLabels,
   pickedForDelete,
   batchProgress,
   bulkOutcome,
@@ -504,4 +506,28 @@ test("fleetVerdict reads a reporting fleet", () => {
   const muted = fleetVerdict({ total: 3, healthy: 3 }, [{ status: "silenced" }], agents);
   assert.equal(muted.level, "warn");
   assert.equal(muted.title, "Alerts are silenced");
+});
+
+test("a watch rule's targets read as the text its alerts name them by, and back", () => {
+  const rule = {
+    kind: "port",
+    ports: [
+      { protocol: "tcp", port: 3306 },
+      { protocol: "tcp", port: 443, address: "10.0.0.5" },
+      { protocol: "udp", port: 53, address: "::1" },
+    ],
+  };
+  const labels = watchTargetLabels(rule);
+  assert.deepEqual(labels, ["tcp/3306", "tcp/10.0.0.5:443", "udp/[::1]:53"]);
+  assert.deepEqual(watchCondition("port", labels).ports, rule.ports);
+  assert.deepEqual(watchCondition("port", ["3306"]).ports, [{ protocol: "tcp", port: 3306 }]);
+
+  const processes = watchCondition("process", ["mysqld", "/java .*cloudstack/", "/"]);
+  assert.deepEqual(processes.processes, [{ name: "mysqld" }, { command: "java .*cloudstack" }, { name: "/" }]);
+  assert.deepEqual(watchTargetLabels(processes), ["mysqld", "/java .*cloudstack/", "/"]);
+  // Switching an edited rule's kind drops the old kind's targets.
+  assert.equal(processes.units, undefined);
+  assert.equal(processes.ports, undefined);
+  assert.deepEqual(watchTargetLabels({ kind: "mount", mounts: ["/data"] }), ["/data"]);
+  assert.deepEqual(watchTargetLabels({ kind: "metric", metric: "cpu" }), []);
 });

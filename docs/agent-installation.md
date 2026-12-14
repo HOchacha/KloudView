@@ -121,6 +121,8 @@ You must select the file matching your CPU architecture; a Linux kernel with `/p
 
 Inventory VMs are reconciled as `hosts` child resources of the host, and Containers and Processes as `runs` child resources. Fields reported by the Agent, such as running state, image, runtime, PID, and RSS, are preserved in the resource attributes, and Agent-owned resources that disappear in the next inventory are cleaned up along with their relationships.
 
+Inventory also lists the host's listening sockets, read from `/proc/net/tcp`, `tcp6`, `udp` and `udp6` (TCP in LISTEN, UDP bound with no peer), and its mounts, read from `/proc/self/mountinfo` without kernel filesystems such as `proc`, `cgroup2` and `overlay`. No `ss` or `netstat` is run. Port and mount alert rules are matched against these lists on the server; see `docs/api.md`.
+
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
 ## Configuration

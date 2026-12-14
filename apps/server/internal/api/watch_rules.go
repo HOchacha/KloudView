@@ -1,0 +1,437 @@
+package api
+
+import (
+	"fmt"
+	"maps"
+	"net/http"
+	"net/netip"
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+)
+
+// watchObservation is what a node's latest inventory says about one target a
+// rule watches: a service unit, a process, a port or a mount.
+type watchObservation struct {
+	Target  string `json:"target"`
+	State   string `json:"state"`
+	Healthy bool   `json:"healthy"`
+	Summary string `json:"summary"`
+}
+
+// observeWatches reads each target a rule watches from an inventory. The
+// second result is false when the inventory carries no list for the rule's
+// kind: an older agent, or one that could not read it. That is unknown, not
+// every target gone.
+func observeWatches(rule domain.AlertRule, data map[string]any) ([]watchObservation, bool) {
+	switch rule.Kind {
+	case domain.RuleKindService:
+		return observeServices(rule.Units, data)
+	case domain.RuleKindProcess:
+		return observeProcesses(rule.Processes, data)
+	case domain.RuleKindPort:
+		return observePorts(rule.Ports, data)
+	case domain.RuleKindMount:
+		return observeMounts(rule.Mounts, data)
+	}
+	return nil, false
+}
+
+// presence is a process, port or mount's observation: it is there or not.
+func presence(kind, target string, present bool) watchObservation {
+	state := "absent"
+	if present {
+		state = "present"
+	}
+	return watchObservation{Target: target, State: state, Healthy: present, Summary: fmt.Sprintf("%s %s is %s", kind, target, state)}
+}
+
+// reportedRows is one list from an inventory. A missing or null list is
+// unknown; an empty one is a node with nothing of the kind.
+func reportedRows(data map[string]any, key string) ([]map[string]any, bool) {
+	raw, ok := data[key].([]any)
+	if !ok {
+		return nil, false
+	}
+	rows := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		if row, ok := item.(map[string]any); ok {
+			rows = append(rows, row)
+		}
+	}
+	return rows, true
+}
+
+// reportedUnit is one row of the agent's systemctl list-units report.
+type reportedUnit struct {
+	load, active, sub string
+}
+
+// reportedUnits reads the service list from an inventory, keyed by unit name.
+// An empty list means systemctl could not be read, so it is unknown too.
+func reportedUnits(data map[string]any) (map[string]reportedUnit, bool) {
+	rows, _ := reportedRows(data, "services")
+	units := make(map[string]reportedUnit, len(rows))
+	for _, row := range rows {
+		name, _ := row["name"].(string)
+		if name == "" {
+			continue
+		}
+		load, _ := row["load"].(string)
+		active, _ := row["active"].(string)
+		sub, _ := row["sub"].(string)
+		units[name] = reportedUnit{load: load, active: active, sub: sub}
+	}
+	return units, len(units) > 0
+}
+
+func observeServices(watched []string, data map[string]any) ([]watchObservation, bool) {
+	units, ok := reportedUnits(data)
+	if !ok {
+		return nil, false
+	}
+	out := make([]watchObservation, 0, len(watched))
+	for _, unit := range watched {
+		name := domain.ServiceUnitName(unit)
+		row, present := units[name]
+		state, summary := serviceSummary(name, row, present)
+		out = append(out, watchObservation{Target: name, State: string(state), Healthy: state == domain.ServiceActive, Summary: summary})
+	}
+	return out, true
+}
+
+// serviceSummary says what a unit is doing, adding systemd's own words where
+// they say more than the state: "inactive (activating/auto-restart)".
+func serviceSummary(name string, unit reportedUnit, present bool) (domain.ServiceState, string) {
+	state := domain.ServiceAbsent
+	if present {
+		state = domain.ObserveService(unit.load, unit.active)
+	}
+	detail := []string{}
+	if state != domain.ServiceAbsent && unit.active != string(state) {
+		detail = append(detail, unit.active)
+	}
+	if state != domain.ServiceAbsent && unit.sub != "" && unit.sub != unit.active {
+		detail = append(detail, unit.sub)
+	}
+	if len(detail) == 0 {
+		return state, fmt.Sprintf("%s is %s", name, state)
+	}
+	return state, fmt.Sprintf("%s is %s (%s)", name, state, strings.Join(detail, "/"))
+}
+
+// reportedProcess is one row of the agent's process table.
+type reportedProcess struct {
+	name, executable, commandLine string
+}
+
+// reportedProcesses reads the process table, leaving out zombies: a process
+// that has exited and waits to be reaped is not running. The second result
+// is whether the table was cut short, in which case a process missing from
+// it may still run.
+func reportedProcesses(data map[string]any) ([]reportedProcess, bool, bool) {
+	rows, ok := reportedRows(data, "processes")
+	if !ok {
+		return nil, false, false
+	}
+	out := make([]reportedProcess, 0, len(rows))
+	for _, row := range rows {
+		if state, _ := row["state"].(string); strings.HasPrefix(state, "Z") {
+			continue
+		}
+		name, _ := row["name"].(string)
+		command, _ := row["command"].(string)
+		args, _ := row["args"].([]any)
+		words := make([]string, 0, len(args))
+		for _, arg := range args {
+			if word, ok := arg.(string); ok {
+				words = append(words, word)
+			}
+		}
+		out = append(out, reportedProcess{name: name, executable: path.Base(command), commandLine: strings.Join(words, " ")})
+	}
+	truncated, _ := data["processesTruncated"].(bool)
+	return out, truncated, true
+}
+
+// matches says whether a process is the one a target names. The kernel
+// keeps only the first 15 bytes of a process name, so a name also matches
+// the file the process was started from: cloudstack-agent is listed as
+// cloudstack-agen but runs /usr/bin/cloudstack-agent. A pattern is matched
+// against the whole command line, as ps -ef prints it.
+func (p reportedProcess) matches(target domain.ProcessTarget) bool {
+	if target.Name != "" {
+		return p.name == target.Name || p.executable == target.Name
+	}
+	pattern := commandPattern(target.Command)
+	return pattern != nil && pattern.MatchString(p.commandLine)
+}
+
+// commandPatterns holds each process rule's pattern compiled once, rather
+// than on every heartbeat. Patterns only come from saved rules.
+var commandPatterns sync.Map
+
+func commandPattern(expr string) *regexp.Regexp {
+	if cached, ok := commandPatterns.Load(expr); ok {
+		return cached.(*regexp.Regexp)
+	}
+	pattern, err := regexp.Compile(expr)
+	if err != nil {
+		return nil
+	}
+	commandPatterns.Store(expr, pattern)
+	return pattern
+}
+
+func observeProcesses(targets []domain.ProcessTarget, data map[string]any) ([]watchObservation, bool) {
+	processes, truncated, ok := reportedProcesses(data)
+	if !ok {
+		return nil, false
+	}
+	out := make([]watchObservation, 0, len(targets))
+	for _, target := range targets {
+		running := slices.ContainsFunc(processes, func(p reportedProcess) bool { return p.matches(target) })
+		if !running && truncated {
+			continue
+		}
+		out = append(out, presence("process", target.Label(), running))
+	}
+	return out, true
+}
+
+// reportedListener is one listening socket: a TCP socket in LISTEN, or a
+// bound UDP socket with no peer.
+type reportedListener struct {
+	protocol string
+	address  netip.Addr
+	port     int
+}
+
+func reportedListeners(data map[string]any) ([]reportedListener, bool) {
+	rows, ok := reportedRows(data, "listeners")
+	if !ok {
+		return nil, false
+	}
+	out := make([]reportedListener, 0, len(rows))
+	for _, row := range rows {
+		protocol, _ := row["protocol"].(string)
+		text, _ := row["address"].(string)
+		address, err := netip.ParseAddr(text)
+		port, portErr := strconv.Atoi(fmt.Sprint(row["port"]))
+		if err != nil || portErr != nil {
+			continue
+		}
+		out = append(out, reportedListener{protocol: protocol, address: address.Unmap(), port: port})
+	}
+	return out, true
+}
+
+// serves says whether a listener answers on a target's port. A socket bound
+// to 0.0.0.0 answers on every IPv4 address and one bound to :: on every
+// address, so either serves a target that names one.
+func (l reportedListener) serves(target domain.PortTarget) bool {
+	if l.protocol != target.Protocol || l.port != target.Port {
+		return false
+	}
+	if target.Address == "" {
+		return true
+	}
+	want, err := netip.ParseAddr(target.Address)
+	if err != nil {
+		return false
+	}
+	want = want.Unmap()
+	switch {
+	case l.address == want:
+		return true
+	case l.address == netip.IPv6Unspecified():
+		return true
+	case l.address == netip.IPv4Unspecified():
+		return want.Is4()
+	}
+	return false
+}
+
+func observePorts(targets []domain.PortTarget, data map[string]any) ([]watchObservation, bool) {
+	listeners, ok := reportedListeners(data)
+	if !ok {
+		return nil, false
+	}
+	out := make([]watchObservation, 0, len(targets))
+	for _, target := range targets {
+		open := slices.ContainsFunc(listeners, func(l reportedListener) bool { return l.serves(target) })
+		out = append(out, presence("port", target.Label(), open))
+	}
+	return out, true
+}
+
+func reportedMounts(data map[string]any) (map[string]bool, bool) {
+	rows, ok := reportedRows(data, "mounts")
+	if !ok {
+		return nil, false
+	}
+	paths := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if mountPath, _ := row["path"].(string); mountPath != "" {
+			paths[mountPath] = true
+		}
+	}
+	return paths, true
+}
+
+func observeMounts(targets []string, data map[string]any) ([]watchObservation, bool) {
+	mounted, ok := reportedMounts(data)
+	if !ok {
+		return nil, false
+	}
+	out := make([]watchObservation, 0, len(targets))
+	for _, target := range targets {
+		out = append(out, presence("mount", target, mounted[target]))
+	}
+	return out, true
+}
+
+// evaluateWatchRules checks what service, process, port and mount rules watch
+// against the agent's latest inventory. It runs when an inventory arrives,
+// which is when a state can change, and on every heartbeat, which is when a
+// duration can run out: inventory comes every five minutes, so a 1m rule
+// would otherwise wait for the next one. A node whose agent is offline is left
+// alone; its own offline alert says more than a stale inventory can.
+func (s *Server) evaluateWatchRules(agentID string, now time.Time) {
+	rules := slices.DeleteFunc(s.store.ListAlertRules(), func(rule domain.AlertRule) bool {
+		return !rule.Enabled || rule.IsMetric()
+	})
+	if len(rules) == 0 {
+		return
+	}
+	agent, ok := s.store.Agent(agentID)
+	if !ok || !agentOnline(agent, now) {
+		return
+	}
+	inventory, ok := s.store.Inventory(agentID)
+	if !ok {
+		return
+	}
+	nodeID := inventory.NodeID
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
+	if s.alertSilenced(nodeID, now) {
+		return
+	}
+	for _, rule := range rules {
+		if !s.store.ResourceMatchesScope(nodeID, rule.ScopePath, rule.Selector) {
+			continue
+		}
+		observations, ok := observeWatches(rule, inventory.Data)
+		if !ok {
+			continue
+		}
+		for _, seen := range observations {
+			s.observeCondition(rule, nodeID, seen.Target, !seen.Healthy, seen.Summary, now)
+		}
+	}
+}
+
+// watchedTarget is one row of a node's watch list: a target, the rule that
+// watches it, and whether that rule's alert is firing or its clock running.
+type watchedTarget struct {
+	RuleID   string               `json:"ruleId"`
+	RuleName string               `json:"ruleName"`
+	Kind     domain.AlertRuleKind `json:"kind"`
+	Severity string               `json:"severity"`
+	Duration string               `json:"duration"`
+	watchObservation
+	Firing bool       `json:"firing"`
+	Since  *time.Time `json:"since,omitempty"`
+}
+
+// listResourceWatches is what the node's enabled rules watch on it and what
+// its latest inventory shows of each. A rule whose list the inventory lacks
+// is one row in state unknown.
+func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
+	resource, ok := s.store.Resource(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+		return
+	}
+	if !s.authorizeResourceTarget(r, "resources", "read", resource.ID) {
+		writeError(w, http.StatusForbidden, "access_denied", "resource scope is not assigned")
+		return
+	}
+	inventory, _ := s.store.Inventory(resource.AgentID)
+	items := []watchedTarget{}
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
+	for _, rule := range s.store.ListAlertRules() {
+		if !rule.Enabled || rule.IsMetric() || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) {
+			continue
+		}
+		row := watchedTarget{RuleID: rule.ID, RuleName: rule.Name, Kind: rule.Kind, Severity: rule.Severity, Duration: rule.Duration}
+		observations, ok := observeWatches(rule, inventory.Data)
+		if !ok {
+			row.State = "unknown"
+			items = append(items, row)
+			continue
+		}
+		for _, seen := range observations {
+			row.watchObservation = seen
+			key := alertKey(rule.ID, resource.ID, seen.Target)
+			_, row.Firing = s.activeAlerts[key]
+			row.Since = nil
+			if started, running := s.breaches[key]; running {
+				row.Since = &started
+			}
+			items = append(items, row)
+		}
+	}
+	var observedAt *time.Time
+	if !inventory.ObservedAt.IsZero() {
+		observedAt = &inventory.ObservedAt
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "observedAt": observedAt})
+}
+
+// watchOptions are the targets the caller's nodes reported in their latest
+// inventory, for the rule form to offer: service names without .service,
+// process names, ports as tcp/443, and mount paths.
+type watchOptions struct {
+	Services  []string `json:"reportedServices"`
+	Processes []string `json:"reportedProcesses"`
+	Ports     []string `json:"reportedPorts"`
+	Mounts    []string `json:"reportedMounts"`
+}
+
+func (s *Server) reportedWatchOptions(r *http.Request) watchOptions {
+	services, processes, ports, mounts := map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, inventory := range s.store.Inventories() {
+		if !s.authorizeResourceTarget(r, "resources", "read", inventory.NodeID) {
+			continue
+		}
+		units, _ := reportedUnits(inventory.Data)
+		for name, unit := range units {
+			if unit.load != "not-found" {
+				services[strings.TrimSuffix(name, ".service")] = true
+			}
+		}
+		// A kernel thread has no command line and nothing to watch for.
+		running, _, _ := reportedProcesses(inventory.Data)
+		for _, process := range running {
+			if process.commandLine != "" {
+				processes[process.name] = true
+			}
+		}
+		listeners, _ := reportedListeners(inventory.Data)
+		for _, listener := range listeners {
+			ports[domain.PortTarget{Protocol: listener.protocol, Port: listener.port}.Label()] = true
+		}
+		paths, _ := reportedMounts(inventory.Data)
+		maps.Copy(mounts, paths)
+	}
+	return watchOptions{Services: slices.Sorted(maps.Keys(services)), Processes: slices.Sorted(maps.Keys(processes)), Ports: slices.Sorted(maps.Keys(ports)), Mounts: slices.Sorted(maps.Keys(mounts))}
+}

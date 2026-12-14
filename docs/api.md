@@ -237,6 +237,36 @@ Only `active` is healthy. `reloading` counts as active because the service keeps
 
 The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
 
+### Process, port and mount rules
+
+Three more kinds watch for something that must exist on a node: `process`, `port` and `mount`. Each takes 1 to 32 targets in its own field, no metric condition, and no other kind's field:
+
+```json
+{"name": "WAS processes", "kind": "process", "processes": [{"name": "mysqld"}, {"command": "java .*ServerDaemon"}], "duration": "5m", "severity": "critical", "selector": {"role": "was"}, "enabled": true}
+{"name": "DB and web ports", "kind": "port", "ports": [{"protocol": "tcp", "port": 3306}, {"protocol": "tcp", "port": 443, "address": "10.0.0.5"}, {"protocol": "tcp", "port": 80}], "duration": "1m", "severity": "critical", "enabled": true}
+{"name": "Secondary storage", "kind": "mount", "mounts": ["/mnt/secondary", "/var/lib/mysql"], "duration": "0s", "severity": "warning", "enabled": true}
+```
+
+| Kind | A target is present when the latest inventory shows |
+|---|---|
+| `process` with `name` | a process whose kernel name is `name`, or whose executable's file name is. The kernel keeps 15 bytes of a name, so `cloudstack-agent` matches a process listed as `cloudstack-agen` that runs `/usr/bin/cloudstack-agent`. Zombies do not count. |
+| `process` with `command` | a process whose command line (its arguments joined by spaces, as `ps -ef` prints them) matches the regular expression `command` (RE2 syntax, at most 256 characters). |
+| `port` | a TCP socket in LISTEN, or for `udp` a bound socket with no peer, on `port`. With `address`, the socket is bound to that address, to `0.0.0.0` for an IPv4 address, or to `::`. |
+| `mount` | a filesystem mounted at exactly that absolute path. |
+
+Each target raises its own alert while it is absent for the rule's duration, with `unit` set to its label (`mysqld`, `/java .*ServerDaemon/`, `tcp/3306`, `tcp/10.0.0.5:443`, `/mnt/secondary`) and a summary such as `port tcp/3306 is absent`. The alert resolves when the target is back. Evaluation follows service rules: on each inventory and each heartbeat, not for a node whose agent is offline or is silenced, and not for a kind the inventory has no list for. An agent older than these rules sends no `listeners` or `mounts`, so its port and mount rules stay quiet; process rules work with every agent version. If the agent cut its process table short (`processesTruncated`), a process missing from it is not reported absent.
+
+The agent reads listening sockets from `/proc/net/tcp`, `tcp6`, `udp` and `udp6`, and mounts from `/proc/self/mountinfo`, leaving out kernel filesystems such as `proc`, `cgroup2` and `overlay`. Both are inventory lists, beside `processes`:
+
+```json
+"listeners": [{"protocol": "tcp", "address": "0.0.0.0", "port": 3306}, {"protocol": "udp", "address": "127.0.0.53", "port": 53}],
+"mounts": [{"path": "/var/lib/mysql", "fstype": "xfs", "source": "/dev/sdb1"}]
+```
+
+`GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
+
+`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. `observedAt` is when that inventory arrived. It needs `resources:read` on the node.
+
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
 `/api/v1/alert-silences` suppresses alerts based on a time window of up to 30 days, a hierarchical scope, a tag selector, and optionally `resourceIds` (up to 500 resources, each of which must exist and be in the caller's scope; empty means no narrowing). A resource covered by an active silence, or set to `maintenance` by hand, reports `health: maintenance`, ahead of alert-derived and stale health. When an active window is created, existing matching alerts transition to `silenced`, and new matching alerts are not created within the window.
