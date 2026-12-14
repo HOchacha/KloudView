@@ -17,6 +17,7 @@ func sortedFleet(t *testing.T) http.Handler {
 	t.Helper()
 	memory := store.NewMemory()
 	base := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	updated := map[string]time.Time{}
 	for index, r := range []domain.Resource{
 		{ID: "n-charlie", Name: "charlie", Type: domain.ResourceNode, AgentID: "agent-b"},
 		{ID: "n-alpha", Name: "alpha", Type: domain.ResourceNode, AgentID: "agent-c"},
@@ -24,10 +25,64 @@ func sortedFleet(t *testing.T) http.Handler {
 		{ID: "v-delta", Name: "delta", Type: domain.ResourceVM, AgentID: "agent-a"},
 		{ID: "v-echo", Name: "echo", Type: domain.ResourceVM, Health: domain.HealthHealthy},
 	} {
-		r.UpdatedAt = base.Add(time.Duration(index) * time.Minute)
 		memory.UpsertResource(r)
+		updated[r.ID] = base.Add(time.Duration(index) * time.Minute)
 	}
-	return New(memory, "test-token", "").Handler()
+	return New(withUpdatedAt(t, memory, updated), "test-token", "").Handler()
+}
+
+// withUpdatedAt gives each resource the time it names. UpsertResource stamps
+// the clock, and upserts can share one tick, so the times are written into a
+// state document and read back.
+func withUpdatedAt(t *testing.T, memory *store.Memory, updated map[string]time.Time) *store.Memory {
+	t.Helper()
+	document, err := memory.MarshalState(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(document, &state); err != nil {
+		t.Fatal(err)
+	}
+	var resources map[string]map[string]any
+	if err := json.Unmarshal(state["resources"], &resources); err != nil {
+		t.Fatal(err)
+	}
+	for id, resource := range resources {
+		resource["updatedAt"] = updated[id]
+	}
+	if state["resources"], err = json.Marshal(resources); err != nil {
+		t.Fatal(err)
+	}
+	if document, err = json.Marshal(state); err != nil {
+		t.Fatal(err)
+	}
+	if memory, err = store.RestoreState(document); err != nil {
+		t.Fatal(err)
+	}
+	for id, at := range updated {
+		if got, _ := memory.Resource(id); !got.UpdatedAt.Equal(at) {
+			t.Fatalf("%s updated at %v, want %v", id, got.UpdatedAt, at)
+		}
+	}
+	return memory
+}
+
+// Two updates a nanosecond apart still sort apart.
+func TestResourceListSortsUpdatesANanosecondApart(t *testing.T) {
+	memory := store.NewMemory()
+	at := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	updated := map[string]time.Time{}
+	for index, name := range []string{"later", "earlier"} {
+		memory.UpsertResource(domain.Resource{ID: "n-" + name, Name: name, Type: domain.ResourceNode})
+		updated["n-"+name] = at.Add(time.Duration(1-index) * time.Nanosecond)
+	}
+	handler := New(withUpdatedAt(t, memory, updated), "test-token", "").Handler()
+	for query, want := range map[string]string{"sort=updated": "earlier,later", "sort=updated&order=desc": "later,earlier"} {
+		if code, page := getResources(t, handler, query); code != http.StatusOK || pageNames(page) != want {
+			t.Errorf("?%s = %d %s, want %s", query, code, pageNames(page), want)
+		}
+	}
 }
 
 type resourcePage struct {
