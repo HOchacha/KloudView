@@ -98,7 +98,7 @@ at once, each waiting out an offset derived from its own id. `GET /api/v1/agents
 reports how many are on the target and names any whose turn has passed without taking
 it; the Agents page leads with the same count.
 | `KLOUDVIEW_PUBLIC_URL` | unset | Address operators and agents reach the server on, as `scheme://host[:port]`; the startup hardening check confirms it is `https://`, and the agent installer uses it in place of anything the request says ([Behind a TLS ingress](#behind-a-tls-ingress)) |
-| `KLOUDVIEW_TRUSTED_PROXIES` | unset | Comma-separated CIDRs or addresses of the proxies whose `X-Forwarded-Proto` and `X-Forwarded-Host` the agent installer reads, matched against the connection's address; unset, it reads neither. The server refuses to start on an entry it cannot parse |
+| `KLOUDVIEW_TRUSTED_PROXIES` | unset | Comma-separated CIDRs or addresses of the proxies whose `X-Forwarded-Proto` and `X-Forwarded-Host` the agent installer reads, matched against the connection's address; unset, it reads neither. Once set, the console's same-origin check also reads `X-Forwarded-Proto` only from these proxies (unset, it reads it from any request, as before). The server refuses to start on an entry it cannot parse |
 | `KLOUDVIEW_METRIC_RAW_DAYS` | `30` | Days of full-resolution samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_DAYS` | `400` | Days of rolled-up samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size |

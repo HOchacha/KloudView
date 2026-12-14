@@ -173,7 +173,7 @@ func (s *Server) Handler() http.Handler {
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
 	}
-	return s.requestLog(securityHeaders(cors(mux)))
+	return s.requestLog(securityHeaders(s.cors(mux)))
 }
 
 // spaHandler serves the console's static files and falls back to index.html for

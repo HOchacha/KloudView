@@ -130,11 +130,11 @@ func (s *Server) agentCredential(agentID string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-func cors(next http.Handler) http.Handler {
+func (s *Server) cors(next http.Handler) http.Handler {
 	allowedOrigin := os.Getenv("KLOUDVIEW_CORS_ORIGIN")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" && origin != allowedOrigin && !sameOrigin(origin, r) {
+		if origin != "" && origin != allowedOrigin && !sameOrigin(origin, r, s.forwardedProtoTrusted(r)) {
 			writeError(w, http.StatusForbidden, "origin_denied", "cross-origin request is not allowed")
 			return
 		}
@@ -152,12 +152,21 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
-func sameOrigin(origin string, r *http.Request) bool {
+func sameOrigin(origin string, r *http.Request, readForwarded bool) bool {
 	parsed, err := url.Parse(origin)
 	if err != nil || parsed.Host != r.Host {
 		return false
 	}
-	return strings.EqualFold(parsed.Scheme, requestScheme(r))
+	return strings.EqualFold(parsed.Scheme, requestScheme(r, readForwarded))
+}
+
+// forwardedProtoTrusted says whether this request's X-Forwarded-Proto may be
+// read. Once KLOUDVIEW_TRUSTED_PROXIES names the proxies, only theirs is.
+// Without it every request's is, as before: a browser page cannot set the
+// header without a preflight, so gating it would only blank the console
+// behind proxies nobody has listed yet.
+func (s *Server) forwardedProtoTrusted(r *http.Request) bool {
+	return len(s.trustedProxies) == 0 || s.fromTrustedProxy(r)
 }
 
 // requestScheme is the scheme the browser used, which is not the scheme the
@@ -166,8 +175,8 @@ func sameOrigin(origin string, r *http.Request) bool {
 //
 // A cross-origin caller cannot exploit the header: setting it makes the request
 // preflighted, and the preflight carries the real Origin and is refused.
-func requestScheme(r *http.Request) string {
-	if forwarded := r.Header.Get("X-Forwarded-Proto"); forwarded != "" {
+func requestScheme(r *http.Request, readForwarded bool) string {
+	if forwarded := r.Header.Get("X-Forwarded-Proto"); readForwarded && forwarded != "" {
 		scheme, _, _ := strings.Cut(forwarded, ",")
 		return strings.ToLower(strings.TrimSpace(scheme))
 	}
