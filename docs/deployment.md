@@ -179,10 +179,11 @@ BE RECREATED`). While postgres is down:
 - The server starts listening once it has connected, migrated and read its state
   document (the `startup load step` log lines); the last day of metrics follows in
   the background. That start is part of the outage, as it is in every deploy.
-- In a deploy the server is replaced in the same step. Agents send each reading once
-  and do not keep one the server did not accept (`apps/agent/cmd/kloudview-agent/main.go`
-  logs `metric failed` and moves on), so readings from the time the server is down are
-  lost. Streamed logs are not: the agent resends from its journal cursor.
+- In a deploy the server is replaced in the same step. Agents built with the metric
+  spool keep the readings the server did not accept and resend them once it answers
+  (see "Metrics through an outage" in `docs/agent-installation.md`). Older agents send
+  each reading once, so their readings from the time the server is down are lost.
+  Streamed logs are not: the agent resends from its journal cursor.
 - When only postgres restarts, the running server keeps accepting readings and holds
   up to 100,000 unsaved samples in memory (`pendingMetricLimit`), saving them once
   the database is back; beyond that it drops the oldest and logs it.
