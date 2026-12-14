@@ -161,7 +161,7 @@ func (s *Server) evaluateLogRules(nodeID string, now time.Time) {
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled || rule.IsService() || !logCountRule(rule) {
+		if !rule.Enabled || !rule.IsMetric() || !logCountRule(rule) {
 			continue
 		}
 		if !s.store.ResourceMatchesScope(nodeID, rule.ScopePath, rule.Selector) || s.alertSilenced(nodeID, now) {

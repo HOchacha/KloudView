@@ -670,21 +670,6 @@ type LogCounters struct {
 	KernelIOErrors int `json:"-"`
 }
 
-// Value is the window's share of a log count reading, as the catalog names it.
-func (c LogCounters) Value(metric string) (float64, bool) {
-	switch metric {
-	case "log_auth_failures":
-		return float64(c.AuthFailures), true
-	case "log_kernel_io_errors":
-		return float64(c.KernelIOErrors), true
-	}
-	priority, ok := strings.CutPrefix(metric, "log_")
-	if !ok || !slices.Contains(LogPriorityNames[:], priority) {
-		return 0, false
-	}
-	return float64(c.Counts[priority]), true
-}
-
 type AgentInventory struct {
 	AgentID    string         `json:"agentId"`
 	NodeID     string         `json:"nodeId"`
