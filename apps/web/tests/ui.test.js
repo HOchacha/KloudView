@@ -17,8 +17,13 @@ import {
   formatBytes,
   guestTags,
   networkShares,
+  percentAxisTop,
+  percentDelta,
+  rateTick,
   uplinkRates,
+  usageTone,
   heatmapTier,
+  hostUsage,
   incidentTitleFor,
   keyValues,
   familyChoices,
@@ -349,6 +354,76 @@ test("guestTags counts a node's guests as separate tags", () => {
   assert.equal(guestTags(undefined), "");
 });
 
+test("a rate on an axis says it is per second", () => {
+  assert.equal(rateTick(361.1 * 1024 * 1024), "361.1MB/s");
+  assert.equal(rateTick(0), "0B/s");
+});
+
+test("a usage figure is colored by its own value, not a peak beside it", () => {
+  assert.equal(usageTone(0.5), "ok");
+  assert.equal(usageTone(59.9), "ok");
+  assert.equal(usageTone(60), "warn");
+  assert.equal(usageTone(85), "critical");
+});
+
+test("a percentage chart's axis fits its data above a floor of 20", () => {
+  // A fleet at a few percent is drawn against 0-20, not 0-100.
+  assert.equal(percentAxisTop([0.5, 2.0, 8.4]), 20);
+  assert.equal(percentAxisTop([8.4, 26.7, 31]), 40);
+  assert.equal(percentAxisTop([40]), 40);
+  assert.equal(percentAxisTop([99.5]), 100);
+  // Bad input does not break the axis.
+  assert.equal(percentAxisTop([]), 20);
+  assert.equal(percentAxisTop([undefined, "x"]), 20);
+  assert.equal(percentAxisTop([150]), 100);
+});
+
+test("a change in a percentage is given in percentage points", () => {
+  assert.equal(percentDelta(17), "▲ +17.0 pp");
+  assert.equal(percentDelta(-3.25), "▼ -3.3 pp");
+  assert.equal(percentDelta(0.2), "→ +0.2 pp");
+});
+
+test("the fleet figures' labels all have a Korean form", async () => {
+  const { setLang, translateLive } = await import("../src/i18n.js");
+  setLang("ko");
+  try {
+    for (const label of [
+      "Host utilization",
+      "Logged on the node",
+      "· 43 hosts reporting · 14:17:29",
+      "Of host cores · busiest 50.0%",
+      "Of host memory · busiest 80.0%",
+      "Mean across hosts · fullest 70.0%",
+      "35230 resources monitored",
+      "12 of 43 hosts",
+      "6 nodes · 37 hypervisors · 120 VMs · 300 containers",
+      "37 hosts · CPU 8%",
+      percentDelta(17),
+      "Change since 14:17:29, in percentage points",
+      "Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node. Held since 2026. 12. 14. 13:18:09.",
+    ])
+      assert.notEqual(translateLive(label), label, label);
+  } finally {
+    setLang("en");
+  }
+});
+
+test("hosts' usage is weighed by their capacity, as the server weighs the fleet", () => {
+  // Same hosts as the server's TestFleetFiguresAgreeAcrossEndpoints.
+  const usage = hostUsage([
+    { cpu: 50, memory: 40, disk: 30, cores: 32, memoryBytes: 64e9 },
+    { cpu: 10, memory: 80, disk: 70, cores: 4, memoryBytes: 8e9 },
+    { cpu: 99, memory: 99, disk: 99, cores: 64, memoryBytes: 64e9, metricsStale: true },
+  ]);
+  assert.ok(Math.abs(usage.cpu - (16.4 / 36) * 100) < 1e-9, usage.cpu);
+  assert.ok(Math.abs(usage.memory - (32 / 72) * 100) < 1e-9, usage.memory);
+  assert.equal(usage.disk, 50);
+  // No inventory yet: the plain mean, not zero.
+  assert.deepEqual(hostUsage([{ cpu: 20, memory: 20, disk: 20 }, { cpu: 40, memory: 40, disk: 40 }]), { cpu: 30, memory: 30, disk: 30 });
+  assert.deepEqual(hostUsage([]), { cpu: 0, memory: 0, disk: 0 });
+});
+
 test("fleetVerdict says nothing is healthy before the first load lands", () => {
   const verdict = fleetVerdict(null, [], []);
   assert.equal(verdict.level, "pending");
@@ -374,7 +449,7 @@ test("fleetVerdict reads a reporting fleet", () => {
   const healthy = fleetVerdict({ total: 4, healthy: 4 }, [], agents);
   assert.equal(healthy.level, "ok");
   assert.equal(healthy.title, "All systems operational");
-  assert.equal(healthy.sub, "4 resources reporting");
+  assert.equal(healthy.sub, "4 resources monitored");
   assert.equal(healthy.stats[0].value, "100%");
   assert.equal(healthy.stats[3].value, "1/2");
 

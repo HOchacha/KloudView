@@ -137,6 +137,12 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_user", "username is required and password must be at least 6 characters")
 		return
 	}
+	// The audit log names agents and unauthenticated callers by these, so a
+	// person holding one would have their actions filed as the machine's.
+	if input.Username == domain.AuditActorAgent || input.Username == domain.AuditActorAnonymous {
+		writeError(w, http.StatusBadRequest, "invalid_user", "username is reserved")
+		return
+	}
 	if _, exists := s.store.UserByUsername(input.Username); exists {
 		writeError(w, http.StatusConflict, "username_taken", "username already exists")
 		return

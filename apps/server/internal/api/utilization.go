@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"net/http"
 	"sort"
 	"time"
@@ -25,31 +24,6 @@ const (
 	forecastThreshold = utilSaturatedPercent
 )
 
-func inventoryNumber(data map[string]any, key string) float64 {
-	if data == nil {
-		return 0
-	}
-	switch value := data[key].(type) {
-	// Inventory decodes with UseNumber, so a value straight off the wire is a
-	// json.Number; one reloaded from a persisted document is a float64.
-	case json.Number:
-		parsed, err := value.Float64()
-		if err != nil {
-			return 0
-		}
-		return parsed
-	case float64:
-		return value
-	case int:
-		return float64(value)
-	case int64:
-		return float64(value)
-	case uint64:
-		return float64(value)
-	}
-	return 0
-}
-
 func maxFloat(values ...float64) float64 {
 	m := 0.0
 	for _, v := range values {
@@ -58,13 +32,6 @@ func maxFloat(values ...float64) float64 {
 		}
 	}
 	return m
-}
-
-func percent(used, total float64) float64 {
-	if total <= 0 {
-		return 0
-	}
-	return used / total * 100
 }
 
 func clampPercent(v float64) float64 {
@@ -182,6 +149,9 @@ type utilizationNode struct {
 	AvgCPU         float64 `json:"avgCpu"`
 	AvgMemory      float64 `json:"avgMemory"`
 	Recommendation string  `json:"recommendation"`
+	// MetricsStale marks a host whose agent is offline: its figures are its
+	// last sample, and the rollups leave it out.
+	MetricsStale bool `json:"metricsStale,omitempty"`
 }
 
 type utilizationGroup struct {
@@ -198,15 +168,20 @@ type utilizationGroup struct {
 	Disk          float64 `json:"disk"`
 	Idle          int     `json:"idle"`
 	Saturated     int     `json:"saturated"`
-	diskSum       float64
+	usage         domain.Usage
 }
 
 // utilization reports capacity-aware resource usage for node/hypervisor hosts:
 // per-node utilization plus headroom, and rollups by group and fleet, with idle
 // and saturated flags. Usage percentages come from the latest metric sample;
 // absolute capacity (cores, memory) comes from the agent inventory.
+//
+// The rollups are a domain.Usage over the hosts whose agent is online, the
+// same figure as the fleet summary: a host gone quiet keeps its last sample
+// for a day, and counting it would hold the fleet at a load nobody is under.
 func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 	latest := s.store.LatestMetrics()
+	online := s.onlineAgentIDs(time.Now().UTC())
 	averages := s.store.ResourceAveragesSince(time.Now().Add(-rightsizeWindow))
 	rates := s.store.NetworkRates()
 	inventoryByAgent := map[string]domain.AgentInventory{}
@@ -223,7 +198,7 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 	}
 
 	nodes := []utilizationNode{}
-	var coresTotal, coresUsed, memTotal, memUsed, diskSum float64
+	var fleet domain.Usage
 	var reclaimCores, reclaimMemBytes float64
 	idle, saturated, reclaim, scale := 0, 0, 0, 0
 
@@ -235,9 +210,7 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		metric := latest[resource.ID]
-		data := inventoryByAgent[resource.AgentID].Data
-		cores := inventoryNumber(data, "cpuCount")
-		memoryBytes := inventoryNumber(data, "memoryBytes")
+		cores, memoryBytes := inventoryByAgent[resource.AgentID].Capacity()
 		coresUsedNode := cores * metric.CPU / 100
 		memUsedNode := memoryBytes * metric.Memory / 100
 
@@ -263,31 +236,28 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 		}
 
 		network := rates[resource.ID]
+		reporting := resource.AgentID == "" || online[resource.AgentID]
 		nodes = append(nodes, utilizationNode{
 			ID: resource.ID, Name: resource.DisplayName(), Type: string(resource.Type),
 			CPU: metric.CPU, Memory: metric.Memory, Disk: metric.Disk, Network: network.Rx + network.Tx,
 			NetworkRx: network.Rx, NetworkTx: network.Tx,
 			Cores: cores, MemoryBytes: memoryBytes, CoresUsed: coresUsedNode, MemUsedBytes: memUsedNode, State: state,
 			AvgCPU: avg.CPU, AvgMemory: avg.Memory, Recommendation: recommendation,
+			MetricsStale: !reporting,
 		})
 
-		coresTotal += cores
-		coresUsed += coresUsedNode
-		memTotal += memoryBytes
-		memUsed += memUsedNode
-		diskSum += metric.Disk
-
+		if reporting {
+			fleet.Add(metric.CPU, metric.Memory, metric.Disk, cores, memoryBytes)
+		}
 		for _, groupID := range s.store.ResourceGroupIDs(resource.ID) {
 			group := groupIndex[groupID]
 			if group == nil {
 				continue
 			}
 			group.Nodes++
-			group.CoresTotal += cores
-			group.CoresUsed += coresUsedNode
-			group.MemTotalBytes += memoryBytes
-			group.MemUsedBytes += memUsedNode
-			group.diskSum += metric.Disk
+			if reporting {
+				group.usage.Add(metric.CPU, metric.Memory, metric.Disk, cores, memoryBytes)
+			}
 			if state == "idle" {
 				group.Idle++
 			} else if state == "saturated" {
@@ -306,19 +276,14 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 		if group.Nodes == 0 {
 			continue
 		}
-		group.CPU = percent(group.CoresUsed, group.CoresTotal)
-		group.Memory = percent(group.MemUsedBytes, group.MemTotalBytes)
-		group.Disk = group.diskSum / float64(group.Nodes)
+		u := group.usage
+		group.CoresTotal, group.CoresUsed, group.MemTotalBytes, group.MemUsedBytes = u.Cores, u.CoresUsed, u.MemoryBytes, u.MemUsedBytes
+		group.CPU, group.Memory, group.Disk = u.CPU(), u.Memory(), u.Disk()
 		groups = append(groups, *group)
 	}
 	sort.Slice(groups, func(i, j int) bool {
 		return maxFloat(groups[i].CPU, groups[i].Memory) > maxFloat(groups[j].CPU, groups[j].Memory)
 	})
-
-	fleetDisk := 0.0
-	if len(nodes) > 0 {
-		fleetDisk = diskSum / float64(len(nodes))
-	}
 
 	series := []forecastPoint{}
 	for _, point := range s.store.AggregatedMetricsFor(time.Now().Add(-forecastWindow), forecastBucket, s.visibleResourceIDs(r, "resources")) {
@@ -337,13 +302,13 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"fleet": map[string]any{
 			"nodes":           len(nodes),
-			"coresTotal":      coresTotal,
-			"coresUsed":       coresUsed,
-			"cpu":             percent(coresUsed, coresTotal),
-			"memTotalBytes":   memTotal,
-			"memUsedBytes":    memUsed,
-			"memory":          percent(memUsed, memTotal),
-			"disk":            fleetDisk,
+			"coresTotal":      fleet.Cores,
+			"coresUsed":       fleet.CoresUsed,
+			"cpu":             fleet.CPU(),
+			"memTotalBytes":   fleet.MemoryBytes,
+			"memUsedBytes":    fleet.MemUsedBytes,
+			"memory":          fleet.Memory(),
+			"disk":            fleet.Disk(),
 			"idle":            idle,
 			"saturated":       saturated,
 			"reclaim":         reclaim,

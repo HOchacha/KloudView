@@ -989,9 +989,14 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 	// while this answers "what needs looking at" across the whole authorized set.
 	attention := make([]overviewCell, 0, attentionLimit)
 	counts := map[string]int{}
+	// How many of each kind, over the whole authorized set, so a screen that
+	// loads only some kinds -- every list but the process table leaves processes
+	// out -- still counts the same fleet as the banner's total.
+	types := map[domain.ResourceType]int{}
 	for _, resource := range resources {
 		resourceHealth, metricsStale := effectiveResourceHealth(resource, health, onlineAgents, maintenance)
 		counts[string(resourceHealth)]++
+		types[resource.Type]++
 		metric := latestMetrics[resource.ID]
 		network := networkRates[resource.ID]
 		groupIDs := resourceGroups[resource.ID]
@@ -1085,7 +1090,7 @@ func (s *Server) overview(w http.ResponseWriter, r *http.Request) {
 			activeIncidents++
 		}
 	}
-	response := map[string]any{"total": len(resources), "healthy": counts[string(domain.HealthHealthy)], "warning": counts[string(domain.HealthWarning)], "critical": counts[string(domain.HealthCritical)], "unknown": counts[string(domain.HealthUnknown)], "activeIncidents": activeIncidents, "groups": groupItems, "cells": cells, "cellTotal": cellTotal, "cellLimit": cellLimit, "cellsTruncated": cellTotal > len(cells), "attention": attention, "attentionTotal": attentionTotal, "metrics": s.store.MetricSummaryFor("", s.currentMetricResourceIDsWith(r, time.Now().UTC(), scopes))}
+	response := map[string]any{"total": len(resources), "healthy": counts[string(domain.HealthHealthy)], "warning": counts[string(domain.HealthWarning)], "critical": counts[string(domain.HealthCritical)], "unknown": counts[string(domain.HealthUnknown)], "types": types, "activeIncidents": activeIncidents, "groups": groupItems, "cells": cells, "cellTotal": cellTotal, "cellLimit": cellLimit, "cellsTruncated": cellTotal > len(cells), "attention": attention, "attentionTotal": attentionTotal, "metrics": s.store.MetricSummaryFor("", s.currentMetricResourceIDsWith(r, time.Now().UTC(), scopes))}
 	s.overviewCacheMu.Lock()
 	if len(s.overviewCache) > 256 {
 		s.overviewCache = map[string]overviewCacheEntry{}
@@ -2598,10 +2603,15 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
+	actor := r.URL.Query().Get("actor")
+	action := r.URL.Query().Get("action")
 	items := make([]domain.AuditEvent, 0)
 	subject := s.subjectFromRequest(r)
 	allowed := s.resourceAuthorizer(r, "audit", "read")
 	for _, event := range s.store.Audit() {
+		if !auditActorMatches(event, actor) || (action != "" && !strings.EqualFold(event.Action, action)) {
+			continue
+		}
 		if resourceID := event.Metadata["resourceId"]; resourceID != "" {
 			if allowed(resourceID) {
 				items = append(items, event)
@@ -2627,6 +2637,19 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 		response["nextOffset"] = end
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// auditActorMatches reads the actor filter: "people" is every signed-in
+// person, any other value one actor by name, and none everyone.
+func auditActorMatches(event domain.AuditEvent, actor string) bool {
+	switch actor {
+	case "":
+		return true
+	case "people":
+		return event.ByPerson()
+	default:
+		return event.Actor == actor
+	}
 }
 
 func (s *Server) claimOperation(w http.ResponseWriter, r *http.Request) {

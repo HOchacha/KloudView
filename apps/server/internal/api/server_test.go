@@ -812,7 +812,8 @@ func TestMetricSummary(t *testing.T) {
 	authorize(request)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"cpuAvg":60`) {
+	// The fleet is its hosts: the VM's load is already in node-01's.
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"count":1,"cpuAvg":40,`) {
 		t.Fatalf("summary = %s", recorder.Body.String())
 	}
 }
@@ -1636,7 +1637,7 @@ func TestRoleRejectsInvalidAndDuplicatePermissions(t *testing.T) {
 func TestAuditEventsSupportBoundedPagination(t *testing.T) {
 	memory := store.NewMemory()
 	for index := 0; index < 3; index++ {
-		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("audit-%d", index), Timestamp: time.Date(2026, 1, 1, 0, 0, index, 0, time.UTC), Actor: "operator"})
+		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("audit-%d", index), Timestamp: time.Now().Add(time.Duration(index-3) * time.Second), Actor: "operator"})
 	}
 	handler := New(memory, "test-token", "").Handler()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/audit-events?limit=2&offset=1", nil)
