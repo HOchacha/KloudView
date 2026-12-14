@@ -80,7 +80,7 @@ var MetricCatalog = []MetricReading{
 	{Name: "log_notice", Unit: UnitCount, Label: "Journal: notice", Hint: LogCountHint, Source: ReadingFromLogs},
 	{Name: "log_info", Unit: UnitCount, Label: "Journal: info", Hint: LogCountHint, Source: ReadingFromLogs},
 	{Name: "log_debug", Unit: UnitCount, Label: "Journal: debug", Hint: LogCountHint, Source: ReadingFromLogs},
-	{Name: "log_auth_failures", Unit: UnitCount, Label: "Failed logins", Hint: "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the access lines the node streams.", Source: ReadingFromLogs},
+	{Name: "log_auth_failures", Unit: UnitCount, Label: "Failed logins", Hint: "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the lines the node streams. Any local user can write such a line with logger, so a count is a lead, not proof. Lines the agent's rate cap dropped are not counted.", Source: ReadingFromLogs},
 	{Name: "log_kernel_io_errors", Unit: UnitCount, Label: "Kernel I/O errors", Hint: "Kernel lines reporting an I/O error within the rule's duration.", Source: ReadingFromLogs},
 	{Name: "fs_", Family: true, Unit: UnitPercent, Label: "Filesystem used, per mount", Hint: "Share of one mount in use. / is fs_root and /var/lib/mysql is fs_var_lib_mysql."},
 	{Name: "inode_", Family: true, Unit: UnitPercent, Label: "Inodes used, per mount", Hint: "Share of one mount's inodes in use, named like fs_."},

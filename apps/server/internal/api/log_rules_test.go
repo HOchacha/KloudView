@@ -190,3 +190,17 @@ func TestALogCountIsUnknownUntilTheServerHeldTheWholeDuration(t *testing.T) {
 		t.Fatalf("an hour without info did not fire: %q", summary)
 	}
 }
+
+// Anyone on the node can raise the failed-login count, and lines the agent's
+// rate cap dropped never reach it. The rule form's hint says both.
+func TestTheFailedLoginHintSaysWhatTheCountCannotProve(t *testing.T) {
+	reading, ok := domain.LookupMetric("log_auth_failures")
+	if !ok {
+		t.Fatal("log_auth_failures is not in the catalog")
+	}
+	for _, caveat := range []string{"logger", "rate cap"} {
+		if !strings.Contains(reading.Hint, caveat) {
+			t.Errorf("hint %q does not mention %s", reading.Hint, caveat)
+		}
+	}
+}

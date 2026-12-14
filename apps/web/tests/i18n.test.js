@@ -145,7 +145,7 @@ test("the log count readings and their rule preview have Korean", () => {
     "Failed logins",
     "Kernel I/O errors",
     "Entries the node's own journal logged at this priority within the rule's duration. Container output is not counted.",
-    "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the access lines the node streams.",
+    "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the lines the node streams. Any local user can write such a line with logger, so a count is a lead, not proof. Lines the agent's rate cap dropped are not counted.",
     "Kernel lines reporting an I/O error within the rule's duration.",
     "Fires when Failed logins within 10m is >= 20",
   ];

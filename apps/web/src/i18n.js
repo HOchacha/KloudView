@@ -468,8 +468,8 @@ export const ko = {
   "Kernel I/O errors": "커널 I/O 오류",
   "Entries the node's own journal logged at this priority within the rule's duration. Container output is not counted.":
     "규칙의 지속 시간 동안 노드 자체 저널에 이 우선순위로 기록된 항목 수. 컨테이너 출력은 세지 않습니다.",
-  "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the access lines the node streams.":
-    "규칙의 지속 시간 동안 실패한 SSH 비밀번호와 sudo, su, login 인증 횟수. 노드가 보내는 접근 기록 줄에서 셉니다.",
+  "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the lines the node streams. Any local user can write such a line with logger, so a count is a lead, not proof. Lines the agent's rate cap dropped are not counted.":
+    "규칙의 지속 시간 동안 실패한 SSH 비밀번호와 sudo, su, login 인증 횟수. 노드가 보내는 줄에서 셉니다. 로컬 사용자 누구나 logger로 이런 줄을 남길 수 있으니 이 수는 증거가 아니라 단서입니다. 에이전트의 전송 한도에 걸려 버려진 줄은 세지 않습니다.",
   "Kernel lines reporting an I/O error within the rule's duration.": "규칙의 지속 시간 동안 I/O 오류를 알린 커널 줄 수.",
   "Times the kernel killed something in this container. Over 0 means it has happened at all.":
     "커널이 이 컨테이너의 프로세스를 종료한 횟수. 0 초과면 한 번이라도 있었다는 뜻입니다.",
