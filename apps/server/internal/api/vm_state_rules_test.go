@@ -141,3 +141,22 @@ func TestAVMReadingRegradesTheGuest(t *testing.T) {
 		t.Fatalf("after a crash reading: health %q, reason %q", resource.Health, resource.Attributes["stateReason"])
 	}
 }
+
+// An inventory with an empty guest list is libvirt failing to answer, not
+// every guest undefined at once: alerts on guests still known keep firing
+// instead of resolving and firing again at the next full list.
+func TestAnEmptyGuestListResolvesNothing(t *testing.T) {
+	f := newServiceFixture(t)
+	f.rule(`{"name":"Guest stopped by host","kind":"vm-state","duration":"0s","severity":"critical","enabled":true}`)
+	f.reportVMs("qemu-died=shut off/crashed", "up=running/booted")
+
+	f.reportVMs()
+	alerts := f.allVMAlerts()
+	if len(alerts) != 1 || alerts[0].Status != "firing" {
+		t.Fatalf("after an empty list: %+v, want the crash still firing", alerts)
+	}
+	f.reportVMs("qemu-died=shut off/crashed", "up=running/booted")
+	if got := f.allVMAlerts(); len(got) != 1 || got[0].Status != "firing" || got[0].ID != alerts[0].ID {
+		t.Fatalf("after the full list again: %+v, want the same alert still firing", got)
+	}
+}

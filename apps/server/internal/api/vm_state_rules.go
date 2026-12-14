@@ -74,6 +74,11 @@ func (s *Server) evaluateVMStateRules(agentID string, now time.Time) {
 // forgetVanishedGuests resolves a rule's conditions on guests this agent no
 // longer reports. A guest whose resource is already pruned is treated as this
 // agent's: it was undefined, wherever it ran.
+//
+// An empty list is libvirt failing to answer at least as often as a host with
+// every guest undefined, and trusting it would resolve every alert on the host
+// and fire them again at the next full list. So with no guests reported, only
+// a guest whose resource is gone resolves.
 func (s *Server) forgetVanishedGuests(rule domain.AlertRule, agentID string, present map[string]bool, now time.Time) {
 	prefix := rule.ID + ":"
 	for key := range s.breaches {
@@ -81,7 +86,7 @@ func (s *Server) forgetVanishedGuests(rule domain.AlertRule, agentID string, pre
 		if !found || present[resourceID] {
 			continue
 		}
-		if resource, exists := s.store.Resource(resourceID); exists && resource.AgentID != agentID {
+		if resource, exists := s.store.Resource(resourceID); exists && (resource.AgentID != agentID || len(present) == 0) {
 			continue
 		}
 		s.observeCondition(rule, resourceID, "", false, "", now)
