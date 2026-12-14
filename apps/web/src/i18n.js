@@ -833,7 +833,8 @@ export const ko = {
   "Attention required": "주의 필요",
   "View all": "전체 보기",
   "Infrastructure heatmap": "인프라 히트맵",
-  "Resource utilization": "리소스 사용률",
+  "Host utilization": "호스트 사용률",
+  "Logged on the node": "노드에 기록됨",
   "Network throughput": "네트워크 처리량",
   "Last 1 hour": "최근 1시간",
   "Last 6 hours": "최근 6시간",
@@ -1781,13 +1782,17 @@ const patterns = [
   [/^Last update (.+)$/, (m) => `마지막 갱신 ${m[1]}`],
   [/^(\d+) shown$/, (m) => `${m[1]}개 표시`],
   [/^(\d+) samples in bucket$/, (m) => `구간 표본 ${m[1]}개`],
-  [/^(\d+) resources reporting$/, (m) => `보고 중인 리소스 ${m[1]}개`],
+  [/^(\d+) resources monitored$/, (m) => `모니터링 중인 리소스 ${m[1]}개`],
   [/^(\d+) warnings? across the fleet$/, (m) => `전체 인프라 경고 ${m[1]}건`],
-  [/^Mean per resource · peak ([\d.]+)%$/, (m) => `리소스 평균 · 최대 ${m[1]}%`],
+  [/^Of host cores · busiest ([\d.]+)%$/, (m) => `호스트 코어 대비 · 최고 ${m[1]}%`],
+  [/^Of host memory · busiest ([\d.]+)%$/, (m) => `호스트 메모리 대비 · 최고 ${m[1]}%`],
+  [/^Mean across hosts · fullest ([\d.]+)%$/, (m) => `호스트 평균 · 최고 ${m[1]}%`],
+  [/^([▲▼→]) ([+-][\d.]+) pp$/, (m) => `${m[1]} ${m[2]}%p`],
+  [/^Change since (.+), in percentage points$/, (m) => `${m[1]} 이후 변화(%p)`],
   [
-    /^Every severity but debug streams in as it happens\. The (\d+) debug entries in this window are counted only — reach them with a journal read\.(?: Held since (.+)\.)?$/,
+    /^Only logins and kernel activity stream in as lines\. The counts beside the list are every entry the node logged in this window — read the rest from the node\.(?: Held since (.+)\.)?$/,
     (m) =>
-      `디버그를 제외한 모든 심각도가 발생 즉시 들어옵니다. 이 구간의 디버그 ${m[1]}건은 개수만 집계되며, 저널 조회로 확인하세요.${m[2] ? ` ${m[2]}부터 보관 중입니다.` : ""}`,
+      `로그인과 커널 활동만 줄 단위로 들어옵니다. 목록 옆의 개수는 이 구간에 노드가 기록한 모든 항목이며, 나머지는 노드에서 읽어 오세요.${m[1] ? ` ${m[1]}부터 보관 중입니다.` : ""}`,
   ],
   [/^(\d+)–(\d+) of (\d+)$/, (m) => `${m[3]}개 중 ${m[1]}–${m[2]}`],
   [/^(\d+) of (\d+) match$/, (m) => `${m[2]}개 중 ${m[1]}개 일치`],
@@ -1852,21 +1857,22 @@ const patterns = [
   [/^Busy (\d+)$/, (m) => `바쁨 ${m[1]}`],
   [/^Idle (\d+)$/, (m) => `유휴 ${m[1]}`],
   [/^(\d+) of (\d+) nodes$/, (m) => `노드 ${m[2]}개 중 ${m[1]}개`],
+  [/^(\d+) of (\d+) hosts$/, (m) => `호스트 ${m[2]}개 중 ${m[1]}개`],
   [
-    /^(\d+) nodes · (\d+) VMs · (\d+) containers$/,
-    (m) => `노드 ${m[1]} · VM ${m[2]} · 컨테이너 ${m[3]}`,
+    /^(\d+) nodes · (\d+) hypervisors · (\d+) VMs · (\d+) containers$/,
+    (m) => `노드 ${m[1]} · 하이퍼바이저 ${m[2]} · VM ${m[3]} · 컨테이너 ${m[4]}`,
   ],
   // A map group's header, broken into pieces by the small charts between its
   // figures. The leading "·" keeps these off the node tiles' own labels.
-  [/^(\d+) nodes · CPU (.+)%$/, (m) => `노드 ${m[1]} · CPU ${m[2]}%`],
+  [/^(\d+) hosts · CPU (.+)%$/, (m) => `호스트 ${m[1]} · CPU ${m[2]}%`],
   [/^· MEM (.+)%$/, (m) => `· 메모리 ${m[1]}%`],
   [/^· DSK (.+)%$/, (m) => `· 디스크 ${m[1]}%`],
   [/^· NET↓ (.+)$/, (m) => `· 네트워크↓ ${m[1]}`],
   [/^· NET↑ (.+)$/, (m) => `· 네트워크↑ ${m[1]}`],
   [
-    /^(\d+) nodes · CPU (.+)% · MEM (.+)% · DSK (.+)% · NET↓ (.+) · NET↑ (.+)$/,
+    /^(\d+) hosts · CPU (.+)% · MEM (.+)% · DSK (.+)% · NET↓ (.+) · NET↑ (.+)$/,
     (m) =>
-      `노드 ${m[1]} · CPU ${m[2]}% · 메모리 ${m[3]}% · 디스크 ${m[4]}% · 네트워크↓ ${m[5]} · 네트워크↑ ${m[6]}`,
+      `호스트 ${m[1]} · CPU ${m[2]}% · 메모리 ${m[3]}% · 디스크 ${m[4]}% · 네트워크↓ ${m[5]} · 네트워크↑ ${m[6]}`,
   ],
   [/^(\d+) visible groups$/, (m) => `그룹 ${m[1]}개`],
   [/^(\d+) unknown$/, (m) => `${m[1]} 알 수 없음`],
@@ -1874,8 +1880,8 @@ const patterns = [
   [/^Showing (\d+) of (\d+) relations$/, (m) => `관계 ${m[2]}개 중 ${m[1]}개 표시`],
   [/^Showing (\d+) of (\d+)$/, (m) => `${m[2]}개 중 ${m[1]}개 표시`],
   [
-    /^· (\d+) reporting resources · (.+)$/,
-    (m) => `· 리소스 ${m[1]}개 보고 · ${m[2]}`,
+    /^· (\d+) hosts reporting · (.+)$/,
+    (m) => `· 호스트 ${m[1]}개 보고 · ${m[2]}`,
   ],
 ];
 
