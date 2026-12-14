@@ -13,11 +13,11 @@ func TestPercentFromCounters(t *testing.T) {
 }
 
 func TestMemoryPercentUsesAvailableAndLegacyFallback(t *testing.T) {
-	if value := memoryPercentFromData("MemTotal: 1000 kB\nMemAvailable: 250 kB\n"); value != 75 {
+	if value := memoryPercentFromValues(parseMeminfo("MemTotal: 1000 kB\nMemAvailable: 250 kB\n")); value != 75 {
 		t.Fatalf("available memory percent = %.1f", value)
 	}
 	legacy := "MemTotal: 1000 kB\nMemFree: 100 kB\nBuffers: 50 kB\nCached: 200 kB\nSReclaimable: 30 kB\nShmem: 10 kB\n"
-	if value := memoryPercentFromData(legacy); value != 63 {
+	if value := memoryPercentFromValues(parseMeminfo(legacy)); value != 63 {
 		t.Fatalf("legacy memory percent = %.1f", value)
 	}
 }
@@ -30,7 +30,8 @@ func TestMemoryPercentUsesAvailableAndLegacyFallback(t *testing.T) {
 func TestTimeBlockedOnIOIsNotIdle(t *testing.T) {
 	// user nice system idle iowait irq softirq steal
 	const line = "cpu  100 0 100 700 100 0 0 0"
-	total, idle := parseCPULine(line)
+	times := parseCPULine(line)
+	total, idle := times.total, times.idle
 	if total != 1000 {
 		t.Fatalf("total = %d, want every column summed", total)
 	}
@@ -49,8 +50,8 @@ func TestTimeBlockedOnIOIsNotIdle(t *testing.T) {
 
 func TestAMalformedCPULineIsRefusedRatherThanGuessed(t *testing.T) {
 	for _, line := range []string{"", "cpu", "cpu 1 2 3", "intr 100 0 0 0 0 0 0 0", "cpu a b c d e f g h"} {
-		if total, idle := parseCPULine(line); total != 0 || idle != 0 {
-			t.Errorf("parseCPULine(%q) = %d, %d, want nothing", line, total, idle)
+		if times := parseCPULine(line); times != (cpuTimes{}) {
+			t.Errorf("parseCPULine(%q) = %+v, want nothing", line, times)
 		}
 	}
 }

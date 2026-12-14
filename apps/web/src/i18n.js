@@ -488,6 +488,8 @@ export const ko = {
     "조건이 지속 시간 동안 계속 유지될 때만 알림이 발생합니다.",
   "CPU, memory, and disk are percentages of capacity. The network metrics are a byte rate; pick the unit beside the threshold.":
     "CPU·메모리·디스크는 용량 대비 백분율입니다. 네트워크는 초당 바이트이며 임계값 옆에서 단위를 고르세요.",
+  "A service rule watches systemd units on nodes. Active and reloading are healthy; failed, stopped, restarting, and missing units are not. Nodes whose agent is offline are not evaluated.":
+    "서비스 규칙은 노드의 systemd 유닛을 감시합니다. active와 reloading은 정상이고, 실패·중지·재시작 중이거나 없는 유닛은 비정상입니다. 에이전트가 오프라인인 노드는 평가하지 않습니다.",
   "Scope limits the rule to a hierarchy path; the tag selector narrows it further to resources carrying every tag.":
     "범위는 규칙을 계층 경로로 한정하고, 태그 조건은 모든 태그를 가진 리소스로 더 좁힙니다.",
   "Editing, disabling, or deleting a rule resolves the alerts it raised and restarts its duration.":
@@ -958,6 +960,13 @@ export const ko = {
   "Immediate attention": "즉시 조치 필요",
   "Historical alerts": "과거 알림",
   "Metric rule condition": "메트릭 규칙 조건",
+  WATCHES: "감시 대상",
+  "A metric reading": "메트릭 값",
+  "Service state": "서비스 상태",
+  "SERVICE UNITS": "서비스 유닛",
+  "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.":
+    "노드에서 이 systemd 유닛 중 하나라도 실패·중지·재시작 중이거나 없으면 발동합니다. 유닛마다 알림이 따로 생깁니다.",
+  "Add a unit to see when this rule fires.": "유닛을 추가하면 이 규칙이 언제 발동하는지 표시됩니다.",
   Acknowledge: "확인",
   Resolve: "해결",
   "No server alerts": "서버 알림 없음",
@@ -1215,8 +1224,8 @@ export const ko = {
   "Incident details": "장애 세부 정보",
 
   // Alert rules / silences / routing
-  "Manage metric thresholds, duration, severity, and hierarchy scope":
-    "메트릭 임계값, 지속 시간, 심각도, 계층 범위를 관리합니다",
+  "Manage metric thresholds, watched services, duration, severity, and hierarchy scope":
+    "메트릭 임계값, 감시 서비스, 지속 시간, 심각도, 계층 범위를 관리합니다",
   "+ Silence window": "+ 무음 창",
   "+ New rule": "+ 새 규칙",
   Rule: "규칙",
@@ -1305,6 +1314,11 @@ export const ko = {
     "API, 에이전트, 승인, 터미널 변경에 대한 불변 활동 기록",
   "Export page": "페이지 내보내기",
   Actor: "행위자",
+  People: "사람",
+  Unauthenticated: "인증 없음",
+  Everyone: "전체",
+  "Any action": "모든 작업",
+  "No events match this filter": "필터에 맞는 이벤트가 없습니다",
   Result: "결과",
 
   // Generic / placeholder pages
@@ -1761,6 +1775,15 @@ const patterns = [
   [
     /^Fires when (.+) stays (>=|<=|>|<) (.+) for (.+)$/,
     (m) => `${ko[m[1]] ?? m[1]}이(가) ${m[4]} 동안 ${m[3]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[2]]}이면 발동`,
+  ],
+  [
+    /^Fires when any of (.+) is not active for (.+)$/,
+    (m) => `${m[1]} 중 하나라도 ${m[2]} 동안 active가 아니면 발동`,
+  ],
+  // A service alert's summary: "mysql.service is inactive (activating/auto-restart)".
+  [
+    /^(\S+\.service) is (active|failed|inactive|absent)( \(.+\))?$/,
+    (m) => `${m[1]}: ${{ active: "활성", failed: "실패", inactive: "비활성", absent: "없음" }[m[2]]}${m[3] || ""}`,
   ],
   [/^Agent stopped reporting: (.+)$/, (m) => `에이전트 보고 중단: ${m[1]}`],
   [/^last seen .+/, (m) => translateAlertSummary(m.input)],

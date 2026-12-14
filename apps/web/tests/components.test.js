@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { card, checkPicker, kpi, pageHead, pager, renderShell } from "../src/components.js";
+import { auditFilterBar, card, checkPicker, kpi, pageHead, pager, renderShell } from "../src/components.js";
 
 const shellState = {
   mobileSidebarOpen: false,
@@ -143,4 +143,25 @@ test("pager disables the steps that would leave the list", () => {
   const last = pager("alerts", 25, 30);
   assert.match(last, /aria-label="Next page" title="Next page" disabled/);
   assert.match(last, /aria-label="Last page" title="Last page" disabled/);
+});
+
+test("the audit filter bar starts on people and says so in Korean", async () => {
+  const html = auditFilterBar("people", "");
+  const active = [...html.matchAll(/class="filter-chip active" data-([a-z-]+)="([^"]*)">([^<]*)</g)].map((m) => `${m[1]}=${m[2]}:${m[3]}`);
+  assert.deepEqual(active, ["audit-actor=people:People", "audit-action=:Any action"]);
+  assert.match(auditFilterBar("agent", "DELETE"), /class="filter-chip active" data-audit-actor="agent"/);
+  assert.match(auditFilterBar("agent", "DELETE"), /class="filter-chip active" data-audit-action="DELETE"/);
+
+  const { setLang, translateLive } = await import("../src/i18n.js");
+  const labels = [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)]
+    .map((m) => m[1])
+    // HTTP methods read the same in Korean.
+    .filter((label) => !/^(POST|PUT|DELETE)$/.test(label));
+  setLang("ko");
+  try {
+    for (const label of [...labels, "No events match this filter"])
+      assert.notEqual(translateLive(label), label, label);
+  } finally {
+    setLang("en");
+  }
 });
