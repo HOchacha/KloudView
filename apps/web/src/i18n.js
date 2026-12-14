@@ -307,7 +307,6 @@ export const ko = {
   "Save incident": "장애 저장",
   "AFFECTED RESOURCES": "영향받는 리소스",
   "RELATED ALERTS": "관련 알림",
-  "Hold Ctrl or Cmd to select more than one.": "여러 개를 선택하려면 Ctrl 또는 Cmd를 누른 채 클릭하세요.",
   "No open alerts": "열린 알림 없음",
   "Filter users…": "사용자 검색",
   "HIERARCHY PATHS": "계층 경로",
@@ -771,6 +770,7 @@ export const ko = {
   Acknowledged: "확인됨",
   Silenced: "무음",
   Resolved: "해결됨",
+  Gone: "사라짐",
   Active: "활성",
   Expired: "만료됨",
   Scheduled: "예정됨",
@@ -912,6 +912,11 @@ export const ko = {
   "Live server-side aggregation": "실시간 서버 집계",
   "Server unavailable": "서버 사용 불가",
   "All systems operational": "모든 시스템 정상",
+  "Loading fleet status": "인프라 상태 불러오는 중",
+  "Waiting for the first report from the server": "서버의 첫 보고를 기다리는 중",
+  "No resources reporting": "보고 중인 리소스 없음",
+  "Install an agent to see the fleet here": "에이전트를 설치하면 여기에 인프라가 표시됩니다",
+  "Waiting for data": "데이터 대기 중",
   "Action required": "조치 필요",
   "Warnings to review": "검토할 경고",
   "Agents online": "온라인 에이전트",
@@ -1476,6 +1481,8 @@ export const ko = {
   "No members": "멤버 없음",
   "ADD RESOURCES": "리소스 추가",
   "All resources assigned": "모든 리소스가 할당됨",
+  "Selected": "선택됨",
+  "Nothing to choose from": "선택할 항목 없음",
   "Delete node group": "노드 그룹 삭제",
   "The group will be removed. Member resources remain available.":
     "그룹이 제거됩니다. 멤버 리소스는 계속 사용할 수 있습니다.",
@@ -1755,6 +1762,11 @@ const patterns = [
   [
     /^(All units|System|Authentication|Kernel) · (.+)$/,
     (m) => `${ko[m[1]] ?? m[1]} · ${m[2]}`,
+  ],
+  // Filter chips of the incident form's pickers: a status or kind, then a count.
+  [
+    /^(Firing|Acknowledged|Silenced|Resolved|Gone) (\d+)$/,
+    (m) => `${ko[m[1]]} ${m[2]}`,
   ],
   [/^Hypervisor (\d+)$/, (m) => `하이퍼바이저 ${m[1]}`],
   [/^(\d+) shown · (\d+) selected$/, (m) => `${m[1]}개 표시 · ${m[2]}개 선택`],
