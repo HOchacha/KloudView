@@ -36,6 +36,8 @@ type Server struct {
 	activeAlerts       map[string]string
 	terminal           *terminalHub
 	storageHealth      func(context.Context) error
+	saveMu             sync.Mutex
+	saveHealth         saveHealth
 	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
 	notificationClient *http.Client
 	overviewCacheMu    sync.RWMutex

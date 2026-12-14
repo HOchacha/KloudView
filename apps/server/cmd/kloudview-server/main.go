@@ -129,7 +129,7 @@ func main() {
 		persistDone = make(chan struct{})
 		go func() {
 			defer close(persistDone)
-			persist(ctx, memory, accessEngine, database, statePath, accessPath)
+			persist(ctx, apiServer, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
 	if database != nil {
@@ -208,7 +208,7 @@ func loadState(path string) (*store.Memory, error) {
 	return store.NewPersistent(path)
 }
 
-func persist(ctx context.Context, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
+func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	reportedDrops := 0
@@ -217,9 +217,12 @@ func persist(ctx context.Context, memory *store.Memory, accessEngine *access.Eng
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := saveState(ctx, memory, accessEngine, database, path, accessPath); err != nil {
-				slog.Error("state save failed", "error", err)
+			err := saveState(ctx, memory, accessEngine, database, path, accessPath)
+			if ctx.Err() != nil {
+				// Stopping, not failing: the final save follows.
+				return
 			}
+			apiServer.RecordSave(err, time.Now().UTC())
 			// A save that keeps failing fills the write queue, and the queue
 			// drops its oldest rather than growing without end. Saying so is
 			// the difference between missing history and silently missing it.
