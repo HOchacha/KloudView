@@ -402,6 +402,7 @@ export const ko = {
   "Toggle children": "하위 항목 펼치기/접기",
   "CPU saturation": "CPU 포화",
   "Core service down": "핵심 서비스 중단",
+  "VM crashed": "VM 크래시",
   "Platform Team": "플랫폼 팀",
   "Owns platform services": "플랫폼 서비스 담당",
   "Change ticket or incident": "변경 티켓 또는 장애",

@@ -4101,7 +4101,7 @@ function tagChip(pair) {
 }
 
 // The name the rule form suggests, by what the rule watches.
-const RULE_NAME_EXAMPLE = { metric: "CPU saturation", service: "Core service down" };
+const RULE_NAME_EXAMPLE = { metric: "CPU saturation", service: "Core service down", "vm-state": "VM crashed" };
 
 function alertRuleFields(rule = {}) {
   // A network threshold is stored in bytes/second; show it in the largest unit

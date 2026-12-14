@@ -57,8 +57,8 @@ test("the rule name example fits the rule kind and reads in Korean", async () =>
   const examples = source.match(/const RULE_NAME_EXAMPLE = (\{[^}]*\})/);
   assert.ok(examples, "the rule form names an example per kind");
   const byKind = Function(`return ${examples[1]}`)();
-  assert.deepEqual(Object.keys(byKind).sort(), ["metric", "service"]);
-  assert.notEqual(byKind.service, byKind.metric);
+  assert.deepEqual(Object.keys(byKind).sort(), ["metric", "service", "vm-state"]);
+  assert.equal(new Set(Object.values(byKind)).size, 3, "each kind has its own example");
   assert.doesNotMatch(source, /id="rule-name"[^>]*placeholder="[A-Z]/, "the placeholder comes from the table");
   const { ko } = await import("../src/i18n.js");
   for (const example of Object.values(byKind)) assert.ok(ko[example], `no Korean for ${example}`);
