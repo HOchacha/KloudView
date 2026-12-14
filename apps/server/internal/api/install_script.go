@@ -57,7 +57,7 @@ const installScriptTemplate = `#!/bin/sh
 #                     host is then updated by running this script again
 #   --no-persistent-journal
 #                     leave journald as it is; by default the installer keeps
-#                     the journal across reboots and caps it at 1G
+#                     the journal across reboots
 set -eu
 
 token=""
@@ -245,28 +245,19 @@ fi
 // the root it works under so a test can run it against a scratch directory.
 const persistJournalScript = `
 # journald keeps the journal across reboots only when /var/log/journal exists
-# (Storage=auto, its default). A Storage= or SystemMaxUse= the host already
-# sets is the operator's and is left alone.
-journal_dropin=/etc/systemd/journald.conf.d/60-kloudview.conf
-journal_set_by() { # key root: the first config file that sets key, ours aside
-  for f in "$2/etc/systemd/journald.conf" "$2"/etc/systemd/journald.conf.d/*.conf \
-    "$2"/run/systemd/journald.conf.d/*.conf "$2"/usr/lib/systemd/journald.conf.d/*.conf; do
-    [ -f "$f" ] && [ "$f" != "$2$journal_dropin" ] || continue
-    grep -qE "^[[:space:]]*$1[[:space:]]*=" "$f" && { echo "$f"; return 0; }
+# (Storage=auto, its default). A Storage= the host already sets is the
+# operator's and is left alone.
+journal_storage_set_in() { # root: the first config file that sets Storage=
+  for f in "$1/etc/systemd/journald.conf" "$1"/etc/systemd/journald.conf.d/*.conf \
+    "$1"/run/systemd/journald.conf.d/*.conf "$1"/usr/lib/systemd/journald.conf.d/*.conf; do
+    [ -f "$f" ] || continue
+    grep -qE "^[[:space:]]*Storage[[:space:]]*=" "$f" && { echo "$f"; return 0; }
   done
   return 1
 }
-journal_cap() {
-  echo "# Written by the KloudView agent installer. To change the cap, set"
-  echo "# SystemMaxUse= in a journald.conf.d file of your own; a rerun then"
-  echo "# removes this one."
-  echo "[Journal]"
-  echo "SystemMaxUse=1G"
-}
 persist_journal() { # root
   [ -d "$1/run/systemd/system" ] || { echo "journal: not a systemd host, left alone"; return 0; }
-  restart=0 flush=0
-  if set_by=$(journal_set_by Storage "$1"); then
+  if set_by=$(journal_storage_set_in "$1"); then
     echo "journal: Storage= is set in $set_by, left alone"
   elif [ -d "$1/var/log/journal" ]; then
     echo "journal: already kept across reboots"
@@ -275,23 +266,7 @@ persist_journal() { # root
     # Ownership, mode and ACLs as systemd's own tmpfiles.d sets them.
     systemd-tmpfiles --create --prefix "$1/var/log/journal" || true
     echo "journal: created /var/log/journal, so the journal is kept across reboots"
-    flush=1
-  fi
-  if set_by=$(journal_set_by SystemMaxUse "$1"); then
-    echo "journal: SystemMaxUse= is set in $set_by, left alone"
-    if [ -f "$1$journal_dropin" ]; then rm -f "$1$journal_dropin"; restart=1; fi
-  elif ! journal_cap | cmp -s - "$1$journal_dropin"; then
-    mkdir -p "$1/etc/systemd/journald.conf.d"
-    journal_cap >"$1$journal_dropin.new"
-    mv -f "$1$journal_dropin.new" "$1$journal_dropin"
-    echo "journal: capped at 1G in $journal_dropin"
-    restart=1
-  fi
-  # An agent is worth installing even where journald would not take this.
-  if [ "$restart" = 1 ]; then
-    systemctl restart systemd-journald || echo "WARNING: journald did not restart; the cap applies from the next boot" >&2
-  fi
-  if [ "$flush" = 1 ]; then
+    # An agent is worth installing even where journald would not take this.
     journalctl --flush || echo "WARNING: the journal was not moved to /var/log/journal; it will be from the next boot" >&2
   fi
   return 0

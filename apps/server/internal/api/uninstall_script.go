@@ -83,9 +83,6 @@ run rm -rf /etc/kloudview
 
 # The binary, and the identity and credential beside it.
 run rm -rf /var/lib/kloudview
-# The installer's journal cap goes; journald drops it at its next start. The
-# journal itself stays where it is: it holds the host's logs, not the agent's.
-run rm -f /etc/systemd/journald.conf.d/60-kloudview.conf
 
 # The account owns nothing once its directory is gone, and its group
 # memberships go with it.

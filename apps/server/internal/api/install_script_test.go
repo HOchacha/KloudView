@@ -208,28 +208,41 @@ func persistJournal(t *testing.T, root string) (output string, ran []string) {
 	return string(out), strings.Fields(strings.ReplaceAll(strings.TrimSpace(string(recorded)), " ", "_"))
 }
 
-const journalDropin = "etc/systemd/journald.conf.d/60-kloudview.conf"
+// The files the journal step wrote under root, relative to it.
+func filesUnder(t *testing.T, root string) []string {
+	t.Helper()
+	var files []string
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			rel, _ := filepath.Rel(root, path)
+			files = append(files, rel)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files
+}
 
 // On an untouched host the journal moves to disk, so the logs that say why a
-// node rebooted are still there after it, and it is capped so it cannot fill
-// the disk. A second run changes nothing and restarts nothing.
+// node rebooted are still there after it. journald's configuration is not
+// touched, and a second run changes nothing.
 func TestInstallScriptKeepsTheJournalAcrossReboots(t *testing.T) {
 	root := journalHost(t)
 	_, ran := persistJournal(t, root)
 	if info, err := os.Stat(filepath.Join(root, "var/log/journal")); err != nil || !info.IsDir() {
 		t.Fatal("/var/log/journal was not created")
 	}
-	dropin, err := os.ReadFile(filepath.Join(root, journalDropin))
-	if err != nil || !strings.Contains(string(dropin), "[Journal]\nSystemMaxUse=1G\n") {
-		t.Fatalf("no 1G cap written: %q %v", dropin, err)
-	}
 	want := []string{
 		"systemd-tmpfiles_--create_--prefix_" + root + "/var/log/journal",
-		"systemctl_restart_systemd-journald",
 		"journalctl_--flush",
 	}
 	if strings.Join(ran, " ") != strings.Join(want, " ") {
 		t.Errorf("ran %v, want %v", ran, want)
+	}
+	if files := filesUnder(t, root); strings.Join(files, " ") != "etc/systemd/journald.conf" {
+		t.Errorf("journald configuration written: %v", files)
 	}
 
 	out, ran := persistJournal(t, root)
@@ -241,22 +254,20 @@ func TestInstallScriptKeepsTheJournalAcrossReboots(t *testing.T) {
 	}
 }
 
-// A host that already keeps its journal only gets the cap.
+// A host that already keeps its journal is left as it is.
 func TestInstallScriptLeavesAnExistingJournalDirectory(t *testing.T) {
 	root := journalHost(t)
 	if err := os.MkdirAll(filepath.Join(root, "var/log/journal"), 0o2755); err != nil {
 		t.Fatal(err)
 	}
-	_, ran := persistJournal(t, root)
-	if strings.Join(ran, " ") != "systemctl_restart_systemd-journald" {
-		t.Errorf("ran %v, want only the restart that applies the cap", ran)
+	if _, ran := persistJournal(t, root); len(ran) != 0 {
+		t.Errorf("ran %v on a host that already keeps its journal", ran)
 	}
 }
 
-// What an operator set is theirs: a Storage= anywhere journald reads leaves
-// the journal where it is, and a SystemMaxUse= leaves the cap to them, even
-// one set after an earlier install wrote ours.
-func TestInstallScriptLeavesOperatorJournalSettings(t *testing.T) {
+// A Storage= anywhere journald reads is the operator's: the journal stays
+// where they put it, and the step says where the setting is.
+func TestInstallScriptLeavesOperatorStorage(t *testing.T) {
 	root := journalHost(t)
 	operator := filepath.Join(root, "etc/systemd/journald.conf.d/10-site.conf")
 	writeFile(t, operator, "[Journal]\nStorage=volatile\n")
@@ -267,27 +278,8 @@ func TestInstallScriptLeavesOperatorJournalSettings(t *testing.T) {
 	if !strings.Contains(out, "Storage= is set in "+operator+", left alone") {
 		t.Errorf("the operator's Storage= is not reported: %s", out)
 	}
-	for _, call := range ran {
-		if strings.HasPrefix(call, "systemd-tmpfiles") || strings.HasPrefix(call, "journalctl") {
-			t.Errorf("ran %s on a host whose storage the operator set", call)
-		}
-	}
-
-	root = journalHost(t)
-	persistJournal(t, root)
-	writeFile(t, filepath.Join(root, "etc/systemd/journald.conf"), "[Journal]\n SystemMaxUse=8G\n")
-	out, ran = persistJournal(t, root)
-	if _, err := os.Stat(filepath.Join(root, journalDropin)); err == nil {
-		t.Error("our cap stays beside the operator's SystemMaxUse=")
-	}
-	if got, _ := os.ReadFile(filepath.Join(root, "etc/systemd/journald.conf")); string(got) != "[Journal]\n SystemMaxUse=8G\n" {
-		t.Errorf("the operator's journald.conf was changed: %q", got)
-	}
-	if !strings.Contains(out, "SystemMaxUse= is set in "+root+"/etc/systemd/journald.conf, left alone") {
-		t.Errorf("the operator's SystemMaxUse= is not reported: %s", out)
-	}
-	if strings.Join(ran, " ") != "systemctl_restart_systemd-journald" {
-		t.Errorf("ran %v, want the restart that drops our cap", ran)
+	if len(ran) != 0 {
+		t.Errorf("ran %v on a host whose storage the operator set", ran)
 	}
 }
 
@@ -315,16 +307,5 @@ func TestInstallScriptPersistentJournalIsOptOut(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Errorf("install script is missing %q", want)
 		}
-	}
-}
-
-// The uninstaller takes the installer's cap with it but never the journal,
-// which holds the host's own logs.
-func TestUninstallScriptRemovesTheJournalCapOnly(t *testing.T) {
-	if !strings.Contains(uninstallScriptTemplate, "run rm -f /etc/systemd/journald.conf.d/60-kloudview.conf") {
-		t.Error("the uninstaller leaves the journal cap behind")
-	}
-	if strings.Contains(uninstallScriptTemplate, "/var/log/journal") {
-		t.Error("the uninstaller touches the host's journal")
 	}
 }

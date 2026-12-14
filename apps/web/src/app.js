@@ -3974,7 +3974,7 @@ const INSTALL_OPTIONS = [
   ["vms", "Virtual machines", "--no-vms", "Discovers guests and reads their usage from the hypervisor. Needs the libvirt group."],
   ["terminal", "Remote shell", "--no-terminal", "Offers approval-gated shell sessions on this host."],
   ["autoUpdate", "Automatic updates", "--no-auto-update", "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again."],
-  ["persistentJournal", "Reboot logs", "--no-persistent-journal", "Keeps the journal across reboots, capped at 1G. A Storage= or SystemMaxUse= the host already sets is left alone."],
+  ["persistentJournal", "Reboot logs", "--no-persistent-journal", "Keeps the journal across reboots. A Storage= the host already sets is left alone."],
 ];
 
 function installCommands(origin, token, options = {}) {

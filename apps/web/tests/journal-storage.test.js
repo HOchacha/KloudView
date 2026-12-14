@@ -36,7 +36,7 @@ test("the reboot-logs fact reads in Korean", () => {
     assert.equal(translateLive("Kept across reboots"), "재부팅 후에도 보존");
     assert.equal(translateLive("Lost at reboot"), "재부팅 시 사라짐");
     assert.equal(translateLive("Unknown"), "알 수 없음");
-    const hint = "Keeps the journal across reboots, capped at 1G. A Storage= or SystemMaxUse= the host already sets is left alone.";
+    const hint = "Keeps the journal across reboots. A Storage= the host already sets is left alone.";
     assert.notEqual(translateLive(hint), hint);
   } finally {
     setLang("en");

@@ -243,7 +243,7 @@ ansible-galaxy collection install community.docker community.general ansible.pos
 | `kloudview_server_install_dir` | `/opt/kloudview` | 서버의 설치 위치 |
 | `kloudview_server_http_port` | `8080` | 서버를 공개할 호스트 포트. 같은 호스트의 프록시만 접근하게 하려면 `127.0.0.1:8080` |
 | `kloudview_agent_options` | `[]` | 설치 스크립트 옵션: `--no-logs`, `--no-containers`, `--no-vms`, `--no-terminal`, `--no-auto-update` |
-| `kloudview_agent_persistent_journal` | `true` | 재부팅 후에도 저널을 보존하고 1G로 제한합니다. `false`면 `--no-persistent-journal`을 넘깁니다 |
+| `kloudview_agent_persistent_journal` | `true` | 재부팅 후에도 저널을 보존합니다. `false`면 `--no-persistent-journal`을 넘깁니다 |
 
 설치 스크립트는 `--no-terminal`을 주지 않으면 승인 기반 원격 셸을 켭니다.
 

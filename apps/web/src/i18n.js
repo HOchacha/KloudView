@@ -1271,8 +1271,8 @@ export const ko = {
     "하이퍼바이저에서 게스트를 발견하고 사용량을 읽습니다. libvirt 그룹이 필요합니다.",
   "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again.":
     "서버가 제공하는 빌드를 받습니다. 끄면 이 호스트가 고정되며, 설치 명령을 다시 실행해 갱신합니다.",
-  "Keeps the journal across reboots, capped at 1G. A Storage= or SystemMaxUse= the host already sets is left alone.":
-    "재부팅 후에도 저널을 보존하고 1G로 제한합니다. 호스트에 이미 있는 Storage= 또는 SystemMaxUse= 설정은 건드리지 않습니다.",
+  "Keeps the journal across reboots. A Storage= the host already sets is left alone.":
+    "재부팅 후에도 저널을 보존합니다. 호스트에 이미 있는 Storage= 설정은 건드리지 않습니다.",
   "Upgrade agents": "에이전트 업그레이드",
   REGISTERED: "등록됨",
   ONLINE: "온라인",
