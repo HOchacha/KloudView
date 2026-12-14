@@ -18,6 +18,17 @@ import (
 // the online hosts' share of cores and memory in use, and their mean disk.
 // Guests and processes run on those hosts and are already in their numbers;
 // a host whose agent went quiet is not under any load now.
+// addFinished records a reading in a minute and an hour that have both ended,
+// since the fleet series draws only whole buckets: the minute chart reads the
+// one, the hourly utilization trend the other. The latest sample is the
+// reading too, so the live figures see the same.
+func addFinished(memory *store.Memory, now time.Time, sample domain.MetricSample) {
+	for _, at := range []time.Time{now.Truncate(time.Hour).Add(-30 * time.Second), now.Truncate(time.Minute).Add(-30 * time.Second)} {
+		sample.Timestamp = at
+		memory.AddMetric(sample)
+	}
+}
+
 func TestFleetFiguresAgreeAcrossEndpoints(t *testing.T) {
 	memory := store.NewMemory()
 	now := time.Now().UTC()
@@ -30,11 +41,11 @@ func TestFleetFiguresAgreeAcrossEndpoints(t *testing.T) {
 	host("hv-big", domain.ResourceHypervisor, 32, 64e9, now)
 	host("node-small", domain.ResourceNode, 4, 8e9, now)
 	host("node-gone", domain.ResourceNode, 64, 64e9, now.Add(-2*time.Hour))
-	memory.AddMetric(domain.MetricSample{ResourceID: "hv-big", CPU: 50, Memory: 40, Disk: 30, Timestamp: now})
-	memory.AddMetric(domain.MetricSample{ResourceID: "node-small", CPU: 10, Memory: 80, Disk: 70, Timestamp: now})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "hv-big", CPU: 50, Memory: 40, Disk: 30})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "node-small", CPU: 10, Memory: 80, Disk: 70})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-gone", CPU: 99, Memory: 99, Disk: 99, Timestamp: now.Add(-2 * time.Hour)})
 	memory.UpsertResource(domain.Resource{ID: "vm-1", Name: "vm-1", Type: domain.ResourceVM, AgentID: "agent-hv-big", Health: domain.HealthHealthy})
-	memory.AddMetric(domain.MetricSample{ResourceID: "vm-1", CPU: 100, Memory: 100, Disk: 100, Timestamp: now})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "vm-1", CPU: 100, Memory: 100, Disk: 100})
 	for i := range 50 {
 		id := fmt.Sprintf("proc-%d", i)
 		memory.UpsertResource(domain.Resource{ID: id, Name: id, Type: domain.ResourceProcess, AgentID: "agent-node-small", Health: domain.HealthHealthy})
@@ -181,12 +192,12 @@ func TestFleetDiskIsTheSameOnEverySurface(t *testing.T) {
 	host("node-1", domain.ResourceNode)
 	// Enrolled and online, but no sample yet: it has no disk figure to give.
 	host("node-new", domain.ResourceNode)
-	memory.AddMetric(domain.MetricSample{ResourceID: "hv-1", CPU: 20, Memory: 20, Disk: 30, Timestamp: now})
-	memory.AddMetric(domain.MetricSample{ResourceID: "node-1", CPU: 20, Memory: 20, Disk: 70, Timestamp: now})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "hv-1", CPU: 20, Memory: 20, Disk: 30})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "node-1", CPU: 20, Memory: 20, Disk: 70})
 	memory.UpsertResource(domain.Resource{ID: "vm-1", Name: "vm-1", Type: domain.ResourceVM, AgentID: "agent-hv-1", Health: domain.HealthHealthy})
-	memory.AddMetric(domain.MetricSample{ResourceID: "vm-1", CPU: 50, Memory: 50, Timestamp: now})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "vm-1", CPU: 50, Memory: 50})
 	memory.UpsertResource(domain.Resource{ID: "ctr-1", Name: "ctr-1", Type: domain.ResourceContainer, AgentID: "agent-node-1", Health: domain.HealthHealthy})
-	memory.AddMetric(domain.MetricSample{ResourceID: "ctr-1", CPU: 5, Memory: 5, Timestamp: now})
+	addFinished(memory, now, domain.MetricSample{ResourceID: "ctr-1", CPU: 5, Memory: 5})
 	for i := range 200 {
 		memory.AddMetric(domain.MetricSample{ResourceID: fmt.Sprintf("process-pruned-%d", i), CPU: 0.1, Memory: 0.1, Timestamp: now})
 	}
