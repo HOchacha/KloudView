@@ -74,6 +74,8 @@ func TestMetricOrderingProtectsNetworkRate(t *testing.T) {
 func TestAggregatedMetrics(t *testing.T) {
 	memory := NewMemory()
 	start := time.Now().UTC().Truncate(time.Minute)
+	memory.UpsertResource(domain.Resource{ID: "node-01", Type: domain.ResourceNode})
+	memory.UpsertResource(domain.Resource{ID: "node-02", Type: domain.ResourceNode})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: start, CPU: 20, Memory: 40, Disk: 60})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-02", Timestamp: start.Add(10 * time.Second), CPU: 40, Memory: 60, Disk: 80})
 	items := memory.AggregatedMetrics(start.Add(-time.Second), time.Minute)

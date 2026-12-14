@@ -1,5 +1,5 @@
 import { api, apiCollection } from "./api.js";
-import { auditFilterBar, card, checkPicker, icon, kpi, pageHead, pager, renderShell } from "./components.js";
+import { auditEventsQuery, auditFilterBar, card, checkPicker, icon, kpi, pageHead, pager, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import {
@@ -19,6 +19,7 @@ import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
+  chartAxis,
   BUSY_PERCENT,
   tinySpark,
   alertPickNoun,
@@ -250,12 +251,6 @@ function heatmap(tier) {
 // those quarters. Without them a line is a shape with no magnitude: a chart
 // reading 8% and one reading 80% look identical if neither says what the top
 // of the box means.
-function chartAxis(top, format) {
-  return `<div class="chart-axis">${[1, 0.75, 0.5, 0.25, 0]
-    .map((fraction) => `<span>${escapeHTML(format(top * fraction))}</span>`)
-    .join("")}</div>`;
-}
-
 const percentTick = (value) => `${Math.round(value)}%`;
 
 function chart() {
@@ -7482,21 +7477,28 @@ async function loadOverview(groupType = "rack") {
     toast("Overview refresh failed", error.message);
   }
 }
+// The audit page the chips and pager ask for. A chip, a page turn and the
+// periodic refresh all fetch it; only the one asked last may land.
+let auditAsked = 0;
+function askAudit() {
+  const ticket = ++auditAsked;
+  const request = api(auditEventsQuery({ offset: state.auditOffset, actor: state.auditActor, action: state.auditAction }));
+  return { request, current: () => ticket === auditAsked };
+}
+function showAudit(result) {
+  state.liveAudit = result.items || [];
+  state.auditOffset = result.offset ?? state.auditOffset;
+  state.auditTotal = result.total ?? state.liveAudit.length;
+}
 async function loadAudit() {
+  const { request, current } = askAudit();
   try {
-    let parameters = new URLSearchParams({
-      limit: PAGE_SIZE,
-      offset: state.auditOffset,
-    });
-    if (state.auditActor) parameters.set("actor", state.auditActor);
-    if (state.auditAction) parameters.set("action", state.auditAction);
-    let result = await api("/api/v1/audit-events?" + parameters.toString());
-    state.liveAudit = result.items || [];
-    state.auditOffset = result.offset ?? state.auditOffset;
-    state.auditTotal = result.total ?? state.liveAudit.length;
+    const result = await request;
+    if (!current()) return;
+    showAudit(result);
     render();
   } catch (error) {
-    toast("Audit refresh failed", error.message);
+    if (current()) toast("Audit refresh failed", error.message);
   }
 }
 // A refresh that started earlier must not land after one that started later.
@@ -7593,6 +7595,7 @@ function wantInventory(agentId) {
 async function refresh() {
   const generation = ++hydrateGeneration;
   const superseded = () => generation !== hydrateGeneration;
+  const audit = askAudit();
   try {
     let [
       agents,
@@ -7619,12 +7622,11 @@ async function refresh() {
 	      runbooks,
       executions,
       terminals,
-      audit,
+      auditEvents,
       rollout,
       users,
       teams,
       utilization,
-      decisions,
     ] = await Promise.all([
       api("/api/v1/agents"),
       api("/api/v1/inventories?summary=true"),
@@ -7654,13 +7656,12 @@ async function refresh() {
 	      api("/api/v1/runbooks"),
       api("/api/v1/runbook-executions"),
       api("/api/v1/terminal-sessions"),
-      api(`/api/v1/audit-events?limit=${PAGE_SIZE}&offset=${state.auditOffset}`),
+      audit.request,
       api("/api/v1/agents/rollout"),
       // Users and teams need their read permission; others see none.
       api("/api/v1/users").catch(() => ({})),
       api("/api/v1/teams").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
-      permissionDecisions().catch(() => state.permissions),
     ]);
     if (superseded()) return;
     state.liveAgents = agents.items || [];
@@ -7700,10 +7701,12 @@ async function refresh() {
     state.liveExecutions = executions.items || [];
     state.liveTerminals = terminals.items || [];
     connectTerminalStream();
-    state.liveAudit = audit.items || [];
-    state.auditOffset = audit.offset ?? state.auditOffset;
-    state.auditTotal = audit.total ?? state.liveAudit.length;
+    if (audit.current()) showAudit(auditEvents);
     state.liveUtilization = utilization;
+    // Asked only once the reads above were answered: a session that ended
+    // fails them first, and a question asked without one is an audited 401.
+    const decisions = await permissionDecisions().catch(() => state.permissions);
+    if (superseded()) return;
     state.permissions = decisions;
   } catch {
     // Reachability is settled by api() per call; a refused panel is not an outage.
