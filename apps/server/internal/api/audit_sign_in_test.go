@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
@@ -62,13 +63,16 @@ func TestSignInAndOutAreAuditedUnderTheAccountTheyName(t *testing.T) {
 	}
 
 	// People holds every attempt that named an account; the nameless one is the machine's.
-	var people []string
-	for _, event := range events {
-		if auditActorMatches(event, "people") {
-			people = append(people, event.Target+" "+event.Result)
-		}
+	page, err := memory.AuditPage(context.Background(), store.AuditQuery{Actor: "people", Limit: 100, Visible: func(store.AuditKey) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(people) != 4 || people[0] != "/api/v1/auth/login failed" || auditActorMatches(events[1], "people") {
-		t.Fatalf("people = %q; the attempt with no username must stay out", people)
+	var people []string
+	for _, event := range page.Items {
+		people = append(people, event.Actor+" "+event.Target+" "+event.Result+" attempted="+event.Metadata[domain.AuditAttemptedUser])
+	}
+	wantPeople := append(append([]string{}, want[0]), want[2:]...)
+	if strings.Join(people, "\n") != strings.Join(wantPeople, "\n") {
+		t.Fatalf("people:\n%s\nwant:\n%s", strings.Join(people, "\n"), strings.Join(wantPeople, "\n"))
 	}
 }

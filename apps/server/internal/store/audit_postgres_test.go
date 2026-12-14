@@ -79,6 +79,9 @@ func TestAuditTablePagesLikeMemory(t *testing.T) {
 		case 1:
 			metadata["resourceId"] = fmt.Sprintf("node-%d", index%4)
 		}
+		if actors[index%len(actors)] == domain.AuditActorAnonymous && index%8 == 7 {
+			metadata[domain.AuditAttemptedUser] = "ops"
+		}
 		event := domain.AuditEvent{
 			ID: fmt.Sprintf("audit-%02d", index), Timestamp: now.Add(-time.Duration(index) * time.Minute),
 			Actor: actors[index%len(actors)], Action: actions[index%len(actions)], Target: fmt.Sprintf("/api/v1/thing/%d", index),
@@ -205,6 +208,8 @@ func TestAuditMovesOutOfTheStateDocumentOnce(t *testing.T) {
 		{ID: "person", Timestamp: now.Add(-time.Hour), Actor: "operator", Action: "PUT", Target: "/api/v1/alert-rules/cpu", Result: "succeeded", SourceIP: "10.0.0.1:1", Metadata: map[string]string{"scope": "production", "status": "200"}},
 		{ID: "agent", Timestamp: now.Add(-time.Minute), Actor: domain.AuditActorAgent, Action: "POST", Target: "/api/v1/agents/a/heartbeat", Result: "failed", Metadata: map[string]string{"resourceId": "node-01", "status": "409"}},
 		{ID: "anonymous", Timestamp: now, Actor: domain.AuditActorAnonymous, Action: "POST", Target: "/api/v1/auth/login", Result: "failed"},
+		// A refused sign-in that named an account is a person's, as in the table.
+		{ID: "refused", Timestamp: now.Add(-30 * time.Second), Actor: domain.AuditActorAnonymous, Action: "POST", Target: "/api/v1/auth/login", Result: "failed", Metadata: map[string]string{domain.AuditAttemptedUser: "ops", "status": "401"}},
 	}
 	for _, event := range events {
 		legacy.AddAudit(event)
@@ -250,7 +255,7 @@ func TestAuditMovesOutOfTheStateDocumentOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []domain.AuditEvent{events[2], events[1], events[0]}
+	want := []domain.AuditEvent{events[2], events[3], events[1], events[0]}
 	if !reflect.DeepEqual(page.Items, want) {
 		t.Fatalf("moved events differ:\n got %+v\nwant %+v", page.Items, want)
 	}

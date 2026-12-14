@@ -172,7 +172,10 @@ const auditFromStateDocument = `
 WITH moved AS (
     INSERT INTO audit_events (id, at, actor, machine, action, target, result, source_ip, resource_id, scope, metadata)
     SELECT coalesce(e->>'id', ''), coalesce(kloudview_audit_time(e->>'timestamp'), now()), coalesce(e->>'actor', ''),
-           coalesce(e->>'actor', '') IN ('agent', 'anonymous'),
+           -- Not domain.AuditEvent.ByPerson: a refused sign-in that named an
+           -- account is a person's attempt and stays with people's events.
+           coalesce(e->>'actor', '') = 'agent'
+             OR (coalesce(e->>'actor', '') = 'anonymous' AND coalesce(e#>>'{metadata,attemptedUser}', '') = ''),
            coalesce(e->>'action', ''), coalesce(e->>'target', ''), coalesce(e->>'result', ''),
            coalesce(e->>'sourceIp', ''), coalesce(e#>>'{metadata,resourceId}', ''), coalesce(e#>>'{metadata,scope}', ''),
            CASE WHEN jsonb_typeof(e->'metadata') = 'object' THEN e->'metadata' ELSE '{}'::jsonb END
