@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,7 +34,8 @@ func TestAgentInstallScript(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "kloudview-agent-linux-amd64"), []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	server := New(store.NewMemory(), "token", "").WithAgentReleases(dir, "1.0.0")
+	server := New(store.NewMemory(), "token", "").WithAgentReleases(dir, "1.0.0").
+		WithInstallOrigin("", []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")})
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/agent-install.sh", nil)
@@ -46,8 +48,9 @@ func TestAgentInstallScript(t *testing.T) {
 	}
 	body := recorder.Body.String()
 	for _, want := range []string{
-		"https://kloudview.internal/api/v1/agent-releases/$arch",
-		"KLOUDVIEW_SERVER_URL=https://kloudview.internal",
+		"server_url='https://kloudview.internal'",
+		"$server_url/api/v1/agent-releases/$arch",
+		"KLOUDVIEW_SERVER_URL=$server_url",
 		"amd64) want=",
 		"checksum mismatch",
 	} {
@@ -192,7 +195,7 @@ func TestInstallScriptTurnsTerminalAndAutoUpdateOnOverHTTPS(t *testing.T) {
 // Over plain http anyone on the path could send the host commands or a build,
 // so the install goes ahead with both off and says why.
 func TestInstallScriptRefusesTerminalAndAutoUpdateOverHTTP(t *testing.T) {
-	for _, url := range []string{"http://10.0.0.10:9080", "http://kv.example.com", "http://127.0.0.1.example.com:9080", "http://localhost.example.com"} {
+	for _, url := range []string{"http://10.0.0.10:9080", "http://kv.example.com", "http://127.0.0.1.example.com:9080", "http://localhost.example.com", "http://localhost:9080@evil.example", "http://127.0.0.1:1@evil.example"} {
 		terminal, autoUpdate, told := remoteControl(t, t.TempDir(), url, "tok", "--terminal", "--auto-update")
 		if terminal || autoUpdate {
 			t.Errorf("%s: terminal=%v auto-update=%v, want both refused", url, terminal, autoUpdate)
@@ -250,7 +253,7 @@ func TestInstallScriptRerunSaysWhatItTurnedOff(t *testing.T) {
 // agent.env, which is what the rerun note reads.
 func TestInstallScriptDecidesRemoteControlBeforeWritingTheEnv(t *testing.T) {
 	script := installScriptBody(t)
-	decide := strings.Index(script, `remote_control "" "http://example.com"`)
+	decide := strings.Index(script, `remote_control "" "$server_url"`)
 	write := strings.Index(script, "cat > /etc/kloudview/agent.env")
 	if !strings.Contains(script, `parse_options "$@"`) || decide < 0 || decide > write {
 		t.Error("the installer does not settle terminal and auto-update before writing agent.env")

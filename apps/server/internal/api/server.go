@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -67,6 +68,8 @@ type Server struct {
 	canary               string
 	canarySoak           time.Duration
 	releases             releaseCache
+	publicURL            string
+	trustedProxies       []netip.Prefix
 	// lockedPasswordMu keeps two matches for one account to one alert.
 	lockedPasswordMu sync.Mutex
 	// checkPassword is auth.CheckPassword, swapped in tests to count checks.
@@ -187,7 +190,7 @@ func (s *Server) Handler() http.Handler {
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
 	}
-	return s.requestLog(securityHeaders(cors(mux)))
+	return s.requestLog(securityHeaders(s.cors(mux)))
 }
 
 // spaHandler serves the console's static files and falls back to index.html for

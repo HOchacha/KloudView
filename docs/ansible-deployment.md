@@ -41,8 +41,8 @@ this guide does is what [deployment.md](deployment.md) and
   fetch the installer, the binary, and later updates from it, and report to it.
 - PostgreSQL is reachable only inside the Compose network.
 - The TLS proxy is **not** part of the playbooks. Port 8080 (`kloudview_server_http_port`)
-  is published on the server host; put a proxy in front of it that passes `X-Forwarded-Proto` and
-  `X-Forwarded-Host` ([why](deployment.md#behind-a-tls-ingress)).
+  is published on the server host; put a proxy in front of it that passes `X-Forwarded-Proto`
+  ([why](deployment.md#behind-a-tls-ingress)). The installer's URLs are `kloudview_public_url`.
 
 ### What ends up where
 

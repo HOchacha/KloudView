@@ -1,8 +1,12 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
+	"net/netip"
+	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -10,7 +14,15 @@ import (
 // argument rather than baked in, so the URL that fetches this script carries no
 // secret and cannot leak one through a proxy or access log.
 func (s *Server) agentInstallScript(w http.ResponseWriter, r *http.Request) {
-	origin := requestOrigin(r)
+	origin, err := s.installOrigin(r)
+	if err != nil {
+		if s.publicURL != "" {
+			writeError(w, http.StatusInternalServerError, "origin_unverified", "KLOUDVIEW_PUBLIC_URL: "+err.Error()+"; it must be scheme://host[:port] (docs/deployment.md)")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "origin_unverified", err.Error()+"; set KLOUDVIEW_PUBLIC_URL to the address agents reach this server on (docs/deployment.md)")
+		return
+	}
 	var digests strings.Builder
 	for _, release := range s.agentReleases().Releases {
 		fmt.Fprintf(&digests, "  %s) want=%s ;;\n", release.Arch, release.SHA256)
@@ -21,24 +33,112 @@ func (s *Server) agentInstallScript(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, installScriptTemplate, installOptionsScript+persistJournalScript+remoteControlScript, digests.String(), origin, origin, origin)
+	fmt.Fprint(w, installScript(origin, digests.String()))
 }
 
-// requestOrigin reconstructs the address the caller used, honouring the proxy
-// headers a reverse proxy sets.
-func requestOrigin(r *http.Request) string {
-	scheme := "http"
+func installScript(origin, digests string) string {
+	return fmt.Sprintf(installScriptTemplate, shellQuote(origin), installOptionsScript+persistJournalScript+remoteControlScript, digests)
+}
+
+// shellQuote single-quotes value for sh. The origin is validated before it
+// gets here; quoting keeps a gap in that validation from becoming root code.
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// WithInstallOrigin sets where the installer tells agents to find the server.
+// publicURL, when set, is used and request headers are ignored. Otherwise the
+// origin comes from the request, and X-Forwarded-Proto and X-Forwarded-Host
+// are read only from a peer inside trustedProxies.
+func (s *Server) WithInstallOrigin(publicURL string, trustedProxies []netip.Prefix) *Server {
+	s.publicURL = strings.TrimSpace(publicURL)
+	s.trustedProxies = trustedProxies
+	return s
+}
+
+// ParseTrustedProxies reads a comma- or space-separated list of CIDRs and
+// bare addresses.
+func ParseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, field := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' }) {
+		if strings.Contains(field, "/") {
+			prefix, err := netip.ParsePrefix(field)
+			if err != nil {
+				return nil, fmt.Errorf("trusted proxy %q: %w", field, err)
+			}
+			prefixes = append(prefixes, prefix.Masked())
+			continue
+		}
+		addr, err := netip.ParseAddr(field)
+		if err != nil {
+			return nil, fmt.Errorf("trusted proxy %q: %w", field, err)
+		}
+		prefixes = append(prefixes, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
+	}
+	return prefixes, nil
+}
+
+// installOrigin is the scheme://host[:port] the installer hands to a root
+// shell, so it is never taken from a request unchecked.
+func (s *Server) installOrigin(r *http.Request) (string, error) {
+	if s.publicURL != "" {
+		scheme, host, ok := strings.Cut(strings.TrimSuffix(s.publicURL, "/"), "://")
+		if !ok {
+			return "", errors.New("there is no scheme")
+		}
+		return parseOrigin(scheme, host)
+	}
+	scheme, host := "http", r.Host
 	if r.TLS != nil {
 		scheme = "https"
 	}
-	if forwarded := r.Header.Get("X-Forwarded-Proto"); forwarded != "" {
-		scheme = forwarded
+	if s.fromTrustedProxy(r) {
+		if forwarded := r.Header.Get("X-Forwarded-Proto"); forwarded != "" {
+			scheme = forwarded
+		}
+		if forwarded := r.Header.Get("X-Forwarded-Host"); forwarded != "" {
+			host = forwarded
+		}
 	}
-	host := r.Host
-	if forwarded := r.Header.Get("X-Forwarded-Host"); forwarded != "" {
-		host = forwarded
+	return parseOrigin(scheme, host)
+}
+
+func (s *Server) fromTrustedProxy(r *http.Request) bool {
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return false
 	}
-	return scheme + "://" + host
+	for _, prefix := range s.trustedProxies {
+		if prefix.Contains(peer.Addr().Unmap()) {
+			return true
+		}
+	}
+	return false
+}
+
+// A hostname or IPv4 address, or any bracketed IPv6 literal, then an optional
+// port. An allow-list: nothing a shell or a URL parser treats specially passes.
+var originHost = regexp.MustCompile(`^(?:[A-Za-z0-9.-]+|\[([0-9A-Fa-f:.]+)\])(?::([0-9]{1,5}))?$`)
+
+func parseOrigin(scheme, host string) (string, error) {
+	if scheme != "http" && scheme != "https" {
+		return "", errors.New("the scheme is not http or https")
+	}
+	match := originHost.FindStringSubmatch(host)
+	if match == nil {
+		return "", errors.New("the host is not a plain hostname or address with an optional port")
+	}
+	if match[1] != "" {
+		if addr, err := netip.ParseAddr(match[1]); err != nil || !addr.Is6() {
+			return "", errors.New("the bracketed host is not an IPv6 address")
+		}
+	}
+	if match[2] != "" {
+		if port, _ := strconv.Atoi(match[2]); port < 1 || port > 65535 {
+			return "", errors.New("the port is not between 1 and 65535")
+		}
+	}
+	return scheme + "://" + host, nil
 }
 
 const installScriptTemplate = `#!/bin/sh
@@ -64,6 +164,7 @@ const installScriptTemplate = `#!/bin/sh
 #
 # --no-terminal and --no-auto-update are still accepted and keep them off.
 set -eu
+server_url=%s
 %s
 parse_options "$@"
 [ -n "$token" ] || token="${KLOUDVIEW_ENROLLMENT_TOKEN:-}"
@@ -88,7 +189,7 @@ install -d -o kloudview -g kloudview -m 0755 /var/lib/kloudview/bin
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL -o "$tmp" "%s/api/v1/agent-releases/$arch"
+curl -fsSL -o "$tmp" "$server_url/api/v1/agent-releases/$arch"
 got=$(sha256sum "$tmp" | cut -d' ' -f1)
 [ "$got" = "$want" ] || { echo "checksum mismatch: $got != $want" >&2; exit 1; }
 # Rename rather than overwrite: replacing a running executable in place fails
@@ -146,9 +247,9 @@ GRANT
 chmod 0755 /var/lib/kloudview/bin/grant-collection-groups
 
 install -d -m 0755 /etc/kloudview
-remote_control "" "%s"
+remote_control "" "$server_url"
 cat > /etc/kloudview/agent.env <<ENV
-KLOUDVIEW_SERVER_URL=%s
+KLOUDVIEW_SERVER_URL=$server_url
 KLOUDVIEW_ENROLLMENT_TOKEN=$token
 KLOUDVIEW_AUTO_UPDATE=$([ "$want_auto_update" = 1 ] && echo true || echo false)
 KLOUDVIEW_LOG_STREAM=$([ "$want_logs" = 1 ] && echo true || echo false)
@@ -298,9 +399,12 @@ const remoteControlScript = `
 # the agent and the server. The host is matched whole: 127.0.0.1.example.com
 # is not loopback.
 server_url_is_private() { # url
-  case "$1" in https://*) return 0 ;; http://*) ;; *) return 1 ;; esac
-  host=${1#http://}
+  case "$1" in https://*|http://*) ;; *) return 1 ;; esac
+  host=${1#*://}
   host=${host%%/*}
+  # Userinfo: http://localhost:9080@evil.example is evil.example.
+  case "$host" in *@*) return 1 ;; esac
+  case "$1" in https://*) return 0 ;; esac
   case "$host" in
     127.0.0.1|127.0.0.1:*|localhost|localhost:*|"[::1]"|"[::1]:"*) return 0 ;;
   esac

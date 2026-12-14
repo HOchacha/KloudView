@@ -97,7 +97,8 @@ Once the fleet is cleared, agents take the build across a ten-minute window rath
 at once, each waiting out an offset derived from its own id. `GET /api/v1/agents/rollout`
 reports how many are on the target and names any whose turn has passed without taking
 it; the Agents page leads with the same count.
-| `KLOUDVIEW_PUBLIC_URL` | unset | Address operators and agents reach the server on; the startup hardening check confirms it is `https://` |
+| `KLOUDVIEW_PUBLIC_URL` | unset | Address operators and agents reach the server on, as `scheme://host[:port]`; the startup hardening check confirms it is `https://`, and the agent installer uses it in place of anything the request says ([Behind a TLS ingress](#behind-a-tls-ingress)) |
+| `KLOUDVIEW_TRUSTED_PROXIES` | unset | Comma-separated CIDRs or addresses of the proxies whose `X-Forwarded-Proto` and `X-Forwarded-Host` the agent installer reads, matched against the connection's address; unset, it reads neither. Once set, the console's same-origin check also reads `X-Forwarded-Proto` only from these proxies (unset, it reads it from any request, as before). The server refuses to start on an entry it cannot parse |
 | `KLOUDVIEW_METRIC_RAW_DAYS` | `30` | Days of full-resolution samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_DAYS` | `400` | Days of rolled-up samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size |
@@ -230,14 +231,28 @@ cd apps/web && npm test         # console unit tests on their own
 
 ## Behind a TLS ingress
 
-Terminate TLS at the ingress and forward `X-Forwarded-Proto` and `X-Forwarded-Host`.
+Terminate TLS at the ingress, forward `X-Forwarded-Proto`, and set
+`KLOUDVIEW_PUBLIC_URL` to the address agents reach the server on.
 
 `X-Forwarded-Proto` is required, not optional. The server is reached over plain
 HTTP behind the proxy, so it has no other way to know the browser used HTTPS;
 without the header every same-origin request is refused as cross-origin and the
-console renders blank. The agent install script also builds its URLs from these,
-so the command shown in the console points at the public address rather than the
-container's.
+console renders blank.
+
+The agent install script runs as root and carries the server's address, so that
+address is never taken from a request unchecked. With `KLOUDVIEW_PUBLIC_URL` set,
+the script uses it and ignores the request entirely; this is the setting to use.
+Without it, the script uses the request's `Host`, and reads `X-Forwarded-Proto`
+and `X-Forwarded-Host` only from a connection whose address is in
+`KLOUDVIEW_TRUSTED_PROXIES`, since any client can write them. Under Docker the
+proxy's connection usually comes from the bridge gateway (`docker network inspect`
+names it), and so does every connection made from the server host itself.
+
+Either way the address must be `http` or `https`, then a hostname, an IPv4
+address or a bracketed IPv6 address, then an optional port. Anything else (user
+information, a path, a list, shell syntax) gets `400 origin_unverified` naming
+`KLOUDVIEW_PUBLIC_URL`, and a `KLOUDVIEW_PUBLIC_URL` that does not fit gets `500`.
+`curl -f` shows only the status, so fetch the URL without `-f` to read why.
 
 The sign-in limit counts failures by the connection's address and never reads
 `X-Forwarded-For`, which any client can write. Behind a proxy every sign-in comes
