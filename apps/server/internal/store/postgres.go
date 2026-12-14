@@ -158,6 +158,10 @@ BEGIN
 EXCEPTION WHEN others THEN
     RETURN NULL;
 END $$;
+`, `
+-- A person's event by an anonymous caller is a refused sign-in that named an
+-- account (domain.AuditEvent.RefusedSignIn), capped apart like machine rows.
+CREATE INDEX IF NOT EXISTS audit_events_refused_seq ON audit_events (seq) WHERE NOT machine AND actor = 'anonymous';
 `}
 
 // auditFromStateDocument moves the audit events a state document still carries

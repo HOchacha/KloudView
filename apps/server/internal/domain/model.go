@@ -642,9 +642,14 @@ const AuditAttemptedUser = "attemptedUser"
 // attempt, kept with people's events so guessing at an account shows there.
 func (e AuditEvent) ByPerson() bool {
 	if e.Actor == AuditActorAnonymous {
-		return e.Metadata[AuditAttemptedUser] != ""
+		return e.RefusedSignIn()
 	}
 	return e.Actor != AuditActorAgent
+}
+
+// RefusedSignIn reports whether this is a sign-in refused for a named account.
+func (e AuditEvent) RefusedSignIn() bool {
+	return e.Actor == AuditActorAnonymous && e.Metadata[AuditAttemptedUser] != ""
 }
 
 // LogLine is one line the agent shipped continuously: warning and worse, plus

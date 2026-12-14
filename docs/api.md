@@ -5,6 +5,17 @@ The API prefix is `/api/v1`. The console authenticates with a session cookie fro
 an identity and scope for local development and tests only; they are not a production
 authentication mechanism.
 
+Sign-in counts failures for 10 minutes, both by the connection's address and by
+username (trimmed and case-folded, as sign-in matches it). After 20 failures from one
+address, or 10 for one username, `POST /api/v1/auth/login` answers `429` with
+`{"error":"too_many_attempts"}` and a `Retry-After` header in seconds, without checking
+the password, until enough of those failures are 10 minutes old. A successful sign-in
+clears its username's count. The address is the TCP peer: `X-Forwarded-For` and similar
+headers are never read. An IPv6 client is counted by its /64. The counts live in
+memory, so a restart clears them. Each table holds up to 10,000 keys and drops the key
+whose last failure is oldest. The audit log records a `429` once per address per 10
+minutes, not once per attempt.
+
 A path under `/api/` that matches no route answers `404` with a JSON error body, never the console's HTML.
 
 The machine-readable OpenAPI 3.1 document is `docs/openapi.json`. Use `make openapi` to regenerate it from the registered routes and `make openapi-check` to detect method/path gaps between the implementation and the specification.
@@ -344,7 +355,7 @@ Events are kept 365 days. Machine events (`agent`, `anonymous`) are capped at th
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 
-An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet. A sign-in or sign-out is recorded under the account it signed in or out. A refused sign-in stays `anonymous` and keeps the username it gave, trimmed to 64 characters, in `metadata.attemptedUser`; it is filed with people's events and counts against their cap. The password is never recorded.
+An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet. A sign-in or sign-out is recorded under the account it signed in or out. A refused sign-in stays `anonymous` and keeps the username it gave, trimmed to 64 characters, in `metadata.attemptedUser`; it is filed with people's events, but kept to the newest 2000 apart from their cap, so a guessing run cannot push out what people did. The password is never recorded.
 
 Reads are not recorded, except the inspection exports, and neither is a work poll that found nothing: an agent claims terminal and operation work every few seconds, and recording the empty answers would push what people did out of the log.
 
