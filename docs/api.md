@@ -85,6 +85,10 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | `health` | none | `healthy`, `warning`, `critical`, `unknown` |
 | `limit` | 200 | Up to 1000 |
 | `offset` | 0 | Starting position |
+| `sort` | none | `name`, `type`, `health`, `agent`, or `updated` |
+| `order` | `asc` | `asc` or `desc`; needs `sort` |
+
+`sort` orders the whole filtered list before it is paged. A resource with no value for the field (no agent, `unknown` health) comes after every resource with one, in either order, and equal values keep the default order, so offset pages neither skip nor repeat. Health ranks healthy, maintenance, warning, critical, and text compares case-blind with its digit runs read as numbers (`host-2` before `host-10`). An unknown field or order is `400 invalid_sort`. A sorted list pages by `offset` only: it returns no `nextCursor`, and a `cursor` with `sort` is `400 invalid_cursor`.
 
 Pass the `nextCursor` from the previous response as `cursor`. When a cursor is present it takes precedence over offset and resumes after the composite type, name, and ID sort key. Offset pagination remains available. The alert list also supports `q`, `status`, `severity`, `limit`, and `cursor`.
 

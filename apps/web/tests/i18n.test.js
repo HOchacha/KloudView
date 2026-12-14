@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -9,6 +10,7 @@ import {
   formatWhen,
   localTimes,
   setLang,
+  t,
   translateFragment,
   translateLive,
 } from "../src/i18n.js";
@@ -127,4 +129,22 @@ test("a silence's reason, notice and alerts have Korean", () => {
     ["NOTICE NO.", "Notice no.", "Enter why alerts are being silenced", "Alerts during · Rack 8", "No alert was open during this window"].map(translateLive),
   );
   assert.deepEqual(ko, ["공지 번호", "공지 번호", "알림을 무음 처리하는 사유를 입력하세요", "무음 기간의 알림 · Rack 8", "이 기간에 열려 있던 알림이 없습니다"]);
+});
+
+// A sortable header's label is a text node inside its button, translated by
+// the same dictionary as every other header.
+test("every sortable column header and its cell notes read in Korean", () => {
+  const source = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const labels = [
+    ...source.matchAll(/\{ key: "[^"]+", label: "([^"]+)", (?:num: true, )?value:/g),
+  ].map((match) => match[1]);
+  assert.ok(labels.length > 50, `found only ${labels.length} sortable columns`);
+  // Acronyms read the same in both.
+  const untranslated = [...new Set(labels)].filter((label) => label !== "CPU" && inLang("ko", () => t(label)) === label);
+  assert.deepEqual(untranslated, []);
+  assert.equal(
+    inLang("ko", () => translateLive("Read 1.2 GiB · written 300 MiB since start")),
+    "시작 이후 읽기 1.2 GiB · 쓰기 300 MiB",
+  );
+  assert.equal(inLang("ko", () => translateLive("RX 1.0 KiB/s · TX 2.0 MiB/s")), "수신 1.0 KiB/s · 송신 2.0 MiB/s");
 });

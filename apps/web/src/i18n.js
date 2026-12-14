@@ -282,8 +282,6 @@ export const ko = {
   "Declare one incident": "하나의 장애로 선언",
   "Declare incident": "장애 선언",
   "no longer running": "더 이상 실행 중이 아님",
-  "By CPU": "CPU 순",
-  "By memory": "메모리 순",
   "not sampled": "건은 수집 대상 아님",
   "Containers and VMs are always measured.": "컨테이너와 VM은 항상 측정됩니다.",
   "Closed": "종료",
@@ -2000,6 +1998,9 @@ const patterns = [
     /^· (\d+) hosts reporting · (.+)$/,
     (m) => `· 호스트 ${m[1]}개 보고 · ${m[2]}`,
   ],
+  // A workload's disk and network cells say what their one figure adds up.
+  [/^Read (.+) · written (.+) since start$/, (m) => `시작 이후 읽기 ${m[1]} · 쓰기 ${m[2]}`],
+  [/^RX (.+) · TX (.+)$/, (m) => `수신 ${m[1]} · 송신 ${m[2]}`],
 ];
 
 // Resolve the Korean form of a trimmed English text node: exact dictionary

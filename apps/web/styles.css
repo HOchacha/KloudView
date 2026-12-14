@@ -1930,6 +1930,31 @@ td.num,
 .table td.num {
   text-align: right;
 }
+/* A sortable header is a button that reads as the header text. */
+.table th .sort-head {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  color: inherit;
+}
+.table th .sort-head:hover,
+.table th .sort-head.sorted {
+  color: var(--text);
+}
+.table th .sort-arrow {
+  font-size: 9px;
+  opacity: 0.45;
+}
+.table th .sort-head.sorted .sort-arrow {
+  opacity: 1;
+}
 .table tr {
   cursor: pointer;
 }

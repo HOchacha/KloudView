@@ -14,6 +14,7 @@ import {
   t,
   translateLive,
 } from "./i18n.js";
+import { durationSeconds, healthRank, instant, nextSort, severityRank, sortHead, sortRows } from "./sorting.js";
 import { state } from "./state.js";
 import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
@@ -395,11 +396,32 @@ function overview() {
   );
 }
 
-function liveResourceTable(data, pickable = false) {
-  let metrics = new Map(
-      (state.liveOverview?.cells || []).map((x) => [x.id, x]),
-    ),
-    groupNames = new Map(state.liveGroups.map((x) => [x.id, x.name]));
+// The resource columns and what each sorts by. The resources page is paged by
+// the server, which sorts it by the fields it names here.
+const RESOURCE_SERVER_SORTS = new Set(["name", "type", "health", "agent", "updated"]);
+function resourceColumns(metrics) {
+  return [
+    { key: "name", label: "Resource", value: (r) => r.name },
+    { key: "type", label: "Type", value: (r) => t(TYPE_LABELS[r.type] || r.type) },
+    { key: "address", label: "Address", value: addressOf },
+    { key: "health", label: "Health", value: (r) => (r.terminatedAt ? null : healthRank(metrics.get(r.id)?.health || r.health)) },
+    { key: "group", label: "Group", value: (r) => structuralGroup(r.id)?.name },
+    { key: "agent", label: "Agent", value: (r) => r.agentId },
+    { key: "updated", label: "Updated", value: (r) => instant(r.terminatedAt || r.updatedAt) },
+    { key: "actions", label: "Actions" },
+  ];
+}
+
+// `table` names the list for its header sort. The resources list arrives
+// sorted from the server, so there the headers only ask for an order.
+function liveResourceTable(data, table, pickable = false) {
+  const metrics = new Map((state.liveOverview?.cells || []).map((x) => [x.id, x]));
+  let columns = resourceColumns(metrics);
+  if (table === "resources") {
+    columns = columns.map(({ value, ...column }) => ({ ...column, sorts: RESOURCE_SERVER_SORTS.has(column.key) }));
+  }
+  const sorted = sortedTable(table, data, columns);
+  data = sorted.rows;
   const picked = new Set(state.resourcesPicked);
   const pageAll = data.length > 0 && data.every((r) => picked.has(r.id));
   const pickHead = pickable
@@ -409,7 +431,7 @@ function liveResourceTable(data, pickable = false) {
     pickable
       ? `<td class="pick-col"><input type="checkbox" data-resource-pick="${escapeHTML(r.id)}" ${picked.has(r.id) ? "checked" : ""} aria-label="Select"></td>`
       : "";
-  return `<div class="table-wrap"><table class="table table-cards"><thead><tr>${pickHead}<th>Resource</th><th>Type</th><th>Address</th><th>Health</th><th>Group</th><th>Agent</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data
+  return `<div class="table-wrap"><table class="table table-cards"><thead><tr>${pickHead}${sorted.head}</tr></thead><tbody>${data
     .map((r) => {
       let m = metrics.get(r.id) || {},
         membership = structuralGroup(r.id),
@@ -476,7 +498,7 @@ function infrastructure() {
       "Browse and manage every physical, virtual, and container resource",
       `<button class="btn" data-action="export">${icon("download")}Export</button>`,
     ) +
-    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, true)}${pager("resources", state.resourceOffset, state.liveResourceTotal)}`, "")}`
+    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, "resources", true)}${pager("resources", state.resourceOffset, state.liveResourceTotal)}`, "")}`
   );
 }
 
@@ -550,18 +572,29 @@ function liveResourceDetailPage() {
       (!q ||
         `${e.peer.name} ${e.peerId} ${e.peer.type}`.toLowerCase().includes(q)),
   );
-  const subPage = pagedList(filteredPeers, "subresources");
+  const peerHealth = (e) => cells.get(e.peerId)?.health || e.peer.health || "unknown";
+  const reading = (key) => (e) => cells.get(e.peerId)?.[key] ?? null;
+  const subTable = sortedTable("subresources", filteredPeers, [
+    { key: "name", label: "Resource", value: (e) => e.peer.name || e.peerId },
+    { key: "type", label: "Type", value: (e) => e.peer.type },
+    { key: "relation", label: "Relation", value: (e) => e.rel },
+    { key: "health", label: "Health", value: (e) => healthRank(peerHealth(e)) },
+    { key: "cpu", label: "CPU", num: true, value: reading("cpu") },
+    { key: "memory", label: "Memory", num: true, value: reading("memory") },
+    { key: "actions", label: "Actions" },
+  ]);
+  const subPage = pagedList(subTable.rows, "subresources");
   const subRows = filteredPeers.length
     ? subPage.slice
         .map((e) => {
           const m = cells.get(e.peerId) || {},
-            health = m.health || e.peer.health || "unknown",
+            health = peerHealth(e),
             pct = (key) =>
               m[key] != null ? Number(m[key]).toFixed(1) + "%" : "—";
           // Agent-discovered links are recreated by the next inventory, so
           // only a manually attached resource offers a detach.
           const detachable = !e.peer.agentId && can("relations", "delete");
-          return `<tr data-live-resource="${e.peerId}"><td><div class="resource"><span class="resource-icon">${e.peer.type.slice(0, 2).toUpperCase()}</span><div>${escapeHTML(e.peer.name || e.peerId)}<div class="muted mono">${e.peerId}</div></div></div></td><td class="mono">${e.peer.type}</td><td class="mono">${escapeHTML(e.rel)}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td class="mono num">${pct("cpu")}</td><td class="mono num">${pct("memory")}</td><td>${detachable ? `<button class="btn btn-sm btn-danger" data-action="detach-resource" data-relation-id="${escapeHTML(e.relationId)}" data-peer-name="${escapeHTML(e.peer.name || e.peerId)}">Detach</button>` : '<span class="muted">Agent managed</span>'}</td></tr>`;
+          return `<tr data-live-resource="${escapeHTML(e.peerId)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(e.peer.type.slice(0, 2).toUpperCase())}</span><div>${escapeHTML(e.peer.name || e.peerId)}<div class="muted mono">${escapeHTML(e.peerId)}</div></div></div></td><td class="mono">${escapeHTML(e.peer.type)}</td><td class="mono">${escapeHTML(e.rel)}</td><td class="${healthTone(health)}"><i class="dot"></i>${escapeHTML(health)}</td><td class="mono num">${pct("cpu")}</td><td class="mono num">${pct("memory")}</td><td>${detachable ? `<button class="btn btn-sm btn-danger" data-action="detach-resource" data-relation-id="${escapeHTML(e.relationId)}" data-peer-name="${escapeHTML(e.peer.name || e.peerId)}">Detach</button>` : '<span class="muted">Agent managed</span>'}</td></tr>`;
         })
         .join("")
     : `<tr><td colspan="7"><div class="empty">${peers.length ? "No matching sub-resources" : "No sub-resources"}</div></td></tr>`;
@@ -668,7 +701,7 @@ function liveResourceDetailPage() {
 
   const subTab = card(
     "Sub-resources",
-    `${subFilterbar}<div class="table-wrap"><table class="table"><thead><tr><th>Resource</th><th>Type</th><th>Relation</th><th>Health</th><th class="num">CPU</th><th class="num">Memory</th><th>Actions</th></tr></thead><tbody>${subRows}</tbody></table></div>${subPage.bar}`,
+    `${subFilterbar}<div class="table-wrap"><table class="table"><thead><tr>${subTable.head}</tr></thead><tbody>${subRows}</tbody></table></div>${subPage.bar}`,
     can("relations", "create")
       ? `<button class="btn btn-sm" data-action="attach-resource" data-host-id="${resource.id}">Attach resource</button>`
       : "",
@@ -819,17 +852,26 @@ function alertsPage() {
   const tile = (key, label, value, sub, tone) =>
     `<button class="kpi-filter ${filter === key ? "active" : ""}" data-alert-filter="${key}">${kpi(label, value, sub, tone)}</button>`;
   const ruleNames = new Map(state.liveAlertRules.map((r) => [r.id, r.name]));
-  const { slice, bar } = pagedList(data, "alerts");
   // The header box covers every alert the filter shows, not just this page.
   const shownPicked = data.filter((a) => state.alertsPicked.includes(a.id)).length;
   const pickAll = `<input type="checkbox" data-alert-pick-all aria-label="Select every alert in this filter" title="Select every alert in this filter" ${data.length && shownPicked === data.length ? "checked" : ""} ${shownPicked && shownPicked < data.length ? "data-indeterminate" : ""} ${data.length ? "" : "disabled"}>`;
+  const table = sortedTable("alerts", data, [
+    { key: "pick", label: pickAll, className: "pick-col" },
+    { key: "name", label: "Alert", value: (a) => a.name },
+    { key: "severity", label: "Severity", value: (a) => severityRank(a.severity) },
+    { key: "status", label: "Status", value: (a) => a.status },
+    { key: "condition", label: "Condition", value: alertCondition },
+    { key: "updated", label: "Updated", value: (a) => instant(a.updatedAt) },
+    { key: "actions", label: "Actions", className: "col-actions" },
+  ]);
+  const { slice, bar } = pagedList(table.rows, "alerts");
   return (
     pageHead(
       "Alerts",
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th class="col-actions">Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -859,17 +901,37 @@ function utilizationPage() {
   const badge = (s) =>
     `<span class="status-pill ${s === "saturated" ? "critical" : s === "idle" ? "warn" : "ok"}">${LOAD_LABELS[s] || s}</span>`;
   const kpis = `<div class="grid kpis">${kpi("TOTAL CPU", `${f.cpu.toFixed(1)}%`, `${f.coresUsed.toFixed(1)} / ${f.coresTotal} cores`, usageTone(f.cpu))}${kpi("TOTAL MEMORY", `${f.memory.toFixed(1)}%`, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`, usageTone(f.memory))}${kpi("CPU HEADROOM", `${(f.coresTotal - f.coresUsed).toFixed(0)}`, "cores available")}${kpi("IDLE", String(f.idle), "under 10% used", f.idle ? "warn" : "")}${kpi("SATURATED", String(f.saturated), "over 85% used", f.saturated ? "critical" : "ok")}</div>`;
-  const nodePage = pagedList(filtered, "utilNodes");
+  const loadRank = (s) => Object.keys(LOAD_LABELS).indexOf(s);
+  const nodeTable = sortedTable("utilNodes", filtered, [
+    { key: "name", label: "Node", value: (n) => n.name },
+    { key: "state", label: "State", value: (n) => (loadRank(n.state) < 0 ? null : loadRank(n.state)) },
+    { key: "cpu", label: "CPU", num: true, value: (n) => n.cpu },
+    { key: "memory", label: "Memory", num: true, value: (n) => n.memory },
+    { key: "disk", label: "Disk", num: true, value: (n) => n.disk },
+    { key: "cores", label: "Cores used", num: true, value: (n) => (n.cores ? n.coresUsed : null) },
+    { key: "network", label: "Network", num: true, value: (n) => n.network },
+  ]);
+  const nodePage = pagedList(nodeTable.rows, "utilNodes");
   const nodeRows = filtered.length
     ? nodePage.slice
         .map(
           (n) =>
-            `<tr data-live-resource="${n.id}"><td><div class="resource"><span class="resource-icon">${String(n.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(n.name)}<div class="muted mono">${n.cores ? `${n.cores} cores · ${formatBytes(n.memoryBytes)}` : "no inventory"}</div></div></div></td><td>${badge(n.state)}</td><td class="mono num">${n.cpu.toFixed(1)}%</td><td class="mono num">${n.memory.toFixed(1)}%</td><td class="mono num">${n.disk.toFixed(1)}%</td><td class="mono num">${n.cores ? `${n.coresUsed.toFixed(1)} / ${n.cores}` : "—"}</td><td class="mono num">${formatBytes(n.network)}/s</td></tr>`,
+            `<tr data-live-resource="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span><div>${escapeHTML(n.name)}<div class="muted mono">${n.cores ? `${n.cores} cores · ${formatBytes(n.memoryBytes)}` : "no inventory"}</div></div></div></td><td>${badge(n.state)}</td><td class="mono num">${n.cpu.toFixed(1)}%</td><td class="mono num">${n.memory.toFixed(1)}%</td><td class="mono num">${n.disk.toFixed(1)}%</td><td class="mono num">${n.cores ? `${n.coresUsed.toFixed(1)} / ${n.cores}` : "—"}</td><td class="mono num">${formatBytes(n.network)}/s</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="7"><div class="empty">No nodes</div></td></tr>';
+  const groupTable = sortedTable("utilGroups", u.groups, [
+    { key: "name", label: "Group", value: (g) => g.name },
+    { key: "type", label: "Type", value: (g) => g.type },
+    { key: "nodes", label: "Nodes", num: true, value: (g) => g.nodes },
+    { key: "cpu", label: "CPU", num: true, value: (g) => g.cpu },
+    { key: "memory", label: "Memory", num: true, value: (g) => g.memory },
+    { key: "disk", label: "Disk", num: true, value: (g) => g.disk },
+    { key: "idle", label: "Idle", num: true, value: (g) => g.idle },
+    { key: "saturated", label: "Saturated", num: true, value: (g) => g.saturated },
+  ]);
   const groupRows = u.groups.length
-    ? u.groups
+    ? groupTable.rows
         .map(
           (g) =>
             `<tr><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div></td><td class="mono">${escapeHTML(g.type)}</td><td class="mono num">${g.nodes}</td><td class="mono num">${g.cpu.toFixed(1)}%</td><td class="mono num">${g.memory.toFixed(1)}%</td><td class="mono num">${g.disk.toFixed(1)}%</td><td class="mono num">${g.idle}</td><td class="mono num">${g.saturated}</td></tr>`,
@@ -988,7 +1050,7 @@ function utilizationPage() {
     filterbar +
     card(
       "Nodes by usage",
-      `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>State</th><th class="num">CPU</th><th class="num">Memory</th><th class="num">Disk</th><th class="num">Cores used</th><th class="num">Network</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
+      `<div class="table-wrap"><table class="table"><thead><tr>${nodeTable.head}</tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
       `<span class="muted">${filtered.length} of ${u.nodes.length} nodes</span>`,
     );
 
@@ -996,7 +1058,7 @@ function utilizationPage() {
 
   const groupsTab = card(
     "Group rollup",
-    `<div class="table-wrap"><table class="table"><thead><tr><th>Group</th><th>Type</th><th class="num">Nodes</th><th class="num">CPU</th><th class="num">Memory</th><th class="num">Disk</th><th class="num">Idle</th><th class="num">Saturated</th></tr></thead><tbody>${groupRows}</tbody></table></div>`,
+    `<div class="table-wrap"><table class="table"><thead><tr>${groupTable.head}</tr></thead><tbody>${groupRows}</tbody></table></div>`,
   );
 
   return (
@@ -1211,25 +1273,44 @@ function workloadUsage() {
         node: placement(resource) || "—",
         cpu: Number(cell.cpu || 0),
         memory: Number(cell.memory || 0),
-        memoryBytes: Number(attributes.memoryBytes || 0),
-        memoryLimitBytes: Number(attributes.memoryLimitBytes || 0),
+        // memoryBytes is what usage is a share of: a guest's assigned memory,
+        // a container's limit or else the host's. Only a guest's is its limit.
+        memoryBytes: Number(attributes.memoryUsedBytes || 0),
+        memoryLimitBytes: Number(
+          (resource.type === "vm" ? attributes.memoryBytes : attributes.memoryLimitBytes) || 0,
+        ),
         processes: Number(attributes.processes || 0),
+        // Guests and containers report bytes read and written since they
+        // started, and a network rate; a process reports neither.
+        diskRead: Number(attributes.diskReadBytes || 0),
+        diskWrite: Number(attributes.diskWriteBytes || 0),
+        hasDisk: "diskReadBytes" in attributes || "diskWriteBytes" in attributes,
+        network: resource.type !== "process" && metrics.has(resource.id) ? Number(cell.network || 0) : null,
+        networkRx: Number(cell.networkRx || 0),
+        networkTx: Number(cell.networkTx || 0),
         // A resource with no sample is reported as unmeasured rather than as
         // idle, which is a different statement.
         measured: metrics.has(resource.id) && (cell.cpu > 0 || cell.memory > 0),
       };
     })
-    .sort(workloadOrder(state.workloadSort));
+    // Busiest first until a header asks for another order.
+    .sort((a, b) => b.cpu - a.cpu || b.memory - a.memory);
 }
 
-// Sort key for the workload ranking. A memory leak burning no CPU has to be
-// reachable during a memory incident, so the key follows the question asked.
-function workloadOrder(by) {
-  if (by === "memory") {
-    return (a, b) => b.memory - a.memory || b.memoryBytes - a.memoryBytes || b.cpu - a.cpu;
-  }
-  return (a, b) => b.cpu - a.cpu || b.memory - a.memory;
-}
+// What each workload column shows and sorts by. An unmeasured workload has no
+// CPU or memory figure, so it sorts with the missing values, not as idle.
+const WORKLOAD_COLUMNS = [
+  { key: "name", label: "Workload", value: (w) => w.name },
+  { key: "type", label: "Type", value: (w) => w.type },
+  { key: "health", label: "Health", value: (w) => healthRank(w.health) },
+  { key: "cpu", label: "CPU", num: true, value: (w) => (w.measured ? w.cpu : null) },
+  { key: "memory", label: "Memory", num: true, value: (w) => (w.measured ? w.memory : null) },
+  { key: "memoryUsed", label: "Memory used", num: true, value: (w) => w.memoryBytes || null },
+  { key: "limit", label: "Limit", num: true, value: (w) => w.memoryLimitBytes || null },
+  { key: "disk", label: "Disk I/O", num: true, value: (w) => (w.hasDisk ? w.diskRead + w.diskWrite : null) },
+  { key: "network", label: "Network", num: true, value: (w) => w.network },
+  { key: "processes", label: "Processes", num: true, value: (w) => w.processes || null },
+];
 
 function workloadsSection(workloads, badge) {
   const type = state.workloadType || "all";
@@ -1247,19 +1328,28 @@ function workloadsSection(workloads, badge) {
     `<button class="filter-chip ${type === key ? "active" : ""}" data-workload-type="${key}">${label} ${count(key)}</button>`;
   const filterbar = `<div class="filterbar"><input id="workload-filter" placeholder="Filter workloads…" value="${escapeHTML(state.workloadQuery || "")}">${chip("all", "All")}${chip("container", "Container")}${chip("vm", "VM")}${chip("process", "Process")}</div>`;
 
-  const page = pagedList(filtered, "utilWorkloads");
+  const table = sortedTable("utilWorkloads", filtered, WORKLOAD_COLUMNS);
+  const page = pagedList(table.rows, "utilWorkloads");
   const rows = filtered.length
     ? page.slice
         .map(
           (item) =>
-            `<tr data-live-resource="${item.id}"><td><div class="resource"><span class="resource-icon">${String(item.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(item.name)}<div class="muted mono workload-host" title="${escapeHTML(item.node === "—" ? "Where this runs is not known" : `Runs on ${item.node}`)}">${item.node === "—" ? "—" : `↳ ${escapeHTML(item.node)}`}</div></div></div></td><td class="mono">${item.type}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${item.health}</td>${
+            `<tr data-live-resource="${escapeHTML(item.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(item.type).slice(0, 2).toUpperCase())}</span><div>${escapeHTML(item.name)}<div class="muted mono workload-host" title="${escapeHTML(item.node === "—" ? "Where this runs is not known" : `Runs on ${item.node}`)}">${item.node === "—" ? "—" : `↳ ${escapeHTML(item.node)}`}</div></div></div></td><td class="mono">${escapeHTML(item.type)}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${escapeHTML(item.health)}</td>${
               item.measured
                 ? `<td class="mono num ${usageTone(item.cpu)}">${item.cpu.toFixed(1)}%</td><td class="mono num ${usageTone(item.memory)}">${item.memory.toFixed(1)}%</td>`
                 : `<td class="mono num muted" title="This resource type does not report usage yet">—</td><td class="mono num muted">—</td>`
-            }<td class="mono num">${item.memoryBytes ? formatBytes(item.memoryBytes) : "—"}</td><td class="mono num">${item.memoryLimitBytes ? formatBytes(item.memoryLimitBytes) : "No limit"}</td><td class="mono num">${item.processes || "—"}</td></tr>`,
+            }<td class="mono num">${item.memoryBytes ? formatBytes(item.memoryBytes) : "—"}</td><td class="mono num">${item.memoryLimitBytes ? formatBytes(item.memoryLimitBytes) : "No limit"}</td>${
+              item.hasDisk
+                ? `<td class="mono num" title="${escapeHTML(`Read ${formatBytes(item.diskRead)} · written ${formatBytes(item.diskWrite)} since start`)}">${formatBytes(item.diskRead + item.diskWrite)}</td>`
+                : `<td class="mono num muted">—</td>`
+            }${
+              item.network === null
+                ? `<td class="mono num muted">—</td>`
+                : `<td class="mono num" title="${escapeHTML(`RX ${formatBytes(item.networkRx)}/s · TX ${formatBytes(item.networkTx)}/s`)}">${formatBytes(item.network)}/s</td>`
+            }<td class="mono num">${item.processes || "—"}</td></tr>`,
         )
         .join("")
-    : '<tr><td colspan="8"><div class="empty">No workload matches the current filters</div></td></tr>';
+    : '<tr><td colspan="10"><div class="empty">No workload matches the current filters</div></td></tr>';
 
   const unmeasured = workloads.filter((item) => !item.measured).length;
   // A count on its own reads as a failure. Most of these are processes
@@ -1276,13 +1366,8 @@ function workloadsSection(workloads, badge) {
     note +
     card(
       "Workloads by usage",
-      `<div class="table-wrap"><table class="table"><thead><tr><th>Workload</th><th>Type</th><th>Health</th><th class="num">CPU</th><th class="num">Memory</th><th class="num">Memory used</th><th class="num">Limit</th><th class="num">Processes</th></tr></thead><tbody>${rows}</tbody></table></div>${page.bar}`,
-      `<span class="chip-row">${[["cpu", "By CPU"], ["memory", "By memory"]]
-        .map(
-          ([key, label]) =>
-            `<button class="filter-chip ${(state.workloadSort || "cpu") === key ? "active" : ""}" data-workload-sort="${key}">${label}</button>`,
-        )
-        .join("")}</span><span class="muted">${filtered.length} of ${workloads.length}${unmeasured ? ` · ${unmeasured} not sampled` : ""}</span>`,
+      `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${rows}</tbody></table></div>${page.bar}`,
+      `<span class="muted">${filtered.length} of ${workloads.length}${unmeasured ? ` · ${unmeasured} not sampled` : ""}</span>`,
     )
   );
 }
@@ -1294,7 +1379,7 @@ function unmanagedResourcesPage() {
       "Unmanaged resources",
       "Manually catalogued resources without an installed agent",
       `<button class="btn btn-primary" data-action="create-resource">+ Add resource</button>`,
-    ) + card("Unmanaged resources", liveResourceTable(data))
+    ) + card("Unmanaged resources", liveResourceTable(data, "unmanaged"))
   );
 }
 
@@ -1603,6 +1688,23 @@ function fleetPage() {
   // From the overview, which counts every kind: the resource list the console
   // keeps leaves processes out, so counting it said "0 processes".
   const count = (type) => state.liveOverview?.types?.[type] || 0;
+  const inventoryOf = (a) => invByAgent.get(a.id) || {};
+  const table = sortedTable("agents", data, [
+    {
+      key: "pick",
+      className: "pick-col",
+      label: offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : "",
+    },
+    { key: "name", label: "Agent", value: (a) => a.hostname },
+    { key: "status", label: "Status", value: (a) => a.status },
+    { key: "version", label: "Version", value: (a) => a.version },
+    { key: "os", label: "Operating system", value: (a) => a.labels?.os || inventoryOf(a).os },
+    { key: "cores", label: "Cores", num: true, value: (a) => inventoryOf(a).cpuCount || null },
+    { key: "memory", label: "Memory", num: true, value: (a) => inventoryOf(a).memoryBytes || null },
+    { key: "capabilities", label: "Capabilities", value: (a) => (a.capabilities || []).join(", ") },
+    { key: "seen", label: "Last seen", value: (a) => instant(a.lastSeenAt) },
+    { key: "action", label: "Action", className: "col-actions" },
+  ]);
   return (
     pageHead(
       "Agents",
@@ -1610,12 +1712,12 @@ function fleetPage() {
       `<span class="${state.apiOnline ? "ok" : "critical"}"><i class="dot"></i>API ${state.apiOnline ? "connected" : "offline"}</span><button class="btn btn-primary" data-action="install-agent">Install agent</button><button class="btn" data-action="uninstall-agent">Uninstall agent</button>`,
     ) +
     rolloutBanner() +
-    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.length && offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : ""}</th><th>Agent</th><th>Status</th><th>Version</th><th>Operating system</th><th class="num">Cores</th><th class="num">Memory</th><th>Capabilities</th><th>Last seen</th><th class="col-actions">Action</th></tr></thead><tbody>${
+    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
       data.length
-        ? data
+        ? table.rows
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${a.id}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${a.status}</td><td class="mono">${a.version}</td><td>${a.labels?.os || inv.os || "—"}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${a.capabilities.join(", ")}</td><td class="mono muted">${formatTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${a.id}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${a.id}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML(a.capabilities.join(", "))}</td><td class="mono muted">${formatTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${a.id}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
@@ -1837,7 +1939,15 @@ function operationsPage() {
   const count = (key) => all.filter((o) => o.status === key).length;
   const tile = (key, label, value, sub, tone) =>
     `<button class="kpi-filter ${status === key ? "active" : ""}" data-op-status="${key}">${kpi(label, value, sub, tone)}</button>`;
-  const { slice, bar } = pagedList(data, "operations");
+  const table = sortedTable("operations", data, [
+    { key: "task", label: "Task", value: (o) => o.type },
+    { key: "status", label: "Status", value: (o) => statusText(o.status) },
+    { key: "target", label: "Target", value: (o) => o.targetIds.join(", ") },
+    { key: "requester", label: "Requested by", value: (o) => o.requestedBy },
+    { key: "updated", label: "Updated", value: (o) => instant(o.updatedAt) },
+    { key: "actions", label: "Actions" },
+  ]);
+  const { slice, bar } = pagedList(table.rows, "operations");
   return (
     pageHead(
       "Task history",
@@ -1845,7 +1955,7 @@ function operationsPage() {
       `<button class="btn" data-action="refresh-data">Refresh</button><button class="btn" data-action="create-batch">+ New batch…</button><button class="btn btn-primary" data-action="create-operation">+ Run diagnostic</button>`,
     ) +
     batchCards() +
-    `<div class="grid kpis">${tile("all", "ALL TASKS", String(all.length), "Every request", count("failed") ? "" : "calm")}${tile("running", "RUNNING", String(count("running")), "Executing now", "info")}${tile("awaiting_approval", "AWAITING APPROVAL", String(count("awaiting_approval")), "Blocked on review", "warn")}${tile("failed", "FAILED", String(count("failed")), "Needs attention", count("failed") ? "critical" : "calm")}</div><div class="filterbar"><input id="op-filter" placeholder="Filter by task, target, requester, or reason…" value="${escapeHTML(state.opQuery || "")}">${status === "all" && !query ? "" : `<span class="mono muted">${data.length} of ${all.length}</span>`}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Task</th><th>Status</th><th>Target</th><th>Requested by</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((o) => `<tr data-action="view-operation" data-operation-id="${escapeHTML(o.id)}"><td><div class="resource"><span class="resource-icon">OP</span><div>${escapeHTML(o.type)}<div class="muted line-clip">${escapeHTML(o.reason || o.id)}</div></div></div></td><td class="${statusTone(o.status)}"><i class="dot"></i>${statusText(o.status)}</td><td>${o.targetIds.map((id) => `<button class="link mono" data-live-resource="${escapeHTML(id)}">${escapeHTML(id)}</button>`).join(", ")}</td><td>${escapeHTML(o.requestedBy)}</td><td class="mono muted">${formatWhen(o.updatedAt)}</td><td>${o.status === "awaiting_approval" ? `<button class="btn btn-sm btn-primary" data-action="approve-operation" data-operation-id="${escapeHTML(o.id)}">Approve</button>` : `<button class="btn btn-sm" data-action="view-operation" data-operation-id="${escapeHTML(o.id)}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No task matches this filter" : "No operations requested"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("all", "ALL TASKS", String(all.length), "Every request", count("failed") ? "" : "calm")}${tile("running", "RUNNING", String(count("running")), "Executing now", "info")}${tile("awaiting_approval", "AWAITING APPROVAL", String(count("awaiting_approval")), "Blocked on review", "warn")}${tile("failed", "FAILED", String(count("failed")), "Needs attention", count("failed") ? "critical" : "calm")}</div><div class="filterbar"><input id="op-filter" placeholder="Filter by task, target, requester, or reason…" value="${escapeHTML(state.opQuery || "")}">${status === "all" && !query ? "" : `<span class="mono muted">${data.length} of ${all.length}</span>`}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? slice.map((o) => `<tr data-action="view-operation" data-operation-id="${escapeHTML(o.id)}"><td><div class="resource"><span class="resource-icon">OP</span><div>${escapeHTML(o.type)}<div class="muted line-clip">${escapeHTML(o.reason || o.id)}</div></div></div></td><td class="${statusTone(o.status)}"><i class="dot"></i>${statusText(o.status)}</td><td>${o.targetIds.map((id) => `<button class="link mono" data-live-resource="${escapeHTML(id)}">${escapeHTML(id)}</button>`).join(", ")}</td><td>${escapeHTML(o.requestedBy)}</td><td class="mono muted">${formatWhen(o.updatedAt)}</td><td>${o.status === "awaiting_approval" ? `<button class="btn btn-sm btn-primary" data-action="approve-operation" data-operation-id="${escapeHTML(o.id)}">Approve</button>` : `<button class="btn btn-sm" data-action="view-operation" data-operation-id="${escapeHTML(o.id)}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No task matches this filter" : "No operations requested"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -1914,13 +2024,21 @@ function incidentsPage() {
   const icount = (key) => all.filter(imatch[key]).length;
   const itile = (key, label, value, sub, tone) =>
     `<button class="kpi-filter ${filter === key ? "active" : ""}" data-incident-filter="${key}">${kpi(label, value, sub, tone)}</button>`;
+  const table = sortedTable("incidents", data, [
+    { key: "title", label: "Incident", value: (i) => i.title },
+    { key: "severity", label: "Severity", value: (i) => severityRank(i.severity) },
+    { key: "status", label: "Status", value: (i) => i.status },
+    { key: "commander", label: "Commander", value: (i) => i.commander },
+    { key: "resources", label: "Resources", num: true, value: (i) => (i.resourceIds || []).length },
+    { key: "updated", label: "Updated", value: (i) => instant(i.updatedAt) },
+  ]);
   return (
     pageHead(
       "Incidents",
       "Coordinate response and document infrastructure incidents",
       `<button class="btn btn-primary" data-action="create-incident">+ Declare incident</button>`,
     ) +
-    `<div class="grid kpis">${itile("active", "ACTIVE", String(icount("active")), "Declared incidents", icount("active") ? "critical" : "calm")}${itile("investigating", "INVESTIGATING", String(icount("investigating")), "Under investigation", icount("investigating") ? "warn" : "calm")}${itile("mitigating", "MITIGATING", String(icount("mitigating")), "Actions in progress", "info")}${itile("resolved", "RESOLVED", String(icount("resolved")), "Closed incidents", "ok")}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Commander</th><th>Resources</th><th>Updated</th></tr></thead><tbody>${data.length ? data.map((i) => `<tr data-incident="${i.id}"><td><div class="resource"><span class="resource-icon">IN</span><div>${escapeHTML(i.title)}<div class="mono muted">${i.id}</div></div></div></td>${severityCell(i.severity)}<td><span class="status-pill ${i.status === "resolved" ? "ok" : "warn"}">${escapeHTML(i.status)}</span></td><td>${i.commander || "Unassigned"}</td><td>${(i.resourceIds || []).length}</td><td class="mono muted">${formatWhen(i.updatedAt)}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No incident matches this filter" : "No active incidents"}</div></td></tr>`}</tbody></table></div></div>`
+    `<div class="grid kpis">${itile("active", "ACTIVE", String(icount("active")), "Declared incidents", icount("active") ? "critical" : "calm")}${itile("investigating", "INVESTIGATING", String(icount("investigating")), "Under investigation", icount("investigating") ? "warn" : "calm")}${itile("mitigating", "MITIGATING", String(icount("mitigating")), "Actions in progress", "info")}${itile("resolved", "RESOLVED", String(icount("resolved")), "Closed incidents", "ok")}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? table.rows.map((i) => `<tr data-incident="${escapeHTML(i.id)}"><td><div class="resource"><span class="resource-icon">IN</span><div>${escapeHTML(i.title)}<div class="mono muted">${escapeHTML(i.id)}</div></div></div></td>${severityCell(i.severity)}<td><span class="status-pill ${i.status === "resolved" ? "ok" : "warn"}">${escapeHTML(i.status)}</span></td><td>${escapeHTML(i.commander || "Unassigned")}</td><td class="num">${(i.resourceIds || []).length}</td><td class="mono muted">${formatWhen(i.updatedAt)}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No incident matches this filter" : "No active incidents"}</div></td></tr>`}</tbody></table></div></div>`
   );
 }
 
@@ -1981,13 +2099,22 @@ function alertRulesPage() {
   let data = state.liveAlertRules,
     silences = state.liveAlertSilences,
     now = Date.now();
+  const table = sortedTable("alertRules", data, [
+    { key: "name", label: "Rule", value: (r) => r.name },
+    { key: "condition", label: "Condition", value: (r) => (r.kind === "service" ? (r.units || []).join(", ") : metricLabel(r.metric)) },
+    { key: "duration", label: "Duration", value: (r) => durationSeconds(r.duration) },
+    { key: "severity", label: "Severity", value: (r) => severityRank(r.severity) },
+    { key: "scope", label: "Scope", value: (r) => r.scopePath || "*" },
+    { key: "status", label: "Status", value: (r) => (r.enabled ? 0 : 1) },
+    { key: "actions", label: "Actions" },
+  ]);
   return (
     pageHead(
       "Alert rules",
       "Manage metric thresholds, watched services, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Reason</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="prose">${s.reason ? `<span data-i18n-skip>${escapeHTML(s.reason)}</span>` : '<span class="muted">—</span>'}${s.noticeId ? `<div class="muted"><span>Notice no.</span> <span class="mono" data-i18n-skip>${escapeHTML(s.noticeId)}</span></div>` : ""}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="silence-alerts" data-silence-id="${escapeHTML(s.id)}">Alerts</button> <button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="7"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? table.rows.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td class="mono">${escapeHTML(r.duration)}</td>${severityCell(r.severity)}<td><span class="scope-badge">${escapeHTML(r.scopePath || "*")}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${escapeHTML(r.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${escapeHTML(r.id)}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Reason</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="prose">${s.reason ? `<span data-i18n-skip>${escapeHTML(s.reason)}</span>` : '<span class="muted">—</span>'}${s.noticeId ? `<div class="muted"><span>Notice no.</span> <span class="mono" data-i18n-skip>${escapeHTML(s.noticeId)}</span></div>` : ""}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="silence-alerts" data-silence-id="${escapeHTML(s.id)}">Alerts</button> <button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="7"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -2667,6 +2794,7 @@ const ROUTE_FIELDS = [
   "incidentFilter",
   "logSource",
   "utilTab",
+  "sorts",
 ];
 
 // The ones that travel in the query string, and the state key each maps to.
@@ -2711,6 +2839,11 @@ function routeURL() {
     if (value && value !== fallback) query.set(param, value);
   }
   if (state.page === "infrastructure" && state.query) query.set("q", state.query);
+  const sort = state.sorts[pageSortTable()];
+  if (sort) {
+    query.set("sort", sort.key);
+    query.set("order", sort.dir);
+  }
   const search = query.toString();
   return search ? `${path}?${search}` : path;
 }
@@ -2724,8 +2857,34 @@ function syncURL() {
   } catch {}
 }
 
+// The table whose sort a page's link carries: the list the page leads with.
+function pageSortTable() {
+  if (state.selectedResourceId || state.selectedAgentId || state.selectedIncidentId) return "";
+  const util = { nodes: "utilNodes", workloads: "utilWorkloads", groups: "utilGroups" };
+  const tables = {
+    infrastructure: "resources",
+    utilization: util[state.utilTab],
+    alerts: "alerts",
+    incidents: "incidents",
+    fleet: "agents",
+    "alert-rules": "alertRules",
+    jobs: "operations",
+  };
+  return tables[state.page] || "";
+}
+
 // State from the current URL, for first load and unrecognized history entries.
 async function applyLocation() {
+  await applyRouteLocation();
+  const params = new URLSearchParams(location.search);
+  const table = pageSortTable();
+  if (table && params.get("sort")) {
+    const dir = params.get("order") === "desc" ? "desc" : "asc";
+    state.sorts = { ...state.sorts, [table]: { key: params.get("sort"), dir } };
+  }
+}
+
+async function applyRouteLocation() {
   const [, section, id] = location.pathname.split("/");
   const params = new URLSearchParams(location.search);
   const tab = params.get("tab");
@@ -6165,12 +6324,28 @@ function bind() {
         render();
       }),
   );
-  document.querySelectorAll("[data-workload-sort]").forEach(
+  document.querySelectorAll("[data-sort-table]").forEach(
     (button) =>
       (button.onclick = () => {
-        state.workloadSort = button.dataset.workloadSort;
-        state.pager.utilWorkloads = 0;
-        render();
+        const { sortTable: table, sortKey: key } = button.dataset;
+        const sort = nextSort(state.sorts[table], key);
+        state.sorts = { ...state.sorts, [table]: sort };
+        if (!sort) delete state.sorts[table];
+        // A new order starts at its first page. The table id is its pager's key.
+        state.pager[table] = 0;
+        syncURL();
+        // The header is drawn anew; focus goes back to it for the next key press.
+        const refocus = () =>
+          [...document.querySelectorAll("[data-sort-table]")]
+            .find((el) => el.dataset.sortTable === table && el.dataset.sortKey === key)
+            ?.focus();
+        if (table === "resources") {
+          state.resourceOffset = 0;
+          loadResources(state.query).then(refocus);
+        } else {
+          render();
+          refocus();
+        }
       }),
   );
   document.querySelectorAll("[data-util-filter]").forEach(
@@ -7415,6 +7590,12 @@ function formatCaptureTime(value) {
   return value.includes("T") ? formatWhen(value) : value;
 }
 
+// A table's header row and its rows, in the order its header sort asks for.
+function sortedTable(table, rows, columns) {
+  const sort = state.sorts[table] || null;
+  return { head: sortHead(table, sort, columns), rows: sortRows(rows, sort, columns) };
+}
+
 // One page of `items`, with a bar only when the list runs past a page.
 function pagedList(items, key) {
   const { offset } = pageOf(state.pager[key] || 0, items.length);
@@ -7433,6 +7614,11 @@ async function loadResources(query = "", silent = false) {
       parameters.set("lifecycle", state.resourceLifecycle);
     parameters.set("limit", PAGE_SIZE);
     parameters.set("offset", state.resourceOffset);
+    const sort = state.sorts.resources;
+    if (sort && RESOURCE_SERVER_SORTS.has(sort.key)) {
+      parameters.set("sort", sort.key);
+      parameters.set("order", sort.dir);
+    }
     let result = aliasedItems(await api("/api/v1/resources?" + parameters.toString()));
     state.liveFilteredResources = result.items || [];
     state.liveResourceTotal = result.total ?? state.liveFilteredResources.length;

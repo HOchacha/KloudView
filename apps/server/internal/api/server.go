@@ -695,6 +695,16 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_time", err.Error())
 		return
 	}
+	order, err := parseResourceOrder(r.URL.Query().Get("sort"), r.URL.Query().Get("order"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_sort", err.Error())
+		return
+	}
+	// A cursor names a place in the store's order, which a sorted list is not in.
+	if order.key != nil && r.URL.Query().Get("cursor") != "" {
+		writeError(w, http.StatusBadRequest, "invalid_cursor", "cursor paging follows the default order; page a sorted list with offset")
+		return
+	}
 	alertHealth := s.activeAlertHealth()
 	maintenance := s.inMaintenance(time.Now().UTC())
 	onlineAgents := s.onlineAgentIDs(time.Now().UTC())
@@ -726,6 +736,7 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request) {
 		}
 		filtered = append(filtered, resource)
 	}
+	order.apply(filtered)
 	total := len(filtered)
 	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
 		parts, valid := decodeCursor(cursor, 3)
@@ -745,8 +756,10 @@ func (s *Server) listResources(w http.ResponseWriter, r *http.Request) {
 	response := map[string]any{"items": filtered[offset:end], "total": total, "limit": limit, "offset": offset}
 	if end < total {
 		response["nextOffset"] = end
-		last := filtered[end-1]
-		response["nextCursor"] = encodeCursor(string(last.Type), last.Name, last.ID)
+		if order.key == nil {
+			last := filtered[end-1]
+			response["nextCursor"] = encodeCursor(string(last.Type), last.Name, last.ID)
+		}
 	}
 	writeJSON(w, http.StatusOK, response)
 }
