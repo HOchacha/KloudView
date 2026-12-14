@@ -161,3 +161,76 @@ func TestFleetFiguresWithoutInventoryAreThePlainMean(t *testing.T) {
 		t.Fatalf("cpu %v memory %v, want the plain mean 30", summary.CPUAvg, summary.MemoryAvg)
 	}
 }
+
+// A restart reloads a day of samples, among them those of processes the
+// store has since pruned, so the store holds samples of resources it does not
+// know. Production read Live disk 0.0% for "13867 hosts", its chart 8.8% and
+// Trends 1.3%: every surface counted those samples as hosts with an empty
+// disk. Disk is the mean of the online hosts that reported, on every surface,
+// and the count is of those hosts.
+func TestFleetDiskIsTheSameOnEverySurface(t *testing.T) {
+	memory := store.NewMemory()
+	now := time.Now().UTC()
+	host := func(id string, kind domain.ResourceType) {
+		agentID := "agent-" + id
+		memory.UpsertResource(domain.Resource{ID: id, Name: id, Type: kind, AgentID: agentID, Health: domain.HealthHealthy})
+		memory.UpsertAgent(domain.Agent{ID: agentID, NodeID: id, LastSeenAt: now})
+		memory.PutInventory(domain.AgentInventory{AgentID: agentID, NodeID: id, Data: map[string]any{"cpuCount": 8.0, "memoryBytes": 16e9}, ObservedAt: now})
+	}
+	host("hv-1", domain.ResourceHypervisor)
+	host("node-1", domain.ResourceNode)
+	// Enrolled and online, but no sample yet: it has no disk figure to give.
+	host("node-new", domain.ResourceNode)
+	memory.AddMetric(domain.MetricSample{ResourceID: "hv-1", CPU: 20, Memory: 20, Disk: 30, Timestamp: now})
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-1", CPU: 20, Memory: 20, Disk: 70, Timestamp: now})
+	memory.UpsertResource(domain.Resource{ID: "vm-1", Name: "vm-1", Type: domain.ResourceVM, AgentID: "agent-hv-1", Health: domain.HealthHealthy})
+	memory.AddMetric(domain.MetricSample{ResourceID: "vm-1", CPU: 50, Memory: 50, Timestamp: now})
+	memory.UpsertResource(domain.Resource{ID: "ctr-1", Name: "ctr-1", Type: domain.ResourceContainer, AgentID: "agent-node-1", Health: domain.HealthHealthy})
+	memory.AddMetric(domain.MetricSample{ResourceID: "ctr-1", CPU: 5, Memory: 5, Timestamp: now})
+	for i := range 200 {
+		memory.AddMetric(domain.MetricSample{ResourceID: fmt.Sprintf("process-pruned-%d", i), CPU: 0.1, Memory: 0.1, Timestamp: now})
+	}
+	handler := New(memory, "test-token", "").Handler()
+	get := func(path string, into any) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		authorize(request)
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", path, recorder.Code, recorder.Body.String())
+		}
+		if err := json.Unmarshal(recorder.Body.Bytes(), into); err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+	}
+	const wantDisk = 50.0
+
+	var summary domain.MetricSummary
+	get("/api/v1/metrics/summary", &summary)
+	if summary.DiskAvg != wantDisk || summary.Count != 2 {
+		t.Errorf("live: disk %v over %d hosts, want %v over 2", summary.DiskAvg, summary.Count, wantDisk)
+	}
+
+	var chart struct{ Items []domain.MetricPoint }
+	get("/api/v1/metrics/timeseries?minutes=60&bucketSeconds=60", &chart)
+	if len(chart.Items) == 0 || chart.Items[len(chart.Items)-1].Disk != wantDisk {
+		t.Errorf("host utilization chart: %+v, want its latest disk %v", chart.Items, wantDisk)
+	}
+
+	var utilization struct {
+		Fleet struct {
+			Disk float64 `json:"disk"`
+		} `json:"fleet"`
+		Series []struct {
+			Disk float64 `json:"disk"`
+		} `json:"series"`
+	}
+	get("/api/v1/utilization", &utilization)
+	if utilization.Fleet.Disk != wantDisk {
+		t.Errorf("utilization fleet disk = %v, want %v", utilization.Fleet.Disk, wantDisk)
+	}
+	if len(utilization.Series) == 0 || utilization.Series[len(utilization.Series)-1].Disk != wantDisk {
+		t.Errorf("trends: %+v, want its latest disk %v", utilization.Series, wantDisk)
+	}
+}

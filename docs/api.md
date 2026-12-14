@@ -112,10 +112,10 @@ Group health includes direct members, the members of all descendant groups, and 
 
 The fleet's figures are the same computation everywhere: `/metrics/summary` with no resource (also `metrics` in the overview), each `/metrics/timeseries` bucket, and the `fleet` and `groups` rollups of `/utilization`.
 
-- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures.
+- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures. A sample whose resource the server no longer holds, such as a pruned process's reloaded after a restart, counts nowhere.
 - CPU and Memory are the share of the hosts' cores and memory in use, from each host's inventory, so a large host counts for more than a small one. A host with no inventory is left out of CPU and Memory unless no host has one, in which case they are the plain mean.
-- Disk is the mean across hosts.
-- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts, and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
+- Disk is the mean of the hosts' root filesystem in use. Agents report it as a share, not in bytes, so there is no capacity to weigh it by. A host that has not sent a sample yet is not in any figure.
+- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts in the figures, which the console shows as "hosts reporting", and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
 - `/metrics/summary?resourceId=` returns that one resource's own figures, whatever its kind.
 
 `GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
