@@ -23,6 +23,17 @@ type AuditRetention struct {
 // for the whole window.
 var DefaultAuditRetention = AuditRetention{MaxAge: 90 * 24 * time.Hour, MaxPeople: 25000, MaxMachine: 5000}
 
+// MaxAuditRetentionDays bounds a configured window. Days past about 106,000
+// overflow time.Duration into a negative age, which puts the cutoff in the
+// future and drops every event.
+const MaxAuditRetentionDays = 3650
+
+// AuditRetentionDays is a configured number of days as a window, at most
+// MaxAuditRetentionDays.
+func AuditRetentionDays(days int) time.Duration {
+	return time.Duration(min(days, MaxAuditRetentionDays)) * 24 * time.Hour
+}
+
 // auditLog holds each kind oldest first, in the order events were added.
 type auditLog struct {
 	retention AuditRetention
