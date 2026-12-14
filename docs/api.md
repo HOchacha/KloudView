@@ -98,6 +98,8 @@ Processes are usually most of a fleet. `GET /api/v1/relations?excludeTypes=proce
 
 `GET /api/v1/overview?groupType=rack` computes group health and cell data on the server so the browser does not re-aggregate the full detail data. `groupType` accepts a group type such as `rack`, `service`, or `cluster`.
 
+`total` counts every resource the caller can read, and `types` breaks the same set down by kind (`node`, `hypervisor`, `vm`, `container`, `process`), so a screen that loads only some kinds can still give the fleet's counts.
+
 Overview results for the same identity, scope, and query are reused on the server for 2 seconds. The response's `X-KloudView-Cache` value is `hit` or `miss`. Cache entries are limited to 256.
 
 The heatmap payload can be reduced server-side with `groupId`, `health`, `anomalies=true`, and `cellLimit`. The default cell limit is 1000 and the maximum is 5000; the response's `cellTotal`, `cellLimit`, and `cellsTruncated` indicate the displayed range. When limited, cells are returned in priority order: Critical, Warning, Unknown, Maintenance, then Healthy. KPIs and group aggregates are based on the full fleet regardless of cell filters and limits.
@@ -106,7 +108,15 @@ The heatmap payload can be reduced server-side with `groupId`, `health`, `anomal
 
 Group health includes direct members, the members of all descendant groups, and child resources linked through `hosts`, `runs`, and `contains` relations, without duplication. As a result, VM and Container failures propagate to the health of the parent environment, data center, and rack. `depends_on` is not an ownership hierarchy, so it does not propagate group membership or scope.
 
-`GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the average CPU, Memory, and Disk per bucket for the specified interval. `resourceIds=a,b,…` (at most 1000) narrows the series to those resources, such as one group's nodes; ids the caller may not read are left out rather than refused. The network summary provides the counter delta of the last two samples as bytes/sec.
+`GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the fleet's CPU, Memory, and Disk per bucket for the specified interval. `resourceIds=a,b,…` (at most 1000) narrows the series to those hosts, such as one group's nodes; ids the caller may not read are left out rather than refused. The network summary provides the counter delta of the last two samples as bytes/sec.
+
+The fleet's figures are the same computation everywhere: `/metrics/summary` with no resource (also `metrics` in the overview), each `/metrics/timeseries` bucket, and the `fleet` and `groups` rollups of `/utilization`.
+
+- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures.
+- CPU and Memory are the share of the hosts' cores and memory in use, from each host's inventory, so a large host counts for more than a small one. A host with no inventory is left out of CPU and Memory unless no host has one, in which case they are the plain mean.
+- Disk is the mean across hosts.
+- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts, and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
+- `/metrics/summary?resourceId=` returns that one resource's own figures, whatever its kind.
 
 `GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
 
@@ -184,9 +194,30 @@ Every resource's network is stored as cumulative byte counters (`networkRx`, `ne
 - **VMs** report rates. The server turns them into counters by adding rate × elapsed time to the previous sample, so the rate read back equals the rate that was sent. A rate that is not a number or is negative counts as 0. A rate above 10¹² B/s (about 8 Tbit/s) is held at that value, and the counter saturates instead of wrapping.
 - **Fleet totals** (`/metrics/summary` with no resource, and `/metrics/timeseries`) sum nodes and hypervisors only. A guest's traffic leaves through its host's NIC and is already in the host's number. A guest requested by ID reports its own traffic.
 
-Alert rule metrics support `cpu`, `memory`, `disk`, `network_rx_rate`, and `network_tx_rate`. The network rate threshold unit is bytes/sec.
+An alert rule's `metric` names one reading from the metric catalog (`apps/server/internal/domain/metrics_catalog.go`). Any other name is refused with 400. A fixed name is used as is. A family is a prefix plus one mount, disk or NIC, as the agent names it: `/` is `fs_root` and `/var/lib/mysql` is `fs_var_lib_mysql`. A fixed name wins over a family it also starts with, so `link_down` is the count, not the link of a NIC called `down`. Names follow the sample rule: lowercase letters, digits and `_`, at most 48 characters.
 
-Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. CPU, Memory, and Disk thresholds must be 0–100, the Network threshold must be 0 or greater, and severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
+| Name | Unit | Reading |
+|---|---|---|
+| `cpu`, `memory`, `disk` | percent | Share of cores, memory, and the root filesystem |
+| `network_rx_rate`, `network_tx_rate` | rate | Node throughput across physical NICs, bytes/sec |
+| `swap` | percent | Swap in use. A host without swap sends nothing |
+| `cpu_iowait` | percent | CPU time spent waiting on disk I/O |
+| `fs_max`, `inode_max` | percent | The fullest local mount, so one rule covers every mount |
+| `disk_util_max` | percent | Busy time of the busiest physical disk |
+| `nfs_stalled` | count | NFS mounts that did not answer within 2 seconds |
+| `link_down` | count | Physical NICs without carrier |
+| `ntp_synced` | bool | 1 while the kernel clock is synchronized |
+| `ntp_maxerror_ms` | ms | The kernel's upper bound on clock error, not the error itself |
+| `oom_kills`, `throttled_usec`, `throttled_count` | count | Container counters since the container started |
+| `fs_<mount>`, `inode_<mount>`, `nfs_<mount>` | percent | One mount's space or inodes in use |
+| `disk_util_<dev>` | percent | One physical disk's busy time |
+| `link_<nic>` | bool | 1 while the NIC has carrier |
+| `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
+| `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+
+A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
+
+Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
 `/api/v1/alert-silences` suppresses alerts based on a time window of up to 30 days, a hierarchical scope, a tag selector, and optionally `resourceIds` (up to 500 resources, each of which must exist and be in the caller's scope; empty means no narrowing). A resource covered by an active silence, or set to `maintenance` by hand, reports `health: maintenance`, ahead of alert-derived and stale health. When an active window is created, existing matching alerts transition to `silenced`, and new matching alerts are not created within the window.
 
@@ -195,6 +226,12 @@ An Incident must include at least one resource or an existing alert. The resourc
 ## Audit queries
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
+
+`actor` narrows to one actor by name, or to `people` for every signed-in person (neither `agent` nor `anonymous`). `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
+
+Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
+
+Events are kept 90 days. People's events and machine events (`agent`, `anonymous`) are capped apart, at 25,000 and 5,000, so that refused agents retrying cannot push out what people did. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 

@@ -9,6 +9,8 @@ import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
   alertPickNoun,
+  familyChoices,
+  metricReading,
   pickedForDelete,
   batchProgress,
   bulkOutcome,
@@ -23,15 +25,20 @@ import {
   incidentTitleFor,
   formatBytes,
   guestTags,
+  hostUsage,
   keyValues,
   localDateTime,
   networkShares,
+  percentAxisTop,
+  percentDelta,
+  rateTick,
   setHTML,
   statusClass,
   terminalDockView,
   uplinkRates,
   PAGE_SIZE,
   pageOf,
+  usageTone,
 } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
@@ -237,18 +244,18 @@ function chartAxis(top, format) {
 }
 
 const percentTick = (value) => `${Math.round(value)}%`;
-const rateTick = (value) => formatBytes(value).replace(" ", "");
 
 function chart() {
   let data = state.liveMetricSeries;
   if (!data.length)
     return `<div class="card-body"><span class="sk sk-chart"></span></div>`;
+  const top = percentAxisTop(data.flatMap((p) => [p.cpu, p.memory, p.disk]));
   let path = (key) =>
       data
         .map((point, index) => {
           let x = data.length === 1 ? 400 : (index / (data.length - 1)) * 800;
           let y =
-            118 - Math.max(0, Math.min(100, Number(point[key] || 0))) * 1.12;
+            118 - (Math.max(0, Math.min(top, Number(point[key] || 0))) / top) * 112;
           return `${index ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
         })
         .join(" "),
@@ -260,7 +267,7 @@ function chart() {
         }),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${latest.count} samples in bucket</span></div><div class="spark-area">${chartAxis(100, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${latest.count} samples in bucket</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 // Throughput chart: bytes/s on its own axis, scaled to peak.
@@ -299,9 +306,10 @@ function liveResourceKpis() {
     return `<div class="section-label">Live telemetry</div><div class="grid kpis">${["LIVE CPU", "LIVE MEMORY", "LIVE DISK", "NETWORK RX", "NETWORK TX"].map((label) => kpi(label, '<span class="sk sk-line"></span>', "Waiting for data")).join("")}</div>`;
   if (!m.count) return "";
   let fmt = (v) => Number(v || 0).toFixed(1) + "%";
-  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${m.count} reporting resources · ${m.observedAt ? new Date(m.observedAt).toLocaleTimeString() : "waiting"}</div><div class="grid kpis">${/* These are the mean across reporting resources, which is a different number
-      from the core-weighted figure in Capacity & usage further down the page.
-      Both were labelled just "CPU", so the two disagreed with no explanation. */ ""}${kpi("LIVE CPU", fmt(m.cpuAvg), `Mean per resource · peak ${fmt(m.cpuMax)}`, m.cpuMax > 90 ? "critical" : "info")}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Mean per resource · peak ${fmt(m.memoryMax)}`, m.memoryMax > 90 ? "critical" : "")}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean per resource · peak ${fmt(m.diskMax)}`, m.diskMax > 90 ? "critical" : "")}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
+  // The same figure as Capacity & usage and the utilization page: the online
+  // hosts' share of cores and memory in use. Guests and processes run on
+  // those hosts, so their load is already in it.
+  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${m.count} hosts reporting · ${m.observedAt ? new Date(m.observedAt).toLocaleTimeString() : "waiting"}</div><div class="grid kpis">${kpi("LIVE CPU", fmt(m.cpuAvg), `Of host cores · busiest ${fmt(m.cpuMax)}`, usageTone(m.cpuAvg))}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Of host memory · busiest ${fmt(m.memoryMax)}`, usageTone(m.memoryAvg))}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean across hosts · fullest ${fmt(m.diskMax)}`, usageTone(m.diskAvg))}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
 }
 // Verdict banner: current overall state.
 function statusHero() {
@@ -322,14 +330,12 @@ function capacitySummary() {
   const u = state.liveUtilization;
   if (!u || !u.fleet.coresTotal) return "";
   const f = u.fleet;
-  const tone = (v) => (v >= 85 ? "critical" : v >= 60 ? "warn" : "ok");
   const bar = (pct, t) =>
     `<div class="cap-bar"><div class="cap-fill ${t}" style="width:${Math.min(100, pct).toFixed(1)}%"></div></div>`;
   const metricCell = (label, pct, sub) =>
-    `<div class="cap-metric"><div class="cap-head"><span>${label}</span><b class="${tone(pct)}">${pct.toFixed(1)}%</b></div>${bar(pct, tone(pct))}<div class="muted mono">${sub}</div></div>`;
+    `<div class="cap-metric"><div class="cap-head"><span>${label}</span><b class="${usageTone(pct)}">${pct.toFixed(1)}%</b></div>${bar(pct, usageTone(pct))}<div class="muted mono">${sub}</div></div>`;
   return card(
     "Capacity & usage",
-    // "of capacity" separates this from the per-resource mean in Live telemetry.
     `<div class="card-body cap-grid">${metricCell("CPU of capacity", f.cpu, `${f.coresUsed.toFixed(1)} / ${f.coresTotal} cores · ${(f.coresTotal - f.coresUsed).toFixed(0)} free`)}${metricCell("Memory of capacity", f.memory, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`)}<div class="cap-flags"><div><b class="${f.saturated ? "critical" : "ok"}">${f.saturated}</b><span class="muted">saturated</span></div><div><b class="${f.idle ? "warn" : ""}">${f.idle}</b><span class="muted">idle</span></div></div></div>`,
     `<button class="btn btn-sm" data-page="utilization">View utilization</button>`,
     "span-2",
@@ -380,7 +386,7 @@ function overview() {
     liveResourceKpis() +
     `${fleetFilters}<div class="grid dashboard-grid">${capacitySummary()}${/* Paired rather than stacked full-width: both are sparse on a small fleet,
       and two full-width rows of mostly empty card pushed the charts and the
-      attention list below the fold. */ ""}${card("Group health", groupCards(), seg)}${card("Infrastructure heatmap", heatmap(heatTier), `${typeSeg}${metric}`)}${card("Resource utilization", chart(), `<select id="metric-window" class="time-select"><option value="60" ${state.metricMinutes === 60 ? "selected" : ""}>Last 1 hour</option><option value="360" ${state.metricMinutes === 360 ? "selected" : ""}>Last 6 hours</option><option value="1440" ${state.metricMinutes === 1440 ? "selected" : ""}>Last 24 hours</option></select>`)}${card("Network throughput", networkChart())}${card("Attention required", attention(), `<button class="btn btn-sm" data-page="alerts">View all</button>`, "span-2")}</div>`
+      attention list below the fold. */ ""}${card("Group health", groupCards(), seg)}${card("Infrastructure heatmap", heatmap(heatTier), `${typeSeg}${metric}`)}${card("Host utilization", chart(), `<select id="metric-window" class="time-select"><option value="60" ${state.metricMinutes === 60 ? "selected" : ""}>Last 1 hour</option><option value="360" ${state.metricMinutes === 360 ? "selected" : ""}>Last 6 hours</option><option value="1440" ${state.metricMinutes === 1440 ? "selected" : ""}>Last 24 hours</option></select>`)}${card("Network throughput", networkChart())}${card("Attention required", attention(), `<button class="btn btn-sm" data-page="alerts">View all</button>`, "span-2")}</div>`
   );
 }
 
@@ -844,11 +850,10 @@ function utilizationPage() {
   const chip = (key, label) =>
     `<button class="filter-chip ${filter === key ? "active" : ""}" data-util-filter="${key}">${label}</button>`;
   const filterbar = `<div class="filterbar"><input id="util-filter" placeholder="Filter nodes…" value="${escapeHTML(state.utilQuery || "")}">${chip("all", `All nodes ${u.nodes.length}`)}${chip("saturated", `Saturated ${f.saturated}`)}${chip("idle", `Idle ${f.idle}`)}</div>`;
-  const tone = (v) => (v >= 85 ? "critical" : v >= 60 ? "warn" : "ok");
   // Same vocabulary as the map legend, so a state reads identically in both.
   const badge = (s) =>
     `<span class="status-pill ${s === "saturated" ? "critical" : s === "idle" ? "warn" : "ok"}">${LOAD_LABELS[s] || s}</span>`;
-  const kpis = `<div class="grid kpis">${kpi("TOTAL CPU", `${f.cpu.toFixed(1)}%`, `${f.coresUsed.toFixed(1)} / ${f.coresTotal} cores`, tone(f.cpu))}${kpi("TOTAL MEMORY", `${f.memory.toFixed(1)}%`, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`, tone(f.memory))}${kpi("CPU HEADROOM", `${(f.coresTotal - f.coresUsed).toFixed(0)}`, "cores available")}${kpi("IDLE", String(f.idle), "under 10% used", f.idle ? "warn" : "")}${kpi("SATURATED", String(f.saturated), "over 85% used", f.saturated ? "critical" : "ok")}</div>`;
+  const kpis = `<div class="grid kpis">${kpi("TOTAL CPU", `${f.cpu.toFixed(1)}%`, `${f.coresUsed.toFixed(1)} / ${f.coresTotal} cores`, usageTone(f.cpu))}${kpi("TOTAL MEMORY", `${f.memory.toFixed(1)}%`, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`, usageTone(f.memory))}${kpi("CPU HEADROOM", `${(f.coresTotal - f.coresUsed).toFixed(0)}`, "cores available")}${kpi("IDLE", String(f.idle), "under 10% used", f.idle ? "warn" : "")}${kpi("SATURATED", String(f.saturated), "over 85% used", f.saturated ? "critical" : "ok")}</div>`;
   const nodePage = pagedList(filtered, "utilNodes");
   const nodeRows = filtered.length
     ? nodePage.slice
@@ -982,7 +987,7 @@ function utilizationPage() {
       `<span class="muted">${filtered.length} of ${u.nodes.length} nodes</span>`,
     );
 
-  const workloadsTab = workloadsSection(workloads, tone, badge);
+  const workloadsTab = workloadsSection(workloads, badge);
 
   const groupsTab = card(
     "Group rollup",
@@ -1221,7 +1226,7 @@ function workloadOrder(by) {
   return (a, b) => b.cpu - a.cpu || b.memory - a.memory;
 }
 
-function workloadsSection(workloads, tone, badge) {
+function workloadsSection(workloads, badge) {
   const type = state.workloadType || "all";
   const query = (state.workloadQuery || "").toLowerCase();
   const filtered = workloads.filter(
@@ -1244,7 +1249,7 @@ function workloadsSection(workloads, tone, badge) {
           (item) =>
             `<tr data-live-resource="${item.id}"><td><div class="resource"><span class="resource-icon">${String(item.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(item.name)}<div class="muted mono workload-host" title="${escapeHTML(item.node === "—" ? "Where this runs is not known" : `Runs on ${item.node}`)}">${item.node === "—" ? "—" : `↳ ${escapeHTML(item.node)}`}</div></div></div></td><td class="mono">${item.type}</td><td class="${healthTone(item.health)}"><i class="dot"></i>${item.health}</td>${
               item.measured
-                ? `<td class="mono num ${tone(item.cpu)}">${item.cpu.toFixed(1)}%</td><td class="mono num ${tone(item.memory)}">${item.memory.toFixed(1)}%</td>`
+                ? `<td class="mono num ${usageTone(item.cpu)}">${item.cpu.toFixed(1)}%</td><td class="mono num ${usageTone(item.memory)}">${item.memory.toFixed(1)}%</td>`
                 : `<td class="mono num muted" title="This resource type does not report usage yet">—</td><td class="mono num muted">—</td>`
             }<td class="mono num">${item.memoryBytes ? formatBytes(item.memoryBytes) : "—"}</td><td class="mono num">${item.memoryLimitBytes ? formatBytes(item.memoryLimitBytes) : "No limit"}</td><td class="mono num">${item.processes || "—"}</td></tr>`,
         )
@@ -1455,22 +1460,14 @@ function infraMapPage() {
     }
   }
   const groupBox = (name, type, list) => {
-    const agg = list.reduce(
-      (a, n) => {
-        const u = utilByNode.get(n.id) || cells.get(n.id) || {};
-        a.cpu += Number(u.cpu || 0);
-        a.mem += Number(u.memory || 0);
-        a.disk += Number(u.disk || 0);
-        a.rx += Number(u.networkRx || 0);
-        a.tx += Number(u.networkTx || 0);
-        return a;
-      },
-      { cpu: 0, mem: 0, disk: 0, rx: 0, tx: 0 },
-    );
-    const n = list.length || 1;
+    const figures = list.map((n) => utilByNode.get(n.id) || cells.get(n.id) || {});
+    // The same figure as the line beside it, which the server computes the
+    // same way for these hosts.
+    const usage = hostUsage(figures);
+    const rate = (key) => figures.reduce((sum, u) => sum + Number(u[key] || 0), 0);
     const trend = mapTrend(list.map((node) => node.id));
     const spark = (key, color) => tinySpark(trend.map((point) => Number(point[key] || 0)), color);
-    const stat = `${list.length} nodes · CPU ${(agg.cpu / n).toFixed(0)}%${spark("cpu", "#629cf6")} · MEM ${(agg.mem / n).toFixed(0)}%${spark("memory", "#9d85f5")} · DSK ${(agg.disk / n).toFixed(0)}%${spark("disk", "#f2b84b")} · NET↓ ${formatBytes(agg.rx)}/s${spark("networkRxRate", "#45d49b")} · NET↑ ${formatBytes(agg.tx)}/s${spark("networkTxRate", "#3fb8c9")}`;
+    const stat = `${list.length} hosts · CPU ${usage.cpu.toFixed(0)}%${spark("cpu", "#629cf6")} · MEM ${usage.memory.toFixed(0)}%${spark("memory", "#9d85f5")} · DSK ${usage.disk.toFixed(0)}%${spark("disk", "#f2b84b")} · NET↓ ${formatBytes(rate("networkRx"))}/s${spark("networkRxRate", "#45d49b")} · NET↑ ${formatBytes(rate("networkTx"))}/s${spark("networkTxRate", "#3fb8c9")}`;
     return `<div class="map-group"><div class="map-group-head"><div class="map-group-title"><span class="map-group-name">${escapeHTML(name)}</span>${type ? `<span class="map-type">${escapeHTML(type)}</span>` : ""}</div><div class="map-group-stat muted" title="Lines show the last hour">${stat}</div></div><div class="map-nodes">${list.map(nodeTile).join("")}</div></div>`;
   };
   const boxes = [...buckets.entries()]
@@ -1494,14 +1491,12 @@ function infraMapPage() {
           .join("")}`
       : ""
   }</div>`;
-  const totals = {
-    vm: state.liveResources.filter((r) => r.type === "vm").length,
-    container: state.liveResources.filter((r) => r.type === "container").length,
-  };
+  const total = (type) => state.liveResources.filter((r) => r.type === type).length;
   const filtered = visible.length !== nodes.length;
+  // Nodes and hypervisors apart, as the heatmap counts them.
   const counts = filtered
-    ? `${visible.length} of ${nodes.length} nodes`
-    : `${nodes.length} nodes · ${totals.vm} VMs · ${totals.container} containers`;
+    ? `${visible.length} of ${nodes.length} hosts`
+    : `${total("node")} nodes · ${total("hypervisor")} hypervisors · ${total("vm")} VMs · ${total("container")} containers`;
   const legend = `<div class="map-legend"><span class="mono muted">${counts}</span><span class="map-key"><i class="map-swatch idle"></i>Idle</span><span class="map-key"><i class="map-swatch normal"></i>Normal</span><span class="map-key"><i class="map-swatch busy"></i>Busy</span><span class="map-key"><i class="map-swatch saturated"></i>Saturated</span></div>`;
 
   return (
@@ -1605,8 +1600,9 @@ function fleetPage() {
   const invByAgent = new Map(
     state.liveInventories.map((r) => [r.agentId, r.data || {}]),
   );
-  const count = (type) =>
-    state.liveResources.filter((r) => r.type === type).length;
+  // From the overview, which counts every kind: the resource list the console
+  // keeps leaves processes out, so counting it said "0 processes".
+  const count = (type) => state.liveOverview?.types?.[type] || 0;
   return (
     pageHead(
       "Agents",
@@ -1982,7 +1978,7 @@ function alertRulesPage() {
       "Manage metric thresholds, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${escapeHTML(metricLabel(r.metric))}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -2380,11 +2376,14 @@ function liveLogsSection(nodes, target, level, query, scope) {
     `<button class="kpi-filter ${level === key ? "active" : ""}" data-log-level="${key}">${kpi(label, String(count(key)), sub, tone)}</button>`;
 
   // Counts cover every severity, including the ones never shipped as lines, so
-  // "is this normal" has a denominator.
+  // "is this normal" has a denominator. Labelled, so "54689 Info" beside
+  // "LINES 30" reads as what the node logged rather than lines gone missing.
+  const counted = LOG_PRIORITIES.filter(([name, priority]) => totals[name] && PRIORITY_LABELS[priority]);
   const volume =
-    scope !== "live"
+    scope !== "live" || (!counted.length && !containerTotal)
       ? ""
-      : LOG_PRIORITIES.filter(([name, priority]) => totals[name] && PRIORITY_LABELS[priority])
+      : `<span class="muted">Logged on the node</span>` +
+        counted
           .map(
             ([name, priority]) =>
               `<span class="tag-chip"><b class="mono">${totals[name]}</b> ${escapeHTML(t(PRIORITY_LABELS[priority]))}</span>`,
@@ -2412,14 +2411,11 @@ function liveLogsSection(nodes, target, level, query, scope) {
     .join("")}</select><select id="log-window"><option value="60" selected>Last hour</option><option value="360">Last 6 hours</option><option value="1440">Last 24 hours</option></select><input id="log-filter" placeholder="Filter lines…" value="${escapeHTML(state.logQuery || "")}">${/* The pager already carries the matched total; this only adds a fact when a
      filter has narrowed the window. */ ""}${shown.length < lines.length ? `<span class="mono muted">${shown.length} of ${lines.length} match</span>` : ""}</div>`;
 
-  // Counters cover every severity; only warnings and worse, plus login
-  // activity, are shipped as lines. Stated, so the chips below are not read as
-  // lines being withheld.
-  const debug = totals.debug || 0;
-  const note =
-    debug > 0
-      ? `<div class="page-sub" style="margin:-4px 0 12px">Every severity but debug streams in as it happens. The ${debug} debug entries in this window are counted only — reach them with a journal read.${windowStart ? ` Held since ${new Date(windowStart).toLocaleString()}.` : ""}</div>`
-      : "";
+  // Counters cover every severity; only login and kernel lines are shipped.
+  // Stated, so the chips beside the list are not read as lines being withheld.
+  const note = volume
+    ? `<div class="page-sub" style="margin:-4px 0 12px">Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node.${windowStart ? ` Held since ${new Date(windowStart).toLocaleString()}.` : ""}</div>`
+    : "";
   return (
     `<div class="grid kpis">${tile("all", "LINES", "Streamed as they happen")}${tile("error", "ERRORS", "Error and worse", count("error") ? "critical" : "calm")}${tile("warn", "WARNINGS", "Warnings", count("warn") ? "warn" : "calm")}${tile("auth", "ACCESS", "Sessions and sudo")}</div>` +
     note +
@@ -3088,50 +3084,62 @@ function modal(
         (el) => !el.disabled && el.offsetParent !== null,
       );
   (firstField || $("#modal-root [data-close]"))?.focus();
-  // Threshold unit follows the metric: a percentage for cpu/memory/disk, a
-  // byte-rate selector for the network metrics.
-  const metricSelect = $("#rule-metric");
-  if (metricSelect) {
+  // Threshold unit follows the metric: a byte-rate selector for a rate, a
+  // suffix for anything else.
+  if ($("#rule-metric")) {
     const applyUnit = () => {
-      const spec = METRIC_UNITS[metricSelect.value] || METRIC_UNITS.cpu;
+      const spec = readingOf($("#rule-metric").value);
       const rate = spec.unit === "rate";
       $("#rule-threshold-unit").style.display = rate ? "" : "none";
       $("#rule-threshold-unit-text").style.display = rate ? "none" : "";
-      // A counter is a count, so it carries neither a percent sign nor a
-      // ceiling of 100.
-      $("#rule-threshold-unit-text").textContent = spec.unit === "count" ? "" : "%";
-      $("#rule-threshold").max = spec.max ?? "";
-      setHTML($("#rule-metric-hint"), spec.hint);
+      $("#rule-threshold-unit-text").textContent = UNIT_SUFFIX[spec.unit] || "";
+      $("#rule-threshold").max = UNIT_MAX[spec.unit] ?? "";
+      setHTML(
+        $("#rule-metric-hint"),
+        escapeHTML(spec.hint || "A reading a node sends, such as fs_root or link_eth0."),
+      );
     };
     // The whole condition read back as one sentence, so the operator, the
     // number, its unit, and the duration are seen together.
     const preview = () => {
-      const spec = METRIC_UNITS[metricSelect.value] || METRIC_UNITS.cpu;
+      const metric = $("#rule-metric").value;
+      const spec = readingOf(metric);
       const raw = $("#rule-threshold").value.trim();
       const unit =
         spec.unit === "rate"
           ? " " + $("#rule-threshold-unit").selectedOptions[0]?.textContent
-          : spec.unit === "count"
-            ? ""
-            : "%";
+          : UNIT_SUFFIX[spec.unit] || "";
       const duration = $("#rule-duration")?.value.trim() || "0s";
       setHTML(
         $("#rule-preview"),
         raw === ""
           ? "Enter a threshold to see when this rule fires."
           : escapeHTML(
-              `Fires when ${metricLabel(metricSelect.value)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
+              `Fires when ${metricLabel(metric)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
             ),
       );
     };
-    metricSelect.onchange = () => {
+    const changed = () => {
       applyUnit();
       preview();
     };
+    // "Another reading…" swaps the select for a text box under the same id, for
+    // a mount or NIC no node has reported yet.
+    $("#rule-metric").onchange = (event) => {
+      if (event.target.value === "__custom__") {
+        const input = document.createElement("input");
+        input.placeholder = "fs_var_lib_mysql";
+        event.target.removeAttribute("id");
+        input.id = "rule-metric";
+        event.target.replaceWith(input);
+        input.oninput = changed;
+        input.focus();
+      }
+      changed();
+    };
     ["#rule-operator", "#rule-threshold-unit"].forEach((s) => ($(s).onchange = preview));
     ["#rule-threshold", "#rule-duration"].forEach((s) => $(s) && ($(s).oninput = preview));
-    applyUnit();
-    preview();
+    changed();
   }
   // Checkbox pickers: filter by text, kind, and "selected" without
   // rebuilding the list, so a tick stays while the filter moves around it.
@@ -3457,27 +3465,19 @@ function incidentResourceItems(checked) {
   ];
 }
 
-// What each metric measures and the unit its threshold is given in.
-const METRIC_UNITS = {
-  cpu: { unit: "%", max: 100, hint: "Share of all cores, averaged over the sample." },
-  memory: { unit: "%", max: 100, hint: "Share of installed memory in use." },
-  disk: { unit: "%", max: 100, hint: "Share of the root filesystem in use." },
-  network_rx_rate: { unit: "rate", hint: "Inbound throughput on the node's physical NICs." },
-  network_tx_rate: { unit: "rate", hint: "Outbound throughput on the node's physical NICs." },
-  // Counters, not shares. They only rise, so a threshold is a count since the
-  // container started rather than a level it sits at, and the hint says so:
-  // "> 0" means it has happened at all.
-  oom_kills: { unit: "count", hint: "Times the kernel killed something in this container. Over 0 means it has happened at all." },
-  throttled_usec: { unit: "count", hint: "Microseconds the kernel held this container off the CPU for exceeding its quota." },
-  throttled_count: { unit: "count", hint: "Periods in which this container was held off the CPU." },
-};
-// A stored threshold in the unit its metric is read in: a share as a
-// percentage, a rate as bytes per second scaled to KB/MB/GB, a counter bare.
+// How a threshold reads in each unit of the server's metric catalog.
+const UNIT_SUFFIX = { percent: "%", ms: " ms" };
+const UNIT_MAX = { percent: 100, bool: 1 };
+// The catalog entry for a metric, or a bare count for a name it does not know,
+// so an unknown name is shown as typed rather than as a percentage.
+const readingOf = (metric) =>
+  metricReading(state.metricCatalog, metric) || { name: metric, unit: "count", label: metric, hint: "" };
+// A stored threshold in the unit its metric is read in: a rate as bytes per
+// second scaled to KB/MB/GB, anything else with its suffix.
 function thresholdLabel(rule) {
-  const spec = METRIC_UNITS[rule.metric];
-  if (!spec || spec.unit === "count") return String(rule.threshold);
-  if (spec.unit === "rate") return `${formatBytes(rule.threshold)}/s`;
-  return `${rule.threshold}%`;
+  const { unit } = readingOf(rule.metric);
+  if (unit === "rate") return `${formatBytes(rule.threshold)}/s`;
+  return `${rule.threshold}${UNIT_SUFFIX[unit] || ""}`;
 }
 const RATE_UNITS = [
   ["B/s", 1],
@@ -3976,32 +3976,20 @@ const LOAD_LABELS = {
   saturated: "Saturated",
 };
 
-// Display names for the metric identifiers the API stores, and what a rule can
-// be written against. The first five are shares of capacity; the rest are
-// counters the kernel keeps.
-const METRIC_LABELS = {
-  cpu: "CPU",
-  memory: "Memory",
-  disk: "Disk",
-  network_rx_rate: "Network (RX rate)",
-  network_tx_rate: "Network (TX rate)",
-  oom_kills: "OOM kills",
-  throttled_usec: "CPU throttled (µs)",
-  throttled_count: "CPU throttled (periods)",
+// A fixed reading reads as its label; one mount's or NIC's reading is its
+// name, fs_var_lib_mysql, which says which one better than any label.
+const metricLabel = (metric) => {
+  const reading = readingOf(metric);
+  return reading.family ? metric : reading.label;
 };
-const metricLabel = (metric) => METRIC_LABELS[metric] || metric;
-
-// Counters carry meaning as a change, not a level. The console marks which
-// kind of number a rule compares, so a threshold is not read as a rate.
-const COUNTER_METRICS = new Set(["oom_kills", "throttled_usec", "throttled_count"]);
 
 // Rule summaries are stored with the metric identifier; substitute the display
 // name so existing alerts read the same as new ones.
-const summaryLabel = (summary) =>
-  `${summary || ""}`.replace(
-    new RegExp(`^(${Object.keys(METRIC_LABELS).join("|")})\\b`),
-    (metric) => metricLabel(metric),
-  );
+const summaryLabel = (summary) => {
+  const text = `${summary || ""}`;
+  const metric = /^[a-z][a-z0-9_]*/.exec(text)?.[0];
+  return metric ? metricLabel(metric) + text.slice(metric.length) : text;
+};
 
 // Identities that can be assigned: local accounts and teams.
 function knownSubjects(includeTeams = false) {
@@ -4072,7 +4060,7 @@ function tagChip(pair) {
 function alertRuleFields(rule = {}) {
   // A network threshold is stored in bytes/second; show it in the largest unit
   // that keeps the number readable.
-  const isRate = (rule.metric || "cpu").startsWith("network_");
+  const isRate = readingOf(rule.metric || "cpu").unit === "rate";
   const parts = isRate ? rateParts(rule.threshold) : null;
   const thresholdValue = isRate ? parts.value : (rule.threshold ?? 90);
   const thresholdScale = isRate ? parts.scale : 1;
@@ -4084,7 +4072,16 @@ function alertRuleFields(rule = {}) {
     ["<", "< below"],
     ["<=", "≤ at or below"],
   ];
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>METRIC</label><select id="rule-metric">${Object.keys(METRIC_LABELS).map((x) => `<option value="${x}" ${x === (rule.metric || "cpu") ? "selected" : ""}>${metricLabel(x)}</option>`).join("")}</select><div class="field-hint" id="rule-metric-hint">${METRIC_UNITS[rule.metric || "cpu"].hint}</div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+}
+// Fixed readings by label, then each mount, disk and NIC a node reported under
+// its family, then a way to type a name no node has sent yet.
+function metricSelect(selected) {
+  const option = (name, text) =>
+    `<option value="${escapeHTML(name)}" ${name === selected ? "selected" : ""}>${escapeHTML(text)}</option>`;
+  const fixed = state.metricCatalog.filter((reading) => !reading.family);
+  const groups = familyChoices(state.metricCatalog, state.reportedMetrics, selected);
+  return `<select id="rule-metric">${fixed.map((reading) => option(reading.name, reading.label)).join("")}${groups.map(({ reading, names }) => `<optgroup label="${escapeHTML(t(reading.label))}" data-i18n-skip>${names.map((name) => option(name, name)).join("")}</optgroup>`).join("")}<option value="__custom__">Another reading…</option></select>`;
 }
 function alertRulePayload(rule = {}) {
   return {
@@ -4094,7 +4091,7 @@ function alertRulePayload(rule = {}) {
     operator: $("#rule-operator").value,
     threshold:
       Number($("#rule-threshold").value) *
-      ($("#rule-metric").value.startsWith("network_")
+      (readingOf($("#rule-metric").value).unit === "rate"
         ? Number($("#rule-threshold-unit").value) || 1
         : 1),
     duration: $("#rule-duration").value,
@@ -7057,12 +7054,11 @@ function resourceTrend(samples, resource) {
     const latest = points.at(-1);
     const first = points[0];
     const change = isPct ? latest[key] - first[key] : 0;
-    const arrow = change > 0.5 ? "▲" : change < -0.5 ? "▼" : "→";
     const current = isPct
       ? `${latest[key].toFixed(1)}%`
       : `${formatBytes(latest[key])}/s`;
     const axis = chartAxis(top, isPct ? percentTick : rateTick);
-    return `<div class="mini-trend"><div class="mini-trend-head"><span><i style="background:${color}"></i>${label}</span><b class="mono">${current}</b>${isPct ? `<span class="mono muted">${arrow} ${change >= 0 ? "+" : ""}${change.toFixed(1)}</span>` : ""}</div><div class="spark-area">${axis}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="${color}" stroke-width="2"/></svg>${markLayer}</div></div>`;
+    return `<div class="mini-trend"><div class="mini-trend-head"><span><i style="background:${color}"></i>${label}</span><b class="mono">${current}</b>${isPct ? `<span class="mono muted" title="Change since ${escapeHTML(formatWhen(first.timestamp))}, in percentage points">${percentDelta(change)}</span>` : ""}</div><div class="spark-area">${axis}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path}" fill="none" stroke="${color}" stroke-width="2"/></svg>${markLayer}</div></div>`;
   };
   const span = formatWhen(points[0].timestamp);
   // Only what was actually measured gets a line. Nothing reads a process's
@@ -7624,6 +7620,8 @@ async function refresh() {
     if (superseded()) return;
     state.liveOperations = operations.items || [];
     state.liveAlertRules = rules.items || [];
+    state.metricCatalog = rules.metrics || [];
+    state.reportedMetrics = rules.reportedMetrics || [];
 	    state.liveAlertSilences = silences.items || [];
 	    state.liveAlertInhibitions = inhibitions.items || [];
 	    state.liveNotificationChannels = notificationChannels.items || [];

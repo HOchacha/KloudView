@@ -481,6 +481,18 @@ type AuditEvent struct {
 	Metadata  map[string]string `json:"metadata,omitempty"`
 }
 
+// Actors that are not a signed-in person.
+const (
+	AuditActorAgent     = "agent"
+	AuditActorAnonymous = "anonymous"
+)
+
+// ByPerson reports whether a signed-in person did this, rather than an agent
+// or a caller nobody authenticated.
+func (e AuditEvent) ByPerson() bool {
+	return e.Actor != AuditActorAgent && e.Actor != AuditActorAnonymous
+}
+
 // LogLine is one line the agent shipped continuously: warning and worse, plus
 // authentication activity at any severity. Repeat folds identical messages in
 // one reporting window.

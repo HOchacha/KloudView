@@ -164,7 +164,7 @@ export function fleetVerdict(overview, alerts, agents) {
           `${warn} warning${warn === 1 ? "" : "s"} across the fleet${mutedLabel ? ` · ${mutedLabel}` : ""}`,
         ]
       : ["!", "Alerts are silenced", `${mutedLabel} · the condition is still there`],
-    ok: ["✓", "All systems operational", `${total} resources reporting`],
+    ok: ["✓", "All systems operational", `${total} resources monitored`],
     pending: ["–", "No resources reporting", "Install an agent to see the fleet here"],
   }[level];
   return {
@@ -283,6 +283,60 @@ export function formatBytes(value) {
     unit++;
   }
   return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+// The CPU, memory and disk of some hosts, as the server's domain.Usage gives
+// them for the fleet and for each group: the share of the hosts' cores and
+// memory in use, and their mean disk. A host whose agent is offline is left
+// out; with no capacity known the share falls back to the plain mean. Hosts
+// are /utilization nodes: { cpu, memory, disk, cores, memoryBytes, metricsStale }.
+export function hostUsage(hosts) {
+  const live = hosts.filter((host) => !host.metricsStale);
+  const sum = { cores: 0, coresUsed: 0, mem: 0, memUsed: 0, cpu: 0, memory: 0, disk: 0 };
+  for (const host of live) {
+    const cpu = Number(host.cpu || 0);
+    const memory = Number(host.memory || 0);
+    const cores = Number(host.cores || 0);
+    const memoryBytes = Number(host.memoryBytes || 0);
+    sum.cores += cores;
+    sum.coresUsed += (cores * cpu) / 100;
+    sum.mem += memoryBytes;
+    sum.memUsed += (memoryBytes * memory) / 100;
+    sum.cpu += cpu;
+    sum.memory += memory;
+    sum.disk += Number(host.disk || 0);
+  }
+  const share = (used, total, plain) =>
+    total > 0 ? (used / total) * 100 : live.length ? plain / live.length : 0;
+  return {
+    cpu: share(sum.coresUsed, sum.cores, sum.cpu),
+    memory: share(sum.memUsed, sum.mem, sum.memory),
+    disk: share(0, 0, sum.disk),
+  };
+}
+
+// A rate axis label. Every network figure is per second, the axis included.
+export const rateTick = (value) => `${formatBytes(value).replace(" ", "")}/s`;
+
+// The color a usage percentage is shown in. It follows the figure on screen,
+// never another one such as the peak beside it.
+export function usageTone(percent) {
+  return percent >= 85 ? "critical" : percent >= 60 ? "warn" : "ok";
+}
+
+// The top of a percentage chart's axis: the smallest of 20, 40, 60, 80 and 100
+// that holds every value. A fleet at 3% would be a line along the floor of a
+// 0-100 box; the floor of 20 keeps a 1% wobble from filling the chart.
+export function percentAxisTop(values) {
+  const peak = Math.max(0, ...values.map((value) => Number(value) || 0));
+  return Math.min(100, Math.max(20, Math.ceil(peak / 20) * 20));
+}
+
+// The change in a percentage over a window, in percentage points: "+17.0%"
+// would read as 17 percent of the earlier value.
+export function percentDelta(change) {
+  const arrow = change > 0.5 ? "▲" : change < -0.5 ? "▼" : "→";
+  return `${arrow} ${change >= 0 ? "+" : ""}${change.toFixed(1)} pp`;
 }
 
 export function localDateTime(value) {
@@ -444,6 +498,37 @@ export function uplinkRates(values) {
   return [...byNic.values()].sort(
     (a, b) => b.rx + b.tx - (a.rx + a.tx) || a.name.localeCompare(b.name),
   );
+}
+
+// The catalog entry a rule's metric falls under, read the way the server reads
+// it: a fixed name first, so link_down is a count rather than the link of a
+// NIC called "down", then the family whose prefix it extends.
+export function metricReading(catalog, name) {
+  const metric = String(name || "");
+  return (
+    catalog.find((reading) => !reading.family && reading.name === metric) ||
+    catalog.find(
+      (reading) =>
+        reading.family && metric.length > reading.name.length && metric.startsWith(reading.name),
+    )
+  );
+}
+
+// The per-mount, per-disk and per-NIC names a rule form can offer, grouped
+// under their family: what the nodes reported, plus the name the rule being
+// edited already carries so editing never drops it. Families nobody reported
+// are left out.
+export function familyChoices(catalog, reported, current = "") {
+  const groups = new Map();
+  for (const name of new Set([...(reported || []), current].filter(Boolean))) {
+    const reading = metricReading(catalog, name);
+    if (!reading?.family) continue;
+    if (!groups.has(reading)) groups.set(reading, []);
+    groups.get(reading).push(name);
+  }
+  return catalog
+    .filter((reading) => groups.has(reading))
+    .map((reading) => ({ reading, names: groups.get(reading).sort() }));
 }
 
 // The guests a map node hosts, counted by kind and drawn as tags under the
