@@ -43,6 +43,14 @@ test("free text inside an attribute is escaped, or it closes the attribute", () 
   assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
 });
 
+// A watch state comes from the server's inventory reading. One the console has
+// no label for is shown as sent, so it goes through the escape too.
+test("a watch state without a label is escaped", () => {
+  const fallback = source.match(/WATCH_STATES\[w\.state\] \|\| ([^\]]+)\]/);
+  assert.ok(fallback, "the watches tab labels its states from WATCH_STATES");
+  assert.equal(fallback[1], "escapeHTML(w.state)");
+});
+
 // Ids and scope paths come from the API like any other field.
 test("rule and silence ids and scope paths are escaped where interpolated", () => {
   const raw = [

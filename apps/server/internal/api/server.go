@@ -319,7 +319,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	current.Status = "online"
 	current.LastSeenAt = time.Now().UTC()
 	updated := s.store.UpsertAgent(current)
-	s.evaluateServiceRules(updated.ID, current.LastSeenAt)
+	s.evaluateWatchRules(updated.ID, current.LastSeenAt)
 	s.evaluateVMStateRules(updated.ID, current.LastSeenAt)
 	if resource, exists := s.store.Resource(current.NodeID); exists {
 		if resource.Attributes == nil {
@@ -448,7 +448,7 @@ func (s *Server) putInventory(w http.ResponseWriter, r *http.Request) {
 	inventory := domain.AgentInventory{AgentID: agent.ID, NodeID: agent.NodeID, Data: data, ObservedAt: time.Now().UTC()}
 	s.reconcileInventory(inventory)
 	stored := s.store.PutInventory(inventory)
-	s.evaluateServiceRules(agent.ID, inventory.ObservedAt)
+	s.evaluateWatchRules(agent.ID, inventory.ObservedAt)
 	s.evaluateVMStateRules(agent.ID, inventory.ObservedAt)
 	writeJSON(w, http.StatusOK, stored)
 }
@@ -1436,7 +1436,7 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 }
 
 // alertKey names one condition the server tracks: a rule on a resource, and
-// for a service rule one of the units it watches.
+// for a service, process, port or mount rule one of the targets it watches.
 func alertKey(ruleID, resourceID, unit string) string {
 	if unit == "" {
 		return ruleID + ":" + resourceID
@@ -2077,11 +2077,16 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listAlertRules(w http.ResponseWriter, r *http.Request) {
 	items := []domain.AlertRule{}
 	for _, rule := range s.store.ListAlertRules() {
-		if s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: rule.ScopePath, Tags: rule.Selector}).Allowed {
+		if s.mayReadAlertRule(r, rule) {
 			items = append(items, rule)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r), "reportedServices": s.reportedServices(r)})
+	options := s.reportedWatchOptions(r)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r), "reportedServices": options.Services, "reportedProcesses": options.Processes, "reportedPorts": options.Ports, "reportedMounts": options.Mounts})
+}
+
+func (s *Server) mayReadAlertRule(r *http.Request, rule domain.AlertRule) bool {
+	return s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: rule.ScopePath, Tags: rule.Selector}).Allowed
 }
 
 // reportedFamilyReadings are the per-mount, per-disk and per-NIC names the

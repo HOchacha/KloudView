@@ -1045,7 +1045,25 @@ export const ko = {
   "SERVICE UNITS": "서비스 유닛",
   "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.":
     "노드에서 이 systemd 유닛 중 하나라도 실패·중지·재시작 중이거나 없으면 발동합니다. 유닛마다 알림이 따로 생깁니다.",
-  "Add a unit to see when this rule fires.": "유닛을 추가하면 이 규칙이 언제 발동하는지 표시됩니다.",
+  "Add a target to see when this rule fires.": "감시 대상을 추가하면 이 규칙이 언제 발동하는지 표시됩니다.",
+  "Process running": "프로세스 실행",
+  "Port listening": "포트 수신 대기",
+  "Mount present": "마운트 존재",
+  PORTS: "포트",
+  "MOUNT PATHS": "마운트 경로",
+  "A process name, such as mysqld, or a command-line pattern between slashes, such as /java .*cloudstack/. Fires when no running process matches on a node. Each process raises its own alert.":
+    "mysqld 같은 프로세스 이름, 또는 /java .*cloudstack/처럼 슬래시로 감싼 명령줄 패턴입니다. 노드에서 일치하는 실행 중 프로세스가 없으면 발동합니다. 프로세스마다 알림이 따로 생깁니다.",
+  "A protocol and port, such as tcp/3306 or udp/53, or one address, such as tcp/10.0.0.5:443. Fires when nothing listens there on a node. A socket on 0.0.0.0 or :: counts for every address.":
+    "tcp/3306, udp/53 같은 프로토콜과 포트, 또는 tcp/10.0.0.5:443처럼 주소 하나입니다. 노드에서 그곳을 수신 대기하는 소켓이 없으면 발동합니다. 0.0.0.0이나 ::에 바인딩된 소켓은 모든 주소로 칩니다.",
+  "An absolute path, such as /var/lib/mysql. Fires when nothing is mounted there on a node.":
+    "/var/lib/mysql 같은 절대 경로입니다. 노드에서 그 경로에 마운트된 것이 없으면 발동합니다.",
+  Watched: "감시",
+  "Watched targets": "감시 대상",
+  Since: "감지 시각",
+  Present: "있음",
+  Absent: "없음",
+  "Not reported by this agent": "이 에이전트가 보고하지 않음",
+  "No service, process, port, or mount rule applies to this node": "이 노드에 적용되는 서비스·프로세스·포트·마운트 규칙이 없습니다",
   Acknowledge: "확인",
   Resolve: "해결",
   "No server alerts": "서버 알림 없음",
@@ -1303,7 +1321,7 @@ export const ko = {
   "Incident details": "장애 세부 정보",
 
   // Alert rules / silences / routing
-  "Manage metric thresholds, watched services, duration, severity, and hierarchy scope":
+  "Manage metric thresholds, watched targets, duration, severity, and hierarchy scope":
     "메트릭 임계값, 감시 서비스, 지속 시간, 심각도, 계층 범위를 관리합니다",
   "+ Silence window": "+ 무음 창",
   "+ New rule": "+ 새 규칙",
@@ -1869,8 +1887,14 @@ const patterns = [
     (m) => `${ko[m[1]] ?? m[1]}이(가) ${m[4]} 동안 ${m[3]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[2]]}이면 발동`,
   ],
   [
-    /^Fires when any of (.+) is not active for (.+)$/,
-    (m) => `${m[1]} 중 하나라도 ${m[2]} 동안 active가 아니면 발동`,
+    /^Fires when any of (.+) is not (active|running|listening|mounted) for (.+)$/,
+    (m) =>
+      `${m[1]} 중 하나라도 ${m[3]} 동안 ${{ active: "active가 아니면", running: "실행 중이 아니면", listening: "수신 대기하지 않으면", mounted: "마운트되어 있지 않으면" }[m[2]]} 발동`,
+  ],
+  // A process, port or mount alert's summary: "port tcp/3306 is absent".
+  [
+    /^(process|port|mount) (.+) is (present|absent)$/,
+    (m) => `${{ process: "프로세스", port: "포트", mount: "마운트" }[m[1]]} ${m[2]}: ${m[3] === "present" ? "있음" : "없음"}`,
   ],
   // A service alert's summary: "mysql.service is inactive (activating/auto-restart)".
   [

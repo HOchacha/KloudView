@@ -596,6 +596,49 @@ export function pageOf(offset, total, size = PAGE_SIZE) {
   };
 }
 
+// What a rule can watch on a node besides a reading, and how each kind's
+// targets read as text in the form, the rules table, and an alert: a unit, a
+// process name or a /command pattern/, a port as tcp/443 or tcp/10.0.0.5:443,
+// and a mount path. The same text is the alert's unit.
+export const WATCH_KINDS = {
+  service: { field: "units", read: (unit) => unit, write: (text) => text },
+  process: {
+    field: "processes",
+    read: (target) => (target.name ? target.name : `/${target.command}/`),
+    write: (text) =>
+      text.length > 2 && text.startsWith("/") && text.endsWith("/")
+        ? { command: text.slice(1, -1) }
+        : { name: text },
+  },
+  port: {
+    field: "ports",
+    read: (target) =>
+      `${target.protocol}/${target.address ? `${target.address.includes(":") ? `[${target.address}]` : target.address}:` : ""}${target.port}`,
+    write: (text) => {
+      const [, protocol = "tcp", rest] = /^(?:(tcp|udp)\/)?(.*)$/i.exec(text.trim());
+      const at = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(rest);
+      const target = { protocol: protocol.toLowerCase(), port: Number(at ? at[3] : rest) };
+      if (at) target.address = at[1] || at[2];
+      return target;
+    },
+  },
+  mount: { field: "mounts", read: (path) => path, write: (text) => text },
+};
+
+// A watch rule's targets as text, one per alert it can raise.
+export function watchTargetLabels(rule) {
+  const spec = WATCH_KINDS[rule.kind];
+  return spec ? (rule[spec.field] || []).map(spec.read) : [];
+}
+
+// The condition fields of a rule watching these targets, with every other
+// kind's cleared so an edited rule does not keep its old kind's list.
+export function watchCondition(kind, labels) {
+  const condition = { kind, metric: "", operator: "", threshold: 0 };
+  for (const [other, spec] of Object.entries(WATCH_KINDS)) condition[spec.field] = other === kind ? labels.map(spec.write) : undefined;
+  return condition;
+}
+
 // A host is busy from this share of CPU or memory: the map colours its tile so,
 // and a map sparkline draws a dashed line here.
 export const BUSY_PERCENT = 60;

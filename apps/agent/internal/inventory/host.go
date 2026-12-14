@@ -32,6 +32,16 @@ type Host struct {
 	VMs         []VirtualMachine   `json:"vms"`
 	Containers  []Container        `json:"containers"`
 	Processes   []Process          `json:"processes"`
+	// ProcessesTruncated says the table stopped at processLimit, so a process
+	// missing from it may still run.
+	ProcessesTruncated bool       `json:"processesTruncated,omitempty"`
+	Listeners          []Listener `json:"listeners"`
+	ListenersTruncated bool       `json:"listenersTruncated,omitempty"`
+	Mounts             []Mount    `json:"mounts"`
+	MountsTruncated    bool       `json:"mountsTruncated,omitempty"`
+	// MountsHidden are paths whose mounts the agent cannot see, so a mount
+	// rule on one is unknown rather than present or absent.
+	MountsHidden []string `json:"mountsHidden,omitempty"`
 }
 
 type Disk struct {
@@ -104,7 +114,10 @@ type Process struct {
 
 func Collect() Host {
 	hostname, _ := os.Hostname()
-	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: processes(processLimit)}
+	table, truncated := processes(processLimit)
+	sockets, socketsTruncated := listeners(procRoot)
+	mounted, mountsTruncated, hidden := mounts(procRoot)
+	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden}
 }
 
 func osName() string {
@@ -355,10 +368,10 @@ func parseFormattedContainers(output, runtimeName string) []Container {
 // table is reported.
 const processLimit = 5000
 
-func processes(limit int) []Process {
+func processes(limit int) ([]Process, bool) {
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	items := []Process{}
 	for _, entry := range entries {
@@ -376,9 +389,9 @@ func processes(limit int) []Process {
 	// runaway host, not a sampling policy; heaviest first, so a truncated
 	// report still carries what matters.
 	if limit > 0 && len(items) > limit {
-		items = items[:limit]
+		return items[:limit], true
 	}
-	return items
+	return items, false
 }
 
 func readProcess(pid int) (Process, bool) {
