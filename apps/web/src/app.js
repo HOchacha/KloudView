@@ -3967,19 +3967,39 @@ const EVENT_TAGS = {
 // The one-line installer. Over plain HTTP the script itself is fetched in the
 // clear, so the reviewable form is offered instead of piping it into a shell.
 // The agent runs unprivileged, so each collection needs its own group. The
-// installer grants only what is enabled here.
+// installer grants only what is enabled here. A --no- option is on until turned
+// off; the others are off until asked for. The last two entries let the server
+// act on the host, so the installer refuses them over plain http.
 const INSTALL_OPTIONS = [
   ["logs", "Logs", "--no-logs", "Reads the system journal and /var/log. Needs the systemd-journal and adm groups."],
   ["containers", "Containers", "--no-containers", "Discovers containers and reads their cgroup usage. Needs the container runtime group."],
   ["vms", "Virtual machines", "--no-vms", "Discovers guests and reads their usage from the hypervisor. Needs the libvirt group."],
-  ["terminal", "Remote shell", "--no-terminal", "Offers approval-gated shell sessions on this host."],
-  ["autoUpdate", "Automatic updates", "--no-auto-update", "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again."],
   ["persistentJournal", "Reboot logs", "--no-persistent-journal", "Keeps the journal across reboots. A Storage= the host already sets is left alone."],
+  ["terminal", "Remote shell", "--terminal", "Offers approval-gated shell sessions on this host. Off unless chosen, and only over https.", true],
+  ["autoUpdate", "Automatic updates", "--auto-update", "Lets the server replace the agent binary. Off unless chosen, and only over https. Without it, update the host by running the install command again.", true],
 ];
 
+const installDefaults = () => Object.fromEntries(INSTALL_OPTIONS.map(([key, , flag]) => [key, flag.startsWith("--no-")]));
+
+// The installer's own rule: https, or http to the host itself, where no
+// network lies between the agent and the server.
+function serverUrlIsPrivate(origin) {
+  const { protocol, hostname } = new URL(origin);
+  return protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
+}
+
+// Options the installer would carry out for a server at origin.
+function effectiveInstallOptions(origin, options) {
+  if (serverUrlIsPrivate(origin)) return options;
+  const effective = { ...options };
+  for (const [key, , , , remote] of INSTALL_OPTIONS) if (remote) effective[key] = false;
+  return effective;
+}
+
 function installCommands(origin, token, options = {}) {
+  const effective = effectiveInstallOptions(origin, options);
   const flags = INSTALL_OPTIONS.filter(([key, , flag]) =>
-    flag.startsWith("--no-") ? options[key] === false : options[key] === true,
+    flag.startsWith("--no-") ? effective[key] === false : effective[key] === true,
   )
     .map(([, , flag]) => flag)
     .join(" ");
@@ -3992,11 +4012,16 @@ function installCommands(origin, token, options = {}) {
 // The install block, rebuilt whenever a collection option changes.
 function installBlock(origin, token, options) {
   const commands = installCommands(origin, token, options);
+  const effective = effectiveInstallOptions(origin, options);
+  const plainHttp = !serverUrlIsPrivate(origin);
   const toggles = INSTALL_OPTIONS.map(
-    ([key, label, , hint]) =>
-      `<label class="check-row" title="${escapeHTML(hint)}"><input type="checkbox" data-install-option="${key}" ${options[key] ? "checked" : ""}> ${label}</label>`,
+    ([key, label, , hint, remote]) =>
+      `<label class="check-row" title="${escapeHTML(hint)}"><input type="checkbox" data-install-option="${key}" ${effective[key] ? "checked" : ""} ${remote && plainHttp ? "disabled" : ""}> ${label}</label>`,
   ).join("");
-  return `<div class="form-row" style="margin-top:12px"><label>COLLECTION</label><div class="check-grid">${toggles}</div><div class="field-hint">The installer grants only the group each enabled collection needs.</div></div><div class="form-row"><label>ONE-LINE INSTALL</label><div class="copy-field wrap"><code>${escapeHTML(commands.pipe)}</code><button class="btn btn-sm" data-copy="${escapeHTML(commands.pipe)}">Copy</button></div><div class="field-hint">Verifies the checksum, installs the service, and enrols. Run before the token expires.</div></div>`;
+  const httpWarning = plainHttp
+    ? `<div class="warning-box">Remote shell and automatic updates need https. This console is served over plain http, where anyone on the network path could send a host commands or a binary, so the installer leaves both off.</div>`
+    : "";
+  return `<div class="form-row" style="margin-top:12px"><label>COLLECTION</label><div class="check-grid">${toggles}</div><div class="field-hint">The installer grants only the group each enabled collection needs.</div>${httpWarning}</div><div class="form-row"><label>ONE-LINE INSTALL</label><div class="copy-field wrap"><code>${escapeHTML(commands.pipe)}</code><button class="btn btn-sm" data-copy="${escapeHTML(commands.pipe)}">Copy</button></div><div class="field-hint">Verifies the checksum, installs the service, and enrols. Run before the token expires.</div></div>`;
 }
 
 // Help shown behind the [?] on create and edit dialogs.
@@ -4954,7 +4979,7 @@ async function action(a, el) {
         }),
       });
       const expires = formatTime(issued.token.expiresAt);
-      const options = { logs: true, containers: true, vms: true, terminal: true, autoUpdate: true, persistentJournal: true };
+      const options = installDefaults();
       const header = `<div class="field-hint">Shown once. A bound token is refused from any other host and expires whether or not it is used.</div><div class="copy-field"><code>${escapeHTML(issued.value)}</code><button class="btn btn-sm" data-copy="${escapeHTML(issued.value)}">Copy</button></div><div class="field-hint">Expires at ${escapeHTML(expires)}${issued.token.hostname ? ` · host ${escapeHTML(issued.token.hostname)}` : ""}${issued.token.allowedCidr ? ` · from ${escapeHTML(issued.token.allowedCidr)}` : ""}</div>`;
       const bindInstall = () => {
         document.querySelectorAll("[data-copy]").forEach(

@@ -21,7 +21,7 @@ test("the node detail says whether reboot logs survive a reboot", () => {
 
 // The installer keeps the journal unless the dialog's toggle is turned off.
 test("the install command opts out of the persistent journal only when asked", () => {
-  const all = { logs: true, containers: true, vms: true, terminal: true, autoUpdate: true };
+  const all = { logs: true, containers: true, vms: true, terminal: false, autoUpdate: false };
   assert.doesNotMatch(installCommands("https://kv", "tok", { ...all, persistentJournal: true }).pipe, /journal/);
   assert.match(
     installCommands("https://kv", "tok", { ...all, persistentJournal: false }).pipe,
