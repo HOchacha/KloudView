@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
@@ -459,5 +460,19 @@ func TestUnrolledKindsAreNeitherSweptNorReadFromRollups(t *testing.T) {
 	items, err = database.MetricRange(ctx, "vm-1", now.Add(-40*24*time.Hour), now)
 	if err != nil || len(items) != 1 {
 		t.Fatalf("vm history = %v %v, want its rollup", items, err)
+	}
+}
+
+// One request path with a NUL in it must not stop every later save: jsonb
+// refuses \u0000, and the state document is saved whole.
+func TestAnAuditEventWithANulStillSaves(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	memory.AddAudit(domain.AuditEvent{ID: "nul", Timestamp: time.Now().UTC(), Actor: domain.AuditActorAnonymous, Action: "POST", Target: "/api/v1/\x00\xff", Result: "failed", Metadata: map[string]string{"status": "404"}})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatalf("save after a NUL path: %v", err)
+	}
+	if target := memory.Audit()[0].Target; strings.ContainsRune(target, 0) || !utf8.ValidString(target) {
+		t.Fatalf("target kept %q", target)
 	}
 }

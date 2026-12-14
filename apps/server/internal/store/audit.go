@@ -2,6 +2,7 @@ package store
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -72,6 +73,7 @@ func (l *auditLog) all() []domain.AuditEvent {
 }
 
 func (s *Memory) AddAudit(event domain.AuditEvent) {
+	event = cleanAuditText(event)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.audit.add(event)
@@ -92,4 +94,25 @@ func (s *Memory) Audit() []domain.AuditEvent {
 	s.mu.RUnlock()
 	sort.Slice(items, func(i, j int) bool { return items[i].Timestamp.After(items[j].Timestamp) })
 	return items
+}
+
+// cleanAuditText replaces NUL and invalid UTF-8 in what a caller controls. A
+// request path is the caller's text: one unauthenticated POST to
+// /api/v1/%00 put a NUL in an event, the state document then carried \u0000,
+// which Postgres jsonb refuses, and every later save of the whole document
+// failed.
+func cleanAuditText(event domain.AuditEvent) domain.AuditEvent {
+	clean := func(text string) string {
+		return strings.ReplaceAll(strings.ToValidUTF8(text, "\uFFFD"), "\x00", "\uFFFD")
+	}
+	event.Actor, event.Action, event.Target = clean(event.Actor), clean(event.Action), clean(event.Target)
+	event.Result, event.SourceIP = clean(event.Result), clean(event.SourceIP)
+	if len(event.Metadata) > 0 {
+		metadata := make(map[string]string, len(event.Metadata))
+		for key, value := range event.Metadata {
+			metadata[clean(key)] = clean(value)
+		}
+		event.Metadata = metadata
+	}
+	return event
 }
