@@ -444,6 +444,44 @@ func TestLinkReadingsCountLostCarrierAndErrorRates(t *testing.T) {
 	}
 }
 
+// CRC errors point at a cable or switch port. Like errors and drops they are
+// sent as a rate since the previous sample, never on the first sample, never
+// after the counter went down, and not at all by a driver without the counter.
+func TestLinkReadingsSendCRCErrorsAsARate(t *testing.T) {
+	sysNet := t.TempDir()
+	items := []Interface{{Name: "eno1", Kind: KindPhysical}, {Name: "eno2", Kind: KindPhysical}}
+	crc := func(value int) {
+		writeFile(t, filepath.Join(sysNet, "eno1", "statistics", "rx_crc_errors"), fmt.Sprintf("%d\n", value))
+	}
+	fakeNIC(t, sysNet, "eno1", "1", 0, 0)
+	fakeNIC(t, sysNet, "eno2", "1", 0, 0) // no rx_crc_errors file
+	crc(100)
+	previous := map[string]nicCounters{}
+	start := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	readings := func(at time.Time) map[string]float64 {
+		got := map[string]float64{}
+		for _, item := range linkReadings(sysNet, items, previous, at).nics {
+			got[item.name] = item.value
+		}
+		return got
+	}
+	if got, sent := readings(start)["nic_crc_eno1"]; sent {
+		t.Fatalf("first sample sent nic_crc_eno1 = %v; there is no previous reading", got)
+	}
+	crc(130)
+	got := readings(start.Add(10 * time.Second))
+	if got["nic_crc_eno1"] != 3 {
+		t.Fatalf("nic_crc_eno1 = %v, want 3 per second", got["nic_crc_eno1"])
+	}
+	if _, sent := got["nic_crc_eno2"]; sent || got["nic_errors_eno2"] != 0 {
+		t.Fatalf("eno2 without a CRC counter sent %v", got)
+	}
+	crc(5)
+	if value, sent := readings(start.Add(20 * time.Second))["nic_crc_eno1"]; sent {
+		t.Fatalf("after a CRC counter reset nic_crc_eno1 = %v", value)
+	}
+}
+
 func TestClockSyncComesFromTheKernelStatus(t *testing.T) {
 	// What this host's adjtimex returned with timesyncd synchronised.
 	if got := timexReadings(0x2001, 488000); fmt.Sprint(got) != fmt.Sprint([]reading{{"ntp_synced", 1}, {"ntp_maxerror_ms", 488}}) {

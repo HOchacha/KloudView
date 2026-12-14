@@ -2173,8 +2173,15 @@ function ruleCondition(rule) {
     const targets = watchTargetLabels(rule).join(", ");
     return `<span title="${escapeHTML(`Fires when any of ${targets} ${watch.verb} for ${rule.duration}`)}"><span>${escapeHTML(watch.option)}</span> <span class="mono" data-i18n-skip>${escapeHTML(targets)}</span></span>`;
   }
+  if (rule.operator === "increased") {
+    return `<span title="${escapeHTML(risesSentence(rule.metric, thresholdLabel(rule), rule.duration))}"><span>${escapeHTML(metricLabel(rule.metric))}</span> <span class="mono">Δ &gt; ${escapeHTML(thresholdLabel(rule))}</span></span>`;
+  }
   return `<span title="${escapeHTML(`Fires when ${metricLabel(rule.metric)} stays ${rule.operator} ${thresholdLabel(rule)} for ${rule.duration}`)}"><span>${escapeHTML(metricLabel(rule.metric))}</span> <span class="mono">${escapeHTML(rule.operator)} ${escapeHTML(thresholdLabel(rule))}</span></span>`;
 }
+
+// An "increased" rule read back: how far a counter rose between two samples.
+const risesSentence = (metric, threshold, duration) =>
+  `Fires when ${metricLabel(metric)} rose by more than ${threshold} since the previous sample, for ${duration}`;
 
 function alertRulesPage() {
   let data = state.liveAlertRules,
@@ -3377,6 +3384,10 @@ function modal(
       $("#rule-threshold-unit-text").style.display = rate ? "none" : "";
       $("#rule-threshold-unit-text").textContent = UNIT_SUFFIX[spec.unit] || "";
       $("#rule-threshold").max = UNIT_MAX[spec.unit] ?? "";
+      // Only a counter that keeps its total can rise from one sample to the next.
+      const increased = $('#rule-operator option[value="increased"]');
+      increased.hidden = increased.disabled = !spec.cumulative;
+      if (!spec.cumulative && $("#rule-operator").value === "increased") $("#rule-operator").value = ">";
       setHTML(
         $("#rule-metric-hint"),
         escapeHTML(spec.hint || "A reading a node sends, such as fs_root or link_eth0."),
@@ -3420,7 +3431,9 @@ function modal(
               // has to hold for it.
               spec.source === "logs"
                 ? `Fires when ${metricLabel(metric)} within ${duration} is ${$("#rule-operator").value} ${raw}`
-                : `Fires when ${metricLabel(metric)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
+                : $("#rule-operator").value === "increased"
+                  ? risesSentence(metric, raw, duration)
+                  : `Fires when ${metricLabel(metric)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
             ),
       );
     };
@@ -4398,9 +4411,10 @@ function alertRuleFields(rule = {}) {
     [">=", "≥ at or above"],
     ["<", "< below"],
     ["<=", "≤ at or below"],
+    ["increased", "Δ rose by more than"],
   ];
   const kind = WATCH_TEXT[rule.kind] || rule.kind === "vm-state" ? rule.kind : "metric";
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""} ${x === "increased" && !readingOf(rule.metric || "cpu").cumulative ? "hidden disabled" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Fixed readings by label, then each mount, disk and NIC a node reported under
 // its family, then a way to type a name no node has sent yet.

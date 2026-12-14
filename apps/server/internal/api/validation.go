@@ -164,8 +164,13 @@ func validateMetricCondition(rule domain.AlertRule) error {
 	if !known {
 		return fmt.Errorf("unsupported metric")
 	}
-	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" {
+	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" && rule.Operator != domain.OperatorIncreased {
 		return fmt.Errorf("unsupported operator")
+	}
+	// Only a counter that keeps its total rises from one sample to the next;
+	// a share or a per-second rate going up is just a higher reading.
+	if rule.Operator == domain.OperatorIncreased && !reading.Cumulative {
+		return fmt.Errorf("increased applies only to a cumulative reading")
 	}
 	// A log count is summed over the duration from the day of reports memory
 	// holds, and a count over no time at all is always zero.

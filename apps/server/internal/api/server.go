@@ -1445,12 +1445,19 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 	if sample.Timestamp.IsZero() {
 		sample.Timestamp = time.Now().UTC()
 	}
-	s.store.AddMetric(sample)
-	s.evaluateRules(sample, s.store.NetworkRate(sample.ResourceID))
+	s.recordSample(sample)
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (s *Server) evaluateRules(sample domain.MetricSample, network domain.NetworkRate) {
+// recordSample stores a sample and checks the metric rules against it. The
+// resource's sample before it is kept for rules on how far a counter rose.
+func (s *Server) recordSample(sample domain.MetricSample) {
+	previous, _ := s.store.LatestMetric(sample.ResourceID)
+	s.store.AddMetric(sample)
+	s.evaluateRules(sample, previous, s.store.NetworkRate(sample.ResourceID))
+}
+
+func (s *Server) evaluateRules(sample, previous domain.MetricSample, network domain.NetworkRate) {
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
 	now := time.Now().UTC()
@@ -1464,6 +1471,15 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 			continue
 		}
 		if s.alertSilenced(sample.ResourceID, now) {
+			continue
+		}
+		if rule.Operator == domain.OperatorIncreased {
+			rise, known := counterRise(rule.Metric, sample, previous)
+			if !known {
+				continue
+			}
+			summary := fmt.Sprintf("%s rose by %.2f since the previous sample, more than %.2f", rule.Metric, rise, rule.Threshold)
+			s.observeCondition(rule, sample.ResourceID, "", rise > rule.Threshold, summary, now)
 			continue
 		}
 		value, ok := metricValue(rule.Metric, sample, network)
@@ -1538,6 +1554,20 @@ func metricValue(metric string, sample domain.MetricSample, network domain.Netwo
 	}
 	return sample.Value(metric)
 }
+
+// counterRise is how far a cumulative reading rose since the previous sample.
+// It is unknown on a resource's first sample, when the previous sample lacks
+// the reading or is not older, and when the counter went down: a restart or a
+// wrap started it again, and how far it rose since is not known.
+func counterRise(metric string, sample, previous domain.MetricSample) (float64, bool) {
+	now, ok := sample.Value(metric)
+	before, had := previous.Value(metric)
+	if !ok || !had || !previous.Timestamp.Before(sample.Timestamp) || now < before {
+		return 0, false
+	}
+	return now - before, true
+}
+
 func compareMetric(value float64, operator string, threshold float64) bool {
 	switch operator {
 	case ">":
