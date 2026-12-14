@@ -52,3 +52,15 @@ test("agent, alert and silence ids are escaped where the rows carry them", () =>
   ].map((m) => m[0]);
   assert.deepEqual(raw, []);
 });
+
+test("what an agent reports about itself is escaped in the agents table", () => {
+  // An agent sends its version, capabilities, OS label and id, so a host
+  // that is compromised writes these strings.
+  const reported = /\$\{(?![^{}]*escapeHTML)([^{}]*\b(?:version|capabilities|os)\b[^{}]*)\}|data-(?:live-agent|agent-id|agent-pick)="\$\{(?!escapeHTML)([^{}]+)\}"/g;
+  const unescaped = [];
+  source.split("\n").forEach((line, index) => {
+    if (!line.includes("data-live-agent")) return;
+    for (const match of line.matchAll(reported)) unescaped.push(`line ${index + 1}: ${match[0]}`);
+  });
+  assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
+});

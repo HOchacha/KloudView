@@ -1,4 +1,4 @@
-import { api, apiCollection } from "./api.js";
+import { api, apiCollection, apiDownload } from "./api.js";
 import { auditEventsQuery, auditFilterBar, card, checkPicker, icon, kpi, pageHead, pager, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
@@ -864,7 +864,7 @@ function alertsPage() {
     pageHead(
       "Alerts",
       "Monitor, acknowledge, and resolve infrastructure anomalies",
-      `<button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
+      `<button class="btn" data-action="export-alerts">${icon("download")}Export history</button><button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
     `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${escapeHTML(a.resourceId)}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${escapeHTML(a.status)}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${escapeHTML(a.id)}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${escapeHTML(a.id)}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
@@ -1704,7 +1704,7 @@ function fleetPage() {
     pageHead(
       "Agents",
       "Connection health, versions, capabilities, and reported hardware",
-      `<span class="${state.apiOnline ? "ok" : "critical"}"><i class="dot"></i>API ${state.apiOnline ? "connected" : "offline"}</span><button class="btn btn-primary" data-action="install-agent">Install agent</button><button class="btn" data-action="uninstall-agent">Uninstall agent</button>`,
+      `<span class="${state.apiOnline ? "ok" : "critical"}"><i class="dot"></i>API ${state.apiOnline ? "connected" : "offline"}</span><button class="btn" data-action="export-coverage">${icon("download")}Export coverage</button><button class="btn" data-action="export-outages">${icon("download")}Export outages</button><button class="btn btn-primary" data-action="install-agent">Install agent</button><button class="btn" data-action="uninstall-agent">Uninstall agent</button>`,
     ) +
     rolloutBanner() +
     `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
@@ -1712,7 +1712,7 @@ function fleetPage() {
         ? table.rows
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML(a.capabilities.join(", "))}</td><td class="mono muted">${formatTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
@@ -2107,7 +2107,7 @@ function alertRulesPage() {
     pageHead(
       "Alert rules",
       "Manage metric thresholds, watched services, duration, severity, and hierarchy scope",
-      `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
+      `<button class="btn" data-action="export-alert-config">${icon("download")}Export config</button><button class="btn" data-action="import-alert-config">Import config</button><button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
     `<div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? table.rows.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td class="mono">${escapeHTML(r.duration)}</td>${severityCell(r.severity)}<td><span class="scope-badge">${escapeHTML(r.scopePath || "*")}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${escapeHTML(r.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${escapeHTML(r.id)}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Reason</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="prose">${s.reason ? `<span data-i18n-skip>${escapeHTML(s.reason)}</span>` : '<span class="muted">—</span>'}${s.noticeId ? `<div class="muted"><span>Notice no.</span> <span class="mono" data-i18n-skip>${escapeHTML(s.noticeId)}</span></div>` : ""}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="silence-alerts" data-silence-id="${escapeHTML(s.id)}">Alerts</button> <button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${escapeHTML(s.id)}">Delete</button></td></tr>`).join("") : '<tr><td colspan="7"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
@@ -4302,6 +4302,48 @@ function alertRulePayload(rule = {}) {
         : 1),
   };
 }
+// The zone exports write their times in: the one the reader's clock is in.
+function browserTimeZone() {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+}
+function exportFormatField() {
+  return `<div class="form-row"><label>FORMAT</label><select id="export-format"><option value="csv">CSV (spreadsheet)</option><option value="json">JSON</option></select></div>`;
+}
+function exportPeriodFields() {
+  const to = new Date();
+  const from = new Date(to.getTime() - 30 * 24 * 60 * 60 * 1000);
+  return `<div class="form-row"><label>FROM</label><input id="export-from" type="datetime-local" value="${localDateTime(from)}"></div><div class="form-row"><label>TO</label><input id="export-to" type="datetime-local" value="${localDateTime(to)}"></div>${exportFormatField()}`;
+}
+function exportPeriodQuery() {
+  const from = new Date($("#export-from").value);
+  const to = new Date($("#export-to").value);
+  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) throw new Error("Choose a start and an end.");
+  return new URLSearchParams({ from: from.toISOString(), to: to.toISOString(), format: $("#export-format").value, tz: browserTimeZone() });
+}
+async function downloadExport(path) {
+  const { blob, filename } = await apiDownload(path);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+// The expected host list is long and changes rarely, so the last one typed
+// is offered again.
+function rememberedExpectedHosts() {
+  try {
+    return localStorage.getItem("kv-expected-hosts") || "";
+  } catch {
+    return "";
+  }
+}
+function rememberExpectedHosts(value) {
+  try {
+    localStorage.setItem("kv-expected-hosts", value);
+  } catch {
+    // The list simply is not remembered.
+  }
+}
 function alertSilenceFields(silence = {}) {
   let startsAt = silence.startsAt || new Date(),
     endsAt = silence.endsAt || new Date(Date.now() + 60 * 60 * 1000),
@@ -4357,7 +4399,9 @@ function inhibitionFields(item = {}) {
 }
 function inhibitionPayload(item = {}) { return {...item,name:$("#inhibition-name").value,sourceSeverity:$("#inhibition-source").value,targetSeverity:$("#inhibition-target").value,scopePath:$("#inhibition-scope").value,equalLabels:[...$("#inhibition-labels").selectedOptions].map((option)=>option.value),enabled:$("#inhibition-enabled").value === "true"}; }
 function channelFields(item = {}) { return `<div class="form-row"><label>NAME</label><input id="channel-name" value="${escapeHTML(item.name || "")}" placeholder="Platform webhook"></div><div class="form-row"><label>WEBHOOK URL</label><input id="channel-url" value="${escapeHTML(item.url || "")}" placeholder="https://hooks.example.net/alerts"></div><div class="form-row"><label>ENABLED</label><select id="channel-enabled"><option value="true">Enabled</option><option value="false" ${item.enabled === false ? "selected" : ""}>Disabled</option></select></div>`; }
-function channelPayload() { return {name:$("#channel-name").value,type:"webhook",url:$("#channel-url").value,enabled:$("#channel-enabled").value === "true"}; }
+// The list masks headers and the body template; sending them back masked
+// keeps the stored values.
+function channelPayload(item = {}) { return {name:$("#channel-name").value,type:"webhook",url:$("#channel-url").value,headers:item.headers,bodyTemplate:item.bodyTemplate,enabled:$("#channel-enabled").value === "true"}; }
 function routeFields(item = {}) { let options=state.liveNotificationChannels.map((channel)=>`<option value="${channel.id}" ${(item.channelIds || []).includes(channel.id)?"selected":""}>${escapeHTML(channel.name)}</option>`).join(""); return `<div class="form-row"><label>NAME</label><input id="route-name" value="${escapeHTML(item.name || "")}" placeholder="Critical production"></div><div class="form-row"><label>CHANNELS</label><select id="route-channels" multiple>${options}</select></div>${selectField("route-severities", "SEVERITIES", ["critical", "warning"], item.severities || ["critical"], { multiple: true })}${selectField("route-events", "EVENTS", ["firing", "resolved"], item.events || ["firing", "resolved"], { multiple: true })}${scopeField("route-scope", item.scopePath || state.scopePath)}<div class="form-row"><label>CONTINUE</label><select id="route-continue"><option value="false">Stop after route</option><option value="true" ${item.continue ? "selected" : ""}>Continue matching</option></select></div><div class="form-row"><label>ENABLED</label><select id="route-enabled"><option value="true">Enabled</option><option value="false" ${item.enabled === false ? "selected" : ""}>Disabled</option></select></div>`; }
 function routePayload(item = {}) { return {...item,name:$("#route-name").value,channelIds:[...$("#route-channels").selectedOptions].map((option)=>option.value),severities:[...$("#route-severities").selectedOptions].map((option)=>option.value),events:[...$("#route-events").selectedOptions].map((option)=>option.value),scopePath:$("#route-scope").value,continue:$("#route-continue").value === "true",enabled:$("#route-enabled").value === "true"}; }
 function runbookStepFields(step = {}, index = 0) {
@@ -6133,6 +6177,85 @@ async function action(a, el) {
         toast("Agent records removed", bulkOutcome(done.length, failed));
       },
     );
+  } else if (a === "export-alerts" || a === "export-outages") {
+    const outages = a === "export-outages";
+    modal(
+      outages ? "Export agent outages" : "Export alert history",
+      `${exportPeriodFields()}<div class="warning-box">${
+        outages
+          ? "Each time an agent stopped reporting, with when it came back and for how long. Deleted alerts are included."
+          : "Every alert open during the period, with deleted alerts included and marked. Times are to the minute in your time zone."
+      }</div>`,
+      "Download",
+      false,
+      () => downloadExport(`${outages ? "/api/v1/agents/outages" : "/api/v1/alerts/export"}?${exportPeriodQuery()}`),
+    );
+  } else if (a === "export-coverage") {
+    modal(
+      "Export agent coverage",
+      `<div class="form-row"><label>EXPECTED HOSTS</label><textarea id="export-expected" rows="8" placeholder="hv-01&#10;hv-02&#10;nfs-01">${escapeHTML(rememberedExpectedHosts())}</textarea><div class="field-hint">One hostname per line, or separated by commas. An expected host with no agent is listed as missing. Leave empty to list agents only.</div></div>${exportFormatField()}`,
+      "Download",
+      false,
+      () => {
+        const expected = $("#export-expected").value.trim();
+        rememberExpectedHosts(expected);
+        const query = new URLSearchParams({ format: $("#export-format").value, tz: browserTimeZone() });
+        if (expected) query.set("expected", expected);
+        return downloadExport(`/api/v1/agents/coverage?${query}`);
+      },
+    );
+  } else if (a === "export-alert-config") {
+    const secrets = can("alert-rules", "read-secrets");
+    modal(
+      "Export alert config",
+      `<p>Rules, silences, inhibitions, notification channels and routes, in one file that Import config reads back.</p><div class="form-row"><label class="check-row"><input type="checkbox" id="export-secrets" ${secrets ? "" : "disabled"}> Include channel secrets</label><div class="field-hint">Webhook URLs and header values are credentials. Masked, the file cannot recreate a channel on a new install.${secrets ? "" : " <span>Only an administrator can include them.</span>"}</div></div>`,
+      "Download",
+      false,
+      () => downloadExport(`/api/v1/alert-config/export${$("#export-secrets").checked ? "?secrets=include" : ""}`),
+    );
+  } else if (a === "import-alert-config") {
+    let checked = null;
+    modal(
+      "Import alert config",
+      `<div class="form-row"><label>ALERT CONFIG FILE</label><input id="import-file" type="file" accept=".json,application/json"></div><div class="warning-box">Items whose id exists are replaced and new ids are created. Nothing missing from the file is changed or deleted. The whole file is checked before anything is written.</div><div id="import-result"></div>`,
+      "Check file",
+      false,
+      async () => {
+        if (checked) {
+          await api("/api/v1/alert-config/import", { method: "POST", body: checked });
+          await hydrate();
+          closeModal();
+          toast("Import complete", "The alert config in the file is now in use.");
+          return true;
+        }
+        const file = $("#import-file").files[0];
+        if (!file) throw new Error("Choose a file exported from KloudView.");
+        const text = await file.text();
+        let plan;
+        try {
+          plan = await api("/api/v1/alert-config/import?dryRun=true", { method: "POST", body: text });
+        } catch (error) {
+          setHTML(
+            $("#import-result"),
+            `<div class="warning-box"><b>${escapeHTML(error.message)}</b><ul>${(error.problems || []).map((problem) => `<li>${escapeHTML(problem)}</li>`).join("")}</ul></div>`,
+          );
+          return true;
+        }
+        checked = text;
+        setHTML(
+          $("#import-result"),
+          `<div class="spec-grid"><div class="spec"><label>Create</label><span class="mono">${plan.created}</span></div><div class="spec"><label>Replace</label><span class="mono">${plan.updated}</span></div><div class="spec"><label>Unchanged</label><span class="mono">${plan.unchanged}</span></div><div class="spec"><label>Skip</label><span class="mono">${plan.skipped}</span></div></div><div class="table-wrap"><table class="table"><tbody>${plan.items.map((item) => `<tr><td>${escapeHTML(item.kind)}</td><td>${escapeHTML(item.name)}</td><td class="mono">${escapeHTML(item.action)}${item.reason ? ` (${escapeHTML(item.reason)})` : ""}</td></tr>`).join("")}</tbody></table></div>`,
+        );
+        $("[data-confirm]").textContent = t("Import");
+        return true;
+      },
+    );
+    // A different file has not been checked.
+    $("#import-file").onchange = () => {
+      checked = null;
+      $("[data-confirm]").textContent = t("Check file");
+      setHTML($("#import-result"), "");
+    };
   } else if (a === "export") {
     let auditExport = state.page === "audit",
       columns = auditExport
