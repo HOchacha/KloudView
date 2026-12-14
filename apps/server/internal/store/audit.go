@@ -102,8 +102,14 @@ type AuditQuery struct {
 	// Actor is "" for everyone, "people" for every signed-in person, or one
 	// actor by name.
 	Actor string
-	// Action is an HTTP method in any case, or "" for every action.
-	Action        string
+	// Action is an HTTP method in any case, another recorded action such as
+	// domain.AuditAlertRule, or "" for every action.
+	Action string
+	// Target is one exact target, or "" for every target.
+	Target string
+	// From and To bound when events happened, From included and To not. A
+	// zero time leaves that end open.
+	From, To      time.Time
 	Limit, Offset int
 	// Visible says whether the reader may see events with this key. It is asked
 	// once per distinct key, not once per event.
@@ -140,6 +146,12 @@ func (q AuditQuery) matches(event domain.AuditEvent) bool {
 		if event.Actor != q.Actor {
 			return false
 		}
+	}
+	if q.Target != "" && event.Target != q.Target {
+		return false
+	}
+	if !q.From.IsZero() && event.Timestamp.Before(q.From) || !q.To.IsZero() && !event.Timestamp.Before(q.To) {
+		return false
 	}
 	return q.Action == "" || strings.EqualFold(event.Action, q.Action)
 }

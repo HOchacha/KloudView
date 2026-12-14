@@ -110,3 +110,39 @@ test("a rule on a mount the agent cannot read reads Unreadable on the node", asy
     setLang("en");
   }
 });
+
+// A rule's change history reads who changed it, each field before and after,
+// and why, with every recorded value written as text. Its labels read in
+// Korean.
+test("a rule's change history shows who, before and after, and why", async () => {
+  const { ruleHistoryTable } = await loadApp(["ruleHistoryTable"]);
+  const html = ruleHistoryTable([
+    {
+      at: "2026-12-14T05:17:29Z",
+      actor: "kim<b>",
+      change: "updated",
+      reason: "스토리지 증설 <img src=x>",
+      fields: [
+        { field: "threshold", from: 80, to: 90 },
+        { field: "operator", from: ">", to: ">=" },
+      ],
+    },
+    { at: "2026-12-13T05:17:29Z", actor: "lee", change: "created", reason: "", fields: [{ field: "severity", to: "warning" }] },
+  ]);
+  assert.match(html, /threshold<\/span> <span class="mono muted" data-i18n-skip>80 → 90</);
+  assert.match(html, /operator<\/span> <span class="mono muted" data-i18n-skip>&gt; → &gt;=</);
+  assert.match(html, /severity<\/span> <span class="mono muted" data-i18n-skip>— → warning</);
+  assert.match(html, /kim&lt;b&gt;/);
+  assert.match(html, /스토리지 증설 &lt;img src=x&gt;/);
+  assert.match(html, /<td>Updated<\/td>.*<td>Created<\/td>/s);
+  assert.doesNotMatch(html, /<img|<b>/);
+  setLang("ko");
+  try {
+    assert.deepEqual(
+      ["Change history · Disk full", "REASON FOR CHANGE", "Export rule changes", "Before → after", "Deleted", "No recorded changes"].map(translateLive),
+      ["변경 이력 · Disk full", "변경 사유", "규칙 변경 이력 내보내기", "변경 전 → 후", "삭제됨", "기록된 변경이 없습니다"],
+    );
+  } finally {
+    setLang("en");
+  }
+});

@@ -369,10 +369,13 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 		}
 		settle(plan, existed, item, previous, func() {
 			// As an edit does: alerts the old condition raised are closed.
+			var before *domain.AlertRule
 			if existed {
 				s.deactivateAlertRule(item.ID)
+				before = &previous
 			}
-			s.store.PutAlertRule(item)
+			stored := s.store.PutAlertRule(item)
+			s.recordRuleChange(r, before, &stored, "import")
 		})
 	}
 

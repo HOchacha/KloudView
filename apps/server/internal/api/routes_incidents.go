@@ -19,6 +19,8 @@ func (s *Server) registerIncidentRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/alert-rules", s.require("alert-rules", "read", http.HandlerFunc(s.listAlertRules)))
 	mux.Handle("POST /api/v1/alert-rules", s.require("alert-rules", "create", s.alertConfigWrite(http.HandlerFunc(s.createAlertRule))))
 	mux.Handle("PUT /api/v1/alert-rules/{id}", s.require("alert-rules", "update", s.alertConfigWrite(http.HandlerFunc(s.updateAlertRule))))
+	mux.Handle("GET /api/v1/alert-rules/{id}/history", s.require("alert-rules", "read", http.HandlerFunc(s.alertRuleHistory)))
+	mux.Handle("GET /api/v1/alert-rule-changes", egress(s.require("alert-rules", "read", http.HandlerFunc(s.exportRuleChanges))))
 	mux.Handle("DELETE /api/v1/alert-rules/{id}", s.require("alert-rules", "delete", s.alertConfigWrite(http.HandlerFunc(s.deleteAlertRule))))
 	mux.Handle("GET /api/v1/alert-config/export", egress(s.require("alert-rules", "read", http.HandlerFunc(s.exportAlertConfig))))
 	mux.Handle("POST /api/v1/alert-config/import", s.require("alert-rules", "update", s.alertConfigWrite(http.HandlerFunc(s.importAlertConfig))))

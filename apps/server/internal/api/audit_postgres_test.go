@@ -19,6 +19,11 @@ import (
 // can truncate theirs at the same time.
 func openAuditTable(t *testing.T) *store.PostgresAudit {
 	t.Helper()
+	return openAuditSchema(t, "kloudview_api_audit")
+}
+
+func openAuditSchema(t *testing.T, schema string) *store.PostgresAudit {
+	t.Helper()
 	databaseURL := os.Getenv("KLOUDVIEW_TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("KLOUDVIEW_TEST_DATABASE_URL is not set")
@@ -29,14 +34,14 @@ func openAuditTable(t *testing.T) *store.PostgresAudit {
 		t.Fatal(err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `DROP SCHEMA IF EXISTS kloudview_api_audit CASCADE; CREATE SCHEMA kloudview_api_audit`); err != nil {
+	if _, err := conn.Exec(ctx, `DROP SCHEMA IF EXISTS `+schema+` CASCADE; CREATE SCHEMA `+schema); err != nil {
 		t.Fatal(err)
 	}
 	separator := "?"
 	if strings.Contains(databaseURL, "?") {
 		separator = "&"
 	}
-	database, err := store.OpenPostgres(ctx, databaseURL+separator+"search_path=kloudview_api_audit")
+	database, err := store.OpenPostgres(ctx, databaseURL+separator+"search_path="+schema)
 	if err != nil {
 		t.Fatal(err)
 	}
