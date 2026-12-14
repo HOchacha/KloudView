@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
@@ -87,5 +88,19 @@ func TestAuditSurvivesTheStateDocument(t *testing.T) {
 	events := restored.Audit()
 	if len(events) != 2 || events[0].ID != "agent" || events[1].ID != "person" {
 		t.Fatalf("restored %+v", events)
+	}
+}
+
+// A huge configured window is capped rather than overflowing into a negative
+// age that would drop every event.
+func TestAHugeRetentionWindowKeepsRecentEvents(t *testing.T) {
+	if got := AuditRetentionDays(200000); got != MaxAuditRetentionDays*24*time.Hour {
+		t.Fatalf("200000 days became %v", got)
+	}
+	m := NewMemory()
+	m.SetAuditRetention(AuditRetention{MaxAge: AuditRetentionDays(math.MaxInt), MaxPeople: 10, MaxMachine: 10})
+	m.AddAudit(domain.AuditEvent{Actor: "admin", Action: "POST", Timestamp: time.Now()})
+	if len(m.Audit()) != 1 {
+		t.Fatal("a recent event was dropped under a huge retention window")
 	}
 }
