@@ -97,6 +97,7 @@ export const ko = {
   "Import": "가져오기",
   "Replace": "교체",
   "Skip": "건너뜀",
+  "Unchanged": "변경 없음",
   "Choose a file exported from KloudView.": "KloudView에서 내보낸 파일을 선택하세요.",
   "Choose a start and an end.": "시작과 끝을 선택하세요.",
   "Import complete": "가져오기 완료",

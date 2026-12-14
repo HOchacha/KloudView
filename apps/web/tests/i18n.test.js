@@ -141,6 +141,7 @@ test("the inspection export dialogs have Korean", () => {
     "Check file",
     "Import",
     "Replace",
+    "Unchanged",
     "Skip",
     "FROM",
     "TO",
