@@ -125,6 +125,8 @@ Inventory also lists the host's listening sockets, read from `/proc/net/tcp`, `t
 
 The mount list is read from init's mount namespace because the agent's own one differs: the unit's `ProtectHome=true` and `PrivateTmp=true` lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, so from inside the unit a dropped NFS `/home` still looks mounted. If `/proc/1/mountinfo` cannot be read, for example with `/proc` mounted `hidepid=2` or a unit given `ProtectProc=invisible`, the agent falls back to its own namespace and reports those five paths as hidden. Mount rules on them, or on anything below them, then show `unknown` and never fire.
 
+Kernel parameter (`sysctl`) rules are compared against values the agent reads from `/proc/sys`, and only for the keys the server names; the agent has no built-in list and never reads a directory. A key must be dotted lowercase words, so it names exactly one file under `/proc/sys`, and keys under `kernel.random` or containing `secret` are refused. At most 128 keys are read, and a value over 1024 bytes is reported as too long rather than sent. The unit's `ProtectKernelTunables=true` makes `/proc/sys` read-only to the agent, which only reads it. A root-only key, such as a write-only `vm.drop_caches`, is reported as unreadable and its rule shows `unknown`. `net.*` keys are those of the agent's network namespace, the host's under the shipped unit. The keys arrive with the heartbeat response, as the agent's collection config (see Collection config in `docs/api.md`). The agent refuses a whole document that carries anything it does not know, more than 128 keys or more than 24 KiB, keeps the keys it had, and reports why in its inventory. The keys are held in memory only, so a restarted agent reads none until its first heartbeat.
+
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
 ## Configuration
@@ -205,6 +207,7 @@ and the kernel clock, as the unprivileged `kloudview` user.
 | `link_down` | count | Physical NICs that are up and have no carrier. |
 | `link_<nic>` | 1 or 0 | Whether a physical NIC that is up has a carrier. |
 | `nic_errors_<nic>`, `nic_drops_<nic>` | per second | Receive and transmit errors, and receive and transmit drops, on a physical NIC since the previous sample. |
+| `nic_crc_<nic>` | per second | Received frames with a bad checksum (`rx_crc_errors`) on a physical NIC since the previous sample. Not sent by a driver without the counter. |
 | `ntp_synced` | 1 or 0 | 1 when a time daemon (timesyncd, chrony or ntpd) has the kernel clock synchronised. |
 | `ntp_maxerror_ms` | ms | The kernel's upper bound on the clock error. The real error is at most this, and usually far less, so an alert on it fires early rather than late. |
 | `net_rx_<nic>`, `net_tx_<nic>` | bytes per second | Throughput on a physical NIC, for up to 8 NICs. |
@@ -256,7 +259,7 @@ readings in this order, last first, and the same readings every time:
    `link_down`, `ntp_synced` and `ntp_maxerror_ms`.
 2. `net_rx_<nic>` and `net_tx_<nic>`.
 3. `fs_<mount>` and `inode_<mount>` for each local mount, then `nfs_<mount>`.
-4. `link_<nic>`, `nic_errors_<nic>` and `nic_drops_<nic>`.
+4. `link_<nic>`, `nic_errors_<nic>`, `nic_drops_<nic>` and `nic_crc_<nic>`.
 5. `disk_util_<disk>`.
 
 A host with more mounts than fit still reports `fs_max` and `inode_max` over all of

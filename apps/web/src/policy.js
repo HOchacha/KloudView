@@ -78,6 +78,8 @@ export const actionPermissions = {
   "export-outages": ["alerts", "read"],
   "export-coverage": ["resources", "read"],
   "export-alert-config": ["alert-rules", "read"],
+  "export-rule-changes": ["alert-rules", "read"],
+  "alert-rule-history": ["alert-rules", "read"],
   "import-alert-config": ["alert-rules", "update"],
 };
 

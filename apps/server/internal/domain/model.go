@@ -348,9 +348,12 @@ type AlertRule struct {
 	Units []string `json:"units,omitempty"`
 	// Processes, Ports and Mounts are the conditions of a process, port and
 	// mount rule: what must exist on every node the rule applies to.
-	Processes []ProcessTarget   `json:"processes,omitempty"`
-	Ports     []PortTarget      `json:"ports,omitempty"`
-	Mounts    []string          `json:"mounts,omitempty"`
+	Processes []ProcessTarget `json:"processes,omitempty"`
+	Ports     []PortTarget    `json:"ports,omitempty"`
+	Mounts    []string        `json:"mounts,omitempty"`
+	// Sysctls are a sysctl rule's condition: kernel parameters and the value
+	// each must hold.
+	Sysctls   []SysctlTarget    `json:"sysctls,omitempty"`
 	Duration  string            `json:"duration"`
 	Severity  string            `json:"severity"`
 	ScopePath string            `json:"scopePath,omitempty"`
@@ -371,6 +374,7 @@ const (
 	RuleKindProcess AlertRuleKind = "process"
 	RuleKindPort    AlertRuleKind = "port"
 	RuleKindMount   AlertRuleKind = "mount"
+	RuleKindSysctl  AlertRuleKind = "sysctl"
 	// RuleKindVMState watches libvirt guests for a stop the host caused: see
 	// ObserveVM.
 	RuleKindVMState AlertRuleKind = "vm-state"
@@ -380,11 +384,11 @@ const (
 func (r AlertRule) IsMetric() bool { return r.Kind == "" || r.Kind == RuleKindMetric }
 
 // WatchesInventory reports whether the rule watches targets in a node's
-// inventory: services, processes, ports or mounts. A vm-state rule reads the
-// node's guests instead.
+// inventory: services, processes, ports, mounts or kernel parameters. A
+// vm-state rule reads the node's guests instead.
 func (r AlertRule) WatchesInventory() bool {
 	switch r.Kind {
-	case RuleKindService, RuleKindProcess, RuleKindPort, RuleKindMount:
+	case RuleKindService, RuleKindProcess, RuleKindPort, RuleKindMount, RuleKindSysctl:
 		return true
 	}
 	return false
@@ -632,6 +636,12 @@ const (
 	AuditActorAgent     = "agent"
 	AuditActorAnonymous = "anonymous"
 )
+
+// AuditAlertRule is the action of an event that records one change to an
+// alert rule: its target is the rule's path, and its metadata says what
+// changed, from what to what, and why. It sits beside the request's own event,
+// because an import changes many rules in one request.
+const AuditAlertRule = "alert-rule"
 
 // AuditAttemptedUser is the metadata key for the username a refused sign-in
 // gave. The actor stays anonymous: nobody proved that name.

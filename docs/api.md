@@ -226,6 +226,36 @@ offset derived from its own id, rather than fetching it in the same second. The 
 counts from when the build was published, so a canary already on the version before it
 became the target does not hand the fleet a window that has expired.
 
+### Collection config
+
+Some rules need the agent to collect something it does not read on its own: a `sysctl` rule's keys. The server sends them in the heartbeat response. There is no other channel and no listening port on the agent.
+
+An agent that takes collection config says so in its inventory, in a `probes` section:
+
+```json
+"probes": {"configSchema": 1, "configVersion": "5d1f0c9a7be2e410", "configError": ""}
+```
+
+`configSchema` is the newest document shape the agent reads, `configVersion` the version it applied (empty before the first), and `configError` why it refused the last document it was sent, empty when it did not. For such an agent the heartbeat response always carries `configVersion`, and carries `config` too while the inventory reports another version:
+
+```json
+{"targetVersion": "0.2.0", "releases": [], "configVersion": "5d1f0c9a7be2e410",
+ "config": {"schema": 1, "version": "5d1f0c9a7be2e410", "sysctl": {"keys": ["net.ipv4.ip_forward", "vm.swappiness"]}}}
+```
+
+- The document is the union of what the node's enabled rules ask, using the same scope test as rule evaluation. A node is never sent another node's keys, nor any rule ID or name. `version` is the first 16 hex digits of the SHA-256 of the rest of the document, so it changes only when what the node is asked changes. It is not stored.
+- The agent decodes it strictly: an unknown field, more than 24 KiB, a schema newer than its own, more than 128 keys, or a key it would not read (see Kernel parameter rules) refuses the whole document. It keeps the config it had and reports the reason in `configError`. The reason names no key.
+- After applying a new version, or refusing one, the agent sends its inventory on that tick rather than at the five-minute cadence.
+- A document the agent refused goes out again at most once a minute for the same version, and at once when a rule changes it.
+- The config lives in the agent's memory only. After a restart the agent collects nothing extra until its first heartbeat.
+- An agent without `probes`, 0.1.0 and older, gets neither field and behaves as before.
+
+A rule write that would ask some node for more than 128 kernel parameters across its rules is refused with `400 collection_limit`. The import refuses it as a problem of that rule. The message names no other rule's keys. A node can still pass the limit by being labelled into more rules' scope; its agent then refuses the document, and the node shows why.
+
+On the node's watch list (`GET /api/v1/resources/{id}/watches`), a key the inventory does not carry has `state` `unknown` and a `reason`: `agent-update` (the agent takes no collection config), `config-pending` (it has not yet reported the current version), or `config-rejected` (it refused the document; `summary` holds its reason).
+
+What a node is asked to collect is a function of the rules and of the node's scope, so the rule-change history records who changed it, and when. A node can also enter a rule's scope through a change to its labels or group, which that history does not record. Which version an agent has applied is state on the node (`probes.configVersion`), not an event.
+
 `POST /api/v1/operation-batches` runs one operation on up to 500 agent-managed nodes: `{"type", "parameters", "reason", "targetIds", "batchSize", "maxFailures"}`. Each target becomes a child operation in the `queued` state, which agents do not claim; the server releases at most `batchSize` (1-100) at a time as earlier ones finish, and once more than `maxFailures` have failed it cancels the rest (`canceled`) and the batch is `halted`. A type that needs approval leaves the batch `awaiting_approval` until `POST /operation-batches/{id}/approve`, which approves every child under the same separation-of-duties rule as a single operation. `POST /operation-batches/{id}/abort` cancels what has not started; hosts already working finish. A batch ends `succeeded`, `partial` (failures within tolerance), `halted`, or `aborted`, and records each target's `status` and `error` itself, so its progress outlives operation history pruning. Creating needs `operations:create` on every target and approving needs `operations:approve` on every target. A batch is listed to anyone who can read one of its targets, but `targetIds` and `targets` hold only the targets the caller can read; `progress` (`total`, `queued`, `inFlight`, `succeeded`, `failed`, `canceled`) counts the whole batch without naming hosts. The newest 100 finished batches are kept; batches still running or awaiting approval are never dropped.
 
 `GET /api/v1/agents/rollout` reports whether the fleet is released and why, how many
@@ -268,11 +298,12 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `link_down` | count | Physical NICs without carrier |
 | `ntp_synced` | bool | 1 while the kernel clock is synchronized |
 | `ntp_maxerror_ms` | ms | The kernel's upper bound on clock error, not the error itself |
-| `oom_kills`, `throttled_usec`, `throttled_count` | count | Container counters since the container started |
+| `oom_kills`, `throttled_usec`, `throttled_count` | count | Container counters since the container started. Cumulative, so a rule may use `increased` |
 | `fs_<mount>`, `inode_<mount>`, `nfs_<mount>` | percent | One mount's space or inodes in use. Mounts come from the host's namespace; one the agent's namespace hides, such as an NFS `/home` under the unit's `ProtectHome=true`, sends nothing rather than the empty mount laid over it |
 | `disk_util_<dev>` | percent | One physical disk's busy time |
 | `link_<nic>` | bool | 1 while the NIC has carrier |
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
+| `nic_crc_<nic>` | count | Received frames with a bad checksum per second since the previous sample, so `> 0` means rising. A driver without `rx_crc_errors` sends none. CRC errors are also inside `nic_errors_<nic>` |
 | `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
 | `log_emerg`, `log_alert`, `log_crit`, `log_err`, `log_warning`, `log_notice`, `log_info`, `log_debug` | count | Entries the node's own journal logged at that priority within the rule's duration; container output is not counted |
 | `log_auth_failures` | count | Failed logins within the duration: sshd's `Failed password` lines, and PAM's `authentication failure` lines from every other sender (sudo, su, login), so one attempt counts once. Any local user can write such a line with `logger`, so a count is a lead, not proof, and lines the agent's rate cap dropped are not counted |
@@ -280,7 +311,11 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 
 The `log_` readings come with `"source": "logs"` in the catalog. No sample carries them, so they do not count toward the agent's 64 values: the server sums them from each node's log reports (`POST /agents/{id}/logs`) over the rule's `duration`, which for these must be 1m to 24h, the day of reports memory holds. A rule on one fires as soon as the count over its duration crosses the threshold, rather than once the condition has also held for the duration, and is checked again on every report, at least once a minute, so it resolves on the first report after the count drops back. After a restart the count is unknown, and the rule neither fires nor resolves, until the server has held the node's reports for the whole duration. `log_auth_failures` and `log_kernel_io_errors` are read from the streamed lines, so they stop rising once the agent's per-window line cap (500 warning-and-worse, 500 routine) is reached. Counts are kept by the minute, so a count can reach up to a minute further back than the rule's duration: a `1m` rule may count close to two minutes.
 
-A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
+A metric rule's `operator` is `>`, `>=`, `<`, `<=` or `==`, which compare the reading itself, or `increased`, which compares how far the reading rose since the resource's previous sample. `increased` is accepted only on a reading the catalog marks `"cumulative": true`, a counter that keeps its total until its source restarts; any other reading is refused with 400. `{"metric": "oom_kills", "operator": "increased", "threshold": 0, "duration": "0s"}` fires on the sample that shows a new OOM kill and resolves on the next sample that shows none. With a longer `duration` the counter has to rise in every sample for that long, as with the other operators. The rise is unknown, and the rule neither fires nor resolves, on a resource's first sample, when the previous sample lacks the reading, and when the counter went down: a restart or a wrap started it again, and how far it has risen since is not known. A gap between samples is not a reset: the rise covers the whole gap.
+
+The per-NIC rates (`nic_errors_`, `nic_drops_`, `nic_crc_`) are already rises since the previous sample, worked out by the agent with the same rules for the first sample and for a reset, so `> 0` on them means the counter rose. The `log_` counts are new entries within the duration, so `> 0` on them means new lines were logged.
+
+A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint`, `family` and `cumulative`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 
 A rule has a `kind`: `metric`, the default, `service`, or `vm-state`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
 
@@ -341,7 +376,35 @@ A metric rule on one of those readings neither fires nor resolves on that node, 
 
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
 
-`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
+### Kernel parameter rules
+
+A `sysctl` rule names 1 to 32 kernel parameters and the value each must hold, with no metric condition and no other kind's field:
+
+```json
+{"name": "Kernel tuning", "kind": "sysctl", "sysctls": [{"key": "vm.swappiness", "expected": "10"}, {"key": "net.ipv4.tcp_rmem", "expected": "4096 131072 6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "expected": "1"}], "duration": "0s", "severity": "warning", "enabled": true}
+```
+
+A `key` is dotted lowercase words (`a-z`, `0-9`, `_`, `-`), at least two of them, at most 128 bytes, as `sysctl` names it: `net.ipv4.conf.eth0.rp_filter`, never `net/ipv4/...` or a wildcard such as `net.ipv4.conf.*.rp_filter`. `kernel.random` and everything under it (the boot ID and entropy state) and any key containing `secret` are refused, by the server and again by the agent. `expected` is at most 256 characters, not blank, with no control characters other than whitespace. A key may appear once per rule.
+
+The value is compared word by word, so the kernel's tabs and trailing newline do not count, and a word that is an integer is compared by value, so `010` matches `10`. Anything else is compared as text: `1.0` does not match `1`.
+
+The agent reads only the keys the server gives it, from `/proc/sys/<key with dots as slashes>`, at most 128 keys and 1024 bytes each, and sends them in its inventory:
+
+```json
+"sysctls": [{"key": "vm.swappiness", "value": "60"}, {"key": "net.ipv4.tcp_rmem", "value": "4096\t131072\t6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "error": "absent"}, {"key": "vm.drop_caches", "error": "unreadable"}]
+```
+
+| What the inventory says of a key | State | Alert |
+|---|---|---|
+| a `value` equal to `expected` | `match` | resolves |
+| a `value` that differs | `mismatch` | fires, summary `sysctl vm.swappiness is 60, expected 10` |
+| `error` `absent`: this kernel has no such key, such as a bridge key without `br_netfilter` loaded | `absent` | fires, summary `sysctl net.bridge.bridge-nf-call-iptables is not in this kernel, expected 1`; the console shows "Not in this kernel" (커널에 이 키가 없음). A key the agent cannot read (EACCES, e.g. some net.* keys limited by network namespace) is `unreadable` and stays unknown, so a permission problem is never shown as a missing setting |
+| `error` `unreadable` or `too long` | `unknown` | neither fires nor resolves |
+| nothing: the key is not in `sysctls`, or there is no `sysctls` | `unknown` | neither fires nor resolves |
+
+Each key raises its own alert with `unit` set to the key. Evaluation otherwise follows the other watch rules: on each inventory and heartbeat, not on an offline or silenced node, not on an inventory more than 10 minutes old. The keys reach the agent through its collection config (see Collection config). On a node whose agent is too old to take it, every key shows `unknown` with reason `agent-update`.
+
+`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port, mount and sysctl rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A sysctl rule has one item per key, with `expected` and, when the agent read the key, `actual`, both with their words separated by one space; `state` is `match`, `mismatch`, `absent` or `unknown`, as in the table above. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
 
 A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
 
@@ -384,6 +447,7 @@ Four exports hand an inspection its evidence. Each is a GET that answers JSON by
 | `GET /api/v1/agents/outages` | `alerts:read`, filtered per node | Each time an agent stopped reporting in the period: `hostname`, `agentId`, `disconnectedAt` (its last report), `recoveredAt` (the sweep that saw it report again, within 15 seconds), `durationMinutes`, `ongoing`, `deletedAt`. An outage whose alert was deleted before the agent returned has no recovery on record, so `recoveredAt` and `durationMinutes` are empty. |
 | `GET /api/v1/agents/coverage` | `resources:read`, filtered per node | Every agent: `hostname`, `agentId`, `status` (`online`, `offline`, `missing`), `version`, `lastSeenAt`, `capabilities`, `expected`. |
 | `GET /api/v1/alert-config/export` | `alert-rules:read`, filtered per scope | JSON only: rules, silences, inhibitions, notification channels and routes. |
+| `GET /api/v1/alert-rule-changes` | `alert-rules:read`, filtered per rule scope | Every recorded change to an alert rule in the period, oldest first, one row per changed field: `at` (to the second), `actor`, `ruleId`, `ruleName`, `change`, `field`, `from`, `to`, `reason`. See [Rule change history](#rule-change-history). |
 
 An alert ends when it resolves, or when it is deleted while still open. An open alert or ongoing outage has no end time, and its duration runs to the moment of the export.
 
@@ -403,11 +467,21 @@ Deleting an alert takes it off the live list (`GET /api/v1/alerts`) and keeps it
 
 `POST /api/v1/alert-config/import` takes that file. It merges by `id`: an item whose id exists is replaced, a new id is created, an item equal to what is stored (timestamps aside) is reported `unchanged` and not written, and nothing missing from the file is changed or deleted. Importing the same file twice therefore writes nothing the second time: no rule is reset, so no firing alert resolves and re-fires. An old or partial file cannot remove working alerting. An id is 1 to 128 of `A-Z a-z 0-9 . _ -`. Every item is checked first (its fields, as the item's own endpoint checks them, and the caller's grant on its old and new scope); if any fails the answer is `400 invalid_import` with every `problems` entry and nothing is written. `dryRun=true` checks and reports the plan without writing, with a `plan` digest of the actions and of the stored items they were decided against. An apply checks every item again against what is stored at that moment, and refuses the whole file the same way if any now fails. An apply must send the dry run's digest back as `plan=<digest>`. Without it the answer is `400 plan_required` and nothing is written: check the file with `dryRun=true` first and send the `plan` it returns. An apply whose `plan` no longer matches is refused with `409 import_changed`, nothing written: an item was created, edited or deleted since the check, so an item reported `unchanged` may no longer be. Check the file again and review the new plan before applying. A dry run takes no `plan`. Writes to rules, silences, inhibitions, channels and routes run one at a time, and an import holds that turn from its check to its last write. A masked URL, header or body template keeps the value of the channel with the same id, and is a problem when no such channel exists or a masked URL names another host. A silence that has already ended is skipped. A silence's `createdBy` is not read from the file: it stays as stored, or is the caller for a new silence. The answer counts `created`, `updated`, `unchanged` and `skipped` and lists each item with its action. The route needs `alert-rules:update`, and each new item also needs `create` on its scope.
 
+### Rule change history
+
+Every create, edit and delete of an alert rule, and every rule an alert config import creates or changes, writes one audit event with action `alert-rule` and the rule's path as its target (`/api/v1/alert-rules/{id}`). Its metadata keeps who (`actor`), `ruleId`, `ruleName`, `change` (`created`, `updated` or `deleted`), `reason`, and `fields`: each field of the rule whose value differs, with `from` and `to` as JSON. A created rule's fields have no `from` and a deleted rule's no `to`. Every field but `id`, `createdAt` and `updatedAt` is compared, so a rename, a scope move, a selector or label change and enabling or disabling are recorded the same way as a threshold. A value longer than 512 bytes is cut there and recorded as text ending in `...[truncated, N bytes]`. Rules carry no secrets, and a notification channel's change is not written into a rule's history. The event sits beside the request's own `PUT`/`POST`/`DELETE` event, because an import changes many rules in one request. Like every audit event it is kept 365 days (`KLOUDVIEW_AUDIT_RETENTION_DAYS`), in Postgres when the server has a database. Without one they count toward the cap on people's events (`KLOUDVIEW_AUDIT_MAX_EVENTS`).
+
+`PUT /api/v1/alert-rules/{id}` and `POST /api/v1/alert-rules` take an optional `reason` in the body beside the rule's fields. `DELETE /api/v1/alert-rules/{id}` takes it as `?reason=`. It is trimmed, at most 1000 bytes, and a longer one is refused with `400 invalid_reason` and nothing changed. An import records `import` as the reason.
+
+`GET /api/v1/alert-rules/{id}/history` answers `{"items": [...], "complete": true}`, newest first. Each item has `at`, `actor`, `ruleId`, `ruleName`, `change`, `reason` and `fields` (`[{"field": "threshold", "from": 80, "to": 90}]`). A deleted rule keeps its history. It needs `alert-rules:read` and answers `403` for a rule the caller cannot read, as `GET /api/v1/alert-rules` decides. A change is listed only when the caller may read the rule where it applied before the change and after it, so someone who reads production does not see where a rule moved in from. At most 10,000 changes are read; `complete` is false when there were more.
+
+`GET /api/v1/alert-rule-changes` exports the same changes over a period, filtered the same way, with the export parameters above (`from`, `to`, `format`, `tz`). A period with more than 10,000 changes is refused with `400 invalid_export`; choose a shorter one. Values that are text are written as themselves in the CSV, other values as JSON.
+
 ## Audit queries
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
 
-`actor` narrows to one actor by name, or to `people` for every person: signed-in actors (neither `agent` nor `anonymous`) and refused sign-ins that named an account. `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
+`actor` narrows to one actor by name, or to `people` for every person: signed-in actors (neither `agent` nor `anonymous`) and refused sign-ins that named an account. `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`, or to `alert-rule` for the rule changes above. `total` counts what matches.
 
 Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
 

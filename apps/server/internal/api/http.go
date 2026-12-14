@@ -258,13 +258,13 @@ func egress(next http.Handler) http.Handler {
 // as a URL may be, so without a cap one request could bloat an audit row.
 const auditQueryLimit = 1024
 
-// auditQuery keeps the first auditQueryLimit bytes of a query, cut on a
-// character boundary, and says how long the whole query was.
-func auditQuery(raw string) string {
-	if len(raw) <= auditQueryLimit {
+// auditCut keeps the first limit bytes of a value, cut on a character
+// boundary, and says how long the whole value was.
+func auditCut(raw string, limit int) string {
+	if len(raw) <= limit {
 		return raw
 	}
-	cut := auditQueryLimit
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(raw[cut]) {
 		cut--
 	}
@@ -320,7 +320,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			actor := cmp.Or(named.actor, s.subjectFromRequest(r))
 			metadata := map[string]string{"status": fmt.Sprintf("%d", writer.status)}
 			if exported(r) {
-				metadata["query"] = auditQuery(r.URL.RawQuery)
+				metadata["query"] = auditCut(r.URL.RawQuery, auditQueryLimit)
 			}
 			if named.attempted != "" {
 				metadata[domain.AuditAttemptedUser] = named.attempted

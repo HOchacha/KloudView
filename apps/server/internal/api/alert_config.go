@@ -357,6 +357,9 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 		settle(plan, existed, item, previous, func() { s.store.PutNotificationRoute(item) })
 	}
 
+	// The rules as the import leaves them, so each is checked against the
+	// fleet's limits with the ones before it already in.
+	rules := s.store.ListAlertRules()
 	for _, item := range config.Rules {
 		previous, existed := s.store.AlertRule(item.ID)
 		plan, ok := step("rule", item.ID, item.Name, existed, func() (string, map[string]string) { return previous.ScopePath, previous.Selector }, func() (string, map[string]string) { return item.ScopePath, item.Selector })
@@ -367,12 +370,20 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 			invalid("rule", item.ID, err)
 			continue
 		}
+		rules = withRule(rules, item)
+		if err := s.checkCollectionLimits(rules, item); err != nil {
+			invalid("rule", item.ID, err)
+			continue
+		}
 		settle(plan, existed, item, previous, func() {
 			// As an edit does: alerts the old condition raised are closed.
+			var before *domain.AlertRule
 			if existed {
 				s.deactivateAlertRule(item.ID)
+				before = &previous
 			}
-			s.store.PutAlertRule(item)
+			stored := s.store.PutAlertRule(item)
+			s.recordRuleChange(r, before, &stored, "import")
 		})
 	}
 

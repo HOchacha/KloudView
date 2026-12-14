@@ -19,6 +19,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
+	"github.com/kloudview/kloudview/apps/agent/internal/probe"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
 )
 
@@ -32,7 +33,8 @@ func main() {
 	cfg := config.Load()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	host := inventory.Collect()
+	applied := &probe.Applied{}
+	host := collectInventory(applied)
 	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
@@ -58,6 +60,14 @@ func main() {
 		if err == nil {
 			adoptCredential(cfg.StatePath, api, agentID, nodeID, beat)
 			applyUpdate(cfg, api, beat)
+			// A changed config, or a refusal, is reported on this tick so
+			// the node shows it within a heartbeat, not in five minutes.
+			if len(beat.Config) > 0 && string(beat.Config) != "null" && applied.Apply(beat.Config) {
+				if applied.Error != "" {
+					slog.Warn("collection config refused", "error", applied.Error)
+				}
+				lastInventory = time.Time{}
+			}
 		} else {
 			slog.Warn("heartbeat failed", "error", err)
 			if client.RequiresEnrollment(err) {
@@ -139,7 +149,7 @@ func main() {
 			lastLogReport = time.Now()
 		}
 		if time.Since(lastInventory) >= 5*time.Minute {
-			host = inventory.Collect()
+			host = collectInventory(applied)
 			if err := api.Inventory(agentID, host); err != nil {
 				slog.Warn("inventory failed", "error", err)
 			} else {
@@ -153,6 +163,15 @@ func main() {
 		case <-ticker.C:
 		}
 	}
+}
+
+// collectInventory is the host's inventory with what the server's config
+// asks for: the kernel parameters its rules name, and the config's state.
+func collectInventory(applied *probe.Applied) inventory.Host {
+	host := inventory.Collect()
+	host.Sysctls = inventory.ReadSysctls(applied.Config.Sysctl.Keys)
+	host.Probes = applied.Report()
+	return host
 }
 
 // journalCursorPath sits beside the agent identity, in the state directory the

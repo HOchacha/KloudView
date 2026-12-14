@@ -96,11 +96,14 @@ func (c *Client) Enroll(host inventory.Host) (string, string, error) {
 	return response.Agent.ID, response.Agent.NodeID, nil
 }
 
-// HeartbeatResponse carries the build the server wants this agent to run.
+// HeartbeatResponse carries the build the server wants this agent to run,
+// and while the agent's reported version is stale, its collection config.
+// The config is kept raw here and decoded strictly by probe.DecodeConfig.
 type HeartbeatResponse struct {
 	TargetVersion string               `json:"targetVersion"`
 	Releases      []selfupdate.Release `json:"releases"`
 	Credential    string               `json:"credential"`
+	Config        json.RawMessage      `json:"config"`
 }
 
 func (c *Client) Heartbeat(agentID, nodeID string, host inventory.Host) (HeartbeatResponse, error) {
