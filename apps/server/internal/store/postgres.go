@@ -451,6 +451,16 @@ func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
 	}
 	loadStep("inventories", started)
 	started = time.Now()
+	// Only the samples of resources the store holds. A pruned process keeps its
+	// rows until retention takes them, and reloading them would put a day of
+	// series for resources that no longer exist back into memory: about 14k
+	// in production, each one startup time and memory for nothing.
+	memory.mu.RLock()
+	known := make([]string, 0, len(memory.resources))
+	for id := range memory.resources {
+		known = append(known, id)
+	}
+	memory.mu.RUnlock()
 	rows, err := p.pool.Query(ctx, `
 WITH binned AS (
     SELECT resource_id,
@@ -459,6 +469,7 @@ WITH binned AS (
            max(network_rx) AS network_rx, max(network_tx) AS network_tx
     FROM metric_samples
     WHERE sampled_at >= now() - interval '24 hours'
+      AND resource_id = ANY($1)
       AND sampled_at < now() - interval '1 hour'
     GROUP BY resource_id, 2
 ), binned_peaks AS (
@@ -472,6 +483,7 @@ WITH binned AS (
                max((e.value)::numeric) AS peak
         FROM metric_samples s, LATERAL jsonb_each(s.values) AS e
         WHERE s.sampled_at >= now() - interval '24 hours'
+          AND s.resource_id = ANY($1)
           AND s.sampled_at < now() - interval '1 hour'
         GROUP BY 1, 2, 3
     ) per_key
@@ -480,6 +492,7 @@ WITH binned AS (
     SELECT resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values
     FROM metric_samples
     WHERE sampled_at >= now() - interval '1 hour'
+      AND resource_id = ANY($1)
     UNION ALL
     SELECT b.resource_id, b.sampled_at, b.cpu, b.memory, b.disk, b.network_rx, b.network_tx,
            coalesce(p.values, '{}'::jsonb)
@@ -488,7 +501,7 @@ WITH binned AS (
 )
 SELECT resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values
 FROM retained
-ORDER BY resource_id, sampled_at`)
+ORDER BY resource_id, sampled_at`, known)
 	if err != nil {
 		return nil, nil, err
 	}
