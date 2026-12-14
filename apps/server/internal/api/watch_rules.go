@@ -17,13 +17,23 @@ import (
 )
 
 // watchObservation is what a node's latest inventory says about one target a
-// rule watches: a service unit, a process, a port or a mount.
+// rule watches: a service unit, a process, a port, a mount or a kernel
+// parameter. Expected and Actual are a kernel parameter's two values.
 type watchObservation struct {
-	Target  string `json:"target"`
-	State   string `json:"state"`
-	Healthy bool   `json:"healthy"`
-	Summary string `json:"summary"`
+	Target   string `json:"target"`
+	State    string `json:"state"`
+	Healthy  bool   `json:"healthy"`
+	Summary  string `json:"summary"`
+	Expected string `json:"expected,omitempty"`
+	Actual   string `json:"actual,omitempty"`
+	// Reason says why an unknown target the agent was to collect is
+	// missing: see explainNotCollected.
+	Reason string `json:"reason,omitempty"`
 }
+
+// watchUnknown is the state of a target the inventory cannot judge. It
+// neither raises nor resolves an alert.
+const watchUnknown = "unknown"
 
 // observeWatches reads each target a rule watches from an inventory. The
 // second result is false when the inventory carries no list for the rule's
@@ -39,6 +49,8 @@ func observeWatches(rule domain.AlertRule, data map[string]any) ([]watchObservat
 		return observePorts(rule.Ports, data)
 	case domain.RuleKindMount:
 		return observeMounts(rule.Mounts, data)
+	case domain.RuleKindSysctl:
+		return observeSysctls(rule.Sysctls, data), true
 	}
 	return nil, false
 }
@@ -335,6 +347,56 @@ func observeMounts(targets []string, data map[string]any) ([]watchObservation, b
 	return out, true
 }
 
+// reportedSysctl is what the agent read of one kernel parameter: its value,
+// or why there is none. absent is a key this kernel does not have;
+// unreadable is one the agent may not read or that is too long to send.
+type reportedSysctl struct {
+	value, err string
+}
+
+func readReportedSysctls(data map[string]any) map[string]reportedSysctl {
+	rows, _ := reportedRows(data, "sysctls")
+	out := make(map[string]reportedSysctl, len(rows))
+	for _, row := range rows {
+		key, _ := row["key"].(string)
+		value, _ := row["value"].(string)
+		err, _ := row["error"].(string)
+		if key != "" {
+			out[key] = reportedSysctl{value: value, err: err}
+		}
+	}
+	return out
+}
+
+// observeSysctls compares each watched parameter with what the agent read.
+// A key the inventory does not carry was never asked of the agent, or the
+// agent is older than sysctl rules: it is unknown, never a mismatch. So is
+// one the agent could not read. A key the kernel does not have is absent,
+// which fires: the module or feature the rule relies on is missing.
+func observeSysctls(targets []domain.SysctlTarget, data map[string]any) []watchObservation {
+	reported := readReportedSysctls(data)
+	out := make([]watchObservation, 0, len(targets))
+	for _, target := range targets {
+		seen := watchObservation{Target: target.Key, Expected: domain.NormalizeSysctlValue(target.Expected)}
+		row, found := reported[target.Key]
+		switch {
+		case !found:
+			seen.State, seen.Reason, seen.Summary = watchUnknown, reasonNotCollected, fmt.Sprintf("sysctl %s was not collected", target.Key)
+		case row.err == "absent":
+			seen.State, seen.Summary = "absent", fmt.Sprintf("sysctl %s is not in this kernel, expected %s", target.Key, seen.Expected)
+		case row.err != "":
+			seen.State, seen.Summary = watchUnknown, fmt.Sprintf("sysctl %s is unreadable", target.Key)
+		default:
+			seen.Actual = domain.NormalizeSysctlValue(row.value)
+			seen.Healthy = domain.SysctlMatches(target.Expected, row.value)
+			seen.State = map[bool]string{true: "match", false: "mismatch"}[seen.Healthy]
+			seen.Summary = fmt.Sprintf("sysctl %s is %s, expected %s", target.Key, seen.Actual, seen.Expected)
+		}
+		out = append(out, seen)
+	}
+	return out
+}
+
 // reportedUnreadable maps each reading the agent says can never arrive to the
 // mount it would be read at: the agent's namespace hides that mount and
 // init's root is refused to it. An inventory without the list, from an agent
@@ -363,8 +425,8 @@ func inventoryStale(inventory domain.AgentInventory, now time.Time) bool {
 	return now.Sub(inventory.ObservedAt) > inventoryStaleAfter
 }
 
-// evaluateWatchRules checks what service, process, port and mount rules watch
-// against the agent's latest inventory. It runs when an inventory arrives,
+// evaluateWatchRules checks what service, process, port, mount and sysctl
+// rules watch against the agent's latest inventory. It runs when an inventory arrives,
 // which is when a state can change, and on every heartbeat, which is when a
 // duration can run out: inventory comes every five minutes, so a 1m rule
 // would otherwise wait for the next one. A node whose agent is offline is left
@@ -401,6 +463,9 @@ func (s *Server) evaluateWatchRules(agentID string, now time.Time) {
 			continue
 		}
 		for _, seen := range observations {
+			if seen.State == watchUnknown {
+				continue
+			}
 			s.observeCondition(rule, nodeID, seen.Target, !seen.Healthy, seen.Summary, now)
 		}
 	}
@@ -466,16 +531,26 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 			items = append(items, progress(row, alertKey(rule.ID, resource.ID, "")))
 			continue
 		}
+		if rule.Probe != nil && data != nil {
+			if seen, listed := s.pingWatch(rule, resource.ID, data); listed {
+				row.Kind, row.Metric, row.watchObservation = domain.RuleKindMetric, rule.Metric, seen
+				items = append(items, progress(row, alertKey(rule.ID, resource.ID, "")))
+			}
+			continue
+		}
 		if !rule.WatchesInventory() {
 			continue
 		}
 		observations, ok := observeWatches(rule, data)
 		if !ok {
-			row.State = "unknown"
+			row.State = watchUnknown
 			items = append(items, row)
 			continue
 		}
 		for _, seen := range observations {
+			if seen.Reason == reasonNotCollected && data != nil {
+				seen = s.explainNotCollected(seen, "sysctl "+seen.Target, 1, resource.ID, data)
+			}
 			row.watchObservation = seen
 			items = append(items, progress(row, alertKey(rule.ID, resource.ID, seen.Target)))
 		}
