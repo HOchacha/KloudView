@@ -104,7 +104,7 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_METRIC_RETENTION` | `process=14/0,vm=30/90,container=30/90` | Per-kind raw/rollup days; a kind not named takes the two settings above. See docs/postgresql.md |
 | `KLOUDVIEW_LOG_RETENTION_DAYS` | `14` | Days streamed log lines and per-minute log counts are kept in PostgreSQL. Without a database they are held in memory for a day |
 | `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `365` | Days an audit event is kept, at most 3650 |
-| `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Without a database, the most of people's audit events kept. With one, people's events are kept for the full retention and this bounds only events waiting to be written |
+| `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Without a database, the most of people's audit events kept. With one, people's events are kept for the full retention and this bounds only events waiting to be written. Refused sign-ins are kept apart, the newest 2000 |
 | `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS` | `5000` | Most audit events kept from agents and unauthenticated callers, capped apart so a flood of them cannot push out people's |
 | `KLOUDVIEW_HEARTBEAT_URL` | unset | Where the server says it is alive, so someone outside notices when it stops: a dead-man's-switch check URL or a messenger webhook. Unset turns the heartbeat off |
 | `KLOUDVIEW_HEARTBEAT_FAIL_URL` | unset | Where beats go while the server is running but its saves keep failing, such as a check's `/fail` URL. Unset sends them to `KLOUDVIEW_HEARTBEAT_URL`, with `text` saying "NOT SAVING" and `lastSaveOk` false. Redirects are not followed for either URL |
@@ -236,3 +236,9 @@ without the header every same-origin request is refused as cross-origin and the
 console renders blank. The agent install script also builds its URLs from these,
 so the command shown in the console points at the public address rather than the
 container's.
+
+The sign-in limit counts failures by the connection's address and never reads
+`X-Forwarded-For`, which any client can write. Behind a proxy every sign-in comes
+from the proxy's address, so 20 failures from anyone in 10 minutes refuse sign-in to
+everyone for the rest of that window. The per-username limit still works. See
+docs/api.md for the limits.

@@ -38,22 +38,24 @@ func (a *PostgresAudit) AddAudit(event domain.AuditEvent) {
 	a.pending.add(event)
 }
 
-// Flush writes what is buffered and trims machine rows to the machine cap in
-// the same transaction. Events that fail to write go back to the buffer.
+// Flush writes what is buffered and, in the same transaction, trims machine
+// rows and refused sign-ins to their caps. Events that fail to write go back
+// to the buffer.
 func (a *PostgresAudit) Flush(ctx context.Context) error {
 	a.flushMu.Lock()
 	defer a.flushMu.Unlock()
 	a.mu.Lock()
-	people, machine := a.pending.people, a.pending.machine
-	a.pending.people, a.pending.machine = nil, nil
+	taken := a.pending
+	a.pending = auditLog{retention: a.retention}
 	a.mu.Unlock()
-	if len(people)+len(machine) == 0 {
+	if len(taken.people)+len(taken.refused)+len(taken.machine) == 0 {
 		return nil
 	}
-	if err := a.write(ctx, people, machine); err != nil {
+	if err := a.write(ctx, taken); err != nil {
 		a.mu.Lock()
-		a.pending.people = append(people, a.pending.people...)
-		a.pending.machine = append(machine, a.pending.machine...)
+		a.pending.people = append(taken.people, a.pending.people...)
+		a.pending.refused = append(taken.refused, a.pending.refused...)
+		a.pending.machine = append(taken.machine, a.pending.machine...)
 		a.pending.prune(time.Now())
 		a.mu.Unlock()
 		return err
@@ -61,8 +63,8 @@ func (a *PostgresAudit) Flush(ctx context.Context) error {
 	return nil
 }
 
-func (a *PostgresAudit) write(ctx context.Context, people, machine []domain.AuditEvent) error {
-	events := append(append(make([]domain.AuditEvent, 0, len(people)+len(machine)), people...), machine...)
+func (a *PostgresAudit) write(ctx context.Context, taken auditLog) error {
+	events := taken.all()
 	sort.SliceStable(events, func(i, j int) bool { return events[i].Timestamp.Before(events[j].Timestamp) })
 	rows := make([][]any, len(events))
 	for index, event := range events {
@@ -83,14 +85,29 @@ func (a *PostgresAudit) write(ctx context.Context, people, machine []domain.Audi
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"audit_events"}, columns, pgx.CopyFromRows(rows)); err != nil {
 		return err
 	}
-	if len(machine) > 0 {
-		if _, err := tx.Exec(ctx, auditPrune); err != nil {
-			return err
+	// Everything older than the newest rows of a capped kind. Each kind's
+	// partial index on seq makes this a walk of that many index entries.
+	caps := []struct {
+		written bool
+		where   string
+		keep    int
+	}{
+		{len(taken.machine) > 0, "machine", a.retention.MaxMachine},
+		{len(taken.refused) > 0, "NOT machine AND actor = 'anonymous'", MaxRefusedSignIns},
+	}
+	pruning := false
+	for _, kind := range caps {
+		if !kind.written {
+			continue
 		}
-		// Everything older than the newest MaxMachine machine rows. The partial
-		// index on seq makes this a walk of MaxMachine index entries.
-		if _, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE machine AND seq <= (
-    SELECT seq FROM audit_events WHERE machine ORDER BY seq DESC OFFSET $1 LIMIT 1)`, a.retention.MaxMachine); err != nil {
+		if !pruning {
+			if _, err := tx.Exec(ctx, auditPrune); err != nil {
+				return err
+			}
+			pruning = true
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE `+kind.where+` AND seq <= (
+    SELECT seq FROM audit_events WHERE `+kind.where+` ORDER BY seq DESC OFFSET $1 LIMIT 1)`, kind.keep); err != nil {
 			return err
 		}
 	}

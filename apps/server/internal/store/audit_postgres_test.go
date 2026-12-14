@@ -130,7 +130,7 @@ func TestAuditTablePrunesByTime(t *testing.T) {
 		{ID: "kept-agent", Timestamp: now.Add(-time.Hour), Actor: domain.AuditActorAgent},
 	} {
 		// Written directly: the buffer would already drop what is past the window.
-		if err := audit.write(ctx, []domain.AuditEvent{event}, nil); err != nil {
+		if err := audit.write(ctx, auditLog{people: []domain.AuditEvent{event}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -178,6 +178,43 @@ func TestAuditTableMachineFloodKeepsThePersonsEvent(t *testing.T) {
 	}
 	if countAudit(t, database, ctx, "id = 'machine-1999'") != 1 || countAudit(t, database, ctx, "id = 'machine-1949'") != 0 {
 		t.Fatal("the cap should keep the newest machine rows")
+	}
+}
+
+// A guessing run at the sign-in page is filed under People, so it is capped
+// apart: it keeps the newest MaxRefusedSignIns refusals and evicts nobody's
+// own actions.
+func TestAuditTableGuessingRunKeepsThePeoplesEvents(t *testing.T) {
+	database, audit, ctx := openAuditTest(t, AuditRetention{MaxAge: AuditRetentionDays(365), MaxPeople: 1000, MaxMachine: 50})
+	now := time.Now().UTC()
+	audit.AddAudit(domain.AuditEvent{ID: "rule-change", Timestamp: now.Add(-time.Hour), Actor: "operator", Action: "PUT"})
+	total := MaxRefusedSignIns + 500
+	for index := range total {
+		audit.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("refused-%d", index), Timestamp: now.Add(time.Duration(index) * time.Millisecond),
+			Actor: domain.AuditActorAnonymous, Action: "POST", Target: "/api/v1/auth/login", Result: "failed",
+			Metadata: map[string]string{domain.AuditAttemptedUser: "admin"}})
+		if index%300 == 0 {
+			if err := audit.Flush(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := audit.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := countAudit(t, database, ctx, "NOT machine AND actor = 'anonymous'"); got != MaxRefusedSignIns {
+		t.Fatalf("refused sign-ins = %d, want the cap of %d", got, MaxRefusedSignIns)
+	}
+	newest, evicted := fmt.Sprintf("id = 'refused-%d'", total-1), fmt.Sprintf("id = 'refused-%d'", total-MaxRefusedSignIns-1)
+	if countAudit(t, database, ctx, newest) != 1 || countAudit(t, database, ctx, evicted) != 0 {
+		t.Fatal("the cap should keep the newest refusals")
+	}
+	if countAudit(t, database, ctx, "id = 'rule-change'") != 1 {
+		t.Fatal("the person's event was evicted by the guessing run")
+	}
+	page, err := audit.AuditPage(ctx, AuditQuery{Actor: "people", Limit: 1, Visible: everyone})
+	if err != nil || page.Total != MaxRefusedSignIns+1 {
+		t.Fatalf("people = %d (%v), want the refusals and the person's event", page.Total, err)
 	}
 }
 
@@ -275,7 +312,7 @@ func TestAuditMovesOutOfTheStateDocumentOnce(t *testing.T) {
 func TestAuditTableRefusesUpdateDeleteAndTruncate(t *testing.T) {
 	database, audit, ctx := openAuditTest(t, DefaultAuditRetention)
 	event := domain.AuditEvent{ID: "rule-change", Timestamp: time.Now().UTC().Truncate(time.Microsecond), Actor: "operator", Action: "PUT", Target: "/api/v1/alert-rules/cpu", Result: "succeeded"}
-	if err := audit.write(ctx, []domain.AuditEvent{event}, nil); err != nil {
+	if err := audit.write(ctx, auditLog{people: []domain.AuditEvent{event}}); err != nil {
 		t.Fatal(err)
 	}
 	state := func() string {
@@ -346,10 +383,10 @@ func TestAuditPruneSettingEndsWithItsTransaction(t *testing.T) {
 		}
 	}
 	now := time.Now().UTC()
-	if err := audit.write(ctx,
-		[]domain.AuditEvent{{ID: "expired", Timestamp: now.Add(-366 * 24 * time.Hour), Actor: "operator"}},
-		[]domain.AuditEvent{{ID: "capped", Timestamp: now.Add(-time.Minute), Actor: domain.AuditActorAgent}, {ID: "kept", Timestamp: now, Actor: domain.AuditActorAgent}},
-	); err != nil {
+	if err := audit.write(ctx, auditLog{
+		people:  []domain.AuditEvent{{ID: "expired", Timestamp: now.Add(-366 * 24 * time.Hour), Actor: "operator"}},
+		machine: []domain.AuditEvent{{ID: "capped", Timestamp: now.Add(-time.Minute), Actor: domain.AuditActorAgent}, {ID: "kept", Timestamp: now, Actor: domain.AuditActorAgent}},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	plainDeleteRefused("the machine cap", 2)
@@ -404,5 +441,14 @@ func TestAnAuditEventWithABadTimeStillMoves(t *testing.T) {
 	want := map[string]string{"good": "", "missing": "(missing)", "broken": "2026-13-45T99:00:00Z", "null": "(missing)"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("moved %v, want %v", got, want)
+	}
+}
+
+// The refused cap's index arrives as its own migration, so a database that
+// already ran the audit table's migration gets it too.
+func TestTheRefusedSignInIndexReachesAMigratedDatabase(t *testing.T) {
+	database, _, ctx := openAuditTest(t, DefaultAuditRetention)
+	if got := count(t, database, ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'audit_events_refused_seq'`); got != 1 {
+		t.Fatalf("audit_events_refused_seq indexes = %d, want 1", got)
 	}
 }
