@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
+	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 	"github.com/kloudview/kloudview/apps/agent/internal/probe"
 )
 
@@ -161,5 +163,58 @@ func TestEveryResponseIsReadUpToItsLimit(t *testing.T) {
 		if err := endpoint.call(New(serve(t, paddedBody(endpoint.fields, endpoint.limit+1)).URL, "token", "0.1.0", false, false)); err == nil {
 			t.Fatalf("%s one byte past the limit was accepted", endpoint.name)
 		}
+	}
+}
+
+// A metrics request carries the instant its readings were taken, so one sent
+// late, after an outage, lands where it belongs in the charts. It goes to the
+// agent the sender is now, since re-enrolling can change the agent's ID.
+func TestAKeptMetricRequestCarriesItsReadingTime(t *testing.T) {
+	taken := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
+	var path string
+	var payload struct {
+		ResourceID string    `json:"resourceId"`
+		Timestamp  time.Time `json:"timestamp"`
+		CPU        float64   `json:"cpu"`
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.Path
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	request := MetricRequest("node-node-01", taken, metrics.Sample{CPU: 42})
+	if err := New(server.URL, "", "0.1.0", false, false).Send("agent-new", request); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/api/v1/agents/agent-new/metrics" || payload.ResourceID != "node-node-01" || !payload.Timestamp.Equal(taken) || payload.CPU != 42 {
+		t.Fatalf("server got %s %+v, want the reading from %v for agent-new", path, payload, taken)
+	}
+}
+
+// A failure worth keeping a request for is one where the server never judged
+// it; a refusal of the request itself is final.
+func TestRetryableSeparatesAnAbsentServerFromARefusal(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		want   bool
+	}{
+		{http.StatusBadGateway, true}, {http.StatusServiceUnavailable, true}, {http.StatusInternalServerError, true},
+		{http.StatusUnauthorized, true}, {http.StatusTooManyRequests, true},
+		{http.StatusBadRequest, false}, {http.StatusForbidden, false}, {http.StatusNotFound, false}, {http.StatusRequestEntityTooLarge, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(c.status) }))
+		err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{}))
+		server.Close()
+		if got := Retryable(err); got != c.want {
+			t.Errorf("status %d: retryable = %v, want %v", c.status, got, c.want)
+		}
+	}
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	if err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{})); !Retryable(err) {
+		t.Errorf("an unreachable server is not retryable: %v", err)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 	"github.com/kloudview/kloudview/apps/agent/internal/probe"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
+	"github.com/kloudview/kloudview/apps/agent/internal/spool"
 )
 
 var version = "dev"
@@ -52,6 +53,7 @@ func main() {
 	if cfg.LogStreamEnabled {
 		go logstream.Run(ctx, logs, readJournalCursor(cursorPath))
 	}
+	outbox := spool.NewOutbox(openSpool(cfg), func(request spool.Request) error { return api.Send(agentID, request) }, client.Retryable)
 	lastInventory := time.Now()
 	lastLogReport := time.Now()
 	metricReady := false
@@ -83,12 +85,11 @@ func main() {
 				}
 			}
 		}
+		var live []spool.Request
 		if metricReady {
 			sample := collector.Collect()
 			sample.Add(pings.Readings())
-			if err := api.Metric(agentID, nodeID, sample); err != nil {
-				slog.Warn("metric failed", "error", err)
-			}
+			live = append(live, client.MetricRequest(nodeID, time.Now(), sample))
 		} else {
 			metricReady = true
 		}
@@ -119,16 +120,16 @@ func main() {
 			}
 		}
 		if ids := containerIDs(host); len(ids) > 0 {
-			if err := api.ContainerMetrics(agentID, nodeID, inventory.ContainerCgroupStats(ids)); err != nil {
-				slog.Warn("container metrics failed", "error", err)
+			if stats := inventory.ContainerCgroupStats(ids); len(stats) > 0 {
+				live = append(live, client.ContainerMetricsRequest(nodeID, time.Now(), stats))
 			}
 		}
 		// Guests are read every tick, not on the inventory's five-minute cycle:
 		// libvirt reports counters, and a rate needs readings close enough
 		// together to mean something.
 		if len(host.VMs) > 0 {
-			if err := api.VirtualMachineMetrics(agentID, nodeID, inventory.VirtualMachineStats()); err != nil {
-				slog.Warn("vm metrics failed", "error", err)
+			if stats := inventory.VirtualMachineStats(); len(stats) > 0 {
+				live = append(live, client.VirtualMachineMetricsRequest(nodeID, time.Now(), stats))
 			}
 		}
 		// Processes are read every tick for the same reason guests are: /proc
@@ -136,10 +137,9 @@ func main() {
 		// a rate. Not every process gets one — the collector ships the
 		// heaviest, and the console says so for the rest.
 		if stats := inventory.ProcessStatistics(host.MemoryBytes); len(stats) > 0 {
-			if err := api.ProcessMetrics(agentID, nodeID, stats); err != nil {
-				slog.Warn("process metrics failed", "error", err)
-			}
+			live = append(live, client.ProcessMetricsRequest(nodeID, time.Now(), stats))
 		}
+		outbox.Ship(live)
 		// A window holding lines goes out on the next tick; an empty one waits
 		// out the interval, because all it carries is counters.
 		if cfg.LogStreamEnabled && (logs.Pending() > 0 || time.Since(lastLogReport) >= time.Minute) {
@@ -208,6 +208,27 @@ func writeJournalCursor(path, cursor string) {
 	if err := os.WriteFile(path, []byte(cursor), 0o600); err != nil {
 		slog.Warn("journal cursor save failed", "error", err)
 	}
+}
+
+// openSpool opens the metric spool beside the agent identity, in the state
+// directory the unit leaves writable. A spool that cannot be opened is a
+// warning, not a stop: live metrics still go out, they are just not kept
+// through an outage.
+func openSpool(cfg config.Config) *spool.Spool {
+	if cfg.SpoolMaxBytes <= 0 || cfg.StatePath == "" {
+		slog.Info("metric spool disabled")
+		return nil
+	}
+	dir := filepath.Join(filepath.Dir(cfg.StatePath), "spool")
+	kept, err := spool.Open(dir, cfg.SpoolMaxBytes)
+	if err != nil {
+		slog.Warn("metric spool unavailable; metrics an outage interrupts are lost", "dir", dir, "error", err)
+		return nil
+	}
+	if kept.Len() > 0 {
+		slog.Info("metric spool holds requests from before the restart", "requests", kept.Len(), "bytes", kept.Bytes())
+	}
+	return kept
 }
 
 // containerIDs are the runtime IDs from the last inventory; cgroup readings are
