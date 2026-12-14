@@ -58,7 +58,8 @@ func TestMountsAreRealFilesystemsOncePerDevice(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, filepath.Join(root, "self/mountinfo"), mountinfo)
 	var points []string
-	for _, item := range readMounts(root) {
+	filesystems, _, _ := readMounts(root)
+	for _, item := range filesystems {
 		points = append(points, fmt.Sprintf("%s nfs=%v", item.places[0].point, item.nfs))
 	}
 	want := []string{"/ nfs=false", "/boot nfs=false", "/boot/efi nfs=false", "/data disk nfs=false",
@@ -293,6 +294,28 @@ func TestAnNFSDeviceHiddenAtOneMountIsReadWhereTheAgentReachesIt(t *testing.T) {
 		if value, found := values["nfs_home"]; found {
 			t.Errorf("init readable %v: nfs_home = %v, want the device read once, as /export", initReadable, value)
 		}
+		// /home is listed as unreadable only when init's root is refused:
+		// a rule on nfs_home can then never see a reading. /export is read
+		// and never listed.
+		want := "[]"
+		if !initReadable {
+			want = "[{/home [nfs_home]}]"
+		}
+		if got := fmt.Sprint(unreadableMounts(filepath.Join(root, "proc"), statfs)); got != want {
+			t.Errorf("init readable %v: unreadable = %s, want %s", initReadable, got, want)
+		}
+	}
+}
+
+// Where only the agent's own table can be read, every mount the unit's tmpfs
+// covers is unreadable, under each name its usage would have been sent as.
+func TestMountsCoveredInTheAgentsOwnTableAreListedUnreadable(t *testing.T) {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "proc/self/mountinfo"), agentMountinfo)
+	statfs := overlayStatfs(filepath.Join(root, "proc/1/root"), map[string][2]uint64{"/": {500, 50}})
+	got := fmt.Sprint(unreadableMounts(filepath.Join(root, "proc"), statfs))
+	if want := "[{/home [nfs_home]} {/home/big [fs_home_big inode_home_big]}]"; got != want {
+		t.Fatalf("unreadable = %s, want %s", got, want)
 	}
 }
 
