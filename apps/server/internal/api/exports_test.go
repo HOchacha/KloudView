@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -148,6 +149,26 @@ func TestAnExportIsAuditedWithWhatWasAskedFor(t *testing.T) {
 		default:
 			t.Errorf("unexpected event %+v", event)
 		}
+	}
+}
+
+// An expected list as long as a URL may be is still exported, and its audit
+// event keeps the start of the query and how long it was, not all of it.
+func TestAnExportsAuditedQueryIsCapped(t *testing.T) {
+	f := newExportFixture(t)
+	hosts := strings.Repeat("hv-0123456789,", 1000)
+	query := "expected=" + url.QueryEscape(hosts)
+	if got := f.call(http.MethodGet, "/api/v1/agents/coverage?"+query, ""); got.Code != http.StatusOK {
+		t.Fatalf("coverage = %d %s", got.Code, got.Body.String())
+	}
+	events := f.memory.Audit()
+	if len(events) != 1 {
+		t.Fatalf("audit = %v", auditTargets(f.memory))
+	}
+	recorded := events[0].Metadata["query"]
+	marker := fmt.Sprintf("...[truncated, %d bytes]", len(query))
+	if len(recorded) > auditQueryLimit+len(marker) || !strings.HasPrefix(recorded, query[:100]) || !strings.HasSuffix(recorded, marker) {
+		t.Fatalf("recorded query is %d bytes: %.80q...%q", len(recorded), recorded, recorded[max(0, len(recorded)-40):])
 	}
 }
 

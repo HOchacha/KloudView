@@ -362,7 +362,7 @@ An alert ends when it resolves, or when it is deleted while still open. An open 
 
 `expected` on the coverage export is a list of hostnames separated by commas, spaces or newlines. A host matches an agent case-insensitively and by its short name, so `hv-01` finds `hv-01.example.local`. Each agent then says whether it was expected, and each expected host with no agent is a `missing` row. An agent outside the caller's scope is not listed, so an expected host it covers reads as missing; take the export from the Global scope.
 
-Exports are audited although they are reads, because they are data leaving the system. The event's `query` metadata records what was asked for, period and `expected` list included, and a refused export is recorded as failed.
+Exports are audited although they are reads, because they are data leaving the system. The event's `query` metadata records what was asked for, period and `expected` list included. A query longer than 1024 bytes is cut there and ends in `...[truncated, N bytes]` with its full length. A refused export is recorded as failed.
 
 ### Alert history
 
