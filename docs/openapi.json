@@ -1256,6 +1256,35 @@
         ]
       }
     },
+    "/api/v1/alert-rule-changes": {
+      "get": {
+        "tags": [
+          "alert-rule-changes"
+        ],
+        "operationId": "getApiV1AlertRuleChanges",
+        "summary": "GET /api/v1/alert-rule-changes",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/alert-rules": {
       "get": {
         "tags": [
@@ -1386,6 +1415,45 @@
           },
           "required": true
         },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/alert-rules/{id}/history": {
+      "get": {
+        "tags": [
+          "alert-rules"
+        ],
+        "operationId": "getApiV1AlertRulesIdHistory",
+        "summary": "GET /api/v1/alert-rules/{id}/history",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "2XX": {
             "description": "Successful response"

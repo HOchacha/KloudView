@@ -87,8 +87,7 @@ func (s *Server) ingestContainerMetrics(w http.ResponseWriter, r *http.Request) 
 		if err := validateMetricSample(sample, time.Now().UTC()); err != nil {
 			continue
 		}
-		s.store.AddMetric(sample)
-		s.evaluateRules(sample, s.store.NetworkRate(resourceID))
+		s.recordSample(sample)
 		// Absolute figures belong on the resource, where the console reads
 		// them next to the image and state.
 		if resource.Attributes == nil {

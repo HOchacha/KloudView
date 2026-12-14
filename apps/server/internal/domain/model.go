@@ -637,6 +637,12 @@ const (
 	AuditActorAnonymous = "anonymous"
 )
 
+// AuditAlertRule is the action of an event that records one change to an
+// alert rule: its target is the rule's path, and its metadata says what
+// changed, from what to what, and why. It sits beside the request's own event,
+// because an import changes many rules in one request.
+const AuditAlertRule = "alert-rule"
+
 // AuditAttemptedUser is the metadata key for the username a refused sign-in
 // gave. The actor stays anonymous: nobody proved that name.
 const AuditAttemptedUser = "attemptedUser"

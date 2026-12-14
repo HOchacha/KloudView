@@ -8,19 +8,22 @@ import (
 	"time"
 )
 
-// nicCounters is a NIC's cumulative errors and drops, both directions summed.
+// nicCounters is a NIC's cumulative errors and drops, both directions summed,
+// and its received CRC errors where the driver counts them.
 type nicCounters struct {
-	errors, drops uint64
-	at            time.Time
+	errors, drops, crc uint64
+	hasCRC             bool
+	at                 time.Time
 }
 
 type linkReadingSet struct {
 	scalars []reading // link_down
-	nics    []reading // link_<nic>, nic_errors_<nic>, nic_drops_<nic>
+	nics    []reading // link_<nic>, nic_errors_<nic>, nic_drops_<nic>, nic_crc_<nic>
 }
 
-// linkReadings is each physical NIC's carrier, and its errors and drops per
-// second since the previous reading.
+// linkReadings is each physical NIC's carrier, and its errors, drops and CRC
+// errors per second since the previous reading. A counter that went down was
+// reset, by a driver reload or a wrap, so that NIC sends no rate this time.
 //
 // A NIC that is administratively down has no carrier to read. It was taken
 // down, or never brought up, on purpose, so it is left out rather than
@@ -59,6 +62,9 @@ func linkReadings(sysNet string, items []Interface, previous map[string]nicCount
 		out.nics = append(out.nics,
 			reading{"nic_errors_" + name, float64(counters.errors-last.errors) / seconds},
 			reading{"nic_drops_" + name, float64(counters.drops-last.drops) / seconds})
+		if counters.hasCRC && last.hasCRC && counters.crc >= last.crc {
+			out.nics = append(out.nics, reading{"nic_crc_" + name, float64(counters.crc-last.crc) / seconds})
+		}
 	}
 	if carriers {
 		out.scalars = []reading{{"link_down", float64(down)}}
@@ -77,5 +83,12 @@ func readNICCounters(dir string) (nicCounters, bool) {
 			return nicCounters{}, false
 		}
 	}
-	return nicCounters{errors: values[0] + values[1], drops: values[2] + values[3]}, true
+	counters := nicCounters{errors: values[0] + values[1], drops: values[2] + values[3]}
+	// Virtual and some wireless drivers have no CRC counter; such a NIC still
+	// sends its errors and drops.
+	if data, err := os.ReadFile(filepath.Join(dir, "statistics", "rx_crc_errors")); err == nil {
+		counters.crc, err = strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+		counters.hasCRC = err == nil
+	}
+	return counters, true
 }

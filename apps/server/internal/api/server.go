@@ -1454,12 +1454,19 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 	if sample.Timestamp.IsZero() {
 		sample.Timestamp = time.Now().UTC()
 	}
-	s.store.AddMetric(sample)
-	s.evaluateRules(sample, s.store.NetworkRate(sample.ResourceID))
+	s.recordSample(sample)
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (s *Server) evaluateRules(sample domain.MetricSample, network domain.NetworkRate) {
+// recordSample stores a sample and checks the metric rules against it. The
+// resource's sample before it is kept for rules on how far a counter rose.
+func (s *Server) recordSample(sample domain.MetricSample) {
+	previous, _ := s.store.LatestMetric(sample.ResourceID)
+	s.store.AddMetric(sample)
+	s.evaluateRules(sample, previous, s.store.NetworkRate(sample.ResourceID))
+}
+
+func (s *Server) evaluateRules(sample, previous domain.MetricSample, network domain.NetworkRate) {
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
 	now := time.Now().UTC()
@@ -1473,6 +1480,15 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 			continue
 		}
 		if s.alertSilenced(sample.ResourceID, now) {
+			continue
+		}
+		if rule.Operator == domain.OperatorIncreased {
+			rise, known := counterRise(rule.Metric, sample, previous)
+			if !known {
+				continue
+			}
+			summary := fmt.Sprintf("%s rose by %.2f since the previous sample, more than %.2f", rule.Metric, rise, rule.Threshold)
+			s.observeCondition(rule, sample.ResourceID, "", rise > rule.Threshold, summary, now)
 			continue
 		}
 		value, ok := metricValue(rule.Metric, sample, network)
@@ -1547,6 +1563,20 @@ func metricValue(metric string, sample domain.MetricSample, network domain.Netwo
 	}
 	return sample.Value(metric)
 }
+
+// counterRise is how far a cumulative reading rose since the previous sample.
+// It is unknown on a resource's first sample, when the previous sample lacks
+// the reading or is not older, and when the counter went down: a restart or a
+// wrap started it again, and how far it rose since is not known.
+func counterRise(metric string, sample, previous domain.MetricSample) (float64, bool) {
+	now, ok := sample.Value(metric)
+	before, had := previous.Value(metric)
+	if !ok || !had || !previous.Timestamp.Before(sample.Timestamp) || now < before {
+		return 0, false
+	}
+	return now - before, true
+}
+
 func compareMetric(value float64, operator string, threshold float64) bool {
 	switch operator {
 	case ">":
@@ -2089,10 +2119,30 @@ func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, operation)
 }
 
-func (s *Server) createAlertRule(w http.ResponseWriter, r *http.Request) {
-	var rule domain.AlertRule
-	if err := readJSON(r, &rule); err != nil {
+// ruleInput is a rule as a create or an edit sends it, with why.
+type ruleInput struct {
+	domain.AlertRule
+	Reason string `json:"reason"`
+}
+
+// readRuleInput reads a rule and the reason it is written.
+func readRuleInput(w http.ResponseWriter, r *http.Request) (domain.AlertRule, string, bool) {
+	var input ruleInput
+	if err := readJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return domain.AlertRule{}, "", false
+	}
+	reason, err := ruleReason(input.Reason)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_reason", err.Error())
+		return domain.AlertRule{}, "", false
+	}
+	return input.AlertRule, reason, true
+}
+
+func (s *Server) createAlertRule(w http.ResponseWriter, r *http.Request) {
+	rule, reason, ok := readRuleInput(w, r)
+	if !ok {
 		return
 	}
 	if err := validateAlertRule(rule); err != nil {
@@ -2108,7 +2158,9 @@ func (s *Server) createAlertRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "collection_limit", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.store.PutAlertRule(rule))
+	stored := s.store.PutAlertRule(rule)
+	s.recordRuleChange(r, nil, &stored, reason)
+	writeJSON(w, http.StatusCreated, stored)
 }
 func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 	previous, ok := s.store.AlertRule(r.PathValue("id"))
@@ -2116,9 +2168,8 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "alert rule not found")
 		return
 	}
-	var rule domain.AlertRule
-	if err := readJSON(r, &rule); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	rule, reason, ok := readRuleInput(w, r)
+	if !ok {
 		return
 	}
 	if err := validateAlertRule(rule); err != nil {
@@ -2135,7 +2186,9 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.deactivateAlertRule(rule.ID)
-	writeJSON(w, http.StatusOK, s.store.PutAlertRule(rule))
+	stored := s.store.PutAlertRule(rule)
+	s.recordRuleChange(r, &previous, &stored, reason)
+	writeJSON(w, http.StatusOK, stored)
 }
 func (s *Server) listAlertRules(w http.ResponseWriter, r *http.Request) {
 	items := []domain.AlertRule{}
@@ -2180,10 +2233,16 @@ func (s *Server) deleteAlertRule(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "alert rule scope is not assigned")
 		return
 	}
+	reason, err := ruleReason(r.URL.Query().Get("reason"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_reason", err.Error())
+		return
+	}
 	if err := s.store.DeleteAlertRule(r.PathValue("id")); err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "alert rule not found")
 		return
 	}
+	s.recordRuleChange(r, &rule, nil, reason)
 	s.deactivateAlertRule(rule.ID)
 	w.WriteHeader(http.StatusNoContent)
 }

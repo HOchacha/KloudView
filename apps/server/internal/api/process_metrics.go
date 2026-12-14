@@ -76,8 +76,7 @@ func (s *Server) ingestProcessMetrics(w http.ResponseWriter, r *http.Request) {
 		if err := validateMetricSample(sample, time.Now().UTC()); err != nil {
 			continue
 		}
-		s.store.AddMetric(sample)
-		s.evaluateRules(sample, s.store.NetworkRate(resourceID))
+		s.recordSample(sample)
 		if resource.Attributes == nil {
 			resource.Attributes = map[string]string{}
 		}

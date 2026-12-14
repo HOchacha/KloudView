@@ -458,6 +458,7 @@ export const ko = {
   "≥ at or above": "≥ 이상",
   "< below": "< 미만",
   "≤ at or below": "≤ 이하",
+  "Δ rose by more than": "Δ 증가량 초과",
   Comparison: "비교",
   Threshold: "기준값",
   "Enter a threshold to see when this rule fires.": "기준값을 입력하면 이 규칙이 언제 발동하는지 표시됩니다.",
@@ -506,8 +507,8 @@ export const ko = {
   "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the lines the node streams. Any local user can write such a line with logger, so a count is a lead, not proof. Lines the agent's rate cap dropped are not counted. Counts are kept by the minute, so a count can reach up to a minute further back than the duration.":
     "규칙의 지속 시간 동안 실패한 SSH 비밀번호와 sudo, su, login 인증 횟수. 노드가 보내는 줄에서 셉니다. 로컬 사용자 누구나 logger로 이런 줄을 남길 수 있으니 이 수는 증거가 아니라 단서입니다. 에이전트의 전송 한도에 걸려 버려진 줄은 세지 않습니다. 수는 분 단위로 보관하므로 지속 시간보다 최대 1분 더 이전까지 셀 수 있습니다.",
   "Kernel lines reporting an I/O error within the rule's duration. Counts are kept by the minute, so a count can reach up to a minute further back than the duration.": "규칙의 지속 시간 동안 I/O 오류를 알린 커널 줄 수. 수는 분 단위로 보관하므로 지속 시간보다 최대 1분 더 이전까지 셀 수 있습니다.",
-  "Times the kernel killed something in this container. Over 0 means it has happened at all.":
-    "커널이 이 컨테이너의 프로세스를 종료한 횟수. 0 초과면 한 번이라도 있었다는 뜻입니다.",
+  "Times the kernel killed something in this container since it started. Rose by more than 0 means it happened again.":
+    "컨테이너 시작 이후 커널이 이 컨테이너의 프로세스를 종료한 횟수. 증가량이 0 초과면 다시 일어났다는 뜻입니다.",
   "CPU throttled (µs)": "CPU 제한 (µs)",
   "Microseconds the kernel held this container off the CPU for exceeding its quota.":
     "할당량을 넘어 커널이 이 컨테이너의 CPU 사용을 막은 시간(마이크로초).",
@@ -527,6 +528,9 @@ export const ko = {
   "NIC errors, per NIC": "NIC별 오류",
   "Errors per second since the previous sample. Over 0 means they are rising.":
     "직전 샘플 이후 초당 오류 수. 0 초과면 늘고 있다는 뜻입니다.",
+  "NIC CRC errors, per NIC": "NIC별 CRC 오류",
+  "Received frames with a bad checksum per second since the previous sample, a sign of a bad cable or port. Over 0 means they are rising.":
+    "직전 샘플 이후 초당 체크섬이 틀린 수신 프레임 수. 케이블이나 포트 불량의 신호입니다. 0 초과면 늘고 있다는 뜻입니다.",
   "NIC drops, per NIC": "NIC별 드롭",
   "Dropped packets per second since the previous sample. Over 0 means they are rising.":
     "직전 샘플 이후 초당 버린 패킷 수. 0 초과면 늘고 있다는 뜻입니다.",
@@ -1403,6 +1407,20 @@ export const ko = {
   "No alert rules configured": "구성된 알림 규칙 없음",
   "Silence windows": "무음 창",
   "Notice no.": "공지 번호",
+  Deleted: "삭제됨",
+  "Export rule changes": "규칙 변경 이력 내보내기",
+  "REASON FOR CHANGE": "변경 사유",
+  "Change ticket, or why the criteria change": "변경 티켓 번호 또는 기준을 바꾸는 이유",
+  "Optional. Kept in the rule's change history.": "선택 사항입니다. 규칙의 변경 이력에 남습니다.",
+  "No recorded changes": "기록된 변경이 없습니다",
+  When: "일시",
+  By: "변경자",
+  Change: "변경",
+  "Before → after": "변경 전 → 후",
+  "Every change to this rule's criteria, newest first: who made it, the value before and after, and why. Changes are kept as long as the audit log keeps events.":
+    "이 규칙의 기준이 바뀐 기록을 최근 순으로 보여 줍니다. 누가 바꿨는지, 바뀌기 전과 후의 값, 그리고 사유입니다. 기록은 감사 로그의 보존 기간 동안 남습니다.",
+  "Every change to an alert rule during the period, one row per changed field: when, who, the value before and after, and the reason. Times are to the second in your time zone.":
+    "기간 중 알림 규칙이 바뀐 기록입니다. 바뀐 항목마다 한 행에 일시, 변경자, 변경 전과 후의 값, 사유를 적습니다. 시간은 사용자 시간대 기준이며 초 단위까지 표시합니다.",
   "NOTICE NO.": "공지 번호",
   "BMC firmware update on rack 8": "8번 랙 BMC 펌웨어 업데이트",
   "The announcement of this work, if there is one.": "이 작업을 알린 공지가 있으면 그 번호입니다.",
@@ -1957,6 +1975,10 @@ const patterns = [
     (m) => `${ko[m[1]] ?? m[1]}이(가) ${m[4]} 동안 ${m[3]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[2]]}이면 발동`,
   ],
   [
+    /^Fires when (.+) rose by more than (.+) since the previous sample, for (.+)$/,
+    (m) => `${ko[m[1]] ?? m[1]}이(가) 직전 샘플보다 ${m[2]} 넘게 늘어난 상태가 ${m[3]} 동안 이어지면 발동`,
+  ],
+  [
     /^Fires when (.+) within (\S+) is (>=|<=|>|<) (.+)$/,
     (m) => `${m[2]} 동안 ${ko[m[1]] ?? m[1]}이(가) ${m[4]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[3]]}이면 발동`,
   ],
@@ -1989,6 +2011,7 @@ const patterns = [
     (m) => `${m[1]}: ${{ "shut off": "꺼짐", paused: "일시정지", crashed: "크래시" }[m[2]]}${m[3] || ""}`,
   ],
   [/^Alerts during · (.+)$/, (m) => `무음 기간의 알림 · ${m[1]}`],
+  [/^Change history · (.+)$/, (m) => `변경 이력 · ${m[1]}`],
   [/^Agent stopped reporting: (.+)$/, (m) => `에이전트 보고 중단: ${m[1]}`],
   [/^last seen .+/, (m) => translateAlertSummary(m.input)],
   [/^Maximum (.+)$/, (m) => `최대 ${m[1]}`],
