@@ -135,6 +135,7 @@ func main() {
 	defer stop()
 	go apiServer.WatchConnectivity(ctx)
 	go apiServer.SendHeartbeats(ctx, heartbeat)
+	go purgeAlertHistory(ctx, memory, alertPurgeInterval)
 	var persistDone chan struct{}
 	if statePath != "" || database != nil {
 		persistDone = make(chan struct{})
@@ -345,6 +346,31 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 			lastSweep = time.Now()
 		}
 		timer.Reset(metricPruneInterval)
+	}
+}
+
+// A deleted alert stays in the history an export is built from for
+// domain.AlertHistoryRetention. The sweep that drops it runs on its own
+// clock, first at start, so it does not wait for anyone to delete another
+// alert. One run drops at most alertPurgeBatch, which keeps the store's lock
+// short; a backlog is worked off by the runs after it.
+const (
+	alertPurgeInterval = 10 * time.Minute
+	alertPurgeBatch    = 1000
+)
+
+func purgeAlertHistory(ctx context.Context, memory *store.Memory, every time.Duration) {
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		if purged := memory.PurgeDeletedAlerts(time.Now().UTC().Add(-domain.AlertHistoryRetention), alertPurgeBatch); purged > 0 {
+			slog.Info("deleted alerts past retention purged", "count", purged)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
 }
 

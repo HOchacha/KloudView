@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -252,6 +253,24 @@ func egress(next http.Handler) http.Handler {
 	})
 }
 
+// auditQueryLimit caps the query an export's audit event keeps. The caller
+// writes the query, and the coverage export's expected list can be as long
+// as a URL may be, so without a cap one request could bloat an audit row.
+const auditQueryLimit = 1024
+
+// auditQuery keeps the first auditQueryLimit bytes of a query, cut on a
+// character boundary, and says how long the whole query was.
+func auditQuery(raw string) string {
+	if len(raw) <= auditQueryLimit {
+		return raw
+	}
+	cut := auditQueryLimit
+	for cut > 0 && !utf8.RuneStart(raw[cut]) {
+		cut--
+	}
+	return raw[:cut] + fmt.Sprintf("...[truncated, %d bytes]", len(raw))
+}
+
 func exported(r *http.Request) bool {
 	marked, ok := r.Context().Value(egressKey{}).(*bool)
 	return ok && *marked
@@ -298,7 +317,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			actor := cmp.Or(named.actor, s.subjectFromRequest(r))
 			metadata := map[string]string{"status": fmt.Sprintf("%d", writer.status)}
 			if exported(r) {
-				metadata["query"] = r.URL.RawQuery
+				metadata["query"] = auditQuery(r.URL.RawQuery)
 			}
 			if named.attempted != "" {
 				metadata[domain.AuditAttemptedUser] = named.attempted

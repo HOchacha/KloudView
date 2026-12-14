@@ -26,13 +26,17 @@ import (
 )
 
 type Server struct {
-	store              *store.Memory
-	audit              auditLog
-	access             *access.Engine
-	enrollmentKey      string
-	credentialKey      string
-	webRoot            string
-	alertMu            sync.Mutex
+	store         *store.Memory
+	audit         auditLog
+	access        *access.Engine
+	enrollmentKey string
+	credentialKey string
+	webRoot       string
+	alertMu       sync.Mutex
+	// alertConfigMu orders every write to alert rules, silences,
+	// inhibitions, channels and routes, so an import's check and its writes
+	// see the same configuration.
+	alertConfigMu      sync.Mutex
 	breaches           map[string]time.Time
 	activeAlerts       map[string]string
 	terminal           *terminalHub
