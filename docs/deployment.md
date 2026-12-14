@@ -36,6 +36,16 @@ Once the fleet is cleared, agents take the build across a ten-minute window rath
 at once, each waiting out an offset derived from its own id. `GET /api/v1/agents/rollout`
 reports how many are on the target and names any whose turn has passed without taking
 it; the Agents page leads with the same count.
+KloudView's alerts stop when KloudView does, so the heartbeat is how its own outage gets noticed. The first beat goes out at startup and one every interval after, from its own goroutine, so a slow or dead receiver never holds up the server. A `POST` beat carries:
+
+```json
+{"text": "KloudView 1.4.0 is running: 41/43 agents online, 2 alerts firing",
+ "version": "1.4.0", "time": "2026-12-14T06:00:00Z",
+ "agentsOnline": 41, "agentsTotal": 43, "alertsFiring": 2, "lastSaveOk": true}
+```
+
+`text` is the field a Slack-style incoming webhook posts; a check URL (healthchecks.io and the like) ignores the body and counts the ping. `lastSaveOk` is `null` while the server keeps no record of its saves. A beat that fails or gets a non-2xx answer is logged as `heartbeat send failed`, without the URL, since a check URL's path is its secret. An invalid setting stops the server at startup rather than leaving the heartbeat silently off.
+
 If the Server needs a separate Web origin, specify the single origin to allow in `KLOUDVIEW_CORS_ORIGIN`. The default is same-origin only.
 If `KLOUDVIEW_DATABASE_URL` is set, the Server persists state and metrics to PostgreSQL. The default Compose configuration uses the PostgreSQL adapter. Only when no connection string is present does it fall back to JSON snapshots at `KLOUDVIEW_STATE_PATH` and `KLOUDVIEW_ACCESS_STATE_PATH`.
 After enrollment, the agent uses a per-ID runtime credential. Production deployments should add Server certificate verification, one-time bootstrap, mTLS, and per-credential rotation.
@@ -95,6 +105,11 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `90` | Days an audit event is kept, at most 3650 |
 | `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Most of people's audit events kept, whatever their age |
 | `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS` | `5000` | Most audit events kept from agents and unauthenticated callers, capped apart so a flood of them cannot push out people's |
+| `KLOUDVIEW_HEARTBEAT_URL` | unset | Where the server says it is alive, so someone outside notices when it stops: a dead-man's-switch check URL or a messenger webhook. Unset turns the heartbeat off |
+| `KLOUDVIEW_HEARTBEAT_FAIL_URL` | unset | Where beats go while the server is running but its saves keep failing, such as a check's `/fail` URL. Unset sends them to `KLOUDVIEW_HEARTBEAT_URL`, with `text` saying "NOT SAVING" and `lastSaveOk` false. Redirects are not followed for either URL |
+| `KLOUDVIEW_HEARTBEAT_METHOD` | `POST` | `POST` sends the JSON below; `GET` sends a bare ping, for a check URL that takes no body |
+| `KLOUDVIEW_HEARTBEAT_INTERVAL` | `1m` | Time between beats, at least `10s`. Set the check's grace above it |
+| `KLOUDVIEW_HEARTBEAT_TIMEOUT` | `10s` | How long one beat may take; held to the interval |
 
 If the Server needs a separate Web origin, specify the single origin to allow in `KLOUDVIEW_CORS_ORIGIN`. The default is same-origin only.
 

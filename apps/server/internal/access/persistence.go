@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+
+	"github.com/kloudview/kloudview/apps/server/internal/textclean"
 )
 
 type snapshot struct {
@@ -66,7 +68,10 @@ func (e *Engine) MarshalState() ([]byte, error) {
 	state := snapshot{Roles: e.roles, Scopes: e.scopes, Bindings: e.bindings}
 	data, err := json.Marshal(state)
 	e.mu.RUnlock()
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	return textclean.JSON(data), nil
 }
 
 func RestoreState(data []byte) (*Engine, error) {

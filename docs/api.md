@@ -259,6 +259,13 @@ Rule duration is allowed from 0 up to 30 days, and an alert is created only afte
 
 `/api/v1/alert-silences` suppresses alerts based on a time window of up to 30 days, a hierarchical scope, a tag selector, and optionally `resourceIds` (up to 500 resources, each of which must exist and be in the caller's scope; empty means no narrowing). A resource covered by an active silence, or set to `maintenance` by hand, reports `health: maintenance`, ahead of alert-derived and stale health. When an active window is created, existing matching alerts transition to `silenced`, and new matching alerts are not created within the window.
 
+A silence also takes `reason`, why alerts are held (up to 1000 bytes), and `noticeId`, the number of the announcement of the work (up to the name limit). Both are optional in the API, so scripts that open silences keep working; the console requires a reason. `GET /api/v1/alert-silences/{id}/alerts` lists, oldest first, every alert on a resource the silence covers that was open at some moment of its window: raised before the window ended and not resolved before it began. An alert the silence held reads `silenced`. A rule does not evaluate a silenced resource, so a condition that began and ended inside the window raised no alert and is not listed. The caller needs read on the silence's scope and sees only alerts on resources it may read; an unknown silence, or one outside the caller's scope, is 404:
+
+```json
+{"name": "Rack 8 firmware", "reason": "BMC firmware update", "noticeId": "NOTICE-2026-031",
+ "resourceIds": ["node-r8-01"], "startsAt": "2026-12-15T01:00:00Z", "endsAt": "2026-12-15T03:00:00Z"}
+```
+
 An Incident must include at least one resource or an existing alert. The resources of linked alerts are automatically merged into the Incident's `resourceIds`, and creation, modification, status changes, and timeline queries are validated against the actual scope of those targets. The supported states are `declared`, `investigating`, `mitigating`, `monitoring`, and `resolved`.
 
 ## Audit queries
