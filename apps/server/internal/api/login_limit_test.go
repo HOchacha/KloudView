@@ -171,6 +171,11 @@ func TestConcurrentGuessesShareTheLimit(t *testing.T) {
 // fresher keys: one address runs into its own limit long before.
 func TestTheKeyCapHoldsWithoutFreeingALockedUsername(t *testing.T) {
 	f := newLoginFixture(t)
+	// The 10,000 unknown names below would each pay a decoy bcrypt check, some
+	// 12 minutes in all; the tables are what this test is about.
+	f.server.checkPassword = func(hash, password string) bool {
+		return hash != auth.DecoyHash && auth.CheckPassword(hash, password)
+	}
 	for index := 0; index < loginFailuresPerUser; index++ {
 		f.login("192.0.2.1", "admin", "wrong")
 	}

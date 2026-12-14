@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,17 @@ const (
 	// loginMaxKeys fresher failures from other keys, each paid for against the
 	// other table's limit.
 	loginMaxKeys = 10000
+	// loginLockedChecks is how many passwords a locked username has checked
+	// per window, when they come from an address that neither caused the lock
+	// nor signed in to the account before. A correct one means the password
+	// has probably leaked. The bound keeps the check from becoming a way to
+	// spend the server's CPU on bcrypt: locking an account takes
+	// loginFailuresPerUser checked passwords, so the check adds at most 3 for
+	// every 10 an attacker already paid for.
+	loginLockedChecks = 3
+	// loginKnownAddresses is how many addresses an account is remembered to
+	// have signed in from, newest kept.
+	loginKnownAddresses = 4
 )
 
 // loginLimiter counts failed sign-ins by source address and by username.
@@ -28,6 +40,9 @@ type loginLimiter struct {
 	now   func() time.Time
 	ips   *failureTable
 	users *failureTable
+	// known holds the addresses each username last signed in from. Only a
+	// correct password adds a key, so it grows no faster than the accounts.
+	known map[string][]string
 }
 
 func newLoginLimiter() *loginLimiter {
@@ -35,29 +50,71 @@ func newLoginLimiter() *loginLimiter {
 		now:   time.Now,
 		ips:   newFailureTable(loginFailuresPerIP),
 		users: newFailureTable(loginFailuresPerUser),
+		known: map[string][]string{},
 	}
+}
+
+// loginAdmission is begin's answer for one attempt.
+type loginAdmission struct {
+	// attempt is when an admitted attempt was counted, for succeeded.
+	attempt time.Time
+	// wait is how long a refused attempt must wait. Zero admits it.
+	wait time.Duration
+	// auditRefusal records this refusal: the first from its address in the
+	// window.
+	auditRefusal bool
+	// lockedBy is set on a refusal whose password is to be checked anyway:
+	// the username is locked and this address is foreign to it. It lists the
+	// addresses whose failures locked it.
+	lockedBy []string
 }
 
 // begin admits an attempt or says how long to wait. An admitted attempt counts
 // as a failure from the start, so concurrent guesses cannot all pass the check
 // before any of them is counted; succeeded takes it back. A refusal is audited
 // once per address per window.
-func (l *loginLimiter) begin(ip, user string) (attempt time.Time, wait time.Duration, auditRefusal bool) {
+func (l *loginLimiter) begin(ip, user string) loginAdmission {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	wait = max(l.ips.wait(ip, now), l.users.wait(user, now))
-	if wait > 0 {
+	userWait := l.users.wait(user, now)
+	if wait := max(l.ips.wait(ip, now), userWait); wait > 0 {
+		admission := loginAdmission{wait: wait}
 		source := l.ips.entry(ip, now)
-		auditRefusal = now.Sub(source.refusalAudited) >= loginWindow
-		if auditRefusal {
+		admission.auditRefusal = now.Sub(source.refusalAudited) >= loginWindow
+		if admission.auditRefusal {
 			source.refusalAudited = now
 		}
-		return time.Time{}, wait, auditRefusal
+		if userWait > 0 {
+			admission.lockedBy = l.foreignCheck(ip, user, now)
+		}
+		return admission
 	}
-	l.ips.record(ip, now)
-	l.users.record(user, now)
-	return now, 0, false
+	l.ips.record(ip, now, ip)
+	l.users.record(user, now, ip)
+	return loginAdmission{attempt: now}
+}
+
+// foreignCheck spends one of the locked username's checks on an address that
+// neither failed for it in the window nor signed in to it, and returns the
+// addresses that did fail. It returns nil when the check is not to be made.
+func (l *loginLimiter) foreignCheck(ip, user string, now time.Time) []string {
+	log := l.users.keys[user].Value.(*failureLog)
+	lockedBy := []string{}
+	for _, failure := range log.failures {
+		if !slices.Contains(lockedBy, failure.source) {
+			lockedBy = append(lockedBy, failure.source)
+		}
+	}
+	if slices.Contains(lockedBy, ip) || slices.Contains(l.known[user], ip) {
+		return nil
+	}
+	log.checked = slices.DeleteFunc(log.checked, func(at time.Time) bool { return now.Sub(at) >= loginWindow })
+	if len(log.checked) >= loginLockedChecks {
+		return nil
+	}
+	log.checked = append(log.checked, now)
+	return lockedBy
 }
 
 // succeeded clears the username's failures and takes back the address's count
@@ -67,13 +124,25 @@ func (l *loginLimiter) succeeded(ip, user string, attempt time.Time) {
 	defer l.mu.Unlock()
 	l.users.remove(user)
 	l.ips.forget(ip, attempt)
+	known := slices.DeleteFunc(l.known[user], func(address string) bool { return address == ip })
+	known = append(known, ip)
+	l.known[user] = known[max(len(known)-loginKnownAddresses, 0):]
 }
 
 type failureLog struct {
 	key string
 	// failures is oldest first and at most the table's limit long.
-	failures       []time.Time
+	failures       []failure
 	refusalAudited time.Time
+	// checked is when a locked username's password was checked, for
+	// loginLockedChecks.
+	checked []time.Time
+}
+
+type failure struct {
+	at time.Time
+	// source is the address the attempt came from.
+	source string
 }
 
 // failureTable keeps its keys least recently failed first.
@@ -96,7 +165,7 @@ func (t *failureTable) wait(key string, now time.Time) time.Duration {
 	if len(failures) < t.limit {
 		return 0
 	}
-	return max(failures[0].Add(loginWindow).Sub(now), 0)
+	return max(failures[0].at.Add(loginWindow).Sub(now), 0)
 }
 
 // entry finds or adds the key, evicting what has aged out of the window and,
@@ -117,9 +186,9 @@ func (t *failureTable) entry(key string, now time.Time) *failureLog {
 	return log
 }
 
-func (t *failureTable) record(key string, now time.Time) {
+func (t *failureTable) record(key string, now time.Time, source string) {
 	log := t.entry(key, now)
-	log.failures = append(log.failures, now)
+	log.failures = append(log.failures, failure{at: now, source: source})
 	if extra := len(log.failures) - t.limit; extra > 0 {
 		log.failures = append(log.failures[:0], log.failures[extra:]...)
 	}
@@ -130,7 +199,7 @@ func (t *failureTable) forget(key string, at time.Time) {
 	if element, ok := t.keys[key]; ok {
 		log := element.Value.(*failureLog)
 		for index, failure := range log.failures {
-			if failure.Equal(at) {
+			if failure.at.Equal(at) {
 				log.failures = append(log.failures[:index], log.failures[index+1:]...)
 				return
 			}
@@ -148,8 +217,8 @@ func (t *failureTable) remove(key string) {
 func (l *failureLog) expired(now time.Time) bool {
 	cutoff := now.Add(-loginWindow)
 	newest := l.refusalAudited
-	if len(l.failures) > 0 && l.failures[len(l.failures)-1].After(newest) {
-		newest = l.failures[len(l.failures)-1]
+	if len(l.failures) > 0 && l.failures[len(l.failures)-1].at.After(newest) {
+		newest = l.failures[len(l.failures)-1].at
 	}
 	return newest.Before(cutoff)
 }

@@ -26,6 +26,17 @@ func CheckPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
+// DecoyHash is a hash of a random password nobody knows, made by HashPassword
+// so it costs what a stored hash costs. Checking a password against it when
+// there is no account to check keeps the time taken from saying so.
+var DecoyHash = func() string {
+	hash, err := HashPassword(randomToken())
+	if err != nil {
+		panic(err)
+	}
+	return hash
+}()
+
 type Session struct {
 	Token     string
 	UserID    string

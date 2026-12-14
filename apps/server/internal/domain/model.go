@@ -637,6 +637,12 @@ const (
 // gave. The actor stays anonymous: nobody proved that name.
 const AuditAttemptedUser = "attemptedUser"
 
+// AuditLockedPasswordMatched is the metadata key set on a sign-in refused
+// because its account was locked, when the password it gave was correct.
+// The account is the actor, as on a sign-in: its password was proven, so the
+// event is filed with people's and not with refusals, which anyone can flood.
+const AuditLockedPasswordMatched = "lockedPasswordMatched"
+
 // ByPerson reports whether a person did this, rather than an agent or a caller
 // nobody authenticated. A sign-in refused for a named account is a person's
 // attempt, kept with people's events so guessing at an account shows there.

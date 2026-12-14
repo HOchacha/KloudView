@@ -288,6 +288,9 @@ type auditName struct {
 	attempted string
 	// unrecorded keeps the request out of the audit log.
 	unrecorded bool
+	// lockedPasswordMatched marks a refusal of a locked account that gave its
+	// correct password.
+	lockedPasswordMatched bool
 }
 
 // maxAttemptedUser bounds what a stranger can write into the audit log.
@@ -321,6 +324,9 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			}
 			if named.attempted != "" {
 				metadata[domain.AuditAttemptedUser] = named.attempted
+			}
+			if named.lockedPasswordMatched {
+				metadata[domain.AuditLockedPasswordMatched] = "true"
 			}
 			if actor == "" {
 				// Agent only where a credential was accepted; anything else is anonymous.
