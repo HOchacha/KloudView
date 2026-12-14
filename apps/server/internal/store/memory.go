@@ -944,13 +944,13 @@ func (s *Memory) LatestMetric(resourceID string) (domain.MetricSample, bool) {
 // and memory are drawn from its host's, as are a process's: counting them
 // again would count the same work twice, and averaging thousands of
 // processes in with a few dozen hosts drags every figure toward zero.
+//
+// A sample whose resource the store no longer holds is no host's: a restart
+// reloads a day of samples, those of every process pruned since among them.
 // The caller holds s.mu.
 func (s *Memory) fleetHost(resourceID string) bool {
 	resource, ok := s.resources[resourceID]
-	if !ok {
-		return true
-	}
-	return resource.Type == domain.ResourceNode || resource.Type == domain.ResourceHypervisor
+	return ok && (resource.Type == domain.ResourceNode || resource.Type == domain.ResourceHypervisor)
 }
 
 // hostCapacity is a resource's cores and memory from its agent's inventory,

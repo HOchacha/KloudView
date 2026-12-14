@@ -112,10 +112,10 @@ Group health includes direct members, the members of all descendant groups, and 
 
 The fleet's figures are the same computation everywhere: `/metrics/summary` with no resource (also `metrics` in the overview), each `/metrics/timeseries` bucket, and the `fleet` and `groups` rollups of `/utilization`.
 
-- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures.
+- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures. A sample whose resource the server no longer holds, such as a pruned process's reloaded after a restart, counts nowhere.
 - CPU and Memory are the share of the hosts' cores and memory in use, from each host's inventory, so a large host counts for more than a small one. A host with no inventory is left out of CPU and Memory unless no host has one, in which case they are the plain mean.
-- Disk is the mean across hosts.
-- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts, and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
+- Disk is the mean of the hosts' root filesystem in use. Agents report it as a share, not in bytes, so there is no capacity to weigh it by. A host that has not sent a sample yet is not in any figure.
+- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts in the figures, which the console shows as "hosts reporting", and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
 - `/metrics/summary?resourceId=` returns that one resource's own figures, whatever its kind.
 
 `GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
@@ -281,7 +281,7 @@ Deleting an alert takes it off the live list (`GET /api/v1/alerts`) and keeps it
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
 
-`actor` narrows to one actor by name, or to `people` for every signed-in person (neither `agent` nor `anonymous`). `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
+`actor` narrows to one actor by name, or to `people` for every person: signed-in actors (neither `agent` nor `anonymous`) and refused sign-ins that named an account. `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
 
 Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
 
@@ -289,7 +289,7 @@ Events are kept 90 days. People's events and machine events (`agent`, `anonymous
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 
-An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet.
+An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet. A sign-in or sign-out is recorded under the account it signed in or out. A refused sign-in stays `anonymous` and keeps the username it gave, trimmed to 64 characters, in `metadata.attemptedUser`; it is filed with people's events and counts against their cap. The password is never recorded.
 
 Reads are not recorded, except the inspection exports, and neither is a work poll that found nothing: an agent claims terminal and operation work every few seconds, and recording the empty answers would push what people did out of the log.
 

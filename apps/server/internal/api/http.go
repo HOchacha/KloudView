@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -256,19 +257,49 @@ func exported(r *http.Request) bool {
 	return ok && *marked
 }
 
+// auditNameKey carries who an event is about when the request itself names no
+// one: sign-in and sign-out run without a session, so the handler that checked
+// the credential says whose they were. requestLog reads it after the handler.
+type auditNameKey struct{}
+
+type auditName struct {
+	// actor signed in or out.
+	actor string
+	// attempted is the username a refused sign-in gave.
+	attempted string
+}
+
+// maxAttemptedUser bounds what a stranger can write into the audit log.
+const maxAttemptedUser = 64
+
+func nameAudit(r *http.Request, name auditName) {
+	if holder, ok := r.Context().Value(auditNameKey{}).(*auditName); ok {
+		name.attempted = strings.ToValidUTF8(strings.TrimSpace(name.attempted), "")
+		if runes := []rune(name.attempted); len(runes) > maxAttemptedUser {
+			name.attempted = string(runes[:maxAttemptedUser])
+		}
+		*holder = name
+	}
+}
+
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		writer := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		ctx := context.WithValue(r.Context(), agentAuthKey{}, &agentAuth{})
 		ctx = context.WithValue(ctx, egressKey{}, new(bool))
-		r = r.WithContext(context.WithValue(ctx, readOnlyKey{}, new(bool)))
+		ctx = context.WithValue(ctx, readOnlyKey{}, new(bool))
+		named := new(auditName)
+		r = r.WithContext(context.WithValue(ctx, auditNameKey{}, named))
 		next.ServeHTTP(writer, r)
 		if shouldAudit(r, writer.status) {
-			actor := s.subjectFromRequest(r)
+			actor := cmp.Or(named.actor, s.subjectFromRequest(r))
 			metadata := map[string]string{"status": fmt.Sprintf("%d", writer.status)}
 			if exported(r) {
 				metadata["query"] = r.URL.RawQuery
+			}
+			if named.attempted != "" {
+				metadata[domain.AuditAttemptedUser] = named.attempted
 			}
 			if actor == "" {
 				// Agent only where a credential was accepted; anything else is anonymous.
