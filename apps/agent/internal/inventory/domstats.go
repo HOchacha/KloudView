@@ -11,6 +11,9 @@ import (
 func parseDomstats(output string) map[string]VirtualMachine {
 	domains := map[string]VirtualMachine{}
 	unused := map[string]uint64{}
+	// state.reason can arrive before or after state.state, and its number
+	// means something different under each state, so both are read first.
+	states := map[string][2]uint64{}
 	current := ""
 	for _, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
@@ -33,7 +36,14 @@ func parseDomstats(output string) map[string]VirtualMachine {
 		number, _ := strconv.ParseUint(strings.TrimSpace(value), 10, 64)
 		switch {
 		case key == "state.state":
+			pair := states[current]
+			pair[0] = number
+			states[current] = pair
 			vm.State = domainState(number)
+		case key == "state.reason":
+			pair := states[current]
+			pair[1] = number
+			states[current] = pair
 		case key == "cpu.time":
 			// Nanoseconds of host CPU burnt on this guest since it started.
 			vm.CPUTimeNanos = number
@@ -63,6 +73,11 @@ func parseDomstats(output string) map[string]VirtualMachine {
 		}
 		domains[current] = vm
 	}
+	for name, pair := range states {
+		vm := domains[name]
+		vm.StateReason = domainStateReason(pair[0], pair[1])
+		domains[name] = vm
+	}
 	for name, free := range unused {
 		vm := domains[name]
 		if vm.MemoryBytes > free {
@@ -73,11 +88,13 @@ func parseDomstats(output string) map[string]VirtualMachine {
 	return domains
 }
 
-// domainState maps libvirt's numeric domain state.
+// domainState maps libvirt's numeric domain state (virDomainState).
 func domainState(value uint64) string {
 	switch value {
 	case 1:
 		return "running"
+	case 2:
+		return "blocked"
 	case 3:
 		return "paused"
 	case 4:
@@ -91,4 +108,28 @@ func domainState(value uint64) string {
 	default:
 		return "unknown"
 	}
+}
+
+// domainStateReasons are libvirt's reason codes, one list per state, in the
+// order of its virDomain<State>Reason enums and named after them. The reason is
+// what tells a guest an operator or its owner stopped (shut off, shutdown or
+// destroyed) from one the host stopped (shut off, crashed; paused, ioerror).
+var domainStateReasons = map[uint64][]string{
+	1: {"unknown", "booted", "migrated", "restored", "from_snapshot", "unpaused", "migration_canceled", "save_canceled", "wakeup", "crashed", "postcopy", "postcopy_failed"},
+	2: {"unknown"},
+	3: {"unknown", "user", "migration", "save", "dump", "ioerror", "watchdog", "from_snapshot", "shutting_down", "snapshot", "crashed", "starting_up", "postcopy", "postcopy_failed", "api_error"},
+	4: {"unknown", "user"},
+	5: {"unknown", "shutdown", "destroyed", "crashed", "migrated", "saved", "failed", "from_snapshot", "daemon"},
+	6: {"unknown", "panicked"},
+	7: {"unknown"},
+}
+
+// domainStateReason names a state's reason code. A code newer than this list
+// is unknown rather than a guess.
+func domainStateReason(state, reason uint64) string {
+	names := domainStateReasons[state]
+	if reason < uint64(len(names)) {
+		return names[reason]
+	}
+	return "unknown"
 }

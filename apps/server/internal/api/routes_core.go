@@ -89,4 +89,5 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/metrics/summary", s.require("metrics", "read", http.HandlerFunc(s.metricSummary)))
 	mux.Handle("GET /api/v1/metrics/timeseries", s.require("metrics", "read", http.HandlerFunc(s.metricTimeseries)))
 	mux.Handle("GET /api/v1/resources/{id}/metrics", s.require("metrics", "read", http.HandlerFunc(s.listMetrics)))
+	mux.Handle("GET /api/v1/resources/{id}/watches", s.require("resources", "read", http.HandlerFunc(s.listResourceWatches)))
 }

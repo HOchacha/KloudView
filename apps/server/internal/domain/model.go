@@ -1,7 +1,9 @@
 package domain
 
 import (
+	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -186,9 +188,10 @@ type Alert struct {
 	ResolvedAt  *time.Time `json:"resolvedAt,omitempty"`
 	Inhibited   bool       `json:"inhibited,omitempty"`
 	InhibitedBy []string   `json:"inhibitedBy,omitempty"`
-	// Unit is the systemd unit a service rule's alert is about. One rule
-	// watching several units raises one alert per unit, so a second unit
-	// failing is news of its own.
+	// Unit is the target a service, process, port or mount rule's alert is
+	// about: a systemd unit, a process, a port such as tcp/3306, or a mount
+	// path. One rule watching several targets raises one alert per target, so
+	// a second one failing is news of its own.
 	Unit string `json:"unit,omitempty"`
 }
 
@@ -322,7 +325,12 @@ type AlertRule struct {
 	Threshold float64 `json:"threshold"`
 	// Units are a service rule's condition: the systemd units that must stay
 	// active, with or without the .service suffix.
-	Units     []string          `json:"units,omitempty"`
+	Units []string `json:"units,omitempty"`
+	// Processes, Ports and Mounts are the conditions of a process, port and
+	// mount rule: what must exist on every node the rule applies to.
+	Processes []ProcessTarget   `json:"processes,omitempty"`
+	Ports     []PortTarget      `json:"ports,omitempty"`
+	Mounts    []string          `json:"mounts,omitempty"`
 	Duration  string            `json:"duration"`
 	Severity  string            `json:"severity"`
 	ScopePath string            `json:"scopePath,omitempty"`
@@ -340,11 +348,61 @@ type AlertRuleKind string
 const (
 	RuleKindMetric  AlertRuleKind = "metric"
 	RuleKindService AlertRuleKind = "service"
+	RuleKindProcess AlertRuleKind = "process"
+	RuleKindPort    AlertRuleKind = "port"
+	RuleKindMount   AlertRuleKind = "mount"
+	// RuleKindVMState watches libvirt guests for a stop the host caused: see
+	// ObserveVM.
+	RuleKindVMState AlertRuleKind = "vm-state"
 )
 
-// IsService reports whether the rule watches systemd units rather than a
-// reading.
-func (r AlertRule) IsService() bool { return r.Kind == RuleKindService }
+// IsMetric reports whether the rule compares a reading from metric samples.
+func (r AlertRule) IsMetric() bool { return r.Kind == "" || r.Kind == RuleKindMetric }
+
+// WatchesInventory reports whether the rule watches targets in a node's
+// inventory: services, processes, ports or mounts. A vm-state rule reads the
+// node's guests instead.
+func (r AlertRule) WatchesInventory() bool {
+	switch r.Kind {
+	case RuleKindService, RuleKindProcess, RuleKindPort, RuleKindMount:
+		return true
+	}
+	return false
+}
+
+// ProcessTarget is a process a rule expects to run: one called Name, or one
+// whose command line matches the regular expression Command. Exactly one is
+// set.
+type ProcessTarget struct {
+	Name    string `json:"name,omitempty"`
+	Command string `json:"command,omitempty"`
+}
+
+// Label names the target in alerts and on the node: mysqld, or
+// /java .*cloudstack/ for a command pattern.
+func (t ProcessTarget) Label() string {
+	if t.Name != "" {
+		return t.Name
+	}
+	return "/" + t.Command + "/"
+}
+
+// PortTarget is a socket a rule expects a node to listen on. Without an
+// address any local address will do.
+type PortTarget struct {
+	Protocol string `json:"protocol"`
+	Port     int    `json:"port"`
+	Address  string `json:"address,omitempty"`
+}
+
+// Label names the target in alerts and on the node: tcp/443,
+// tcp/10.0.0.5:3306 or udp/[::1]:53.
+func (t PortTarget) Label() string {
+	if t.Address == "" {
+		return t.Protocol + "/" + strconv.Itoa(t.Port)
+	}
+	return t.Protocol + "/" + net.JoinHostPort(t.Address, strconv.Itoa(t.Port))
+}
 
 // ServiceState is what a watched unit was last seen doing. Only active is
 // healthy; the other three are why it is not.

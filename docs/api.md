@@ -243,7 +243,7 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 
 A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 
-A rule has a `kind`: `metric`, the default, or `service`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
+A rule has a `kind`: `metric`, the default, `service`, or `vm-state`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
 
 ```json
 {"name": "Control plane", "kind": "service", "units": ["cloudstack-management", "mysql", "openvpn@server"],
@@ -261,7 +261,58 @@ The `.service` suffix is optional, so `mysql` and `mysql.service` are the same u
 
 Only `active` is healthy. `reloading` counts as active because the service keeps running while it rereads its configuration. `activating` does not, because a unit that crashes and restarts sits in `activating (auto-restart)` between attempts. The duration is the grace for a slow start. Each unit raises its own alert on the node, with `unit` set and a summary such as `mysql.service is inactive (activating/auto-restart)`, so a second unit failing pages on its own. The alert resolves when the unit is active again.
 
-The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
+The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. Nor is an inventory that arrived more than 10 minutes ago, twice the agent's cadence: the agent's reports have stopped, or are refused (an inventory over 1 MiB is) while its heartbeats still arrive. No alert is raised or resolved on it until a fresh one arrives. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
+
+### Process, port and mount rules
+
+Three more kinds watch for something that must exist on a node: `process`, `port` and `mount`. Each takes 1 to 32 targets in its own field, no metric condition, and no other kind's field:
+
+```json
+{"name": "WAS processes", "kind": "process", "processes": [{"name": "mysqld"}, {"command": "java .*ServerDaemon"}], "duration": "5m", "severity": "critical", "selector": {"role": "was"}, "enabled": true}
+{"name": "DB and web ports", "kind": "port", "ports": [{"protocol": "tcp", "port": 3306}, {"protocol": "tcp", "port": 443, "address": "10.0.0.5"}, {"protocol": "tcp", "port": 80}], "duration": "1m", "severity": "critical", "enabled": true}
+{"name": "Secondary storage", "kind": "mount", "mounts": ["/mnt/secondary", "/var/lib/mysql"], "duration": "0s", "severity": "warning", "enabled": true}
+```
+
+| Kind | A target is present when the latest inventory shows |
+|---|---|
+| `process` with `name` | a process whose kernel name is `name`, or whose executable's file name is. The kernel keeps 15 bytes of a name, so `cloudstack-agent` matches a process listed as `cloudstack-agen` that runs `/usr/bin/cloudstack-agent`. Zombies do not count. |
+| `process` with `command` | a process whose command line (its arguments joined by spaces, as `ps -ef` prints them) matches the regular expression `command` (RE2 syntax, at most 256 characters). |
+| `port` | a TCP socket in LISTEN, or for `udp` a bound socket with no peer, on `port`. With `address`, the socket is bound to that address, to `0.0.0.0` for an IPv4 address, or to `::`. |
+| `mount` | a filesystem mounted at exactly that absolute path. |
+
+Each target raises its own alert while it is absent for the rule's duration, with `unit` set to its label (`mysqld`, `/java .*ServerDaemon/`, `tcp/3306`, `tcp/10.0.0.5:443`, `/mnt/secondary`) and a summary such as `port tcp/3306 is absent`. The alert resolves when the target is back. Evaluation follows service rules: on each inventory and each heartbeat, not for a node whose agent is offline or is silenced, and not for a kind the inventory has no list for. An agent older than these rules sends no `listeners` or `mounts`, so its port and mount rules stay quiet; process rules work with every agent version. An inventory more than 10 minutes old is not evaluated, as for service rules. If the agent cut a list short (`processesTruncated`, `listenersTruncated`, `mountsTruncated`), a target missing from it is not reported absent. A mount target at or below a path in `mountsHidden` is not evaluated at all.
+
+The agent reads listening sockets from `/proc/net/tcp`, `tcp6`, `udp` and `udp6`, and mounts from `/proc/1/mountinfo`, the host's mount namespace. It leaves out kernel filesystems such as `proc`, `cgroup2` and `overlay`, and tmpfs under `/run` and `/var/lib/kubelet`. It does not send what was mounted, because a `curlftpfs` or `sshfs` source can carry a password. Both are inventory lists, beside `processes`, each capped at 1024 entries with `listenersTruncated` or `mountsTruncated` set when cut:
+
+```json
+"listeners": [{"protocol": "tcp", "address": "0.0.0.0", "port": 3306}, {"protocol": "udp", "address": "127.0.0.53", "port": 53}],
+"mounts": [{"path": "/var/lib/mysql", "fstype": "xfs"}],
+"mountsHidden": ["/home", "/root", "/run/user", "/tmp", "/var/tmp"]
+```
+
+The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp` in the agent's own mount namespace. Read from there, an NFS `/home` that has dropped would still look mounted. When `/proc/1/mountinfo` cannot be read (for example `/proc` mounted with `hidepid`), the agent reads its own namespace, leaves those five paths and everything below them out of `mounts`, and lists them in `mountsHidden`. A mount rule on a hidden path then shows `unknown` and never fires. `mountsHidden` is absent when the host's namespace was read.
+
+`GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
+
+`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
+
+A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
+
+| State | Reason | Resource health | `vm-state` rule fires |
+|---|---|---|---|
+| `running`, `blocked` | any | healthy | no |
+| `crashed` | any | critical | yes |
+| `shut off` | `crashed` (QEMU died), `failed` (could not start), `daemon` (killed by libvirtd) | critical | yes |
+| `paused` | `ioerror` (its disk stopped answering, as when NFS hangs), `watchdog`, `crashed`, `postcopy_failed`, `api_error` | critical | yes |
+| `shut off` | `shutdown` (from inside the guest), `destroyed`, `saved`, `migrated`, `from_snapshot`, `unknown` | warning | no |
+| `paused` | `user`, `migration`, `save`, `dump`, `snapshot` and the rest | warning | no |
+| `shutting down`, `suspended` | any | warning | no |
+
+`unknown` does not fire. It is what an older agent sends, and what libvirt reports for a guest it has not run since libvirtd started, so after a host reboot every guest that was left off reads `shut off (unknown)`. The hypervisor's own offline alert covers the reboot. The summary reads `web-01 is shut off (crashed)`. The guests come from the hypervisor's latest inventory and their state from the VM metric path, which updates it every tick, so a crash is seen within a tick. A guest no longer in the inventory resolves its alert. As with service rules, the duration is rechecked on each heartbeat, and a hypervisor whose agent is offline is not evaluated:
+
+```json
+{"name": "Guest stopped by host", "kind": "vm-state", "duration": "10m", "severity": "critical", "enabled": true}
+```
 
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
@@ -284,7 +335,7 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
 
-Events are kept 90 days. People's events and machine events (`agent`, `anonymous`) are capped apart, at 25,000 and 5,000, so that refused agents retrying cannot push out what people did. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
+Events are kept 365 days. Machine events (`agent`, `anonymous`) are capped at the newest 5,000, apart from people's, so that refused agents retrying cannot push out what people did. Without a database, people's events are also capped at 25,000. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 

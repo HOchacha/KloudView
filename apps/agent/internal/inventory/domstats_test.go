@@ -89,3 +89,27 @@ func TestParseDomstatsIgnoresNoise(t *testing.T) {
 		t.Fatalf("stray keys were attributed: %+v", got)
 	}
 }
+
+// The reason code means something different under each state: 3 is "crashed"
+// for a shut-off guest and "save" for a paused one. It is what tells the host
+// stopping a guest from its owner doing so.
+func TestParseDomstatsNamesTheStateReason(t *testing.T) {
+	output := "Domain: 'owner-off'\n  state.state=5\n  state.reason=1\n" +
+		"Domain: 'qemu-died'\n  state.reason=3\n  state.state=5\n" +
+		"Domain: 'nfs-hung'\n  state.state=3\n  state.reason=5\n" +
+		"Domain: 'busy'\n  state.state=2\n  state.reason=0\n" +
+		"Domain: 'future'\n  state.state=5\n  state.reason=99\n"
+	want := map[string][2]string{
+		"owner-off": {"shut off", "shutdown"},
+		"qemu-died": {"shut off", "crashed"},
+		"nfs-hung":  {"paused", "ioerror"},
+		"busy":      {"blocked", "unknown"},
+		"future":    {"shut off", "unknown"},
+	}
+	domains := parseDomstats(output)
+	for name, pair := range want {
+		if got := domains[name]; got.State != pair[0] || got.StateReason != pair[1] {
+			t.Errorf("%s = %q (%q), want %q (%q)", name, got.State, got.StateReason, pair[0], pair[1])
+		}
+	}
+}
