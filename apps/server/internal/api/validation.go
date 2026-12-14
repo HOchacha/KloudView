@@ -121,8 +121,14 @@ func validateAlertRule(rule domain.AlertRule) error {
 		return validateMetricCondition(rule)
 	case domain.RuleKindService:
 		return validateServiceCondition(rule)
+	case domain.RuleKindVMState:
+		// The condition is fixed (domain.ObserveVM), so the rule carries none.
+		if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 || len(rule.Units) > 0 {
+			return fmt.Errorf("a vm-state rule has no metric, operator, threshold or units")
+		}
+		return nil
 	default:
-		return fmt.Errorf("kind must be metric or service")
+		return fmt.Errorf("kind must be metric, service or vm-state")
 	}
 }
 

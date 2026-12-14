@@ -19,6 +19,7 @@ import {
   failureCard,
   fleetVerdict,
   formatBytes,
+  resourceFact,
   guestTags,
   networkShares,
   percentAxisTop,
@@ -508,6 +509,14 @@ test("fleetVerdict reads a reporting fleet", () => {
   const muted = fleetVerdict({ total: 3, healthy: 3 }, [{ status: "silenced" }], agents);
   assert.equal(muted.level, "warn");
   assert.equal(muted.title, "Alerts are silenced");
+});
+
+// The VM facts read "CPU TIME NANOS 82938757031000"; the unit belongs in the value.
+test("resource facts carry their unit in the value, not the name", () => {
+  assert.deepEqual(resourceFact("cpuTimeNanos", "82938757031000"), ["cpuTime", "23h 2m"]);
+  assert.deepEqual(resourceFact("diskWriteBytes", "46315802624"), ["diskWrite", "43.1 GB"]);
+  assert.deepEqual(resourceFact("state", "shut off"), ["state", "shut off"]);
+  assert.deepEqual(resourceFact("memoryBytes", ""), ["memoryBytes", ""]);
 });
 
 // A percentage sits on a 0–100% scale: a flat 9% is drawn near the floor, not

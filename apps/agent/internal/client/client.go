@@ -162,7 +162,7 @@ func (c *Client) VirtualMachineMetrics(agentID, nodeID string, stats map[string]
 	items := make([]map[string]any, 0, len(stats))
 	for name, stat := range stats {
 		items = append(items, map[string]any{
-			"name": name, "state": stat.State, "vcpus": stat.VCPUs,
+			"name": name, "state": stat.State, "stateReason": stat.StateReason, "vcpus": stat.VCPUs,
 			"cpuPercent": stat.CPUPercent, "memoryBytes": stat.MemoryBytes,
 			"memoryLimitBytes": stat.MemoryLimitBytes, "memoryPercent": stat.MemoryPercent,
 			"hostMemoryBytes": stat.HostMemoryBytes,

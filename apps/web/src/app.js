@@ -19,6 +19,7 @@ import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
+  resourceFact,
   chartAxis,
   BUSY_PERCENT,
   tinySpark,
@@ -658,7 +659,7 @@ function liveResourceDetailPage() {
       }</div>`,
     )}</div><div>${card(
       "Resource facts",
-      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(String(v))}</span></div>`).join("")}</div>`,
+      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([key, value]) => resourceFact(key, value)).map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(v)}</span></div>`).join("")}</div>`,
     )}${uplinkCard}</div></div>`;
 
   const subTab = card(
@@ -1965,6 +1966,9 @@ function incidentDetailPage() {
 
 // What a rule watches, as the rules table reads it.
 function ruleCondition(rule) {
+  if (rule.kind === "vm-state") {
+    return `<span title="${escapeHTML(`Fires when a VM is crashed, or shut off or paused by a host fault, for ${rule.duration}`)}">VM stopped by its host</span>`;
+  }
   if (rule.kind === "service") {
     const units = (rule.units || []).join(", ");
     return `<span title="${escapeHTML(`Fires when any of ${units} is not active for ${rule.duration}`)}"><span>Service</span> <span class="mono" data-i18n-skip>${escapeHTML(units)}</span></span>`;
@@ -3108,6 +3112,13 @@ function modal(
     // number, its unit, and the duration are seen together.
     const preview = () => {
       const duration = $("#rule-duration")?.value.trim() || "0s";
+      if ($("#rule-kind").value === "vm-state") {
+        setHTML(
+          $("#rule-preview"),
+          escapeHTML(`Fires when a VM is crashed, or shut off or paused by a host fault, for ${duration}`),
+        );
+        return;
+      }
       if ($("#rule-kind").value === "service") {
         const units = $("#rule-units").value;
         setHTML(
@@ -3154,10 +3165,11 @@ function modal(
     };
     ["#rule-operator", "#rule-threshold-unit"].forEach((s) => ($(s).onchange = preview));
     $("#rule-kind").onchange = () => {
-      const service = $("#rule-kind").value === "service";
-      $("#rule-name").placeholder = t(RULE_NAME_EXAMPLE[$("#rule-kind").value]);
-      $("#rule-service-fields").hidden = !service;
-      $("#rule-metric-fields").hidden = service;
+      const kind = $("#rule-kind").value;
+      $("#rule-name").placeholder = t(RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric);
+      $("#rule-service-fields").hidden = kind !== "service";
+      $("#rule-vm-fields").hidden = kind !== "vm-state";
+      $("#rule-metric-fields").hidden = kind !== "metric";
       preview();
     };
     // The chips write the hidden field without an input event; watch the list.
@@ -3707,6 +3719,7 @@ const FORM_HELP = {
       "An alert is raised only after the condition holds continuously for the duration.",
       "CPU, memory, and disk are percentages of capacity. The network metrics are a byte rate; pick the unit beside the threshold.",
       "A service rule watches systemd units on nodes. Active and reloading are healthy; failed, stopped, restarting, and missing units are not. Nodes whose agent is offline are not evaluated.",
+      "A VM rule watches libvirt guests for a stop the host caused, told apart by libvirt's reason: shut off after a crash or failed start, or paused on an I/O error. A guest shut down by its owner does not fire.",
       "Scope limits the rule to a hierarchy path; the tag selector narrows it further to resources carrying every tag.",
       "Editing, disabling, or deleting a rule resolves the alerts it raised and restarts its duration.",
     ],
@@ -4105,8 +4118,9 @@ function alertRuleFields(rule = {}) {
     ["<", "< below"],
     ["<=", "≤ at or below"],
   ];
-  const service = rule.kind === "service";
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[service ? "service" : "metric"]}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${service ? "" : "selected"}>A metric reading</option><option value="service" ${service ? "selected" : ""}>Service state</option></select></div><div id="rule-service-fields" ${service ? "" : "hidden"}>${listPickerField("rule-units", rule.units || [], "SERVICE UNITS", "", state.reportedServices, "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.")}</div><div id="rule-metric-fields" ${service ? "hidden" : ""}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  const kind = rule.kind === "service" || rule.kind === "vm-state" ? rule.kind : "metric";
+  const service = kind === "service";
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option><option value="service" ${service ? "selected" : ""}>Service state</option><option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div><div id="rule-service-fields" ${service ? "" : "hidden"}>${listPickerField("rule-units", rule.units || [], "SERVICE UNITS", "", state.reportedServices, "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.")}</div><div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Fixed readings by label, then each mount, disk and NIC a node reported under
 // its family, then a way to type a name no node has sent yet.
@@ -4127,6 +4141,9 @@ function alertRulePayload(rule = {}) {
     selector: keyValues($("#rule-selector").value),
     enabled: $("#rule-enabled").value === "true",
   };
+  if ($("#rule-kind").value === "vm-state") {
+    return { ...common, kind: "vm-state", units: undefined, metric: "", operator: "", threshold: 0 };
+  }
   if ($("#rule-kind").value === "service") {
     // A unit typed into the box counts without pressing Add.
     const typed = $("#rule-service-fields .tag-custom")?.value.trim();

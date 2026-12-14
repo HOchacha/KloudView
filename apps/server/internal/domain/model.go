@@ -340,7 +340,13 @@ type AlertRuleKind string
 const (
 	RuleKindMetric  AlertRuleKind = "metric"
 	RuleKindService AlertRuleKind = "service"
+	// RuleKindVMState watches libvirt guests for a stop the host caused: see
+	// ObserveVM.
+	RuleKindVMState AlertRuleKind = "vm-state"
 )
+
+// IsMetric reports whether the rule compares a reading to a threshold.
+func (r AlertRule) IsMetric() bool { return r.Kind == "" || r.Kind == RuleKindMetric }
 
 // IsService reports whether the rule watches systemd units rather than a
 // reading.

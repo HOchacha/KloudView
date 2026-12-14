@@ -307,6 +307,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	current.LastSeenAt = time.Now().UTC()
 	updated := s.store.UpsertAgent(current)
 	s.evaluateServiceRules(updated.ID, current.LastSeenAt)
+	s.evaluateVMStateRules(updated.ID, current.LastSeenAt)
 	if resource, exists := s.store.Resource(current.NodeID); exists {
 		if resource.Attributes == nil {
 			resource.Attributes = map[string]string{}
@@ -435,6 +436,7 @@ func (s *Server) putInventory(w http.ResponseWriter, r *http.Request) {
 	s.reconcileInventory(inventory)
 	stored := s.store.PutInventory(inventory)
 	s.evaluateServiceRules(agent.ID, inventory.ObservedAt)
+	s.evaluateVMStateRules(agent.ID, inventory.ObservedAt)
 	writeJSON(w, http.StatusOK, stored)
 }
 
@@ -518,7 +520,7 @@ func (s *Server) reconcileInventory(inventory domain.AgentInventory) {
 				}
 				alias, tags = previous.Alias, previous.Tags
 			}
-			s.store.UpsertResource(domain.Resource{ID: resourceID, Name: name, Alias: alias, Type: kind.resourceType, Health: inventoryHealth(item), AgentID: inventory.AgentID, Attributes: attributes, Tags: tags, LastSeenAt: observed})
+			s.store.UpsertResource(domain.Resource{ID: resourceID, Name: name, Alias: alias, Type: kind.resourceType, Health: inventoryHealth(kind.resourceType, item), AgentID: inventory.AgentID, Attributes: attributes, Tags: tags, LastSeenAt: observed})
 			s.store.PutRelation(domain.Relation{ID: stableID("relation", inventory.NodeID+"-"+kind.relationType+"-"+resourceID), SourceID: inventory.NodeID, TargetID: resourceID, Type: kind.relationType})
 		}
 	}
@@ -661,10 +663,16 @@ func healthReason(resource domain.Resource, alertHealth map[string]domain.Health
 	return ""
 }
 
-// inventoryHealth grades a reported state. A zombie is a child the parent has
-// not reaped yet, ordinary on Linux and self-clearing, so it is a warning;
-// critical is reserved for a runtime reporting a workload as dead.
-func inventoryHealth(item map[string]any) domain.Health {
+// inventoryHealth grades a reported state. A guest is graded on its state and
+// libvirt's reason for it (domain.ObserveVM). Elsewhere a zombie is a child the
+// parent has not reaped yet, ordinary on Linux and self-clearing, so it is a
+// warning; critical is reserved for a runtime reporting a workload as dead.
+func inventoryHealth(resourceType domain.ResourceType, item map[string]any) domain.Health {
+	if resourceType == domain.ResourceVM {
+		state, _ := item["state"].(string)
+		reason, _ := item["stateReason"].(string)
+		return domain.ObserveVM(state, reason).Health
+	}
 	state := strings.ToLower(fmt.Sprint(item["state"]))
 	if strings.Contains(state, "zombie") || strings.HasPrefix(state, "z ") {
 		return domain.HealthWarning
@@ -677,6 +685,7 @@ func inventoryHealth(item map[string]any) domain.Health {
 	}
 	return domain.HealthHealthy
 }
+
 func (s *Server) listResources(w http.ResponseWriter, r *http.Request) {
 	limit := 200
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
@@ -1395,7 +1404,7 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 	defer s.alertMu.Unlock()
 	now := time.Now().UTC()
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled || rule.IsService() {
+		if !rule.Enabled || !rule.IsMetric() {
 			continue
 		}
 		if !s.store.ResourceMatchesScope(sample.ResourceID, rule.ScopePath, rule.Selector) {

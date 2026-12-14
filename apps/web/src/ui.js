@@ -1,4 +1,4 @@
-import { translateFragment } from "./i18n.js";
+import { formatSpan, translateFragment } from "./i18n.js";
 
 export const escapeHTML = (value) =>
   String(value ?? "")
@@ -297,6 +297,18 @@ export function formatBytes(value) {
     unit++;
   }
   return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+// A resource attribute as the facts card shows it, as [key, text]. The agent
+// names a counter by its unit (cpuTimeNanos, diskWriteBytes), so the unit moves
+// out of the name and into the value: "Disk Write 43.1 GB", not
+// "DISK WRITE BYTES 46315802624".
+export function resourceFact(key, value) {
+  const number = Number(value);
+  const numeric = String(value).trim() !== "" && Number.isFinite(number);
+  if (numeric && key.endsWith("Bytes")) return [key.slice(0, -"Bytes".length), formatBytes(number)];
+  if (numeric && key.endsWith("Nanos")) return [key.slice(0, -"Nanos".length), formatSpan(number / 1e9)];
+  return [key, String(value)];
 }
 
 // The CPU, memory and disk of some hosts, as the server's domain.Usage gives
