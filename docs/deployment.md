@@ -106,6 +106,7 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Most of people's audit events kept, whatever their age |
 | `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS` | `5000` | Most audit events kept from agents and unauthenticated callers, capped apart so a flood of them cannot push out people's |
 | `KLOUDVIEW_HEARTBEAT_URL` | unset | Where the server says it is alive, so someone outside notices when it stops: a dead-man's-switch check URL or a messenger webhook. Unset turns the heartbeat off |
+| `KLOUDVIEW_HEARTBEAT_FAIL_URL` | unset | Where beats go while the server is running but its saves keep failing, such as a check's `/fail` URL. Unset sends them to `KLOUDVIEW_HEARTBEAT_URL`, with `text` saying "NOT SAVING" and `lastSaveOk` false. Redirects are not followed for either URL |
 | `KLOUDVIEW_HEARTBEAT_METHOD` | `POST` | `POST` sends the JSON below; `GET` sends a bare ping, for a check URL that takes no body |
 | `KLOUDVIEW_HEARTBEAT_INTERVAL` | `1m` | Time between beats, at least `10s`. Set the check's grace above it |
 | `KLOUDVIEW_HEARTBEAT_TIMEOUT` | `10s` | How long one beat may take; held to the interval |
