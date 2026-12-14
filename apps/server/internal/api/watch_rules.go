@@ -380,7 +380,7 @@ func observeSysctls(targets []domain.SysctlTarget, data map[string]any) []watchO
 		case !found:
 			seen.State, seen.Summary = watchUnknown, fmt.Sprintf("sysctl %s was not collected", target.Key)
 		case row.err == "absent":
-			seen.State, seen.Summary = "absent", fmt.Sprintf("sysctl %s is absent, expected %s", target.Key, seen.Expected)
+			seen.State, seen.Summary = "absent", fmt.Sprintf("sysctl %s is not in this kernel, expected %s", target.Key, seen.Expected)
 		case row.err != "":
 			seen.State, seen.Summary = watchUnknown, fmt.Sprintf("sysctl %s is unreadable", target.Key)
 		default:

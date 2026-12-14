@@ -363,7 +363,7 @@ The agent reads only the keys the server gives it, from `/proc/sys/<key with dot
 |---|---|---|
 | a `value` equal to `expected` | `match` | resolves |
 | a `value` that differs | `mismatch` | fires, summary `sysctl vm.swappiness is 60, expected 10` |
-| `error` `absent`: this kernel has no such key, such as a bridge key without `br_netfilter` loaded | `absent` | fires, summary `sysctl net.bridge.bridge-nf-call-iptables is absent, expected 1` |
+| `error` `absent`: this kernel has no such key, such as a bridge key without `br_netfilter` loaded | `absent` | fires, summary `sysctl net.bridge.bridge-nf-call-iptables is not in this kernel, expected 1`; the console shows "Not in this kernel" (커널에 이 키가 없음). A key the agent cannot read (EACCES, e.g. some net.* keys limited by network namespace) is `unreadable` and stays unknown, so a permission problem is never shown as a missing setting |
 | `error` `unreadable` or `too long` | `unknown` | neither fires nor resolves |
 | nothing: the key is not in `sysctls`, or there is no `sysctls` | `unknown` | neither fires nor resolves |
 

@@ -40,7 +40,7 @@ func TestASysctlTheKernelLacksFires(t *testing.T) {
 	f := newServiceFixture(t)
 	f.rule(`{"name":"Bridge filter","kind":"sysctl","sysctls":[{"key":"net.bridge.bridge-nf-call-iptables","expected":"1"}],"duration":"0s","severity":"critical","enabled":true}`)
 	f.inventory(sysctls(`{"key":"net.bridge.bridge-nf-call-iptables","error":"absent"}`))
-	if got := f.alerts()["net.bridge.bridge-nf-call-iptables"]; got.Status != "firing" || got.Summary != "sysctl net.bridge.bridge-nf-call-iptables is absent, expected 1" {
+	if got := f.alerts()["net.bridge.bridge-nf-call-iptables"]; got.Status != "firing" || got.Summary != "sysctl net.bridge.bridge-nf-call-iptables is not in this kernel, expected 1" {
 		t.Fatalf("alerts = %+v, want the bridge key firing as absent", f.alerts())
 	}
 }

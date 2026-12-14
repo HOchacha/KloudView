@@ -2153,7 +2153,9 @@ function watchesCard(watches) {
       ? ["unknown", "Not reported by this agent"]
       : w.state === "unreadable"
         ? ["unknown", WATCH_STATES.unreadable]
-        : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
+        : w.kind === "sysctl" && w.state === "absent"
+          ? [w.firing ? "critical" : "warn", "Not in this kernel"]
+          : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
   const ruleKind = (w) =>
     w.kind === "metric" ? `<span class="mono" data-i18n-skip>${escapeHTML(w.metric)}</span>` : WATCH_TEXT[w.kind]?.option || escapeHTML(w.kind);
   return card(

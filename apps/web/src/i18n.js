@@ -1118,6 +1118,7 @@ export const ko = {
   Since: "감지 시각",
   Present: "있음",
   Absent: "없음",
+  "Not in this kernel": "커널에 이 키가 없음",
   "Not reported by this agent": "이 에이전트가 보고하지 않음",
   Unreadable: "읽을 수 없음",
   "No service, process, port, mount, or kernel parameter rule applies to this node":
@@ -1963,7 +1964,7 @@ const patterns = [
   ],
   [/^Fires when any of (.+) does not hold its expected value for (.+)$/, (m) => `${m[1]} 중 하나라도 ${m[2]} 동안 기대값과 다르면 발동`],
   // A sysctl alert's summary: "sysctl vm.swappiness is 60, expected 10".
-  [/^sysctl (\S+) is absent, expected (.+)$/, (m) => `커널 파라미터 ${m[1]}: 없음 (기대값 ${m[2]})`],
+  [/^sysctl (\S+) is not in this kernel, expected (.+)$/, (m) => `커널 파라미터 ${m[1]}: 커널에 이 키가 없음 (기대값 ${m[2]})`],
   [/^sysctl (\S+) is (.+), expected (.+)$/, (m) => `커널 파라미터 ${m[1]}: 현재값 ${m[2]}, 기대값 ${m[3]}`],
   // A process, port or mount alert's summary: "port tcp/3306 is absent".
   [
