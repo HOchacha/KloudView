@@ -215,8 +215,11 @@ becomes `_`. A name longer than 48 characters keeps its first part and ends in `
 an 8-character hash of the full path.
 
 - Local mounts are ext2, ext3, ext4, xfs, btrfs, zfs, vfat and f2fs. tmpfs, overlay
-  and the kernel's own mounts are left out. A bind mount is counted once, under the
-  first mount of its device.
+  and the kernel's own mounts are left out. Mounts that share a device, such as a bind
+  mount or two NFS exports of one server filesystem, are read once, under the first of
+  them the agent can read. Mounts its own namespace reaches come before those it can
+  only read through `/proc/1/root`, so an NFS `/export` still has its `nfs_export`
+  reading when an export of the same filesystem is mounted at the hidden `/home`.
 - A btrfs or vfat mount has no inode reading, because those filesystems report no inode
   total.
 - Mounts are listed from init's mount namespace, as for mount rules above, and each is

@@ -32,11 +32,16 @@ var networkFilesystems = map[string]bool{"nfs": true, "nfs4": true}
 // metricNameMax is the longest reading name the server accepts.
 const metricNameMax = 48
 
-type mount struct {
-	point  string // where the host mounts it, which names the reading
-	path   string // what the agent calls statfs on to reach it
-	device string
+// filesystem is one device worth a usage reading, with every mount of it the
+// agent can call statfs through, best first.
+type filesystem struct {
 	nfs    bool
+	places []place
+}
+
+type place struct {
+	point string // where the host mounts it, which names the reading
+	path  string // what the agent calls statfs on to reach it
 }
 
 // MountEntry is one line of mountinfo: the mount's ID and the ID of the mount
@@ -86,25 +91,26 @@ func ReadMountTable(path string) ([]MountEntry, error) {
 	return entries, scanner.Err()
 }
 
-// readMounts lists the host's mounts worth a usage reading, once per
-// filesystem, sorted by mount point. A bind mount, or a second btrfs
-// subvolume, shares its device with the mount it came from and would only
-// repeat its numbers, so the first in mount order is kept. A mount point
-// mounted over twice is the last mount, the one a path there reaches.
+// readMounts lists the host's filesystems worth a usage reading, once per
+// device, sorted by the mount point of the first place. A bind mount, a second
+// btrfs subvolume, or NFS mounts of two exports of one server filesystem share
+// a device and would only repeat its numbers, so each device is read once,
+// through the first of its places that answers. A mount point mounted over
+// twice is the last mount, the one a path there reaches.
 //
-// Each is read where the agent's own namespace reaches that same mount, and
-// otherwise through init's root, procRoot/1/root, which takes CAP_SYS_PTRACE.
-// A mount reachable neither way, such as an NFS /home under the unit's
-// ProtectHome=true, gets no path and so no reading: a statfs on its path in
-// the agent's namespace would measure the empty mount laid over it.
-func readMounts(procRoot string) []mount {
+// The places where the agent's own namespace reaches the mount come first, in
+// mount order, then the paths through init's root, procRoot/1/root, which
+// take CAP_SYS_PTRACE. A mount reachable neither way, such as an NFS /home
+// under the unit's ProtectHome=true, is no place: a statfs on its path in the
+// agent's namespace would measure the empty mount laid over it.
+func readMounts(procRoot string) []filesystem {
 	entries, host, _ := HostMountTable(procRoot)
 	own := entries
 	if host {
 		own, _ = ReadMountTable(filepath.Join(procRoot, "self", "mountinfo"))
 	}
 	reached := reachedDevices(own)
-	byPoint := map[string]mount{}
+	byPoint := map[string]MountEntry{}
 	var order []string
 	for _, entry := range entries {
 		if !localFilesystems[entry.Type] && !networkFilesystems[entry.Type] {
@@ -113,29 +119,35 @@ func readMounts(procRoot string) []mount {
 		if _, seen := byPoint[entry.Point]; !seen {
 			order = append(order, entry.Point)
 		}
-		item := mount{point: entry.Point, device: entry.Device, nfs: networkFilesystems[entry.Type]}
-		switch {
-		case reached[entry.Point] == entry.Device:
-			item.path = entry.Point
-		case host:
-			item.path = filepath.Join(procRoot, "1", "root") + entry.Point
-		}
-		byPoint[entry.Point] = item
+		byPoint[entry.Point] = entry
 	}
-	devices := map[string]bool{}
-	mounts := []mount{}
+	byDevice := map[string]*filesystem{}
+	var devices []string
+	var throughInit []MountEntry
 	for _, point := range order {
-		item := byPoint[point]
-		if devices[item.device] {
-			continue
+		entry := byPoint[point]
+		if byDevice[entry.Device] == nil {
+			byDevice[entry.Device] = &filesystem{nfs: networkFilesystems[entry.Type]}
+			devices = append(devices, entry.Device)
 		}
-		devices[item.device] = true
-		if item.path != "" {
-			mounts = append(mounts, item)
+		if reached[point] == entry.Device {
+			byDevice[entry.Device].places = append(byDevice[entry.Device].places, place{point, point})
+		} else if host {
+			throughInit = append(throughInit, entry)
 		}
 	}
-	sort.Slice(mounts, func(i, j int) bool { return mounts[i].point < mounts[j].point })
-	return mounts
+	for _, entry := range throughInit {
+		item := byDevice[entry.Device]
+		item.places = append(item.places, place{entry.Point, filepath.Join(procRoot, "1", "root") + entry.Point})
+	}
+	filesystems := []filesystem{}
+	for _, device := range devices {
+		if item := byDevice[device]; len(item.places) > 0 {
+			filesystems = append(filesystems, *item)
+		}
+	}
+	sort.Slice(filesystems, func(i, j int) bool { return filesystems[i].places[0].point < filesystems[j].places[0].point })
+	return filesystems
 }
 
 // reachedDevices maps each mount point in a mount table to the device a path
@@ -223,25 +235,25 @@ type filesystemReadings struct {
 // out is not asked again: it is counted in nfs_stalled until that call comes
 // back, so a dead server costs one blocked goroutine per mount, not one per
 // sample.
-func filesystemUsage(mounts []mount, statfs statfsFunc, probe *nfsProbe, timeout time.Duration) filesystemReadings {
+func filesystemUsage(filesystems []filesystem, statfs statfsFunc, probe *nfsProbe, timeout time.Duration) filesystemReadings {
 	var out filesystemReadings
-	var nfs []mount
+	var nfs []filesystem
 	fsMax, inodeMax, local, inodes := 0.0, 0.0, false, false
-	for _, item := range mounts {
+	for _, item := range filesystems {
 		if item.nfs {
 			nfs = append(nfs, item)
 			continue
 		}
-		var stat syscall.Statfs_t
-		if statfs(item.path, &stat) != nil {
+		result := statfsFirst(item.places, statfs)
+		if result.err != nil {
 			continue
 		}
-		if used, ok := spaceUsed(stat); ok {
-			out.mounts = append(out.mounts, reading{mountReadingName("fs_", item.point), used})
+		if used, ok := spaceUsed(result.stat); ok {
+			out.mounts = append(out.mounts, reading{mountReadingName("fs_", result.point), used})
 			fsMax, local = max(fsMax, used), true
 		}
-		if used, ok := inodesUsed(stat); ok {
-			out.mounts = append(out.mounts, reading{mountReadingName("inode_", item.point), used})
+		if used, ok := inodesUsed(result.stat); ok {
+			out.mounts = append(out.mounts, reading{mountReadingName("inode_", result.point), used})
 			inodeMax, inodes = max(inodeMax, used), true
 		}
 	}
@@ -256,12 +268,12 @@ func filesystemUsage(mounts []mount, statfs statfsFunc, probe *nfsProbe, timeout
 	}
 	calls := make([]<-chan statfsResult, len(nfs))
 	for i, item := range nfs {
-		calls[i] = probe.start(item.path, statfs)
+		calls[i] = probe.start(item.places[0].path, func() statfsResult { return statfsFirst(item.places, statfs) })
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	stalled := 0
-	for i, item := range nfs {
+	for i := range nfs {
 		result, answered := waitStatfs(ctx, calls[i])
 		if !answered {
 			stalled++
@@ -271,7 +283,7 @@ func filesystemUsage(mounts []mount, statfs statfsFunc, probe *nfsProbe, timeout
 			continue
 		}
 		if used, ok := spaceUsed(result.stat); ok {
-			out.mounts = append(out.mounts, reading{mountReadingName("nfs_", item.point), used})
+			out.mounts = append(out.mounts, reading{mountReadingName("nfs_", result.point), used})
 		}
 	}
 	out.scalars = append(out.scalars, reading{"nfs_stalled", float64(stalled)})
@@ -296,11 +308,27 @@ func inodesUsed(stat syscall.Statfs_t) (float64, bool) {
 }
 
 type statfsResult struct {
-	stat syscall.Statfs_t
-	err  error
+	point string // the mount point of the place that answered
+	stat  syscall.Statfs_t
+	err   error
 }
 
-// nfsProbe remembers which mount points have a statfs still out.
+// statfsFirst asks each place in turn and returns the first answer. A path
+// through init's root is refused without CAP_SYS_PTRACE, and the next place
+// may still answer.
+func statfsFirst(places []place, statfs statfsFunc) statfsResult {
+	var result statfsResult
+	for _, at := range places {
+		result = statfsResult{point: at.point}
+		if result.err = statfs(at.path, &result.stat); result.err == nil {
+			break
+		}
+	}
+	return result
+}
+
+// nfsProbe remembers which filesystems have a statfs still out, by the path
+// of their first place.
 type nfsProbe struct {
 	mu      sync.Mutex
 	pending map[string]bool
@@ -308,21 +336,20 @@ type nfsProbe struct {
 
 func newNFSProbe() *nfsProbe { return &nfsProbe{pending: map[string]bool{}} }
 
-// start runs statfs on point in the background, or returns nil when the
-// previous call there has not returned.
-func (p *nfsProbe) start(point string, statfs statfsFunc) <-chan statfsResult {
+// start runs read in the background, or returns nil when the previous call
+// for key has not returned.
+func (p *nfsProbe) start(key string, read func() statfsResult) <-chan statfsResult {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.pending[point] {
+	if p.pending[key] {
 		return nil
 	}
-	p.pending[point] = true
+	p.pending[key] = true
 	done := make(chan statfsResult, 1)
 	go func() {
-		var result statfsResult
-		result.err = statfs(point, &result.stat)
+		result := read()
 		p.mu.Lock()
-		delete(p.pending, point)
+		delete(p.pending, key)
 		p.mu.Unlock()
 		done <- result
 	}()

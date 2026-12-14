@@ -59,7 +59,7 @@ func TestMountsAreRealFilesystemsOncePerDevice(t *testing.T) {
 	writeFile(t, filepath.Join(root, "self/mountinfo"), mountinfo)
 	var points []string
 	for _, item := range readMounts(root) {
-		points = append(points, fmt.Sprintf("%s nfs=%v", item.point, item.nfs))
+		points = append(points, fmt.Sprintf("%s nfs=%v", item.places[0].point, item.nfs))
 	}
 	want := []string{"/ nfs=false", "/boot nfs=false", "/boot/efi nfs=false", "/data disk nfs=false",
 		"/mnt/old nfs=false", "/mnt/primary nfs=true", longMount + " nfs=false"}
@@ -69,7 +69,7 @@ func TestMountsAreRealFilesystemsOncePerDevice(t *testing.T) {
 }
 
 func TestMountReadingsAreNamedForTheirPathAndFitTheServer(t *testing.T) {
-	mounts := []mount{{point: "/", path: "/", device: "a"}, {point: "/var/lib/mysql", path: "/var/lib/mysql", device: "b"}, {point: longMount, path: longMount, device: "c"}}
+	mounts := []filesystem{{places: []place{{"/", "/"}}}, {places: []place{{"/var/lib/mysql", "/var/lib/mysql"}}}, {places: []place{{longMount, longMount}}}}
 	statfs := fakeStatfs(map[string][2]uint64{"/": {850, 10}, "/var/lib/mysql": {400, 95}, longMount: {100, 1}})
 	got := map[string]float64{}
 	result := filesystemUsage(mounts, statfs, newNFSProbe(), time.Second)
@@ -254,6 +254,65 @@ func TestMountsCoveredInTheAgentsOwnTableHaveNoReading(t *testing.T) {
 		if value, found := values[name]; found {
 			t.Errorf("%s = %v, want no reading", name, value)
 		}
+	}
+}
+
+// Two exports of one NFS server filesystem share one device: /home, which the
+// unit hides and which comes first in mount order, and /export, which the
+// agent reaches. /export is read where the agent reaches it, with or without
+// the right to read init's root.
+func TestAnNFSDeviceHiddenAtOneMountIsReadWhereTheAgentReachesIt(t *testing.T) {
+	host := "25 1 252:1 / / rw - ext4 /dev/vda1 rw\n" +
+		"40 25 0:60 /export/home /home rw - nfs4 10.0.0.5:/export/home rw\n" +
+		"44 25 0:60 /export /export rw - nfs4 10.0.0.5:/export rw\n"
+	agent := "125 101 252:1 / / ro - ext4 /dev/vda1 rw\n" +
+		"140 125 0:60 /export/home /home ro - nfs4 10.0.0.5:/export/home rw\n" +
+		"144 125 0:60 /export /export ro - nfs4 10.0.0.5:/export rw\n" +
+		"150 140 0:25 / /home ro - tmpfs tmpfs ro\n"
+	for _, initReadable := range []bool{false, true} {
+		root := t.TempDir()
+		writeFile(t, filepath.Join(root, "proc/1/mountinfo"), host)
+		writeFile(t, filepath.Join(root, "proc/self/mountinfo"), agent)
+		initRoot := filepath.Join(root, "proc/1/root")
+		own := fakeStatfs(map[string][2]uint64{"/": {500, 50}, "/home": {1, 1}, "/export": {600, 0}})
+		throughInit := fakeStatfs(map[string][2]uint64{"/": {500, 50}, "/home": {600, 0}, "/export": {600, 0}})
+		statfs := func(path string, stat *syscall.Statfs_t) error {
+			point, underInit := strings.CutPrefix(path, initRoot)
+			switch {
+			case !underInit:
+				return own(path, stat)
+			case !initReadable:
+				return syscall.EACCES
+			}
+			return throughInit(point, stat)
+		}
+		values := newCollector(root, statfs, time.Second).Collect().Values
+		if values["nfs_export"] != 60 || values["nfs_stalled"] != 0 {
+			t.Errorf("init readable %v: values = %v, want nfs_export 60", initReadable, values)
+		}
+		if value, found := values["nfs_home"]; found {
+			t.Errorf("init readable %v: nfs_home = %v, want the device read once, as /export", initReadable, value)
+		}
+	}
+}
+
+// A place that refuses statfs does not lose the filesystem when another
+// place of it answers.
+func TestAFilesystemIsReadThroughTheNextPlaceWhenOneIsRefused(t *testing.T) {
+	statfs := func(path string, stat *syscall.Statfs_t) error {
+		if path == "/proc/1/root/srv/a" {
+			return syscall.EACCES
+		}
+		return fakeStatfs(map[string][2]uint64{"/proc/1/root/srv/b": {400, 40}})(path, stat)
+	}
+	places := []place{{"/srv/a", "/proc/1/root/srv/a"}, {"/srv/b", "/proc/1/root/srv/b"}}
+	result := filesystemUsage([]filesystem{{places: places}, {nfs: true, places: places}}, statfs, newNFSProbe(), time.Second)
+	got := map[string]float64{}
+	for _, item := range result.mounts {
+		got[item.name] = item.value
+	}
+	if got["fs_srv_b"] != 40 || got["inode_srv_b"] != 40 || got["nfs_srv_b"] != 40 || len(got) != 3 {
+		t.Fatalf("readings = %v, want fs_, inode_ and nfs_srv_b at 40", got)
 	}
 }
 
