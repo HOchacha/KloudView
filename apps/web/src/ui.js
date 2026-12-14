@@ -30,6 +30,7 @@ export function setHTML(target, html) {
   });
   nameFields(template.content);
   translateFragment(template.content);
+  labelCardCells(template.content);
   target.replaceChildren(template.content.cloneNode(true));
 }
 
@@ -46,6 +47,19 @@ function nameFields(root) {
     if (!field || field.closest("label")) continue;
     if (!field.id) field.id = `field-${++generatedFieldId}`;
     label.setAttribute("for", field.id);
+  }
+}
+
+// A table drawn as cards on a phone loses its header row, so each cell carries
+// its column's name for the card to show. Read after translation, so the
+// label is in the reader's language.
+export function labelCardCells(root) {
+  for (const table of root.querySelectorAll("table.table-cards")) {
+    const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    for (const row of table.querySelectorAll("tbody tr"))
+      [...row.children].forEach((cell, index) => {
+        if (headers[index] && cell.colSpan <= 1) cell.dataset.label = headers[index];
+      });
   }
 }
 

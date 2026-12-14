@@ -140,6 +140,13 @@ export function checkPicker(name, items, kinds = [], opts = {}) {
   return `<div class="check-picker" data-picker="${escapeHTML(name)}"><div class="filterbar member-filter"><input data-picker-search placeholder="${escapeHTML(opts.placeholder || "Filter by name, type, or id…")}" autocomplete="off">${chips}<button type="button" class="filter-chip" data-picker-only>Selected</button><span class="result-count" data-picker-count></span></div><div class="member-list scroll-list">${rows}</div></div>`;
 }
 
+// Whether a picker row shows. "Selected" reviews every tick, so it sets the
+// text and kind filters aside rather than narrowing them further.
+export function pickerRowShown(row, { kind = "", query = "", onlyPicked = false }) {
+  if (onlyPicked) return row.checked;
+  return (!kind || row.kind === kind) && (!query || row.text.includes(query));
+}
+
 // The bar under a paged list. `kind` names the list to the click handler. The
 // page field jumps straight to a page, so a list thousands of pages long needs
 // no row of thousands of buttons, and the bar is the same width at any length.
