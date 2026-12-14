@@ -25,6 +25,7 @@ func (s *Server) registerIncidentRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/alert-silences", s.require("alert-rules", "read", http.HandlerFunc(s.listAlertSilences)))
 	mux.Handle("POST /api/v1/alert-silences", s.require("alert-rules", "create", http.HandlerFunc(s.createAlertSilence)))
 	mux.Handle("PUT /api/v1/alert-silences/{id}", s.require("alert-rules", "update", http.HandlerFunc(s.updateAlertSilence)))
+	mux.Handle("GET /api/v1/alert-silences/{id}/alerts", s.require("alert-rules", "read", http.HandlerFunc(s.listSilenceAlerts)))
 	mux.Handle("DELETE /api/v1/alert-silences/{id}", s.require("alert-rules", "delete", http.HandlerFunc(s.deleteAlertSilence)))
 	mux.Handle("GET /api/v1/alert-inhibitions", s.require("alert-rules", "read", http.HandlerFunc(s.listAlertInhibitions)))
 	mux.Handle("POST /api/v1/alert-inhibitions", s.require("alert-rules", "create", http.HandlerFunc(s.putAlertInhibition)))

@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/textclean"
 )
 
 const migrationTable = `
@@ -328,7 +330,15 @@ func (p *Postgres) loadInventories(ctx context.Context, memory *Memory) error {
 	return nil
 }
 
+// loadStep logs how long one step of Load took, so a slow start can be traced
+// to the step that grew: production went from 18s to 28s with nothing saying
+// where.
+func loadStep(step string, started time.Time, attrs ...any) {
+	slog.Info("startup load step", append([]any{"step", step, "duration", time.Since(started).Round(time.Millisecond)}, attrs...)...)
+}
+
 func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
+	started := time.Now()
 	var stateData []byte
 	err := p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'state'`).Scan(&stateData)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -337,16 +347,24 @@ func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	loadStep("state document read", started, "bytes", len(stateData))
+	started = time.Now()
 	memory, err := RestoreState(stateData)
 	if err != nil {
 		return nil, nil, err
 	}
+	loadStep("state document decoded", started)
+	started = time.Now()
 	if err := p.loadResources(ctx, memory); err != nil {
 		return nil, nil, err
 	}
+	loadStep("resources", started)
+	started = time.Now()
 	if err := p.loadInventories(ctx, memory); err != nil {
 		return nil, nil, err
 	}
+	loadStep("inventories", started)
+	started = time.Now()
 	rows, err := p.pool.Query(ctx, `
 WITH binned AS (
     SELECT resource_id,
@@ -403,6 +421,7 @@ ORDER BY resource_id, sampled_at`)
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	loadStep("recent metrics", started, "resources", len(metrics))
 	memory.mu.Lock()
 	memory.metrics = metrics
 	memory.mu.Unlock()
@@ -449,12 +468,16 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO resources (id, payload, terminated_at, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, terminated_at = excluded.terminated_at, updated_at = excluded.updated_at`,
-			resource.ID, payload, resource.TerminatedAt); err != nil {
+			textclean.Text(resource.ID), textclean.JSON(payload), resource.TerminatedAt); err != nil {
 			return err
 		}
 	}
 	if len(removedResources) > 0 {
-		if _, err := tx.Exec(ctx, `DELETE FROM resources WHERE id = ANY($1)`, removedResources); err != nil {
+		removed := make([]string, len(removedResources))
+		for i, id := range removedResources {
+			removed[i] = textclean.Text(id)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM resources WHERE id = ANY($1)`, removed); err != nil {
 			return err
 		}
 	}
@@ -464,7 +487,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_inventories (agent_id, payload, observed_at, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (agent_id) DO UPDATE SET payload = excluded.payload, observed_at = excluded.observed_at, updated_at = excluded.updated_at`,
-			inventory.AgentID, payload, inventory.ObservedAt); err != nil {
+			textclean.Text(inventory.AgentID), textclean.JSON(payload), inventory.ObservedAt); err != nil {
 			return err
 		}
 	}
@@ -478,7 +501,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			if named == nil {
 				named = map[string]float64{}
 			}
-			values = append(values, []any{sample.ResourceID, sample.Timestamp, sample.CPU, sample.Memory, sample.Disk, sample.NetworkRx, sample.NetworkTx, named, kinds[sample.ResourceID]})
+			values = append(values, []any{textclean.Text(sample.ResourceID), sample.Timestamp, sample.CPU, sample.Memory, sample.Disk, sample.NetworkRx, sample.NetworkTx, named, textclean.Text(kinds[sample.ResourceID])})
 		}
 		columns := []string{"resource_id", "sampled_at", "cpu", "memory", "disk", "network_rx", "network_tx", "values", "kind"}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"metric_samples_stage"}, columns, pgx.CopyFromRows(values)); err != nil {

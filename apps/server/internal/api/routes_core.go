@@ -16,6 +16,12 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 				return
 			}
 		}
+		// A server that cannot save keeps running on what it holds and loses
+		// it on the next stop, so it is not healthy either.
+		if s.saveFailing() {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "version": s.version, "reason": "state save failing"})
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.version})
 	})
 	// Authentication (public) and user management (RBAC-gated).

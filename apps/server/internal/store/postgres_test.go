@@ -461,3 +461,21 @@ func TestUnrolledKindsAreNeitherSweptNorReadFromRollups(t *testing.T) {
 		t.Fatalf("vm history = %v %v, want its rollup", items, err)
 	}
 }
+
+// One request path with a NUL in it must not stop every later save: jsonb
+// refuses \u0000, and the state document is saved whole.
+func TestAnAuditEventWithANulStillSaves(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	memory.AddAudit(domain.AuditEvent{ID: "nul", Timestamp: time.Now().UTC(), Actor: domain.AuditActorAnonymous, Action: "POST", Target: "/api/v1/\x00\xff", Result: "failed", Metadata: map[string]string{"status": "404"}})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatalf("save after a NUL path: %v", err)
+	}
+	restored, _, err := database.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target := restored.Audit()[0].Target; target != "/api/v1/\uFFFD\uFFFD" {
+		t.Fatalf("target saved as %q", target)
+	}
+}
