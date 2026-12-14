@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  pingProbe,
   chartAxis,
   BUSY_PERCENT,
   tinySpark,
@@ -535,6 +536,16 @@ test("a watch rule's targets read as the text its alerts name them by, and back"
   assert.equal(processes.ports, undefined);
   assert.deepEqual(watchTargetLabels({ kind: "mount", mounts: ["/data"] }), ["/data"]);
   assert.deepEqual(watchTargetLabels({ kind: "metric", metric: "cpu" }), []);
+
+  // A kernel parameter is key=expected; the value may hold spaces and an =.
+  const sysctls = watchCondition("sysctl", ["vm.swappiness=10", " net.ipv4.tcp_rmem = 4096 131072 6291456", "kernel.core_pattern=|/bin/x a=b"]);
+  assert.deepEqual(sysctls.sysctls, [
+    { key: "vm.swappiness", expected: "10" },
+    { key: "net.ipv4.tcp_rmem", expected: "4096 131072 6291456" },
+    { key: "kernel.core_pattern", expected: "|/bin/x a=b" },
+  ]);
+  assert.deepEqual(watchTargetLabels(sysctls), ["vm.swappiness=10", "net.ipv4.tcp_rmem=4096 131072 6291456", "kernel.core_pattern=|/bin/x a=b"]);
+  assert.equal(sysctls.mounts, undefined);
 });
 
 // The VM facts read "CPU TIME NANOS 82938757031000"; the unit belongs in the value.
@@ -597,4 +608,13 @@ test("a chart's axis labels sit on the heights their values are drawn at", () =>
     assert.ok(Math.abs(top - drawnAt) < 0.01, `${value} labelled at ${top}%, drawn at ${drawnAt}%`);
   }
   assert.deepEqual(placed.map(([, top]) => top), [5, 28.33, 51.67, 75, 98.33]);
+});
+
+// A ping rule carries its probe: the gateway by name alone, anything else
+// with the address typed for it. Other readings carry none.
+test("a ping reading's probe comes from its name and the address typed", () => {
+  assert.deepEqual(pingProbe("ping_loss_core1", " 10.0.0.1 "), { name: "core1", address: "10.0.0.1" });
+  assert.deepEqual(pingProbe("ping_rtt_gw", "10.0.0.1"), { name: "gw", gateway: true });
+  assert.equal(pingProbe("cpu", "10.0.0.1"), undefined);
+  assert.equal(pingProbe("ping_loss_", "10.0.0.1"), undefined);
 });

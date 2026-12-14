@@ -207,8 +207,17 @@ test("process, port, and mount rules read in Korean", () => {
     "Present",
     "Absent",
     "Not reported by this agent",
+    "Agent update needed",
+    "Ping loss, per target",
+    "Ping round trip, per target",
+    "PROBE ADDRESS",
+    "The IPv4 address to ping, such as 10.0.0.1. Every rule on this target name must give the same address. ping_loss_gw and ping_rtt_gw ping the node's default gateway and take no address. Hostnames and IPv6 are not pinged.",
+    "Share of 5 ICMP echoes that got no reply, sent every minute to the rule's probe target, such as ping_loss_core1. A target that answers nothing reads 100. No reading while the node refuses the agent ICMP.",
+    "Mean reply time of the echoes that came back, in milliseconds, such as ping_rtt_core1. No reading when none came back.",
+    "Waiting for the agent to apply its config",
+    "The agent refused its config",
     "Unreadable",
-    "No service, process, port, or mount rule applies to this node",
+    "No service, process, port, mount, or kernel parameter rule applies to this node",
   ];
   const ko = inLang("ko", () => strings.map(translateLive));
   for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
@@ -232,6 +241,26 @@ test("process, port, and mount rules read in Korean", () => {
     "포트 tcp/10.0.0.5:443: 없음",
     "프로세스 /java .*cloudstack/: 없음",
     "마운트 /var/lib/mysql: 있음",
+  ]);
+});
+
+test("a kernel parameter rule and its alerts read in Korean", () => {
+  const strings = ["Kernel parameter", "KERNEL PARAMETERS", "Matches", "Mismatch", "Expected", "Actual"];
+  const ko = inLang("ko", () => strings.map(translateLive));
+  for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
+  const live = inLang("ko", () =>
+    [
+      "Fires when any of vm.swappiness, net.ipv4.ip_forward does not hold its expected value for 5m",
+      "sysctl vm.swappiness is 60, expected 10",
+      "sysctl net.ipv4.tcp_rmem is 4096 87380 6291456, expected 4096 131072 6291456",
+      "sysctl net.bridge.bridge-nf-call-iptables is not in this kernel, expected 1",
+    ].map(translateLive),
+  );
+  assert.deepEqual(live, [
+    "vm.swappiness, net.ipv4.ip_forward 중 하나라도 5m 동안 기대값과 다르면 발동",
+    "커널 파라미터 vm.swappiness: 현재값 60, 기대값 10",
+    "커널 파라미터 net.ipv4.tcp_rmem: 현재값 4096 87380 6291456, 기대값 4096 131072 6291456",
+    "커널 파라미터 net.bridge.bridge-nf-call-iptables: 커널에 이 키가 없음 (기대값 1)",
   ]);
 });
 

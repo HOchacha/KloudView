@@ -67,6 +67,7 @@ type Server struct {
 	lockedPasswordMu sync.Mutex
 	// checkPassword is auth.CheckPassword, swapped in tests to count checks.
 	checkPassword func(hash, password string) bool
+	configSent    agentConfigSent
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the
@@ -381,6 +382,14 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	// using the credential it holds, which stays valid until it uses the new one.
 	if credential != "" {
 		response["credential"] = credential
+	}
+	// Absent for an agent that takes no collection config; it would ignore
+	// both fields anyway.
+	if version, config := s.heartbeatConfig(updated, now); version != "" {
+		response["configVersion"] = version
+		if config != nil {
+			response["config"] = config
+		}
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -2172,6 +2181,10 @@ func (s *Server) createAlertRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule.ID = fmt.Sprintf("alert-rule-%d", time.Now().UnixNano())
+	if err := s.checkCollectionLimits(withRule(s.store.ListAlertRules(), rule), rule); err != nil {
+		writeCollectionError(w, err)
+		return
+	}
 	stored := s.store.PutAlertRule(rule)
 	s.recordRuleChange(r, nil, &stored, reason)
 	writeJSON(w, http.StatusCreated, stored)
@@ -2195,6 +2208,10 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule.ID = r.PathValue("id")
+	if err := s.checkCollectionLimits(withRule(s.store.ListAlertRules(), rule), rule); err != nil {
+		writeCollectionError(w, err)
+		return
+	}
 	s.deactivateAlertRule(rule.ID)
 	stored := s.store.PutAlertRule(rule)
 	s.recordRuleChange(r, &previous, &stored, reason)
