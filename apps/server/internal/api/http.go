@@ -218,11 +218,29 @@ func acceptedAgent(r *http.Request) (*agentAuth, bool) {
 	return holder, ok && holder.accepted
 }
 
+// readOnlyKey marks a request whose route answers a question and changes
+// nothing, set by readOnly and read by requestLog after the handler has run.
+type readOnlyKey struct{}
+
+// readOnly registers a POST that only reads: the console asks access/evaluate
+// about every action it can show, on every render. Recorded, one open browser
+// fills people's audit cap with questions and pushes out what people did. A
+// refused or failed call is still recorded.
+func readOnly(next http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if marked, ok := r.Context().Value(readOnlyKey{}).(*bool); ok {
+			*marked = true
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) requestLog(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		writer := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		r = r.WithContext(context.WithValue(r.Context(), agentAuthKey{}, &agentAuth{}))
+		ctx := context.WithValue(r.Context(), agentAuthKey{}, &agentAuth{})
+		r = r.WithContext(context.WithValue(ctx, readOnlyKey{}, new(bool)))
 		next.ServeHTTP(writer, r)
 		if shouldAudit(r, writer.status) {
 			actor := s.subjectFromRequest(r)
@@ -255,6 +273,9 @@ func shouldAudit(r *http.Request, status int) bool {
 	}
 	if agent, ok := acceptedAgent(r); ok {
 		return agent.class.records(status)
+	}
+	if marked, ok := r.Context().Value(readOnlyKey{}).(*bool); ok && *marked {
+		return status >= 400
 	}
 	return true
 }
