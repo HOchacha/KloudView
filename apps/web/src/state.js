@@ -162,4 +162,7 @@ export const state = {
   // from before is one click behind it.
   incidentHistoryOpen: false,
   incidentChecksOpen: false,
+  // The metric explanation open on screen, a key of METRIC_HELP, or "". Kept
+  // here so the live refresh that redraws the page leaves it open.
+  metricHelpOpen: "",
 };
