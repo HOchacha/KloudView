@@ -162,6 +162,15 @@ func (a *PostgresAudit) AuditPage(ctx context.Context, query AuditQuery) (AuditP
 	if query.Action != "" {
 		conditions = append(conditions, "lower(action) = lower("+arg(query.Action)+")")
 	}
+	if query.Target != "" {
+		conditions = append(conditions, "target = "+arg(query.Target))
+	}
+	if !query.From.IsZero() {
+		conditions = append(conditions, "at >= "+arg(query.From))
+	}
+	if !query.To.IsZero() {
+		conditions = append(conditions, "at < "+arg(query.To))
+	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT resource_id, scope FROM audit_events WHERE `+strings.Join(conditions, " AND "), args...)
 	if err != nil {
 		return AuditPage{}, err
