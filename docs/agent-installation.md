@@ -121,6 +121,10 @@ You must select the file matching your CPU architecture; a Linux kernel with `/p
 
 Inventory VMs are reconciled as `hosts` child resources of the host, and Containers and Processes as `runs` child resources. Fields reported by the Agent, such as running state, image, runtime, PID, and RSS, are preserved in the resource attributes, and Agent-owned resources that disappear in the next inventory are cleaned up along with their relationships.
 
+Inventory also lists the host's listening sockets, read from `/proc/net/tcp`, `tcp6`, `udp` and `udp6` (TCP in LISTEN, UDP bound with no peer), and its mounts, read from `/proc/1/mountinfo` without kernel filesystems such as `proc`, `cgroup2` and `overlay` or tmpfs under `/run` and `/var/lib/kubelet`. No `ss` or `netstat` is run. Each list stops at 1024 entries. Port and mount alert rules are matched against these lists on the server; see `docs/api.md`.
+
+The mount list is read from init's mount namespace because the agent's own one differs: the unit's `ProtectHome=true` and `PrivateTmp=true` lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, so from inside the unit a dropped NFS `/home` still looks mounted. If `/proc/1/mountinfo` cannot be read, for example with `/proc` mounted `hidepid=2` or a unit given `ProtectProc=invisible`, the agent falls back to its own namespace and reports those five paths as hidden. Mount rules on them, or on anything below them, then show `unknown` and never fire. The same five paths are also why the filesystem usage readings (`fs_<mount>`, `nfs_<mount>`) do not cover mounts there.
+
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
 ## Configuration

@@ -6,6 +6,7 @@ import {
   formatDate,
   formatDateTime,
   formatTime,
+  formatSpan,
   formatWhen,
   localTimes,
   setLang,
@@ -151,6 +152,73 @@ test("the inspection export dialogs have Korean", () => {
   ];
   const ko = inLang("ko", () => strings.map(translateLive));
   for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
+});
+
+test("process, port, and mount rules read in Korean", () => {
+  const strings = [
+    "Process running",
+    "Port listening",
+    "Mount present",
+    "PORTS",
+    "MOUNT PATHS",
+    "A process name, such as mysqld, or a command-line pattern between slashes, such as /java .*cloudstack/. Fires when no running process matches on a node. Each process raises its own alert.",
+    "A protocol and port, such as tcp/3306 or udp/53, or one address, such as tcp/10.0.0.5:443. Fires when nothing listens there on a node. A socket on 0.0.0.0 or :: counts for every address.",
+    "An absolute path, such as /var/lib/mysql. Fires when nothing is mounted there on a node.",
+    "Add a target to see when this rule fires.",
+    "Manage metric thresholds, watched targets, duration, severity, and hierarchy scope",
+    "Watched",
+    "Watched targets",
+    "Since",
+    "Present",
+    "Absent",
+    "Not reported by this agent",
+    "No service, process, port, or mount rule applies to this node",
+  ];
+  const ko = inLang("ko", () => strings.map(translateLive));
+  for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
+
+  const live = inLang("ko", () =>
+    [
+      "Fires when any of tcp/3306, tcp/443 is not listening for 5m",
+      "Fires when any of mysqld is not running for 1m",
+      "Fires when any of /var/lib/mysql is not mounted for 0s",
+      "Fires when any of mysql is not active for 5m",
+      "port tcp/10.0.0.5:443 is absent",
+      "process /java .*cloudstack/ is absent",
+      "mount /var/lib/mysql is present",
+    ].map(translateLive),
+  );
+  assert.deepEqual(live, [
+    "tcp/3306, tcp/443 중 하나라도 5m 동안 수신 대기하지 않으면 발동",
+    "mysqld 중 하나라도 1m 동안 실행 중이 아니면 발동",
+    "/var/lib/mysql 중 하나라도 0s 동안 마운트되어 있지 않으면 발동",
+    "mysql 중 하나라도 5m 동안 active가 아니면 발동",
+    "포트 tcp/10.0.0.5:443: 없음",
+    "프로세스 /java .*cloudstack/: 없음",
+    "마운트 /var/lib/mysql: 있음",
+  ]);
+});
+
+test("a length of time reads in the console language", () => {
+  assert.deepEqual(inLang("en", () => [formatSpan(82938.757), formatSpan(90061), formatSpan(59), formatSpan(0)]), ["23h 2m", "1d 1h", "59s", "0s"]);
+  assert.deepEqual(inLang("ko", () => [formatSpan(82938.757), formatSpan(3600)]), ["23시간 2분", "1시간"]);
+});
+
+test("a vm-state rule and its alerts have Korean", () => {
+  const ko = inLang("ko", () =>
+    [
+      "VM stopped by its host",
+      "Fires when a VM is crashed, or shut off or paused by a host fault, for 10m",
+      "web-01 is shut off (crashed)",
+      "nfs-hung is paused (ioerror)",
+    ].map(translateLive),
+  );
+  assert.deepEqual(ko, [
+    "호스트로 인한 VM 중지",
+    "VM이 10m 동안 크래시 상태이거나 호스트 장애로 꺼짐·일시정지 상태이면 발동",
+    "web-01: 꺼짐 (crashed)",
+    "nfs-hung: 일시정지 (ioerror)",
+  ]);
 });
 
 test("a silence's reason, notice and alerts have Korean", () => {

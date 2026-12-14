@@ -1,4 +1,4 @@
-import { translateFragment } from "./i18n.js";
+import { formatSpan, translateFragment } from "./i18n.js";
 
 export const escapeHTML = (value) =>
   String(value ?? "")
@@ -30,6 +30,7 @@ export function setHTML(target, html) {
   });
   nameFields(template.content);
   translateFragment(template.content);
+  labelCardCells(template.content);
   target.replaceChildren(template.content.cloneNode(true));
 }
 
@@ -46,6 +47,19 @@ function nameFields(root) {
     if (!field || field.closest("label")) continue;
     if (!field.id) field.id = `field-${++generatedFieldId}`;
     label.setAttribute("for", field.id);
+  }
+}
+
+// A table drawn as cards on a phone loses its header row, so each cell carries
+// its column's name for the card to show. Read after translation, so the
+// label is in the reader's language.
+export function labelCardCells(root) {
+  for (const table of root.querySelectorAll("table.table-cards")) {
+    const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    for (const row of table.querySelectorAll("tbody tr"))
+      [...row.children].forEach((cell, index) => {
+        if (headers[index] && cell.colSpan <= 1) cell.dataset.label = headers[index];
+      });
   }
 }
 
@@ -283,6 +297,18 @@ export function formatBytes(value) {
     unit++;
   }
   return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+// A resource attribute as the facts card shows it, as [key, text]. The agent
+// names a counter by its unit (cpuTimeNanos, diskWriteBytes), so the unit moves
+// out of the name and into the value: "Disk Write 43.1 GB", not
+// "DISK WRITE BYTES 46315802624".
+export function resourceFact(key, value) {
+  const number = Number(value);
+  const numeric = String(value).trim() !== "" && Number.isFinite(number);
+  if (numeric && key.endsWith("Bytes")) return [key.slice(0, -"Bytes".length), formatBytes(number)];
+  if (numeric && key.endsWith("Nanos")) return [key.slice(0, -"Nanos".length), formatSpan(number / 1e9)];
+  return [key, String(value)];
 }
 
 // The CPU, memory and disk of some hosts, as the server's domain.Usage gives
@@ -568,6 +594,49 @@ export function pageOf(offset, total, size = PAGE_SIZE) {
     last: Math.min(start + size, total),
     at,
   };
+}
+
+// What a rule can watch on a node besides a reading, and how each kind's
+// targets read as text in the form, the rules table, and an alert: a unit, a
+// process name or a /command pattern/, a port as tcp/443 or tcp/10.0.0.5:443,
+// and a mount path. The same text is the alert's unit.
+export const WATCH_KINDS = {
+  service: { field: "units", read: (unit) => unit, write: (text) => text },
+  process: {
+    field: "processes",
+    read: (target) => (target.name ? target.name : `/${target.command}/`),
+    write: (text) =>
+      text.length > 2 && text.startsWith("/") && text.endsWith("/")
+        ? { command: text.slice(1, -1) }
+        : { name: text },
+  },
+  port: {
+    field: "ports",
+    read: (target) =>
+      `${target.protocol}/${target.address ? `${target.address.includes(":") ? `[${target.address}]` : target.address}:` : ""}${target.port}`,
+    write: (text) => {
+      const [, protocol = "tcp", rest] = /^(?:(tcp|udp)\/)?(.*)$/i.exec(text.trim());
+      const at = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(rest);
+      const target = { protocol: protocol.toLowerCase(), port: Number(at ? at[3] : rest) };
+      if (at) target.address = at[1] || at[2];
+      return target;
+    },
+  },
+  mount: { field: "mounts", read: (path) => path, write: (text) => text },
+};
+
+// A watch rule's targets as text, one per alert it can raise.
+export function watchTargetLabels(rule) {
+  const spec = WATCH_KINDS[rule.kind];
+  return spec ? (rule[spec.field] || []).map(spec.read) : [];
+}
+
+// The condition fields of a rule watching these targets, with every other
+// kind's cleared so an edited rule does not keep its old kind's list.
+export function watchCondition(kind, labels) {
+  const condition = { kind, metric: "", operator: "", threshold: 0 };
+  for (const [other, spec] of Object.entries(WATCH_KINDS)) condition[spec.field] = other === kind ? labels.map(spec.write) : undefined;
+  return condition;
 }
 
 // A host is busy from this share of CPU or memory: the map colours its tile so,
