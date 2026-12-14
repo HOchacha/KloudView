@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/textclean"
 )
 
 const migrationTable = `
@@ -449,12 +450,16 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO resources (id, payload, terminated_at, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (id) DO UPDATE SET payload = excluded.payload, terminated_at = excluded.terminated_at, updated_at = excluded.updated_at`,
-			resource.ID, payload, resource.TerminatedAt); err != nil {
+			textclean.Text(resource.ID), textclean.JSON(payload), resource.TerminatedAt); err != nil {
 			return err
 		}
 	}
 	if len(removedResources) > 0 {
-		if _, err := tx.Exec(ctx, `DELETE FROM resources WHERE id = ANY($1)`, removedResources); err != nil {
+		removed := make([]string, len(removedResources))
+		for i, id := range removedResources {
+			removed[i] = textclean.Text(id)
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM resources WHERE id = ANY($1)`, removed); err != nil {
 			return err
 		}
 	}
@@ -464,7 +469,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO agent_inventories (agent_id, payload, observed_at, updated_at) VALUES ($1, $2, $3, now()) ON CONFLICT (agent_id) DO UPDATE SET payload = excluded.payload, observed_at = excluded.observed_at, updated_at = excluded.updated_at`,
-			inventory.AgentID, payload, inventory.ObservedAt); err != nil {
+			textclean.Text(inventory.AgentID), textclean.JSON(payload), inventory.ObservedAt); err != nil {
 			return err
 		}
 	}
@@ -478,7 +483,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			if named == nil {
 				named = map[string]float64{}
 			}
-			values = append(values, []any{sample.ResourceID, sample.Timestamp, sample.CPU, sample.Memory, sample.Disk, sample.NetworkRx, sample.NetworkTx, named, kinds[sample.ResourceID]})
+			values = append(values, []any{textclean.Text(sample.ResourceID), sample.Timestamp, sample.CPU, sample.Memory, sample.Disk, sample.NetworkRx, sample.NetworkTx, named, textclean.Text(kinds[sample.ResourceID])})
 		}
 		columns := []string{"resource_id", "sampled_at", "cpu", "memory", "disk", "network_rx", "network_tx", "values", "kind"}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"metric_samples_stage"}, columns, pgx.CopyFromRows(values)); err != nil {
