@@ -116,9 +116,14 @@ back for longer than one chunk, starting 15 minutes after the server starts:
 - **Pruning** deletes what each kind no longer keeps. It runs hourly and logs `metric pruning
   finished`, or `metric pruning incomplete` with the first chunk that failed. Each pass starts
   where the last one stopped. The first pass after a start begins at each table's oldest row.
-- **The rollup sweep** summarises the whole raw window again, which repairs buckets no save
-  would revisit, such as those left by an earlier bucket size. A bucket whose summary has not
-  changed is left as it is, so a sweep over unchanged data writes nothing. It runs daily and logs `metric
+- **The rollup sweep** summarises recent samples again, which repairs buckets a save did not
+  reach. A save rolls up its own samples in the same transaction, and a sample more than 24
+  hours old is refused, so the sweep covers the last 24 hours and one bucket. It stops two
+  buckets short of now, which the saves are still writing. When
+  `KLOUDVIEW_METRIC_ROLLUP_SECONDS` differs from the bucket size the last full sweep recorded
+  (in `kloudview_documents`, kind `rollup_sweep`), the next sweep covers the whole raw window
+  once and records the new size; the first sweep on a database records it too. A bucket whose
+  summary has not changed is left as it is, so a sweep over unchanged data writes nothing. It runs daily and logs `metric
   rollup sweep finished` or `metric rollup sweep incomplete`.
 
 Deleting rows does not return disk space to the operating system. PostgreSQL reuses it for new

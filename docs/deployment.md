@@ -112,7 +112,7 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_TRUSTED_PROXIES` | unset | Comma-separated CIDRs or addresses of the proxies whose `X-Forwarded-Proto` and `X-Forwarded-Host` the agent installer reads, matched against the connection's address; unset, it reads neither. Once set, the console's same-origin check also reads `X-Forwarded-Proto` only from these proxies (unset, it reads it from any request, as before). The server refuses to start on an entry it cannot parse |
 | `KLOUDVIEW_METRIC_RAW_DAYS` | `30` | Days of full-resolution samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_DAYS` | `400` | Days of rolled-up samples to keep, for kinds without their own retention |
-| `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size |
+| `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size. After a change, the next daily rollup sweep summarises the whole raw window at the new size once |
 | `KLOUDVIEW_METRIC_RETENTION` | `process=14/0,vm=30/90,container=30/90` | Per-kind raw/rollup days; a kind not named takes the two settings above. See docs/postgresql.md |
 | `KLOUDVIEW_LOG_RETENTION_DAYS` | `14` | Days streamed log lines and per-minute log counts are kept in PostgreSQL. Without a database they are held in memory for a day |
 | `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `365` | Days an audit event is kept, at most 3650 |

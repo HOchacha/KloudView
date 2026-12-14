@@ -277,7 +277,7 @@ func TestSweepRollupsCoversTheRawWindow(t *testing.T) {
 		// Two in one bucket, either side of nothing: averaged together.
 		{bucketStart(now.Add(-7*time.Hour), 60).Add(5 * time.Second), 40},
 		{bucketStart(now.Add(-7*time.Hour), 60).Add(25 * time.Second), 60},
-		{now.Add(-time.Minute), 90},
+		{bucketStart(now, 60).Add(-150 * time.Second), 90},
 		// Past the raw window: retention, not the sweep, decides it.
 		{now.Add(-31 * 24 * time.Hour), 99},
 	}
@@ -303,6 +303,83 @@ func TestSweepRollupsCoversTheRawWindow(t *testing.T) {
 	var rows int
 	if err := database.pool.QueryRow(ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'node-a'`).Scan(&rows); err != nil || rows != 4 {
 		t.Fatalf("rollup rows = %d %v, want 4", rows, err)
+	}
+}
+
+// The sweep after the first covers the window late samples can still land
+// in, not the whole raw window, and a change of bucket size brings back one
+// full sweep. It never touches the two newest buckets, which are the saves'.
+func TestTheSweepCoversTheLateWindowUntilTheBucketSizeChanges(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	day := 24 * time.Hour
+	old := now.Add(-3 * day)
+	recent := now.Add(-2 * time.Hour)
+	for _, at := range []time.Time{old, recent} {
+		insertSample(t, database, ctx, "node-a", "node", at, 10)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{old, recent} {
+		if _, ok := rollupCPU(t, database, ctx, "node-a", at); !ok {
+			t.Fatalf("the first sweep left the bucket at %s unsummarised", at)
+		}
+	}
+
+	// Both buckets go wrong; only the one late samples can reach is repaired.
+	if _, err := database.pool.Exec(ctx, `UPDATE metric_rollup SET cpu = 999`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cpu, _ := rollupCPU(t, database, ctx, "node-a", recent); cpu != 10 {
+		t.Errorf("the recent bucket after the second sweep = %v, want 10", cpu)
+	}
+	if cpu, _ := rollupCPU(t, database, ctx, "node-a", old); cpu != 999 {
+		t.Errorf("the second sweep reached a bucket three days back: %v", cpu)
+	}
+
+	// A new bucket size: every retained bucket is summarised at it once.
+	database.WithRetention(30, 400, 300)
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE bucket_seconds = 300`); n != 2 {
+		t.Fatalf("buckets at the new size = %d, want both", n)
+	}
+	if _, err := database.pool.Exec(ctx, `UPDATE metric_rollup SET cpu = 999 WHERE bucket_seconds = 300`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE bucket_seconds = 300 AND cpu = 999 AND bucket_start < $1`, now.Add(-2*day)); n != 1 {
+		t.Errorf("the sweep after the full one went back past the late window: %d old buckets left as they were, want 1", n)
+	}
+}
+
+// A save's rollup of the newest buckets stands: the sweep stops two buckets
+// short of now, so it cannot overwrite them from an older snapshot.
+func TestTheSweepLeavesTheNewestBucketsToTheSaves(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC()
+	current := bucketStart(now, 60)
+	for _, at := range []time.Time{current, current.Add(-time.Minute), current.Add(-2 * time.Minute)} {
+		insertSample(t, database, ctx, "node-a", "node", at, 10)
+		insertRollup(t, database, ctx, "node-a", "node", at)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if bucketStart(time.Now().UTC(), 60) != current {
+		t.Skip("the minute turned during the sweep")
+	}
+	for at, want := range map[time.Time]float64{current: 1, current.Add(-time.Minute): 1, current.Add(-2 * time.Minute): 10} {
+		if cpu, _ := rollupCPU(t, database, ctx, "node-a", at); cpu != want {
+			t.Errorf("bucket %s after the sweep = %v, want %v", at.Format(time.TimeOnly), cpu, want)
+		}
 	}
 }
 

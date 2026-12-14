@@ -798,25 +798,47 @@ func (p *Postgres) chunks(ctx context.Context, from, to time.Time, run func(star
 	return firstErr
 }
 
-// SweepRollups summarises the whole raw window again. That is what repairs
-// buckets no save would revisit: rows left by an earlier bucket size, samples
-// written outside a save. It reads every retained sample, so it is the
-// expensive form: it runs in chunks, each its own statement, and never inside
-// a save, which would hold the state document uncommitted for as long as the
-// sweep takes.
+// rollupSweepDocument records the bucket size of the last full sweep.
+const rollupSweepDocument = "rollup_sweep"
+
+// SweepRollups summarises recent samples again, which repairs buckets a save
+// did not reach. Every save rolls up its own samples in the same transaction,
+// and a sample older than domain.MetricSampleMaxAge is refused, so only that
+// window can change after a save. It ends two buckets before now: the newest
+// buckets are the saves' to write, and a sweep reading them from an older
+// snapshot would overwrite a save's fresher row.
+//
+// When the bucket size differs from the one the last full sweep recorded,
+// every retained bucket was written at the old size, so the sweep covers the
+// whole raw window once and records the new size. It runs in chunks, each its
+// own statement, and never inside a save.
 func (p *Postgres) SweepRollups(ctx context.Context) error {
 	now := time.Now().UTC()
-	raw, _ := p.retention.longest()
+	bucket := time.Duration(p.rollupSeconds) * time.Second
+	var swept *int
+	if err := p.pool.QueryRow(ctx, `SELECT (SELECT (payload->>'bucketSeconds')::int FROM kloudview_documents WHERE kind = $1)`, rollupSweepDocument).Scan(&swept); err != nil {
+		return fmt.Errorf("rollup sweep: reading the last full sweep: %w", err)
+	}
+	full := swept == nil || *swept != p.rollupSeconds
+	from := now.Add(-domain.MetricSampleMaxAge - bucket)
+	if full {
+		raw, _ := p.retention.longest()
+		from = now.AddDate(0, 0, -raw)
+	}
+	to := bucketStart(now, p.rollupSeconds).Add(-bucket)
 	unrolled := p.retention.unrolled()
-	err := p.chunks(ctx, now.AddDate(0, 0, -raw), now, func(start, end time.Time) error {
-		if !end.Before(now) {
-			end = rollupOpenEnd
-		}
+	err := p.chunks(ctx, from, to, func(start, end time.Time) error {
 		_, err := p.pool.Exec(ctx, rollupSQL, p.rollupSeconds, unrolled, start, end)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("rollup sweep %w", err)
+	}
+	if full {
+		if _, err := p.pool.Exec(ctx, `INSERT INTO kloudview_documents (kind, payload, updated_at) VALUES ($1, jsonb_build_object('bucketSeconds', $2::int), now())
+ON CONFLICT (kind) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`, rollupSweepDocument, p.rollupSeconds); err != nil {
+			return fmt.Errorf("rollup sweep: recording the bucket size: %w", err)
+		}
 	}
 	return nil
 }
