@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/kloudview/kloudview/apps/server/internal/auth"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -197,5 +199,52 @@ func TestALockedUsernameHasItsPasswordCheckedAFewTimesPerWindow(t *testing.T) {
 	alerts := f.lockedPasswordAlerts(t, func(alerts []domain.Alert) bool { return len(alerts) > 0 })
 	if len(alerts) != 1 || len(f.matchedAudit()) != 1 {
 		t.Fatalf("alerts = %+v, want one in the next window", alerts)
+	}
+}
+
+// Sign-in checks one password hash for an unknown name, a disabled account and
+// an active one alike, on the normal path and on the locked one, so its timing
+// does not say which it was. A locked name has its checks bounded per window
+// whether or not it has an account, and a disabled account's correct password
+// is no match.
+func TestSignInChecksOneHashWhetherOrNotTheAccountExists(t *testing.T) {
+	const retiredPassword = "retired-password"
+	f := newLoginFixture(t)
+	hash, err := auth.HashPassword(retiredPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.memory.PutUser(domain.User{ID: "user-retired", Username: "retired", PasswordHash: hash, Status: "disabled", CreatedAt: time.Now().UTC()})
+	var checks atomic.Int64
+	f.server.checkPassword = func(hash, password string) bool {
+		checks.Add(1)
+		return auth.CheckPassword(hash, password)
+	}
+	accounts := []struct{ username, password string }{{"admin", "wrong"}, {"retired", retiredPassword}, {"nobody", "anything"}}
+	checked := func(ip, username, password string, want int64, what string) {
+		t.Helper()
+		before := checks.Load()
+		f.login(ip, username, password)
+		if got := checks.Load() - before; got != want {
+			t.Fatalf("%s for %s: %d hash checks, want %d", what, username, got, want)
+		}
+	}
+
+	for index, account := range accounts {
+		checked(fmt.Sprintf("192.0.2.%d", 10+index), account.username, account.password, 1, "normal sign-in")
+	}
+	for index, account := range accounts {
+		locker := fmt.Sprintf("198.51.100.%d", 10+index)
+		for range loginFailuresPerUser {
+			f.login(locker, account.username, "wrong")
+		}
+		for check := range loginLockedChecks {
+			checked(fmt.Sprintf("203.0.113.%d", 10*index+check), account.username, account.password, 1, "locked, foreign address")
+		}
+		checked(fmt.Sprintf("203.0.113.%d", 10*index+9), account.username, account.password, 0, "locked, checks spent")
+		checked(locker, account.username, account.password, 0, "locked, the locking address")
+	}
+	if matched := f.matchedAudit(); len(matched) != 0 {
+		t.Fatalf("audit = %+v, want no match: neither a decoy nor a disabled account matches", matched)
 	}
 }

@@ -75,7 +75,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		// The answer is the same whatever the check finds: the account stays
 		// locked, and only the audit log and the alert learn of it.
 		if admission.lockedBy != nil {
-			if user, ok := s.store.UserByUsername(input.Username); ok && user.Status == "active" && auth.CheckPassword(user.PasswordHash, input.Password) {
+			if user, ok := s.signInAccount(input.Username, input.Password); ok {
 				name = auditName{actor: user.Username, lockedPasswordMatched: true}
 				// Off the response path, so raising it does not time the answer.
 				go s.raiseLockedPasswordAlert(user, ip, admission.lockedBy, time.Now().UTC())
@@ -86,8 +86,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many failed sign-ins, try again later")
 		return
 	}
-	user, ok := s.store.UserByUsername(input.Username)
-	if !ok || user.Status != "active" || !auth.CheckPassword(user.PasswordHash, input.Password) {
+	user, ok := s.signInAccount(input.Username, input.Password)
+	if !ok {
 		nameAudit(r, auditName{attempted: input.Username})
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
@@ -97,6 +97,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	session := s.sessions.Create(user.ID, user.Username, time.Now().UTC())
 	s.setSessionCookie(w, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public()})
+}
+
+// signInAccount returns the active account username names if password is its
+// own. It checks one bcrypt hash whatever it finds, a decoy when there is no
+// active account, so how long it takes does not say whether one exists.
+func (s *Server) signInAccount(username, password string) (domain.User, bool) {
+	user, ok := s.store.UserByUsername(username)
+	if !ok || user.Status != "active" {
+		s.checkPassword(auth.DecoyHash, password)
+		return domain.User{}, false
+	}
+	return user, s.checkPassword(user.PasswordHash, password)
 }
 
 const lockedPasswordAlertPrefix = "alert-locked-password-"

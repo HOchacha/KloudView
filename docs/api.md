@@ -27,6 +27,13 @@ critical alert, `Correct password for locked account <username>`, fires with no
 resource and names the address and the ones that caused the lock. It reaches every
 notification route without a scope or selector. Further matches while it is open move
 its `updatedAt`; each is in the audit log. The password and its hash are never recorded.
+An admin who fails 10 times from address A and then signs in correctly from a phone on
+address B triggers this alert too; that is expected.
+
+Sign-in checks one bcrypt hash per checked password whether the username names an
+active account, a disabled one or none, against a decoy of the same cost when there is
+no active account, so the time an answer takes does not say which. A decoy never
+matches, and on a locked username it spends one of the 3 checks like any other.
 
 A path under `/api/` that matches no route answers `404` with a JSON error body, never the console's HTML.
 
