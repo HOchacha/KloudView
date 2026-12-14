@@ -207,6 +207,9 @@ test("process, port, and mount rules read in Korean", () => {
     "Present",
     "Absent",
     "Not reported by this agent",
+    "Agent update needed",
+    "Waiting for the agent to apply its config",
+    "The agent refused its config",
     "Unreadable",
     "No service, process, port, mount, or kernel parameter rule applies to this node",
   ];

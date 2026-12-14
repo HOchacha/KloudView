@@ -2144,13 +2144,20 @@ const WATCH_STATES = {
   mismatch: "Mismatch",
 };
 
+// Why the agent did not send a target the server asked it to collect.
+const WATCH_UNKNOWN = {
+  "agent-update": "Agent update needed",
+  "config-pending": "Waiting for the agent to apply its config",
+  "config-rejected": "The agent refused its config",
+};
+
 // A node's watch list: each target its rules watch and what its latest
 // inventory shows of it. A metric rule is listed only when the agent cannot
 // read the mount its reading is for.
 function watchesCard(watches) {
   const watchState = (w) =>
     w.state === "unknown"
-      ? ["unknown", "Not reported by this agent"]
+      ? ["unknown", WATCH_UNKNOWN[w.reason] || "Not reported by this agent"]
       : w.state === "unreadable"
         ? ["unknown", WATCH_STATES.unreadable]
         : w.kind === "sysctl" && w.state === "absent"
@@ -2165,11 +2172,12 @@ function watchesCard(watches) {
         ? watches.items
             .map((w) => {
               const [tone, label] = watchState(w);
+              const refusal = w.reason === "config-rejected" ? `<div class="muted mono" data-i18n-skip>${escapeHTML(w.summary)}</div>` : "";
               const values =
                 w.kind === "sysctl" && w.expected
                   ? `<div class="muted"><span>Expected</span> <span class="mono" data-i18n-skip>${escapeHTML(w.expected)}</span> · <span>Actual</span> <span class="mono" data-i18n-skip>${escapeHTML(w.actual || "—")}</span></div>`
                   : "";
-              return `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</span>${values}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
+              return `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</span>${values}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${refusal}${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="4"><div class="empty">No service, process, port, mount, or kernel parameter rule applies to this node</div></td></tr>`

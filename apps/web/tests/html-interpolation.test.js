@@ -128,3 +128,18 @@ test("a kernel parameter reads its expected and actual value on the node", async
   assert.match(html, /<span>Not reported by this agent<\/span>/);
   assert.doesNotMatch(html, /<img|<b>/);
 });
+
+// A key the agent never sent says why: the agent is too old to be told what
+// to collect, has not applied it yet, or refused it, with the agent's reason.
+test("a target the agent was not sent says why", async () => {
+  const { watchesCard } = await loadApp(["watchesCard"]);
+  const row = (reason, summary = "") => ({ ruleName: "Kernel tuning", kind: "sysctl", target: "vm.swappiness", state: "unknown", healthy: false, firing: false, expected: "10", reason, summary });
+  const html = watchesCard({
+    items: [row("agent-update"), row("config-pending"), row("config-rejected", "sysctl vm.swappiness: the agent rejected its collection config: config is 30000 bytes<b>")],
+    observedAt: null,
+  });
+  assert.match(html, /<span>Agent update needed<\/span>/);
+  assert.match(html, /<span>Waiting for the agent to apply its config<\/span>/);
+  assert.match(html, /<span>The agent refused its config<\/span><div class="muted mono" data-i18n-skip>sysctl vm\.swappiness: the agent rejected its collection config: config is 30000 bytes&lt;b&gt;<\/div>/);
+  assert.doesNotMatch(html, /<b>/);
+});

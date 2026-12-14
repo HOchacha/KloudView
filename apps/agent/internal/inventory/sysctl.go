@@ -34,9 +34,9 @@ const (
 // under /proc/sys and never climbs out.
 var sysctlKey = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)+$`)
 
-// sysctlKeyAllowed refuses what the server refuses: kernel.random holds the
+// SysctlKeyAllowed refuses what the server refuses: kernel.random holds the
 // boot ID and entropy state, and a key naming a secret is one.
-func sysctlKeyAllowed(key string) bool {
+func SysctlKeyAllowed(key string) bool {
 	return len(key) <= 128 && sysctlKey.MatchString(key) &&
 		key != "kernel.random" && !strings.HasPrefix(key, "kernel.random.") && !strings.Contains(key, "secret")
 }
@@ -49,7 +49,7 @@ func ReadSysctls(keys []string) []Sysctl { return sysctls(procRoot, keys) }
 // to sysctlKeyLimit of them. A key that is not allowed is left out, never
 // read: the server takes a missing key as not collected.
 func sysctls(procRoot string, keys []string) []Sysctl {
-	allowed := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !sysctlKeyAllowed(key) })
+	allowed := slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !SysctlKeyAllowed(key) })
 	slices.Sort(allowed)
 	allowed = slices.Compact(allowed)
 	if len(allowed) > sysctlKeyLimit {

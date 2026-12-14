@@ -1120,6 +1120,9 @@ export const ko = {
   Absent: "없음",
   "Not in this kernel": "커널에 이 키가 없음",
   "Not reported by this agent": "이 에이전트가 보고하지 않음",
+  "Agent update needed": "에이전트 업데이트 필요",
+  "Waiting for the agent to apply its config": "에이전트가 수집 설정을 적용하기를 기다리는 중",
+  "The agent refused its config": "에이전트가 수집 설정을 거부함",
   Unreadable: "읽을 수 없음",
   "No service, process, port, mount, or kernel parameter rule applies to this node":
     "이 노드에 적용되는 서비스·프로세스·포트·마운트·커널 파라미터 규칙이 없습니다",

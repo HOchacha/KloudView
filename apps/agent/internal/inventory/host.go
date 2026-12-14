@@ -53,6 +53,18 @@ type Host struct {
 	// with ReadSysctls. Absent when none were asked for, which the server
 	// takes as not collected.
 	Sysctls []Sysctl `json:"sysctls,omitempty"`
+	// Probes is what the agent says of the collection config the server
+	// sends it. An agent without it takes none.
+	Probes *Probes `json:"probes,omitempty"`
+}
+
+// Probes reports the collection config: the newest document shape this
+// agent reads, the version it applied, and why it refused the last one it
+// was sent, if it did.
+type Probes struct {
+	ConfigSchema  int    `json:"configSchema"`
+	ConfigVersion string `json:"configVersion"`
+	ConfigError   string `json:"configError"`
 }
 
 type Disk struct {

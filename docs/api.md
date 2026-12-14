@@ -226,6 +226,36 @@ offset derived from its own id, rather than fetching it in the same second. The 
 counts from when the build was published, so a canary already on the version before it
 became the target does not hand the fleet a window that has expired.
 
+### Collection config
+
+Some rules need the agent to collect something it does not read on its own: a `sysctl` rule's keys. The server sends them in the heartbeat response. There is no other channel and no listening port on the agent.
+
+An agent that takes collection config says so in its inventory, in a `probes` section:
+
+```json
+"probes": {"configSchema": 1, "configVersion": "5d1f0c9a7be2e410", "configError": ""}
+```
+
+`configSchema` is the newest document shape the agent reads, `configVersion` the version it applied (empty before the first), and `configError` why it refused the last document it was sent, empty when it did not. For such an agent the heartbeat response always carries `configVersion`, and carries `config` too while the inventory reports another version:
+
+```json
+{"targetVersion": "0.2.0", "releases": [], "configVersion": "5d1f0c9a7be2e410",
+ "config": {"schema": 1, "version": "5d1f0c9a7be2e410", "sysctl": {"keys": ["net.ipv4.ip_forward", "vm.swappiness"]}}}
+```
+
+- The document is the union of what the node's enabled rules ask, using the same scope test as rule evaluation. A node is never sent another node's keys, nor any rule ID or name. `version` is the first 16 hex digits of the SHA-256 of the rest of the document, so it changes only when what the node is asked changes. It is not stored.
+- The agent decodes it strictly: an unknown field, more than 24 KiB, a schema newer than its own, more than 128 keys, or a key it would not read (see Kernel parameter rules) refuses the whole document. It keeps the config it had and reports the reason in `configError`. The reason names no key.
+- After applying a new version, or refusing one, the agent sends its inventory on that tick rather than at the five-minute cadence.
+- A document the agent refused goes out again at most once a minute for the same version, and at once when a rule changes it.
+- The config lives in the agent's memory only. After a restart the agent collects nothing extra until its first heartbeat.
+- An agent without `probes`, 0.1.0 and older, gets neither field and behaves as before.
+
+A rule write that would ask some node for more than 128 kernel parameters across its rules is refused with `400 collection_limit`. The import refuses it as a problem of that rule. The message names no other rule's keys. A node can still pass the limit by being labelled into more rules' scope; its agent then refuses the document, and the node shows why.
+
+On the node's watch list (`GET /api/v1/resources/{id}/watches`), a key the inventory does not carry has `state` `unknown` and a `reason`: `agent-update` (the agent takes no collection config), `config-pending` (it has not yet reported the current version), or `config-rejected` (it refused the document; `summary` holds its reason).
+
+What a node is asked to collect is a function of the rules and of the node's scope, so the rule-change history records who changed it, and when. A node can also enter a rule's scope through a change to its labels or group, which that history does not record. Which version an agent has applied is state on the node (`probes.configVersion`), not an event.
+
 `POST /api/v1/operation-batches` runs one operation on up to 500 agent-managed nodes: `{"type", "parameters", "reason", "targetIds", "batchSize", "maxFailures"}`. Each target becomes a child operation in the `queued` state, which agents do not claim; the server releases at most `batchSize` (1-100) at a time as earlier ones finish, and once more than `maxFailures` have failed it cancels the rest (`canceled`) and the batch is `halted`. A type that needs approval leaves the batch `awaiting_approval` until `POST /operation-batches/{id}/approve`, which approves every child under the same separation-of-duties rule as a single operation. `POST /operation-batches/{id}/abort` cancels what has not started; hosts already working finish. A batch ends `succeeded`, `partial` (failures within tolerance), `halted`, or `aborted`, and records each target's `status` and `error` itself, so its progress outlives operation history pruning. Creating needs `operations:create` on every target and approving needs `operations:approve` on every target. A batch is listed to anyone who can read one of its targets, but `targetIds` and `targets` hold only the targets the caller can read; `progress` (`total`, `queued`, `inFlight`, `succeeded`, `failed`, `canceled`) counts the whole batch without naming hosts. The newest 100 finished batches are kept; batches still running or awaiting approval are never dropped.
 
 `GET /api/v1/agents/rollout` reports whether the fleet is released and why, how many
@@ -367,7 +397,7 @@ The agent reads only the keys the server gives it, from `/proc/sys/<key with dot
 | `error` `unreadable` or `too long` | `unknown` | neither fires nor resolves |
 | nothing: the key is not in `sysctls`, or there is no `sysctls` | `unknown` | neither fires nor resolves |
 
-Each key raises its own alert with `unit` set to the key. Evaluation otherwise follows the other watch rules: on each inventory and heartbeat, not on an offline or silenced node, not on an inventory more than 10 minutes old. Delivering a rule's keys to the agent is not part of this release: until it is, no agent sends `sysctls`, and every sysctl rule shows `unknown` on every node.
+Each key raises its own alert with `unit` set to the key. Evaluation otherwise follows the other watch rules: on each inventory and heartbeat, not on an offline or silenced node, not on an inventory more than 10 minutes old. The keys reach the agent through its collection config (see Collection config). On a node whose agent is too old to take it, every key shows `unknown` with reason `agent-update`.
 
 `GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port, mount and sysctl rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A sysctl rule has one item per key, with `expected` and, when the agent read the key, `actual`, both with their words separated by one space; `state` is `match`, `mismatch`, `absent` or `unknown`, as in the table above. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
 

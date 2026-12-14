@@ -26,6 +26,9 @@ type watchObservation struct {
 	Summary  string `json:"summary"`
 	Expected string `json:"expected,omitempty"`
 	Actual   string `json:"actual,omitempty"`
+	// Reason says why an unknown target the agent was to collect is
+	// missing: see explainNotCollected.
+	Reason string `json:"reason,omitempty"`
 }
 
 // watchUnknown is the state of a target the inventory cannot judge. It
@@ -378,7 +381,7 @@ func observeSysctls(targets []domain.SysctlTarget, data map[string]any) []watchO
 		row, found := reported[target.Key]
 		switch {
 		case !found:
-			seen.State, seen.Summary = watchUnknown, fmt.Sprintf("sysctl %s was not collected", target.Key)
+			seen.State, seen.Reason, seen.Summary = watchUnknown, reasonNotCollected, fmt.Sprintf("sysctl %s was not collected", target.Key)
 		case row.err == "absent":
 			seen.State, seen.Summary = "absent", fmt.Sprintf("sysctl %s is not in this kernel, expected %s", target.Key, seen.Expected)
 		case row.err != "":
@@ -538,6 +541,9 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		for _, seen := range observations {
+			if seen.Reason == reasonNotCollected && data != nil {
+				seen = s.explainNotCollected(seen, resource.ID, data)
+			}
 			row.watchObservation = seen
 			items = append(items, progress(row, alertKey(rule.ID, resource.ID, seen.Target)))
 		}
