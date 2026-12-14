@@ -42,3 +42,13 @@ test("free text inside an attribute is escaped, or it closes the attribute", () 
   });
   assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
 });
+
+// Agent, alert and silence ids come from the API like any other field, and the
+// sortable rows that carry them escape them.
+test("agent, alert and silence ids are escaped where the rows carry them", () => {
+  const raw = [
+    ...source.matchAll(/data-(?:agent-id|alert-id|live-agent|silence-id)="\$\{(?!escapeHTML\()[^}]*\}"/g),
+    ...source.matchAll(/>\$\{a\.(?:resourceId|status)\}</g),
+  ].map((m) => m[0]);
+  assert.deepEqual(raw, []);
+});
