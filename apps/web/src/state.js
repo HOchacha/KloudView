@@ -122,6 +122,10 @@ export const state = {
   liveOperations: [],
   liveBatches: [],
   liveAlertRules: [],
+  // What a rule may be written against, from the server, and the per-mount and
+  // per-NIC names nodes reported.
+  metricCatalog: [],
+  reportedMetrics: [],
   liveAlertSilences: [],
   liveAlertInhibitions: [],
   liveNotificationChannels: [],
