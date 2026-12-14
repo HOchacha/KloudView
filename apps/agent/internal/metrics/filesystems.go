@@ -36,15 +36,17 @@ type mount struct {
 }
 
 // MountEntry is one line of mountinfo: where a filesystem is mounted, the
-// device it is on, its type and what was mounted.
+// device it is on and its type.
 type MountEntry struct {
 	Point  string
 	Device string
 	Type   string
-	Source string
 }
 
-// ReadMountTable reads every line of a mountinfo file, in mount order.
+// ReadMountTable reads every line of a mountinfo file, in mount order. An
+// overlay mount with many layers prints a line far past bufio's 64 KiB
+// default, so lines up to 1 MiB are read. A longer one stops the scan with an
+// error, and the entries before it are returned beside that error.
 func ReadMountTable(path string) ([]MountEntry, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -52,19 +54,16 @@ func ReadMountTable(path string) ([]MountEntry, error) {
 	}
 	entries := []MountEntry{}
 	scanner := bufio.NewScanner(strings.NewReader(string(data)))
+	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
 		before, after, found := strings.Cut(scanner.Text(), " - ")
 		fields, tail := strings.Fields(before), strings.Fields(after)
 		if !found || len(fields) < 5 || len(tail) < 1 {
 			continue
 		}
-		entry := MountEntry{Point: unescapeMountPoint(fields[4]), Device: fields[2], Type: tail[0]}
-		if len(tail) > 1 {
-			entry.Source = unescapeMountPoint(tail[1])
-		}
-		entries = append(entries, entry)
+		entries = append(entries, MountEntry{Point: unescapeMountPoint(fields[4]), Device: fields[2], Type: tail[0]})
 	}
-	return entries, nil
+	return entries, scanner.Err()
 }
 
 // readMounts lists the mounts worth a usage reading, once per filesystem,

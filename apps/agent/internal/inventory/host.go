@@ -36,7 +36,12 @@ type Host struct {
 	// missing from it may still run.
 	ProcessesTruncated bool       `json:"processesTruncated,omitempty"`
 	Listeners          []Listener `json:"listeners"`
+	ListenersTruncated bool       `json:"listenersTruncated,omitempty"`
 	Mounts             []Mount    `json:"mounts"`
+	MountsTruncated    bool       `json:"mountsTruncated,omitempty"`
+	// MountsHidden are paths whose mounts the agent cannot see, so a mount
+	// rule on one is unknown rather than present or absent.
+	MountsHidden []string `json:"mountsHidden,omitempty"`
 }
 
 type Disk struct {
@@ -107,7 +112,9 @@ type Process struct {
 func Collect() Host {
 	hostname, _ := os.Hostname()
 	table, truncated := processes(processLimit)
-	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: listeners(procRoot), Mounts: mounts(procRoot)}
+	sockets, socketsTruncated := listeners(procRoot)
+	mounted, mountsTruncated, hidden := mounts(procRoot)
+	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden}
 }
 
 func osName() string {
