@@ -188,6 +188,7 @@ try {
   await page.click('button:has-text("Silence window")');
   await page.waitForTimeout(1000);
   await page.fill("#silence-name", "e2e quiet hours");
+  await page.fill("#silence-reason", "e2e walkthrough");
   const now = new Date();
   const stamp = (offsetMinutes) =>
     new Date(now.getTime() + offsetMinutes * 60000).toISOString().slice(0, 16);

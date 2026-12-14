@@ -137,3 +137,10 @@ test("the log page's history controls have Korean", () => {
   assert.match(ko[6], /14일 동안 보관합니다\.$/);
   for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
 });
+
+test("a silence's reason, notice and alerts have Korean", () => {
+  const ko = inLang("ko", () =>
+    ["NOTICE NO.", "Notice no.", "Enter why alerts are being silenced", "Alerts during · Rack 8", "No alert was open during this window"].map(translateLive),
+  );
+  assert.deepEqual(ko, ["공지 번호", "공지 번호", "알림을 무음 처리하는 사유를 입력하세요", "무음 기간의 알림 · Rack 8", "이 기간에 열려 있던 알림이 없습니다"]);
+});
