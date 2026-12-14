@@ -23,6 +23,8 @@ import {
   uplinkRates,
   usageTone,
   heatmapTier,
+  PAGE_SIZE,
+  pageOf,
   hostUsage,
   incidentTitleFor,
   keyValues,
@@ -352,6 +354,41 @@ test("guestTags counts a node's guests as separate tags", () => {
   assert.equal(guestTags([{ type: "container" }]).match(/map-kid-tag/g).length, 1);
   assert.equal(guestTags([]), "");
   assert.equal(guestTags(undefined), "");
+});
+
+test("pageOf places an offset on a page and keeps every jump inside the list", () => {
+  const p = pageOf(50, 7045, 25);
+  assert.equal(p.page, 3);
+  assert.equal(p.pages, 282);
+  assert.equal(p.offset, 50);
+  assert.equal(p.first, 51);
+  assert.equal(p.last, 75);
+  assert.equal(p.at(1), 0);
+  assert.equal(p.at(282), 7025);
+  assert.equal(p.at(9999), 7025);
+  assert.equal(p.at(0), 0);
+  assert.equal(p.at(-3), 0);
+  assert.equal(p.at(NaN), 0);
+  assert.equal(p.at(2.7), 25);
+});
+
+test("pageOf moves an offset past the end onto the last page", () => {
+  // The list shrank under the pager: page 5 of 10 rows is gone.
+  const p = pageOf(100, 30, 25);
+  assert.equal(p.page, 2);
+  assert.equal(p.offset, 25);
+  assert.equal(p.first, 26);
+  assert.equal(p.last, 30);
+});
+
+test("pageOf reads an empty list as one empty page", () => {
+  const p = pageOf(0, 0, 25);
+  assert.deepEqual([p.page, p.pages, p.offset, p.first, p.last], [1, 1, 0, 0, 0]);
+});
+
+test("PAGE_SIZE is the size pageOf uses when none is given", () => {
+  assert.equal(pageOf(PAGE_SIZE, PAGE_SIZE * 3).page, 2);
+  assert.equal(pageOf(0, PAGE_SIZE + 1).pages, 2);
 });
 
 test("a rate on an axis says it is per second", () => {
