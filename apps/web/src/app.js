@@ -19,6 +19,7 @@ import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
+  chartAxis,
   BUSY_PERCENT,
   tinySpark,
   alertPickNoun,
@@ -250,12 +251,6 @@ function heatmap(tier) {
 // those quarters. Without them a line is a shape with no magnitude: a chart
 // reading 8% and one reading 80% look identical if neither says what the top
 // of the box means.
-function chartAxis(top, format) {
-  return `<div class="chart-axis">${[1, 0.75, 0.5, 0.25, 0]
-    .map((fraction) => `<span>${escapeHTML(format(top * fraction))}</span>`)
-    .join("")}</div>`;
-}
-
 const percentTick = (value) => `${Math.round(value)}%`;
 
 function chart() {
