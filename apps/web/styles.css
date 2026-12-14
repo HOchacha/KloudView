@@ -831,10 +831,6 @@ button {
   flex: none;
   height: auto;
 }
-/* Search box above a long option list. */
-.option-filter {
-  margin-bottom: 6px;
-}
 /* Operator, threshold, and its unit on one line. Scoped under .form-row so
    it outranks the full-width .form-row select declared later. */
 .condition-row {
@@ -2267,6 +2263,11 @@ td.num,
    and the filter bar above it stays put while it does. */
 .member-filter {
   margin-bottom: 8px;
+}
+/* A dialog holding a checkbox picker is widened so names and ids fit on one
+   line beside the filter chips. */
+.modal:has(.check-picker) {
+  width: min(720px, 100%);
 }
 .member-list {
   max-height: min(46vh, 420px);

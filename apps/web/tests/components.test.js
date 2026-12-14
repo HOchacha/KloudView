@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { card, kpi, pageHead, renderShell } from "../src/components.js";
+import { card, checkPicker, kpi, pageHead, renderShell } from "../src/components.js";
 
 const shellState = {
   mobileSidebarOpen: false,
@@ -31,4 +31,68 @@ test("shared components preserve content slots", () => {
   assert.match(pageHead("Title", "Subtitle", "Action"), /Title.*Subtitle.*Action/);
   assert.match(kpi("CPU", "42%", "Average", "info"), /CPU.*42%.*Average/);
   assert.match(card("Health", "Body", "Tools", "wide"), /Health.*Tools.*Body/);
+});
+
+test("checkPicker lists ticked rows first, chips only kinds present, and escapes", () => {
+  const html = checkPicker(
+    "incident-resources",
+    [
+      { value: "r1", title: "r1n10", sub: "Node · r1n10", kind: "node", checked: false },
+      { value: "c1", title: "<b>web</b>", sub: "Container", kind: "container", checked: true },
+      { value: "n2", title: "r1n11", kind: "node" },
+    ],
+    [
+      ["node", "Node"],
+      ["vm", "VM"],
+      ["container", "Container"],
+    ],
+  );
+  assert.ok(html.indexOf('value="c1"') < html.indexOf('value="r1"'));
+  assert.match(html, /data-picker-kind="node">Node 2</);
+  assert.match(html, /data-picker-kind="container">Container 1</);
+  assert.doesNotMatch(html, /data-picker-kind="vm"/);
+  assert.match(html, /All 3/);
+  assert.match(html, /value="c1" checked/);
+  assert.doesNotMatch(html, /<b>web<\/b>/);
+  assert.match(html, /data-text="r1n10"/);
+});
+
+test("checkPicker without items says why, and one kind needs no chips", () => {
+  assert.match(checkPicker("x", [], [], { empty: "No open alerts" }), /No open alerts/);
+  const single = checkPicker("x", [{ value: "a", title: "a", kind: "node" }], [["node", "Node"]]);
+  assert.doesNotMatch(single, /data-picker-kind/);
+  assert.match(single, /data-picker-only/);
+});
+
+test("checkPicker chip labels and count all have a Korean form", async () => {
+  const { setLang, translateLive } = await import("../src/i18n.js");
+  const kinds = [
+    ["node", "Node"],
+    ["hypervisor", "Hypervisor"],
+    ["vm", "VM"],
+    ["container", "Container"],
+    ["process", "Process"],
+    ["gone", "Gone"],
+    ["firing", "Firing"],
+    ["acknowledged", "Acknowledged"],
+    ["silenced", "Silenced"],
+    ["resolved", "Resolved"],
+  ];
+  const html = checkPicker(
+    "x",
+    kinds.map(([kind]) => ({ value: kind, title: kind, kind })),
+    kinds,
+  );
+  const labels = [...html.matchAll(/<button type="button" class="filter-chip[^"]*"[^>]*>([^<]*)<\/button>/g)]
+    .map((m) => m[1])
+    // VM reads the same in Korean.
+    .filter((label) => !label.startsWith("VM "));
+  assert.equal(labels.length, kinds.length + 1);
+  setLang("ko");
+  try {
+    for (const label of [...labels, "3 shown · 1 selected"])
+      assert.notEqual(translateLive(label), label, label);
+  } finally {
+    setLang("en");
+  }
 });
