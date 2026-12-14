@@ -56,3 +56,28 @@ func TestADeletedAlertSurvivesARestartAndExpiresAfterRetention(t *testing.T) {
 		t.Fatalf("history = %+v, want only alert-b", got)
 	}
 }
+
+// A writer that read the alert before it was deleted, such as a rule
+// resolving it, writes after the delete. The alert stays deleted.
+func TestAWriteRacingADeleteDoesNotBringTheAlertBack(t *testing.T) {
+	memory := NewMemory()
+	memory.PutAlert(domain.Alert{ID: "alert-a", Name: "a", Status: "firing", ResourceID: "node-01"})
+	read, _ := memory.Alert("alert-a")
+	if err := memory.DeleteAlert("alert-a"); err != nil {
+		t.Fatal(err)
+	}
+	read.Status = "resolved"
+	if stored := memory.PutAlert(read); stored.DeletedAt == nil {
+		t.Fatalf("write returned %+v, want the deleted alert", stored)
+	}
+	if _, ok := memory.Alert("alert-a"); ok {
+		t.Fatal("the deleted alert came back after a racing write")
+	}
+	if len(memory.ListAlerts()) != 0 {
+		t.Fatal("the deleted alert is on the live list after a racing write")
+	}
+	history := memory.AlertHistory(time.Time{}, time.Now().UTC().Add(time.Minute))
+	if len(history) != 1 || history[0].Status != "firing" || history[0].ResolvedAt != nil {
+		t.Fatalf("history = %+v, want the alert as it was deleted", history)
+	}
+}

@@ -1171,13 +1171,18 @@ func (s *Memory) MetricSummaryFor(resourceID string, allowed map[string]bool) do
 	return summary
 }
 
+// PutAlert stores an alert. A write to a deleted alert is dropped and the
+// deleted copy returned: a writer that read the alert before the delete, or
+// one that rebuilds the same ID after a restart, cannot bring it back.
 func (s *Memory) PutAlert(alert domain.Alert) domain.Alert {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
 	// Only the store sets these, whatever a caller's copy carries.
 	alert.SilencedAt, alert.DeletedAt = nil, nil
-	if previous, ok := s.alerts[alert.ID]; ok {
+	if previous, ok := s.alerts[alert.ID]; ok && previous.DeletedAt != nil {
+		return previous
+	} else if ok {
 		alert.StartedAt = previous.StartedAt
 		alert.SilencedAt = previous.SilencedAt
 	} else if alert.StartedAt.IsZero() {

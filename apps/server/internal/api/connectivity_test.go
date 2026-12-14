@@ -144,3 +144,33 @@ func TestSilenceIsReportedOnce(t *testing.T) {
 		t.Fatalf("alerts = %d, want one", got)
 	}
 }
+
+// An offline alert is keyed by the agent and when it went quiet. After a
+// restart the sweep rebuilds the same ID for the same outage; one the
+// operator deleted stays deleted.
+func TestADeletedOfflineAlertStaysDeletedAcrossARestart(t *testing.T) {
+	now := time.Now().UTC()
+	server, memory := silentServer(t,
+		domain.Agent{ID: "a1", NodeID: "node-1", Hostname: "n1", LastSeenAt: now.Add(-3 * time.Minute)},
+	)
+	server.sweepConnectivity(now)
+	alerts := firing(memory)
+	if len(alerts) != 1 {
+		t.Fatal("no alert was raised")
+	}
+	if err := memory.DeleteAlert(alerts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	data, err := memory.MarshalState(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := store.RestoreState(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	New(restored, "token", "").sweepConnectivity(now.Add(connectivitySweepEvery))
+	if got := firing(restored); len(got) != 0 {
+		t.Fatalf("after a restart the deleted alert is back: %+v", got)
+	}
+}
