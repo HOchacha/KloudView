@@ -58,3 +58,18 @@ export const nav = [
   },
   { page: "audit", icon: "audit", name: "Audit log" },
 ];
+
+// A record opened on its own page sits under the section that lists its kind,
+// however it was reached, so a reload or a pasted link marks the same item a
+// click does. Listed in the order the console picks a page when several are set.
+const detailSections = [
+  ["selectedIncidentId", "incidents"],
+  ["selectedAgentId", "fleet"],
+  ["selectedResourceId", "infrastructure"],
+];
+
+// The sidebar page the current route belongs to.
+export function navPage(route) {
+  const detail = detailSections.find(([key]) => route[key]);
+  return detail ? detail[1] : route.page;
+}
