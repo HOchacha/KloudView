@@ -2,11 +2,17 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/pgtest"
 )
 
 func openLogHistory(t *testing.T) *Postgres {
@@ -162,5 +168,237 @@ func TestLogHistoryWritesLinesPostgresWouldRefuse(t *testing.T) {
 	lines, err := database.LogLines(context.Background(), nil, now.Add(-time.Hour), now.Add(time.Hour), 10)
 	if err != nil || len(lines) != 2 {
 		t.Fatalf("lines = %+v, %v", lines, err)
+	}
+}
+
+// A count past what a column holds stops at the ceiling. Wrapping would store
+// a negative count, and an addition that overflowed would fail every write
+// after it.
+func TestLogCountsStopAtTheColumnCeiling(t *testing.T) {
+	database := openLogHistory(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Minute).Add(30 * time.Second)
+	memory := NewMemory()
+	memory.KeepLogHistory()
+	for range 2 {
+		memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": math.MaxInt32}}, nil)
+		if err := database.FlushLogs(ctx, memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": math.MaxInt32}}, nil)
+	memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": math.MaxInt32}}, nil)
+	if err := database.FlushLogs(ctx, memory); err != nil {
+		t.Fatal(err)
+	}
+	counters, err := database.LogCounters(ctx, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || len(counters) != 1 || counters[0].Counts["err"] != math.MaxInt32 {
+		t.Fatalf("counts = %+v, %v; want err held at %d", counters, err, math.MaxInt32)
+	}
+}
+
+// A write whose commit went through but whose reply was lost is retried, and
+// the retry adds nothing: each line once, each count once.
+func TestARetriedLogWriteIsNotAddedTwice(t *testing.T) {
+	database := openLogHistory(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Minute).Add(30 * time.Second)
+	memory := NewMemory()
+	memory.KeepLogHistory()
+	memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": 2}},
+		[]domain.LogLine{{At: now, Priority: 3, Unit: "kernel", Message: "I/O error, dev sda"}})
+	// Written, but the server never hears so.
+	if err := database.writeLogBatch(ctx, memory.takeLogBatch()); err != nil {
+		t.Fatal(err)
+	}
+	// What arrives meanwhile still goes out after the retry.
+	memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": 1}}, nil)
+	for range 2 {
+		if err := database.FlushLogs(ctx, memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines, err := database.LogLines(ctx, nil, now.Add(-time.Hour), now.Add(time.Hour), 10)
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("lines = %+v, %v; want the one line once", lines, err)
+	}
+	counters, err := database.LogCounters(ctx, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || len(counters) != 1 || counters[0].Counts["err"] != 3 {
+		t.Fatalf("counts = %+v, %v; want err 3", counters, err)
+	}
+}
+
+// Log reads stuck behind the database leave the state save a connection,
+// however many arrive at once.
+func TestLogReadsLeaveTheStateSaveAConnection(t *testing.T) {
+	databaseURL := pgtest.Fresh(t)
+	ctx := context.Background()
+	database, err := OpenPostgres(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	locker, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer locker.Close(ctx)
+	lock, err := locker.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, `LOCK TABLE log_lines, log_counts IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	now := time.Now().UTC()
+	var reads sync.WaitGroup
+	for index := range 20 {
+		reads.Add(1)
+		go func() {
+			defer reads.Done()
+			allowed := map[string]bool{fmt.Sprintf("node-%d", index): true}
+			if index%2 == 0 {
+				_, _ = database.LogLines(readCtx, allowed, now.Add(-time.Hour), now, 100)
+			} else {
+				_, _ = database.LogCounters(readCtx, allowed, now.Add(-time.Hour), now)
+			}
+		}()
+	}
+	time.Sleep(300 * time.Millisecond)
+	saveCtx, cancelSave := context.WithTimeout(ctx, time.Second)
+	defer cancelSave()
+	if err := database.Save(saveCtx, NewMemory(), nil); err != nil {
+		t.Fatalf("state save while log reads were stuck: %v", err)
+	}
+	cancel()
+	reads.Wait()
+}
+
+// A read scoped to one node costs that node's page, however much the other
+// nodes logged, and still does once the statement's plan is cached.
+func TestAScopedLogReadDoesNotWalkOtherNodes(t *testing.T) {
+	databaseURL := pgtest.Fresh(t)
+	ctx := context.Background()
+	seeded, err := OpenPostgres(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	// A busy node's day, and a quiet node's one line from last week.
+	if _, err := seeded.pool.Exec(ctx, `
+INSERT INTO log_lines (node_id, at, id, agent_id, priority, unit, message)
+SELECT 'node-busy', $1::timestamptz - make_interval(secs => s), 'busy-' || s, 'agent-busy', 6, 'sshd', 'Accepted publickey for deploy'
+FROM generate_series(1, 86400) AS s`, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seeded.pool.Exec(ctx, `INSERT INTO log_lines (node_id, at, id, agent_id, priority, unit, message) VALUES ('node-quiet', $1, 'quiet-1', 'agent-quiet', 3, 'kernel', 'I/O error')`, now.AddDate(0, 0, -7)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seeded.pool.Exec(ctx, `ANALYZE log_lines`); err != nil {
+		t.Fatal(err)
+	}
+	seeded.Close()
+	blocks := func() int64 {
+		return settledStat(t, databaseURL, `SELECT blks_hit + blks_read FROM pg_stat_database WHERE datname = current_database()`)
+	}
+	before := blocks()
+
+	database := openWithoutMigrating(t, databaseURL)
+	// pgx caches the statement; past five runs PostgreSQL may plan it once
+	// for any arguments.
+	const reads = 10
+	for range reads {
+		lines, err := database.LogLines(ctx, map[string]bool{"node-quiet": true}, now.AddDate(0, 0, -14), now, 100)
+		if err != nil || len(lines) != 1 || lines[0].NodeID != "node-quiet" {
+			t.Fatalf("quiet node's lines = %+v, %v", lines, err)
+		}
+	}
+	database.Close()
+	// A session starting up touches about 1,000 blocks, and reading the
+	// quiet node's index a few more each time. Walking the busy node's day
+	// to find it is about 2,000 a read.
+	if touched := blocks() - before; touched > 2500 {
+		t.Fatalf("%d reads of one quiet node touched %d blocks", reads, touched)
+	}
+}
+
+// openWithoutMigrating opens databaseURL as OpenPostgres does but runs no
+// statement on it, for tests that count what the database did.
+func openWithoutMigrating(t *testing.T, databaseURL string) *Postgres {
+	t.Helper()
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Postgres{pool: pool, logRetention: DefaultLogRetentionDays * 24 * time.Hour, logReads: make(chan struct{}, logReadSlots)}
+}
+
+// settledStat reads a statistic of databaseURL's database once every other
+// session on it has ended: a session's counts reach the shared view when it
+// does.
+func settledStat(t *testing.T, databaseURL, query string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(ctx)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		var others int
+		if err := conn.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()`).Scan(&others); err != nil {
+			t.Fatal(err)
+		}
+		if others == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("sessions on the test database did not end")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	var value int64
+	if err := conn.QueryRow(ctx, query).Scan(&value); err != nil {
+		t.Fatal(err)
+	}
+	return value
+}
+
+// Writing counts creates no table per write. A temporary one per flush adds
+// and deletes catalog rows every few seconds, which bloats the catalog.
+func TestALogWriteLeavesTheCatalogAlone(t *testing.T) {
+	databaseURL := pgtest.Fresh(t)
+	ctx := context.Background()
+	migrated, err := OpenPostgres(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated.Close()
+	catalogInserts := func() int64 {
+		return settledStat(t, databaseURL, `SELECT n_tup_ins FROM pg_stat_sys_tables WHERE relname = 'pg_class'`)
+	}
+	before := catalogInserts()
+
+	database := openWithoutMigrating(t, databaseURL)
+	now := time.Now().UTC()
+	memory := NewMemory()
+	memory.KeepLogHistory()
+	for index := range 3 {
+		memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": 1}},
+			[]domain.LogLine{{At: now, Priority: 3, Unit: "kernel", Message: fmt.Sprintf("I/O error %d", index)}})
+		if err := database.FlushLogs(ctx, memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	counters, err := database.LogCounters(ctx, nil, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil || len(counters) != 1 || counters[0].Counts["err"] != 3 {
+		t.Fatalf("counts = %+v, %v", counters, err)
+	}
+	database.Close()
+	if after := catalogInserts(); after != before {
+		t.Fatalf("three log writes added %d catalog rows", after-before)
 	}
 }

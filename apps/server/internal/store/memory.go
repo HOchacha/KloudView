@@ -54,14 +54,19 @@ type Memory struct {
 	pendingMetricsBase int
 	droppedMetrics     int
 	logLines           map[string][]domain.LogLine
-	logCounters        map[string][]domain.LogCounters
-	// logSeq numbers every line and window as it arrives. With history on,
+	// logMinutes holds each node's counts by minute, oldest first.
+	logMinutes map[string][]nodeMinute
+	// logSeq numbers every line as it arrives. With history on,
 	// logFlushedSeq is how far the database has them; everything past it is
-	// still to be written, and is held here until it is.
+	// still to be written, and is held here until it is. logOwed is the counts
+	// added since the last batch was taken, and logInflight the batch being
+	// written, kept until a write of it succeeds.
 	logSeq         uint64
 	logFlushedSeq  uint64
 	logHistory     bool
 	logHistoryLost int
+	logOwed        map[logMinuteKey]*logMinute
+	logInflight    *logBatch
 	// Resources are persisted incrementally rather than inside the state
 	// document, so what changed since the last save is tracked here.
 	dirtyResources   map[string]bool
@@ -70,7 +75,7 @@ type Memory struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logCounters: map[string][]domain.LogCounters{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
+	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
 }
 
 func (s *Memory) UpsertAgent(agent domain.Agent) domain.Agent {

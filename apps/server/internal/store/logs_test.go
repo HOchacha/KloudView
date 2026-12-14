@@ -47,3 +47,24 @@ func TestLogLinesReturnTheNewestAcrossNodes(t *testing.T) {
 		t.Fatalf("allowed node returned %d lines, want 3", len(only))
 	}
 }
+
+// A node that reports every few seconds keeps the whole day of counts, as a
+// node that reports once a minute does: what memory holds is set by time,
+// not by how often the node speaks.
+func TestABusyNodeKeepsTheDayOfCounts(t *testing.T) {
+	memory := NewMemory()
+	now := time.Now().UTC()
+	start := now.Add(-23 * time.Hour)
+	reports := 0
+	for at := start; at.Before(now); at = at.Add(5 * time.Second) {
+		memory.AddLogBatch("node-busy", "agent-busy", domain.LogCounters{From: at.Add(-5 * time.Second), To: at, Counts: map[string]int{"err": 1}}, nil)
+		reports++
+	}
+	total := 0
+	for _, window := range memory.LogCounterWindows(nil, start.Add(-time.Minute), now) {
+		total += window.Counts["err"]
+	}
+	if total != reports {
+		t.Fatalf("23 hours of counts sum to %d, want %d", total, reports)
+	}
+}

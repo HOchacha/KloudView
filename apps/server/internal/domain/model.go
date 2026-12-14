@@ -605,7 +605,6 @@ type LogCounters struct {
 	// anyone can make.
 	Containers map[string]int `json:"containers,omitempty"`
 	Dropped    int            `json:"dropped,omitempty"`
-	Seq        uint64         `json:"-"`
 }
 
 type AgentInventory struct {

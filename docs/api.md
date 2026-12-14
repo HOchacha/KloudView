@@ -159,15 +159,25 @@ lines and counts in memory for 24 hours (at most 20000 lines per node), `minutes
 stops at 1440, a restart starts the window over, and `source` is `memory`. With
 `KLOUDVIEW_DATABASE_URL` set they are also written to PostgreSQL (`log_lines`, and
 `log_counts`: one row per node and minute with a column per priority for the host
-and for its containers) on each five-second save, kept for
+and for its containers) every five seconds, apart from the state save, kept for
 `KLOUDVIEW_LOG_RETENTION_DAYS` (default 14), and read from there: `source` is
 `history`, `historyDays` is the retention, and `minutes` reaches as far back as
 it. Counts over a long range come summed into about 240 buckets per node. A line
 reaches the history up to five seconds after it arrives. When the database cannot
 answer a read, the server answers from memory with `historyUnavailable: true`.
-When it cannot take a write, memory keeps what it owes and the next save writes
-it; what ages out of memory first (a day, or 20000 lines per node) is lost from
-the history, and the server logs how many lines that was.
+When it cannot take a write within 30 seconds, memory keeps what it owes and the
+next write retries it; a write whose commit went through but whose reply was lost
+is not added twice. Lines that age out of memory first (a day, or 20000 lines per
+node) are lost from the history, and the server logs how many. A failing log write
+never fails a state save: after three in a row `/healthz` still answers 200 and adds
+`"logHistory": "write failing"`. Memory keeps counts one entry per node and minute,
+so a node that reports every few seconds still keeps the whole day.
+
+A line's `at` is held between 24 hours before its window's `to` and five minutes
+past the server's clock, its unit is cut at 256 bytes, and `repeat` and every count
+are held between 0 and 2147483647. History reads use at most three of the server's
+ten database connections, stop after ten seconds, and never reach past the
+retention.
 
 The heartbeat response's `targetVersion` is per agent, not fleet-wide. With
 `KLOUDVIEW_AGENT_CANARY` naming a node (by hostname, node ID or agent ID), that node
