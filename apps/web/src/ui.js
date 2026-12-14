@@ -545,3 +545,27 @@ export function guestTags(guests) {
     .join("");
   return tags ? `<div class="map-node-kids">${tags}</div>` : "";
 }
+
+// Rows per page on every paged list, at every width. A size fitted to the
+// window made the same list 9 rows on one screen and 5 on a phone, so a page
+// number meant nothing from one screen to the next.
+export const PAGE_SIZE = 25;
+
+// Where a list of `total` rows stands at `offset`: the page it shows, the rows
+// on it, and `at(n)`, the offset of page n. An offset past the end lands on the
+// last page, and `at` keeps any n inside the list, so a typed page number or a
+// list that shrank under the pager still shows rows.
+export function pageOf(offset, total, size = PAGE_SIZE) {
+  const pages = Math.max(1, Math.ceil(total / size));
+  const at = (n) => (Math.min(Math.max(1, Math.floor(n) || 1), pages) - 1) * size;
+  const page = Math.min(pages, Math.floor(Math.max(0, offset) / size) + 1);
+  const start = at(page);
+  return {
+    page,
+    pages,
+    offset: start,
+    first: total ? start + 1 : 0,
+    last: Math.min(start + size, total),
+    at,
+  };
+}
