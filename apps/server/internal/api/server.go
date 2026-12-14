@@ -2190,6 +2190,28 @@ func (s *Server) listAlertSilences(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
+// listSilenceAlerts answers what happened under a silence: every alert on a
+// resource it covers that was open at some moment of its window, oldest
+// first. Their status says which the silence held (silenced) and which it did
+// not reach. A rule does not evaluate a silenced resource, so a condition that
+// began and ended inside the window raised no alert and is not here.
+func (s *Server) listSilenceAlerts(w http.ResponseWriter, r *http.Request) {
+	silence, ok := s.store.AlertSilence(r.PathValue("id"))
+	if !ok || !s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: silence.ScopePath, Tags: silence.Selector}).Allowed {
+		writeError(w, http.StatusNotFound, "not_found", "alert silence not found")
+		return
+	}
+	allowed := s.resourceAuthorizer(r, "alerts", "read")
+	items := []domain.Alert{}
+	for _, alert := range s.store.ListAlerts() {
+		if silence.Overlaps(alert) && allowed(alert.ResourceID) && s.silenceCovers(silence, alert.ResourceID) {
+			items = append(items, alert)
+		}
+	}
+	slices.SortFunc(items, func(a, b domain.Alert) int { return a.StartedAt.Compare(b.StartedAt) })
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
 func (s *Server) deleteAlertSilence(w http.ResponseWriter, r *http.Request) {
 	silence, ok := s.store.AlertSilence(r.PathValue("id"))
 	if !ok {
