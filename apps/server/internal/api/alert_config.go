@@ -1,9 +1,13 @@
 package api
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -29,8 +33,9 @@ type alertConfig struct {
 const (
 	alertConfigKind    = "kloudview-alert-config"
 	alertConfigVersion = 1
-	// maskedSecret stands in for a webhook URL's path and query and for each
-	// header value. A channel's URL path is usually its credential.
+	// maskedSecret stands in for a webhook URL's path and query, each header
+	// value and the body template. A channel's URL path is usually its
+	// credential, and a receiver may want its token in the body.
 	maskedSecret = "***"
 	// alertSecretsAction is carried by an action wildcard, which of the
 	// built-in roles only role-admin holds, like reading raw logs. Channel
@@ -51,7 +56,62 @@ func maskChannel(channel domain.NotificationChannel) domain.NotificationChannel 
 		}
 		channel.Headers = masked
 	}
+	if channel.BodyTemplate != "" {
+		channel.BodyTemplate = maskedSecret
+	}
 	return channel
+}
+
+// unmaskChannel puts back each value maskChannel hid, from the stored
+// channel, so a masked file or a console edit keeps the secret it never saw.
+// A masked value with no stored value behind it is an error.
+func unmaskChannel(item, previous domain.NotificationChannel, existed bool) (domain.NotificationChannel, error) {
+	masked := maskChannel(previous)
+	if item.URL == maskedSecret || strings.HasSuffix(item.URL, "/"+maskedSecret) {
+		if !existed || item.URL != masked.URL {
+			return item, errors.New("its URL is masked and no stored channel has that host; write the whole URL")
+		}
+		item.URL = previous.URL
+	}
+	if len(item.Headers) > 0 {
+		headers := map[string]string{}
+		for key, value := range item.Headers {
+			if value == maskedSecret {
+				stored, known := previous.Headers[key]
+				if !existed || !known {
+					return item, fmt.Errorf("header %s is masked and has no current value to keep", key)
+				}
+				value = stored
+			}
+			headers[key] = value
+		}
+		item.Headers = headers
+	}
+	if item.BodyTemplate == maskedSecret {
+		if !existed || previous.BodyTemplate == "" {
+			return item, errors.New("its body template is masked and has no current value to keep")
+		}
+		item.BodyTemplate = previous.BodyTemplate
+	}
+	return item, nil
+}
+
+// importID is what an id in a file may hold: ':' would collide in alertKey,
+// and '/' could not be addressed by an item's PUT or DELETE.
+var importID = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
+
+// sameConfig reports whether an imported item would store what is stored,
+// timestamps aside.
+func sameConfig(next, stored any) bool {
+	fields := func(item any) map[string]any {
+		data, _ := json.Marshal(item)
+		out := map[string]any{}
+		_ = json.Unmarshal(data, &out)
+		delete(out, "createdAt")
+		delete(out, "updatedAt")
+		return out
+	}
+	return reflect.DeepEqual(fields(next), fields(stored))
 }
 
 func (s *Server) canRead(r *http.Request, path string, tags map[string]string) bool {
@@ -117,8 +177,10 @@ type importStep struct {
 }
 
 // importAlertConfig merges a file into the running setup by ID: an item whose
-// ID exists is replaced, a new ID is created, and nothing absent from the
-// file is touched. Importing the same file twice changes nothing more.
+// ID exists is replaced, a new ID is created, an item equal to what is stored
+// is left alone, and nothing absent from the file is touched. Importing the
+// same file twice writes nothing the second time, so no rule is reset and no
+// alert re-fires.
 // Merge rather than replace, so a partial or older file can never delete
 // alerting that is working. With dryRun=true it reports the plan only.
 func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
@@ -145,11 +207,11 @@ func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
 		s.recomputeInhibitions()
 		s.invalidateOverview()
 	}
-	counts := map[string]int{"create": 0, "update": 0, "skip": 0}
+	counts := map[string]int{"create": 0, "update": 0, "unchanged": 0, "skip": 0}
 	for _, step := range steps {
 		counts[step.Action]++
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "created": counts["create"], "updated": counts["update"], "skipped": counts["skip"], "items": steps})
+	writeJSON(w, http.StatusOK, map[string]any{"dryRun": dryRun, "created": counts["create"], "updated": counts["update"], "unchanged": counts["unchanged"], "skipped": counts["skip"], "items": steps})
 }
 
 func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.Time) ([]importStep, []string) {
@@ -163,8 +225,8 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 	// caller's grant on the scope it had and the scope it will have.
 	step := func(kind, id, name string, existed bool, previous, next func() (string, map[string]string)) (importStep, bool) {
 		item := importStep{Kind: kind, ID: id, Name: name, Action: "create"}
-		if strings.TrimSpace(id) == "" || len(id) > 128 {
-			problems = append(problems, fmt.Sprintf("%s %q: an id of at most 128 characters is required", kind, name))
+		if !importID.MatchString(id) {
+			problems = append(problems, fmt.Sprintf("%s %q: an id of 1 to 128 letters, digits, '.', '_' or '-' is required", kind, name))
 			return item, false
 		}
 		if seen[kind+"/"+id] {
@@ -191,6 +253,16 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 	invalid := func(kind, id string, err error) {
 		problems = append(problems, fmt.Sprintf("%s %s: %v", kind, id, err))
 	}
+	// settle adds a checked item: unchanged when it equals what is stored,
+	// otherwise with the write that applies it.
+	settle := func(plan importStep, existed bool, next, stored any, apply func()) {
+		if existed && sameConfig(next, stored) {
+			plan.Action = "unchanged"
+		} else {
+			plan.apply = apply
+		}
+		steps = append(steps, plan)
+	}
 
 	channels := map[string]bool{}
 	for _, item := range config.Channels {
@@ -199,29 +271,17 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 		if !ok {
 			continue
 		}
-		if item.URL == maskedSecret || strings.HasSuffix(item.URL, "/"+maskedSecret) {
-			if !existed {
-				problems = append(problems, fmt.Sprintf("channel %s: its URL is masked and no channel with this id exists; export with secrets included, or write the URL into the file", item.ID))
-				continue
-			}
-			item.URL = previous.URL
-		}
-		for key, value := range item.Headers {
-			if value == maskedSecret {
-				if existing, known := previous.Headers[key]; existed && known {
-					item.Headers[key] = existing
-				} else {
-					problems = append(problems, fmt.Sprintf("channel %s: header %s is masked and has no current value to keep", item.ID, key))
-				}
-			}
+		item, err := unmaskChannel(item, previous, existed)
+		if err != nil {
+			invalid("channel", item.ID, fmt.Errorf("%w; export with secrets included, or write the value into the file", err))
+			continue
 		}
 		if err := validateNotificationChannel(item); err != nil {
 			invalid("channel", item.ID, err)
 			continue
 		}
 		channels[item.ID] = true
-		plan.apply = func() { s.store.PutNotificationChannel(item) }
-		steps = append(steps, plan)
+		settle(plan, existed, item, previous, func() { s.store.PutNotificationChannel(item) })
 	}
 
 	for _, item := range config.Routes {
@@ -235,8 +295,7 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 			invalid("route", item.ID, err)
 			continue
 		}
-		plan.apply = func() { s.store.PutNotificationRoute(item) }
-		steps = append(steps, plan)
+		settle(plan, existed, item, previous, func() { s.store.PutNotificationRoute(item) })
 	}
 
 	for _, item := range config.Rules {
@@ -249,14 +308,13 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 			invalid("rule", item.ID, err)
 			continue
 		}
-		plan.apply = func() {
+		settle(plan, existed, item, previous, func() {
 			// As an edit does: alerts the old condition raised are closed.
 			if existed {
 				s.deactivateAlertRule(item.ID)
 			}
 			s.store.PutAlertRule(item)
-		}
-		steps = append(steps, plan)
+		})
 	}
 
 	for _, item := range config.Inhibitions {
@@ -269,8 +327,7 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 			invalid("inhibition", item.ID, err)
 			continue
 		}
-		plan.apply = func() { s.store.PutAlertInhibition(item) }
-		steps = append(steps, plan)
+		settle(plan, existed, item, previous, func() { s.store.PutAlertInhibition(item) })
 	}
 
 	for _, item := range config.Silences {
@@ -304,11 +361,13 @@ func (s *Server) planAlertImport(r *http.Request, config alertConfig, now time.T
 		if !resourcesOK {
 			continue
 		}
-		if item.CreatedBy == "" {
-			item.CreatedBy = s.subjectFromRequest(r)
+		// Who set a silence up is recorded, not imported: a file cannot name
+		// someone else as its author.
+		item.CreatedBy = s.subjectFromRequest(r)
+		if existed {
+			item.CreatedBy = previous.CreatedBy
 		}
-		plan.apply = func() { s.applyAlertSilence(s.store.PutAlertSilence(item)) }
-		steps = append(steps, plan)
+		settle(plan, existed, item, previous, func() { s.applyAlertSilence(s.store.PutAlertSilence(item)) })
 	}
 	return steps, problems
 }

@@ -296,16 +296,13 @@ func (s *Server) deleteAlertInhibition(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+// listNotificationChannels masks every channel's secrets, for an
+// administrator too: the list is painted on screen, and the config export
+// with secrets=include is the one way they leave in clear.
 func (s *Server) listNotificationChannels(w http.ResponseWriter, _ *http.Request) {
 	items := s.store.ListNotificationChannels()
 	for index := range items {
-		if len(items[index].Headers) > 0 {
-			redacted := map[string]string{}
-			for key := range items[index].Headers {
-				redacted[key] = "***"
-			}
-			items[index].Headers = redacted
-		}
+		items[index] = maskChannel(items[index])
 	}
 	writeJSON(w, 200, map[string]any{"items": items})
 }
@@ -315,20 +312,26 @@ func (s *Server) putNotificationChannel(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 400, "invalid_request", err.Error())
 		return
 	}
+	status, id := 201, r.PathValue("id")
+	previous, existed := s.store.NotificationChannel(id)
+	if id != "" && !existed {
+		writeError(w, 404, "not_found", "channel not found")
+		return
+	}
+	if existed && len(item.Headers) == 0 {
+		item.Headers = previous.Headers
+	}
+	// The list masks secrets, so an edit sends them back masked.
+	item, err := unmaskChannel(item, previous, existed)
+	if err != nil {
+		writeError(w, 400, "invalid_channel", err.Error())
+		return
+	}
 	if err := validateNotificationChannel(item); err != nil {
 		writeError(w, 400, "invalid_channel", err.Error())
 		return
 	}
-	status := 201
-	if id := r.PathValue("id"); id != "" {
-		previous, ok := s.store.NotificationChannel(id)
-		if !ok {
-			writeError(w, 404, "not_found", "channel not found")
-			return
-		}
-		if len(item.Headers) == 0 {
-			item.Headers = previous.Headers
-		}
+	if existed {
 		item.ID = id
 		status = 200
 	} else {

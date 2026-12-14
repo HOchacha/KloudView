@@ -92,8 +92,9 @@ func TestAlertConfigRoundTripsIntoAFreshInstall(t *testing.T) {
 
 	// The same file again changes nothing: a merge by id.
 	again := target.call(http.MethodPost, "/api/v1/alert-config/import", raw)
-	_ = json.Unmarshal(again.Body.Bytes(), &result)
-	if again.Code != http.StatusOK || result.Created != 0 || result.Updated != 5 {
+	var twiceResult struct{ Created, Updated, Unchanged int }
+	_ = json.Unmarshal(again.Body.Bytes(), &twiceResult)
+	if again.Code != http.StatusOK || twiceResult.Created != 0 || twiceResult.Updated != 0 || twiceResult.Unchanged != 5 {
 		t.Fatalf("second import = %d %s", again.Code, again.Body.String())
 	}
 	if twice, _ := target.export("?secrets=include"); shape(twice) != shape(file) {
@@ -108,7 +109,7 @@ func TestAlertConfigExportMasksChannelSecretsByDefault(t *testing.T) {
 	if strings.Contains(raw, "secretpart") || strings.Contains(raw, "hunter2") {
 		t.Fatalf("a default export carries a channel secret: %s", raw)
 	}
-	if file.Secrets != "masked" || file.Channels[0].URL != "https://hooks.slack.com/***" || file.Channels[0].Headers["X-Token"] != "***" {
+	if file.Secrets != "masked" || file.Channels[0].URL != "https://hooks.slack.com/***" || file.Channels[0].Headers["X-Token"] != "***" || file.Channels[0].BodyTemplate != "***" {
 		t.Fatalf("channel = %+v", file.Channels[0])
 	}
 
@@ -121,7 +122,7 @@ func TestAlertConfigExportMasksChannelSecretsByDefault(t *testing.T) {
 	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", raw); got.Code != http.StatusOK {
 		t.Fatalf("masked re-import = %d %s", got.Code, got.Body.String())
 	}
-	if kept, _ := f.export("?secrets=include"); kept.Channels[0].URL != slackHook || kept.Channels[0].Headers["X-Token"] != "hunter2" {
+	if kept, _ := f.export("?secrets=include"); kept.Channels[0].URL != slackHook || kept.Channels[0].Headers["X-Token"] != "hunter2" || !strings.Contains(kept.Channels[0].BodyTemplate, "{{message}}") {
 		t.Fatalf("a masked import overwrote the secret: %+v", kept.Channels[0])
 	}
 }
@@ -167,5 +168,113 @@ func TestAlertConfigImportSkipsSilencesThatHaveEnded(t *testing.T) {
 	_ = json.Unmarshal(got.Body.Bytes(), &result)
 	if got.Code != http.StatusOK || result.Skipped != 1 || len(f.memory.ListAlertSilences()) != 0 {
 		t.Fatalf("import = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// A viewer reads the channel list, so it carries no secret. The console edits
+// what the list shows, so a masked value sent back keeps the stored one.
+func TestChannelListMasksSecretsAndAnEditKeepsThem(t *testing.T) {
+	f := newExportFixture(t)
+	f.configure()
+	bindViewer(f.server)
+	for _, subject := range []string{"test-viewer", "admin"} {
+		got := f.as(subject, http.MethodGet, "/api/v1/notification-channels", "")
+		if got.Code != http.StatusOK || strings.Contains(got.Body.String(), "secretpart") || strings.Contains(got.Body.String(), "hunter2") || strings.Contains(got.Body.String(), "{{message}}") {
+			t.Fatalf("%s channel list = %d %s", subject, got.Code, got.Body.String())
+		}
+	}
+	var list struct{ Items []domain.NotificationChannel }
+	_ = json.Unmarshal(f.call(http.MethodGet, "/api/v1/notification-channels", "").Body.Bytes(), &list)
+	shown := list.Items[0]
+	shown.Name = "ops renamed"
+	body, _ := json.Marshal(shown)
+	if got := f.call(http.MethodPut, "/api/v1/notification-channels/"+shown.ID, string(body)); got.Code != http.StatusOK {
+		t.Fatalf("edit = %d %s", got.Code, got.Body.String())
+	}
+	stored, _ := f.memory.NotificationChannel(shown.ID)
+	if stored.Name != "ops renamed" || stored.URL != slackHook || stored.Headers["X-Token"] != "hunter2" || !strings.Contains(stored.BodyTemplate, "{{message}}") {
+		t.Fatalf("an edit of the masked channel lost a secret: %+v", stored)
+	}
+	// A masked URL on another host is not the stored URL.
+	shown.URL = "https://elsewhere.example/***"
+	body, _ = json.Marshal(shown)
+	if got := f.call(http.MethodPut, "/api/v1/notification-channels/"+shown.ID, string(body)); got.Code != http.StatusBadRequest {
+		t.Fatalf("masked URL on a new host = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// Re-importing what is stored writes nothing: a rule left alone keeps its
+// firing alert, so nothing resolves and nothing is sent again.
+func TestReimportingTheSameFileLeavesFiringAlertsAlone(t *testing.T) {
+	f := newExportFixture(t)
+	f.configure()
+	file, raw := f.export("")
+	rule := file.Rules[0]
+	f.memory.PutAlert(domain.Alert{ID: "alert-cpu", RuleID: rule.ID, Name: rule.Name, Severity: "critical", Status: "firing", ResourceID: "node-01"})
+
+	dry := f.call(http.MethodPost, "/api/v1/alert-config/import?dryRun=true", raw)
+	var plan struct {
+		Unchanged int
+		Items     []importStep
+	}
+	_ = json.Unmarshal(dry.Body.Bytes(), &plan)
+	if dry.Code != http.StatusOK || plan.Unchanged != 5 || len(plan.Items) != 5 || plan.Items[0].Action != "unchanged" {
+		t.Fatalf("dry run = %d %s", dry.Code, dry.Body.String())
+	}
+	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", raw); got.Code != http.StatusOK {
+		t.Fatalf("import = %d %s", got.Code, got.Body.String())
+	}
+	if alert, _ := f.memory.Alert("alert-cpu"); alert.Status != "firing" || alert.ResolvedAt != nil {
+		t.Fatalf("re-import resolved the rule's alert: %+v", alert)
+	}
+
+	// A rule that did change is still an update.
+	file.Rules[0].Threshold = 95
+	changed, _ := json.Marshal(file)
+	got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(changed))
+	var result struct{ Updated, Unchanged int }
+	_ = json.Unmarshal(got.Body.Bytes(), &result)
+	if got.Code != http.StatusOK || result.Updated != 1 || result.Unchanged != 4 {
+		t.Fatalf("changed import = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// A silence's author is who imported it, or stays who set it up; the file
+// cannot name someone else.
+func TestImportedSilencesAreNotAuthoredByTheFile(t *testing.T) {
+	f := newExportFixture(t)
+	start := time.Now().UTC().Add(time.Hour)
+	file := alertConfig{Kind: alertConfigKind, Version: alertConfigVersion, Silences: []domain.AlertSilence{{ID: "alert-silence-new", Name: "patch", StartsAt: start, EndsAt: start.Add(time.Hour), CreatedBy: "someone-else"}}}
+	body, _ := json.Marshal(file)
+	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body)); got.Code != http.StatusOK {
+		t.Fatalf("import = %d %s", got.Code, got.Body.String())
+	}
+	if silence, _ := f.memory.AlertSilence("alert-silence-new"); silence.CreatedBy != "admin" {
+		t.Fatalf("new silence author = %q, want the importer", silence.CreatedBy)
+	}
+	f.memory.PutAlertSilence(domain.AlertSilence{ID: "alert-silence-new", Name: "patch", StartsAt: start, EndsAt: start.Add(time.Hour), CreatedBy: "original"})
+	file.Silences[0].Name = "patch, renamed"
+	body, _ = json.Marshal(file)
+	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body)); got.Code != http.StatusOK {
+		t.Fatalf("import = %d %s", got.Code, got.Body.String())
+	}
+	if silence, _ := f.memory.AlertSilence("alert-silence-new"); silence.CreatedBy != "original" || silence.Name != "patch, renamed" {
+		t.Fatalf("updated silence = %+v, want its author kept", silence)
+	}
+}
+
+// An id must be addressable by its own endpoint and must not collide in the
+// key alerts are tracked by.
+func TestImportRefusesIDsItemEndpointsCannotAddress(t *testing.T) {
+	f := newExportFixture(t)
+	for _, id := range []string{"rule:a", "rule/a", "rule a", ""} {
+		file := alertConfig{Kind: alertConfigKind, Version: alertConfigVersion, Rules: []domain.AlertRule{{ID: id, Name: "CPU", Metric: "cpu", Operator: ">", Threshold: 90, Duration: "5m", Severity: "critical", Enabled: true}}}
+		body, _ := json.Marshal(file)
+		if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body)); got.Code != http.StatusBadRequest {
+			t.Errorf("id %q = %d %s", id, got.Code, got.Body.String())
+		}
+	}
+	if len(f.memory.ListAlertRules()) != 0 {
+		t.Fatal("a refused id was imported")
 	}
 }
