@@ -2055,12 +2055,16 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listAlertRules(w http.ResponseWriter, r *http.Request) {
 	items := []domain.AlertRule{}
 	for _, rule := range s.store.ListAlertRules() {
-		if s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: rule.ScopePath, Tags: rule.Selector}).Allowed {
+		if s.mayReadAlertRule(r, rule) {
 			items = append(items, rule)
 		}
 	}
 	options := s.reportedWatchOptions(r)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r), "reportedServices": options.Services, "reportedProcesses": options.Processes, "reportedPorts": options.Ports, "reportedMounts": options.Mounts})
+}
+
+func (s *Server) mayReadAlertRule(r *http.Request, rule domain.AlertRule) bool {
+	return s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: rule.ScopePath, Tags: rule.Selector}).Allowed
 }
 
 // reportedFamilyReadings are the per-mount, per-disk and per-NIC names the

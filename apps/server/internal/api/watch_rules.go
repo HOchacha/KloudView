@@ -213,10 +213,13 @@ type reportedListener struct {
 	port     int
 }
 
-func reportedListeners(data map[string]any) ([]reportedListener, bool) {
+// reportedListeners reads the listening sockets. The second result is
+// whether the list stopped at the agent's cap, in which case a port missing
+// from it may still be open.
+func reportedListeners(data map[string]any) ([]reportedListener, bool, bool) {
 	rows, ok := reportedRows(data, "listeners")
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 	out := make([]reportedListener, 0, len(rows))
 	for _, row := range rows {
@@ -229,7 +232,8 @@ func reportedListeners(data map[string]any) ([]reportedListener, bool) {
 		}
 		out = append(out, reportedListener{protocol: protocol, address: address.Unmap(), port: port})
 	}
-	return out, true
+	truncated, _ := data["listenersTruncated"].(bool)
+	return out, truncated, true
 }
 
 // serves says whether a listener answers on a target's port. A socket bound
@@ -259,42 +263,85 @@ func (l reportedListener) serves(target domain.PortTarget) bool {
 }
 
 func observePorts(targets []domain.PortTarget, data map[string]any) ([]watchObservation, bool) {
-	listeners, ok := reportedListeners(data)
+	listeners, truncated, ok := reportedListeners(data)
 	if !ok {
 		return nil, false
 	}
 	out := make([]watchObservation, 0, len(targets))
 	for _, target := range targets {
 		open := slices.ContainsFunc(listeners, func(l reportedListener) bool { return l.serves(target) })
+		if !open && truncated {
+			continue
+		}
 		out = append(out, presence("port", target.Label(), open))
 	}
 	return out, true
 }
 
-func reportedMounts(data map[string]any) (map[string]bool, bool) {
+// reportedMounts is what an inventory says of a node's mounts.
+type reportedMounts struct {
+	paths map[string]bool
+	// truncated says the list stopped at the agent's cap, so a path missing
+	// from it may still be mounted.
+	truncated bool
+	// hidden are directories the agent could not see mounts at or below: its
+	// systemd unit lays empty mounts over /home, /tmp and others in its own
+	// namespace, and it reads that one when the host's is closed to it.
+	hidden []string
+}
+
+func readReportedMounts(data map[string]any) (reportedMounts, bool) {
 	rows, ok := reportedRows(data, "mounts")
 	if !ok {
-		return nil, false
+		return reportedMounts{}, false
 	}
-	paths := make(map[string]bool, len(rows))
+	out := reportedMounts{paths: make(map[string]bool, len(rows))}
 	for _, row := range rows {
 		if mountPath, _ := row["path"].(string); mountPath != "" {
-			paths[mountPath] = true
+			out.paths[mountPath] = true
 		}
 	}
-	return paths, true
+	out.truncated, _ = data["mountsTruncated"].(bool)
+	hidden, _ := data["mountsHidden"].([]any)
+	for _, item := range hidden {
+		if dir, ok := item.(string); ok && dir != "" {
+			out.hidden = append(out.hidden, dir)
+		}
+	}
+	return out, true
+}
+
+// known says whether the inventory can tell if a path is mounted.
+func (m reportedMounts) known(target string) bool {
+	if !m.paths[target] && m.truncated {
+		return false
+	}
+	return !slices.ContainsFunc(m.hidden, func(dir string) bool {
+		return target == dir || strings.HasPrefix(target, strings.TrimSuffix(dir, "/")+"/")
+	})
 }
 
 func observeMounts(targets []string, data map[string]any) ([]watchObservation, bool) {
-	mounted, ok := reportedMounts(data)
+	mounts, ok := readReportedMounts(data)
 	if !ok {
 		return nil, false
 	}
 	out := make([]watchObservation, 0, len(targets))
 	for _, target := range targets {
-		out = append(out, presence("mount", target, mounted[target]))
+		if mounts.known(target) {
+			out = append(out, presence("mount", target, mounts.paths[target]))
+		}
 	}
 	return out, true
+}
+
+// inventoryStaleAfter is twice the agent's five-minute inventory cadence. An
+// older inventory means the agent's reports stopped arriving, or are refused
+// while its heartbeats still are not, and its lists say nothing of now.
+const inventoryStaleAfter = 10 * time.Minute
+
+func inventoryStale(inventory domain.AgentInventory, now time.Time) bool {
+	return now.Sub(inventory.ObservedAt) > inventoryStaleAfter
 }
 
 // evaluateWatchRules checks what service, process, port and mount rules watch
@@ -302,7 +349,9 @@ func observeMounts(targets []string, data map[string]any) ([]watchObservation, b
 // which is when a state can change, and on every heartbeat, which is when a
 // duration can run out: inventory comes every five minutes, so a 1m rule
 // would otherwise wait for the next one. A node whose agent is offline is left
-// alone; its own offline alert says more than a stale inventory can.
+// alone; its own offline alert says more than a stale inventory can. So is a
+// node whose latest inventory is past inventoryStaleAfter: no alert is raised
+// or resolved on it.
 func (s *Server) evaluateWatchRules(agentID string, now time.Time) {
 	rules := slices.DeleteFunc(s.store.ListAlertRules(), func(rule domain.AlertRule) bool {
 		return !rule.Enabled || rule.IsMetric()
@@ -315,7 +364,7 @@ func (s *Server) evaluateWatchRules(agentID string, now time.Time) {
 		return
 	}
 	inventory, ok := s.store.Inventory(agentID)
-	if !ok {
+	if !ok || inventoryStale(inventory, now) {
 		return
 	}
 	nodeID := inventory.NodeID
@@ -353,7 +402,8 @@ type watchedTarget struct {
 
 // listResourceWatches is what the node's enabled rules watch on it and what
 // its latest inventory shows of each. A rule whose list the inventory lacks
-// is one row in state unknown.
+// is one row in state unknown, as is every rule when the inventory is stale.
+// Only rules the caller may read are listed.
 func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 	resource, ok := s.store.Resource(r.PathValue("id"))
 	if !ok {
@@ -365,15 +415,19 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inventory, _ := s.store.Inventory(resource.AgentID)
+	data := inventory.Data
+	if inventoryStale(inventory, time.Now().UTC()) {
+		data = nil
+	}
 	items := []watchedTarget{}
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled || rule.IsMetric() || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) {
+		if !rule.Enabled || rule.IsMetric() || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) || !s.mayReadAlertRule(r, rule) {
 			continue
 		}
 		row := watchedTarget{RuleID: rule.ID, RuleName: rule.Name, Kind: rule.Kind, Severity: rule.Severity, Duration: rule.Duration}
-		observations, ok := observeWatches(rule, inventory.Data)
+		observations, ok := observeWatches(rule, data)
 		if !ok {
 			row.State = "unknown"
 			items = append(items, row)
@@ -426,12 +480,12 @@ func (s *Server) reportedWatchOptions(r *http.Request) watchOptions {
 				processes[process.name] = true
 			}
 		}
-		listeners, _ := reportedListeners(inventory.Data)
+		listeners, _, _ := reportedListeners(inventory.Data)
 		for _, listener := range listeners {
 			ports[domain.PortTarget{Protocol: listener.protocol, Port: listener.port}.Label()] = true
 		}
-		paths, _ := reportedMounts(inventory.Data)
-		maps.Copy(mounts, paths)
+		reported, _ := readReportedMounts(inventory.Data)
+		maps.Copy(mounts, reported.paths)
 	}
 	return watchOptions{Services: slices.Sorted(maps.Keys(services)), Processes: slices.Sorted(maps.Keys(processes)), Ports: slices.Sorted(maps.Keys(ports)), Mounts: slices.Sorted(maps.Keys(mounts))}
 }

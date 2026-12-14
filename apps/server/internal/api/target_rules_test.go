@@ -3,9 +3,12 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -124,6 +127,10 @@ func TestATargetRuleStaysQuietWhenTheInventoryCannotSay(t *testing.T) {
 		{"no mounts", `"kind":"mount","mounts":["/data"]`, `"processes":[]`},
 		{"no processes", `"kind":"process","processes":[{"name":"mysqld"}]`, ``},
 		{"process table cut short", `"kind":"process","processes":[{"name":"mysqld"}]`, `"processesTruncated":true,` + mysqldZombie},
+		{"listener list cut short", `"kind":"port","ports":[{"protocol":"tcp","port":3306}]`, `"listenersTruncated":true,"listeners":[{"protocol":"tcp","address":"0.0.0.0","port":22}]`},
+		{"mount list cut short", `"kind":"mount","mounts":["/data"]`, `"mountsTruncated":true,"mounts":[{"path":"/"}]`},
+		{"mount the agent cannot see", `"kind":"mount","mounts":["/home"]`, `"mountsHidden":["/home","/tmp"],"mounts":[{"path":"/"}]`},
+		{"mount below one it cannot see", `"kind":"mount","mounts":["/home/nfs"]`, `"mountsHidden":["/home","/tmp"],"mounts":[{"path":"/"}]`},
 	} {
 		t.Run(kind.name, func(t *testing.T) {
 			f := newServiceFixture(t)
@@ -131,6 +138,37 @@ func TestATargetRuleStaysQuietWhenTheInventoryCannotSay(t *testing.T) {
 			f.inventory(kind.inventory)
 			if got := f.alerts(); len(got) != 0 {
 				t.Fatalf("raised %+v", got)
+			}
+		})
+	}
+}
+
+// A path beside a hidden one is still known: /homework is not under /home.
+func TestAMountBesideAHiddenPathIsStillWatched(t *testing.T) {
+	f := newServiceFixture(t)
+	f.rule(`{"name":"Watch","kind":"mount","mounts":["/homework"],"duration":"0s","severity":"critical","enabled":true}`)
+	f.inventory(`"mountsHidden":["/home"],"mounts":[{"path":"/"}]`)
+	if got := f.alerts()["/homework"]; got.Status != "firing" {
+		t.Fatalf("alerts = %+v, want /homework firing", f.alerts())
+	}
+}
+
+// An inventory past twice the collection cadence says nothing of now: the
+// agent's reports stopped, or are refused while its heartbeats are not. No
+// alert is raised on it, for service rules as for the others.
+func TestATargetRuleWaitsForAFreshInventory(t *testing.T) {
+	kinds := append([]struct{ name, condition, target, present, absent string }{
+		{"service", `"kind":"service","units":["mysql"]`, "mysql.service", "", `"services":[{"name":"mysql.service","load":"loaded","active":"failed","sub":"failed"}]`},
+	}, targetKinds...)
+	for _, kind := range kinds {
+		t.Run(kind.name, func(t *testing.T) {
+			f := newServiceFixture(t)
+			f.rule(`{"name":"Watch",` + kind.condition + `,"duration":"10m","severity":"critical","enabled":true}`)
+			seen := time.Now().UTC()
+			f.inventory(kind.absent)
+			f.heartbeatAt(seen.Add(11 * time.Minute))
+			if got := f.alerts(); len(got) != 0 {
+				t.Fatalf("judged on an 11-minute-old inventory: %+v", got)
 			}
 		})
 	}
@@ -252,6 +290,56 @@ func TestANodeListsItsWatchedTargets(t *testing.T) {
 		if byTarget[key] != state {
 			t.Errorf("%s: %q, want %q (all: %v)", key, byTarget[key], state, byTarget)
 		}
+	}
+}
+
+// A stale inventory shows every rule's targets as unknown.
+func TestANodesWatchesAreUnknownOnAStaleInventory(t *testing.T) {
+	f := newServiceFixture(t)
+	f.rule(`{"name":"Database port","kind":"port","ports":[{"protocol":"tcp","port":3306}],"duration":"0s","severity":"critical","enabled":true}`)
+	f.inventory(`"listeners":[{"protocol":"tcp","address":"0.0.0.0","port":3306}]`)
+	inventory, _ := f.memory.Inventory(f.agent.Agent.ID)
+	inventory.ObservedAt = inventory.ObservedAt.Add(-11 * time.Minute)
+	f.memory.PutInventory(inventory)
+
+	got := f.call(http.MethodGet, "/api/v1/resources/"+f.agent.Agent.NodeID+"/watches", "")
+	var body struct {
+		Items []struct{ RuleName, State string }
+	}
+	json.Unmarshal(got.Body.Bytes(), &body)
+	if len(body.Items) != 1 || body.Items[0].State != "unknown" {
+		t.Fatalf("watches = %s, want one unknown row", got.Body.String())
+	}
+}
+
+// The watch list names rules, their severity and their targets, command
+// patterns included, so it lists only the rules the caller may read.
+func TestANodesWatchesListOnlyRulesTheCallerMayRead(t *testing.T) {
+	f := newServiceFixture(t)
+	f.rule(`{"name":"Control plane","kind":"process","processes":[{"command":"java .*ServerDaemon"}],"duration":"0s","severity":"critical","enabled":true}`)
+	f.inventory(javaRunning)
+	f.memory.PutGroup(domain.Group{ID: "group-production", Name: "production", Type: "environment", Path: "production"})
+	f.memory.PutMembership(domain.GroupMembership{ID: "membership-node", GroupID: "group-production", ResourceID: f.agent.Agent.NodeID})
+	f.server.access.PutRole(access.Role{ID: "role-resources", Name: "resources", Permissions: []access.Permission{{Resource: "resources", Action: "read"}}})
+	f.server.access.PutScope(access.Scope{ID: "scope-production", Name: "production", Paths: []string{"production"}})
+	f.server.access.PutBinding(access.Binding{ID: "binding-viewer", SubjectID: "viewer", RoleID: "role-resources", ScopeID: "scope-production"})
+
+	watches := func(subject string) string {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/resources/"+f.agent.Agent.NodeID+"/watches", nil)
+		request.Header.Set("X-KloudView-Subject", subject)
+		request.Header.Set("X-KloudView-Scope", "production")
+		recorder := httptest.NewRecorder()
+		f.handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s: watches = %d %s", subject, recorder.Code, recorder.Body.String())
+		}
+		return recorder.Body.String()
+	}
+	if got := watches("admin"); !strings.Contains(got, "ServerDaemon") {
+		t.Fatalf("admin: %s, want the rule", got)
+	}
+	if got := watches("viewer"); strings.Contains(got, "Control plane") || strings.Contains(got, "ServerDaemon") {
+		t.Fatalf("a caller without alert-rules:read saw %s", got)
 	}
 }
 
