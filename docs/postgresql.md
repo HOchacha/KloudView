@@ -111,3 +111,29 @@ Measured on four nodes reporting every ten seconds: 9 MB of raw samples per day,
 30 days is about 270 MB and a year of one-minute rollups about 440 MB. At fifty nodes
 that is roughly 9 GB; raw for 90 days would be 16 GB. Collecting every second instead
 would cost about 26 GB a year for four nodes alone.
+
+## Streamed logs
+
+With a database, streamed journald lines go to `log_lines` and per-node, per-minute
+counts by priority go to `log_counts`, both kept for `KLOUDVIEW_LOG_RETENTION_DAYS`
+(default 14) and pruned in the hourly pass. The write rides on the five-second save
+in its own transaction; what a failed write carried stays owed in memory, which holds
+a day or 20000 lines per node, and the next save writes it.
+
+Measured on the development host for 43 nodes at an assumed 20 lines per node per
+minute (`TestLogHistoryAtFleetScale`, seven runs each; this host's disk was the limit,
+with I/O pressure at 15–22% during the writes):
+
+| | |
+|---|---|
+| 14 days stored | `log_lines` 17.3M rows, 4.1 GB with indexes; `log_counts` 0.87M rows, 171 MB |
+| One save's write, ~2 lines and one window per node | 156 ms – 1.7 s |
+| Every node at the agent's cap, 43000 lines | 0.36 – 0.72 s |
+| A day's backlog after an outage, 860000 lines | 10 – 15 s |
+| Newest 1000 lines, whole fleet, any range | about 2 ms |
+| Newest 1000 lines, one node, 14 days | about 20 ms |
+| Counts, whole fleet: last hour, 24 hours, 14 days | 13 ms, 150 ms, 2.4 s |
+| Pruning one hour | about 1 s |
+
+Storage grows linearly with the line rate: about 0.24 GB per million lines, so a fleet
+logging 100 lines per node per minute keeps about 20 GB for 14 days.
