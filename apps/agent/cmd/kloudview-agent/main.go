@@ -34,7 +34,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	applied := &probe.Applied{}
-	host := collectInventory(applied)
+	pings := probe.NewRunner()
+	go pings.Run(ctx)
+	host := collectInventory(applied, pings)
 	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
@@ -66,6 +68,7 @@ func main() {
 				if applied.Error != "" {
 					slog.Warn("collection config refused", "error", applied.Error)
 				}
+				pings.Set(applied.Config.Ping)
 				lastInventory = time.Time{}
 			}
 		} else {
@@ -81,7 +84,9 @@ func main() {
 			}
 		}
 		if metricReady {
-			if err := api.Metric(agentID, nodeID, collector.Collect()); err != nil {
+			sample := collector.Collect()
+			sample.Add(pings.Readings())
+			if err := api.Metric(agentID, nodeID, sample); err != nil {
 				slog.Warn("metric failed", "error", err)
 			}
 		} else {
@@ -148,8 +153,8 @@ func main() {
 			}
 			lastLogReport = time.Now()
 		}
-		if time.Since(lastInventory) >= 5*time.Minute {
-			host = collectInventory(applied)
+		if pings.Changed() || time.Since(lastInventory) >= 5*time.Minute {
+			host = collectInventory(applied, pings)
 			if err := api.Inventory(agentID, host); err != nil {
 				slog.Warn("inventory failed", "error", err)
 			} else {
@@ -166,11 +171,13 @@ func main() {
 }
 
 // collectInventory is the host's inventory with what the server's config
-// asks for: the kernel parameters its rules name, and the config's state.
-func collectInventory(applied *probe.Applied) inventory.Host {
+// asks for: the kernel parameters its rules name, the config's state, and
+// the state of probing.
+func collectInventory(applied *probe.Applied, pings *probe.Runner) inventory.Host {
 	host := inventory.Collect()
 	host.Sysctls = inventory.ReadSysctls(applied.Config.Sysctl.Keys)
 	host.Probes = applied.Report()
+	pings.Report(host.Probes)
 	return host
 }
 

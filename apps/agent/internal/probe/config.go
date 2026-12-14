@@ -1,5 +1,3 @@
-// Package probe holds what the server asks this agent to collect for its
-// rules, beyond the agent's own readings.
 package probe
 
 import (
@@ -8,17 +6,34 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"regexp"
 
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
 )
 
-// Config is the server's collection config: the kernel parameters to read.
-// It holds only data, and the agent takes it whole or not at all.
+// Config is the server's collection config: the kernel parameters to read
+// and the targets to ping. It holds only data, and the agent takes it whole
+// or not at all.
 type Config struct {
 	Schema  int          `json:"schema"`
 	Version string       `json:"version"`
 	Sysctl  SysctlConfig `json:"sysctl"`
+	Ping    *PingConfig  `json:"ping,omitempty"`
+}
+
+// PingConfig is schema 2's ping: targets probed every IntervalSeconds.
+type PingConfig struct {
+	IntervalSeconds int      `json:"intervalSeconds"`
+	Targets         []Target `json:"targets"`
+}
+
+// Target is one address to probe, or with Gateway the node's default
+// gateway, named gw. Name labels its readings.
+type Target struct {
+	Name    string `json:"name"`
+	Address string `json:"address,omitempty"`
+	Gateway bool   `json:"gateway,omitempty"`
 }
 
 type SysctlConfig struct {
@@ -26,8 +41,8 @@ type SysctlConfig struct {
 }
 
 // Schema is the newest document shape this agent reads. It reports it in
-// its inventory, and the server sends nothing newer.
-const Schema = 1
+// its inventory, and the server sends nothing newer. Schema 2 added ping.
+const Schema = 2
 
 // MaxConfigBytes and MaxSysctlKeys are the most the agent takes, whatever
 // the server sends: a server or a man in the middle that sends more gets the
@@ -35,6 +50,13 @@ const Schema = 1
 const (
 	MaxConfigBytes = 24 << 10
 	MaxSysctlKeys  = 128
+	MaxTargets     = 8
+)
+
+// The round interval is held between these, whatever the server sends.
+const (
+	minInterval = 30
+	maxInterval = 600
 )
 
 var configVersion = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -69,7 +91,50 @@ func DecodeConfig(raw []byte) (Config, error) {
 			return Config{}, errors.New("config names a kernel parameter this agent does not read")
 		}
 	}
+	if config.Ping == nil {
+		return config, nil
+	}
+	if config.Schema < 2 {
+		return Config{}, errors.New("config carries ping in a schema without it")
+	}
+	if len(config.Ping.Targets) > MaxTargets {
+		return Config{}, fmt.Errorf("config names %d ping targets, over %d", len(config.Ping.Targets), MaxTargets)
+	}
+	names := map[string]bool{}
+	for _, target := range config.Ping.Targets {
+		if err := checkTarget(target); err != nil || names[target.Name] {
+			return Config{}, errors.New("config names a ping target this agent does not probe")
+		}
+		names[target.Name] = true
+	}
+	config.Ping.IntervalSeconds = min(max(config.Ping.IntervalSeconds, minInterval), maxInterval)
 	return config, nil
+}
+
+// checkTarget holds a target to what the server allows: the gateway only as
+// gw, and otherwise one IPv4 literal, unicast or loopback.
+func checkTarget(target Target) error {
+	if !ValidTargetName(target.Name) || target.Gateway != (target.Name == "gw") {
+		return errors.New("bad name")
+	}
+	if target.Gateway {
+		if target.Address != "" {
+			return errors.New("gateway with an address")
+		}
+		return nil
+	}
+	if _, ok := targetAddress(target.Address); !ok {
+		return errors.New("bad address")
+	}
+	return nil
+}
+
+func targetAddress(text string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(text)
+	if err != nil || !addr.Is4() || addr.String() != text || addr.IsUnspecified() || addr.IsMulticast() || addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return netip.Addr{}, false
+	}
+	return addr, true
 }
 
 // Applied is the config the agent runs on and the reason it refused the

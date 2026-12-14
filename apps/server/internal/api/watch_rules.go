@@ -531,6 +531,13 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 			items = append(items, progress(row, alertKey(rule.ID, resource.ID, "")))
 			continue
 		}
+		if rule.Probe != nil && data != nil {
+			if seen, listed := s.pingWatch(rule, resource.ID, data); listed {
+				row.Kind, row.Metric, row.watchObservation = domain.RuleKindMetric, rule.Metric, seen
+				items = append(items, progress(row, alertKey(rule.ID, resource.ID, "")))
+			}
+			continue
+		}
 		if !rule.WatchesInventory() {
 			continue
 		}
@@ -542,7 +549,7 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, seen := range observations {
 			if seen.Reason == reasonNotCollected && data != nil {
-				seen = s.explainNotCollected(seen, resource.ID, data)
+				seen = s.explainNotCollected(seen, "sysctl "+seen.Target, 1, resource.ID, data)
 			}
 			row.watchObservation = seen
 			items = append(items, progress(row, alertKey(rule.ID, resource.ID, seen.Target)))

@@ -1,5 +1,7 @@
-// Package probe measures ICMP reachability of the targets the server names:
-// packet loss and round-trip time per target, as metric readings.
+// Package probe holds what the server asks this agent to collect for its
+// rules beyond its own readings, and measures the ICMP reachability of the
+// targets it names: packet loss and round-trip time per target, as metric
+// readings.
 package probe
 
 import (

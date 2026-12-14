@@ -2,7 +2,9 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -98,14 +100,14 @@ const (
 )
 
 // explainNotCollected refines a target the inventory lacks with what the
-// agent says of its config: too old to take one, not yet on the current
-// version, or refusing it.
-func (s *Server) explainNotCollected(seen watchObservation, nodeID string, data map[string]any) watchObservation {
-	subject := "sysctl " + seen.Target
+// agent says of its config: too old to take one in the schema the target
+// needs, not yet on the current version, or refusing it. subject names the
+// target in the summary.
+func (s *Server) explainNotCollected(seen watchObservation, subject string, schema int, nodeID string, data map[string]any) watchObservation {
 	reported := readReportedAgentConfig(data)
 	switch {
-	case reported.schema < 1:
-		seen.Reason, seen.Summary = reasonAgentUpdate, subject+": the agent does not take collection config; update it"
+	case reported.schema < schema:
+		seen.Reason, seen.Summary = reasonAgentUpdate, subject+": the agent does not take this collection config; update it"
 	case reported.version == s.nodeAgentConfig(nodeID, reported.schema).Version:
 	case reported.err != "":
 		seen.Reason, seen.Summary = reasonConfigRejected, subject+": the agent rejected its collection config: "+reported.err
@@ -113,6 +115,51 @@ func (s *Server) explainNotCollected(seen watchObservation, nodeID string, data 
 		seen.Reason, seen.Summary = reasonConfigPending, subject+": waiting for the agent to apply its collection config"
 	}
 	return seen
+}
+
+// pingSchema is the first config schema that carries ping targets.
+const pingSchema = 2
+
+// reportedPing is what the inventory says of the agent's probing: its
+// state, ok, denied or idle, why it is denied, and each reading that cannot
+// arrive with the reason.
+type reportedPing struct {
+	state, reason string
+	unavailable   map[string]string
+}
+
+func readReportedPing(data map[string]any) reportedPing {
+	probes, _ := data["probes"].(map[string]any)
+	ping, _ := probes["ping"].(map[string]any)
+	out := reportedPing{unavailable: map[string]string{}}
+	out.state, _ = ping["state"].(string)
+	out.reason, _ = ping["reason"].(string)
+	rows, _ := reportedRows(probes, "unavailable")
+	for _, row := range rows {
+		reading, _ := row["reading"].(string)
+		reason, _ := row["reason"].(string)
+		out.unavailable[reading] = reason
+	}
+	return out
+}
+
+// pingWatch is a ping rule's row on a node when its reading cannot arrive:
+// unknown while the agent has not taken the target, unreadable when the
+// kernel refuses it ICMP or the target cannot be resolved. A rule whose
+// readings can arrive has no row, as other metric rules have none.
+func (s *Server) pingWatch(rule domain.AlertRule, nodeID string, data map[string]any) (watchObservation, bool) {
+	seen := watchObservation{Target: rule.Probe.Name, State: watchUnknown, Reason: reasonNotCollected}
+	if seen = s.explainNotCollected(seen, rule.Metric, pingSchema, nodeID, data); seen.Reason != reasonNotCollected {
+		return seen, true
+	}
+	ping := readReportedPing(data)
+	if ping.state == "denied" {
+		return watchObservation{Target: rule.Probe.Name, State: "unreadable", Summary: rule.Metric + " has no reading: " + ping.reason}, true
+	}
+	if reason, found := ping.unavailable[rule.Metric]; found {
+		return watchObservation{Target: rule.Probe.Name, State: "unreadable", Summary: rule.Metric + " has no reading: " + reason}, true
+	}
+	return watchObservation{}, false
 }
 
 // withRule is the rule set after a write of rule: it replaces the rule with
@@ -123,11 +170,17 @@ func withRule(rules []domain.AlertRule, rule domain.AlertRule) []domain.AlertRul
 }
 
 // checkCollectionLimits refuses a rule set that would give some node more
-// than its agent takes. Only a rule that asks the agent for something can
+// than its agent takes, give one probe name two targets, or probe more
+// addresses than the fleet allows. Only a rule that asks the agent for something can
 // push a node over, so other writes skip the check. The error names nothing
 // from another rule.
 func (s *Server) checkCollectionLimits(rules []domain.AlertRule, written domain.AlertRule) error {
-	if len(written.Sysctls) == 0 || !written.Enabled {
+	if written.Probe != nil {
+		if err := domain.CheckProbes(rules, written); err != nil {
+			return fmt.Errorf("%w; nothing was saved", err)
+		}
+	}
+	if len(written.Sysctls) == 0 && written.Probe == nil || !written.Enabled {
 		return nil
 	}
 	for _, resource := range s.store.ListLiveResources() {
@@ -142,4 +195,13 @@ func (s *Server) checkCollectionLimits(rules []domain.AlertRule, written domain.
 		}
 	}
 	return nil
+}
+
+// writeCollectionError answers a write checkCollectionLimits refused.
+func writeCollectionError(w http.ResponseWriter, err error) {
+	code := "collection_limit"
+	if errors.Is(err, domain.ErrProbeConflict) {
+		code = "probe_conflict"
+	}
+	writeError(w, http.StatusBadRequest, code, err.Error())
 }

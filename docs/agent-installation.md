@@ -314,6 +314,20 @@ resources and their history; the agent stops reporting and goes offline. Removin
 agent in the console as well discards that node, every resource under it, and all of
 their metrics — do that only when the history is meant to go too.
 
+## Ping targets
+
+Ping rules (`ping_loss_<target>`, `ping_rtt_<target>`) make the agent send ICMP echoes to the IPv4 targets those rules name, and to the default gateway only when a rule names `gw`. It has no built-in target. It opens unprivileged ICMP datagram sockets (`SOCK_DGRAM`, `IPPROTO_ICMP`). It needs no capability: the unit adds no `CAP_NET_RAW` and keeps `NoNewPrivileges=true`. Only IPv4 targets are probed.
+
+The kernel allows those sockets only to groups inside `net.ipv4.ping_group_range`. Ubuntu leaves it at `1 0`, which allows no group (its `ping` works through a file capability instead). Under `1 0` the agent sends no ping reading, its inventory reports `ping.state` `denied` with the range and its gid, and the node shows its ping rules as unreadable. Allowing it is a decision for the site, and the install script does not make it. To allow only the agent's group:
+
+```bash
+gid=$(getent group kloudview | cut -d: -f3)
+echo "net.ipv4.ping_group_range = $gid $gid" | sudo tee /etc/sysctl.d/60-kloudview-ping.conf
+sudo sysctl --system
+```
+
+The range is one contiguous span of gids, so naming only the `kloudview` gid grants nothing to other users. The agent opens a socket per echo, so the next round, within a minute, picks up the change without a restart.
+
 ## Permission boundary
 
 The default unit runs as the unprivileged `kloudview` user with the supplementary

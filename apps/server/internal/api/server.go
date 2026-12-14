@@ -2155,7 +2155,7 @@ func (s *Server) createAlertRule(w http.ResponseWriter, r *http.Request) {
 	}
 	rule.ID = fmt.Sprintf("alert-rule-%d", time.Now().UnixNano())
 	if err := s.checkCollectionLimits(withRule(s.store.ListAlertRules(), rule), rule); err != nil {
-		writeError(w, http.StatusBadRequest, "collection_limit", err.Error())
+		writeCollectionError(w, err)
 		return
 	}
 	stored := s.store.PutAlertRule(rule)
@@ -2182,7 +2182,7 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 	}
 	rule.ID = r.PathValue("id")
 	if err := s.checkCollectionLimits(withRule(s.store.ListAlertRules(), rule), rule); err != nil {
-		writeError(w, http.StatusBadRequest, "collection_limit", err.Error())
+		writeCollectionError(w, err)
 		return
 	}
 	s.deactivateAlertRule(rule.ID)

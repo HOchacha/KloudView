@@ -544,6 +544,15 @@ export function metricReading(catalog, name) {
 // under their family: what the nodes reported, plus the name the rule being
 // edited already carries so editing never drops it. Families nobody reported
 // are left out.
+// The probe a ping reading is written against: ping_loss_gw and ping_rtt_gw
+// probe the node's default gateway, and any other name the address typed
+// for it. Other readings take none.
+export function pingProbe(metric, address = "") {
+  const name = /^ping_(?:loss|rtt)_(.+)$/.exec(metric)?.[1];
+  if (!name) return undefined;
+  return name === "gw" ? { name, gateway: true } : { name, address: address.trim() };
+}
+
 export function familyChoices(catalog, reported, current = "") {
   const groups = new Map();
   for (const name of new Set([...(reported || []), current].filter(Boolean))) {

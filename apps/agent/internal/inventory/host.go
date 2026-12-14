@@ -65,6 +65,22 @@ type Probes struct {
 	ConfigSchema  int    `json:"configSchema"`
 	ConfigVersion string `json:"configVersion"`
 	ConfigError   string `json:"configError"`
+	// Ping is the state of probing: ok, denied (the kernel refuses this
+	// agent ICMP, Reason says why) or idle (no targets).
+	Ping *PingStatus `json:"ping,omitempty"`
+	// Unavailable lists readings the config asks for that cannot arrive,
+	// such as the gateway's on a node with no default route.
+	Unavailable []UnavailableReading `json:"unavailable,omitempty"`
+}
+
+type PingStatus struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type UnavailableReading struct {
+	Reading string `json:"reading"`
+	Reason  string `json:"reason"`
 }
 
 type Disk struct {
