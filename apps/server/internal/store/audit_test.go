@@ -46,9 +46,9 @@ func TestAMachineFloodDoesNotEvictAPersonsEvent(t *testing.T) {
 func TestAuditEventsPastTheRetentionWindowAreDropped(t *testing.T) {
 	now := time.Now().UTC()
 	state, err := json.Marshal(snapshot{Audit: []domain.AuditEvent{
-		{ID: "expired-person", Timestamp: now.Add(-91 * 24 * time.Hour), Actor: "operator"},
-		{ID: "expired-agent", Timestamp: now.Add(-91 * 24 * time.Hour), Actor: domain.AuditActorAgent},
-		{ID: "kept-person", Timestamp: now.Add(-89 * 24 * time.Hour), Actor: "operator"},
+		{ID: "expired-person", Timestamp: now.Add(-366 * 24 * time.Hour), Actor: "operator"},
+		{ID: "expired-agent", Timestamp: now.Add(-366 * 24 * time.Hour), Actor: domain.AuditActorAgent},
+		{ID: "kept-person", Timestamp: now.Add(-364 * 24 * time.Hour), Actor: "operator"},
 		{ID: "kept-agent", Timestamp: now.Add(-time.Hour), Actor: domain.AuditActorAgent},
 	}})
 	if err != nil {
@@ -60,7 +60,7 @@ func TestAuditEventsPastTheRetentionWindowAreDropped(t *testing.T) {
 	}
 	ids := auditIDs(memory)
 	if ids["expired-person"] || ids["expired-agent"] || !ids["kept-person"] || !ids["kept-agent"] {
-		t.Fatalf("after restore with the default 90 days: %v", ids)
+		t.Fatalf("after restore with the default 365 days: %v", ids)
 	}
 
 	// A shorter window set at startup applies to what is already held.

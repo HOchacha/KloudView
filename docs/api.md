@@ -269,7 +269,7 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
 
-Events are kept 90 days. People's events and machine events (`agent`, `anonymous`) are capped apart, at 25,000 and 5,000, so that refused agents retrying cannot push out what people did. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
+Events are kept 365 days. Machine events (`agent`, `anonymous`) are capped at the newest 5,000, apart from people's, so that refused agents retrying cannot push out what people did. Without a database, people's events are also capped at 25,000. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 
