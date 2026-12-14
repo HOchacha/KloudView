@@ -117,6 +117,8 @@ export const ko = {
   "Choose a start and an end.": "시작과 끝을 선택하세요.",
   "Import complete": "가져오기 완료",
   "The alert config in the file is now in use.": "파일의 알림 설정이 적용되었습니다.",
+  "The alert config changed after you checked the file. Nothing was imported.": "파일을 검사한 뒤 알림 설정이 바뀌었습니다. 아무것도 가져오지 않았습니다.",
+  "Below is the plan against the config now. Review it, then import again.": "아래는 현재 설정 기준으로 다시 만든 계획입니다. 검토한 뒤 다시 가져오세요.",
   "FROM": "시작",
   "TO": "끝",
   "FORMAT": "형식",

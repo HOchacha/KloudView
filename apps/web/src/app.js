@@ -4450,6 +4450,25 @@ async function downloadExport(path) {
   link.click();
   URL.revokeObjectURL(link.href);
 }
+// stepAlertImport checks a file, or applies it when given the plan its check
+// returned. The server refuses an apply whose plan no longer matches the
+// stored config, so what is written is what the operator saw; when that
+// happens the file is checked again and the fresh plan comes back marked
+// changed, to be reviewed before another apply.
+async function stepAlertImport(text, plan) {
+  const check = () => api("/api/v1/alert-config/import?dryRun=true", { method: "POST", body: text });
+  if (!plan) return { preview: await check() };
+  try {
+    await api(`/api/v1/alert-config/import?plan=${encodeURIComponent(plan)}`, { method: "POST", body: text });
+    return { applied: true };
+  } catch (error) {
+    if (error.code !== "import_changed") throw error;
+    return { preview: await check(), changed: true };
+  }
+}
+function alertImportPreview(preview, changed) {
+  return `${changed ? `<div class="warning-box"><b>The alert config changed after you checked the file. Nothing was imported.</b> Below is the plan against the config now. Review it, then import again.</div>` : ""}<div class="spec-grid"><div class="spec"><label>Create</label><span class="mono">${escapeHTML(preview.created)}</span></div><div class="spec"><label>Replace</label><span class="mono">${escapeHTML(preview.updated)}</span></div><div class="spec"><label>Unchanged</label><span class="mono">${escapeHTML(preview.unchanged)}</span></div><div class="spec"><label>Skip</label><span class="mono">${escapeHTML(preview.skipped)}</span></div></div><div class="table-wrap"><table class="table"><tbody>${preview.items.map((item) => `<tr><td>${escapeHTML(item.kind)}</td><td>${escapeHTML(item.name)}</td><td class="mono">${escapeHTML(item.action)}${item.reason ? ` (${escapeHTML(item.reason)})` : ""}</td></tr>`).join("")}</tbody></table></div>`;
+}
 // The expected host list is long and changes rarely, so the last one typed
 // is offered again.
 function rememberedExpectedHosts() {
@@ -6347,6 +6366,7 @@ async function action(a, el) {
       () => downloadExport(`/api/v1/alert-config/export${$("#export-secrets").checked ? "?secrets=include" : ""}`),
     );
   } else if (a === "import-alert-config") {
+    // The file and plan last checked; an apply sends both back.
     let checked = null;
     modal(
       "Import alert config",
@@ -6354,31 +6374,32 @@ async function action(a, el) {
       "Check file",
       false,
       async () => {
-        if (checked) {
-          await api("/api/v1/alert-config/import", { method: "POST", body: checked });
-          await hydrate();
-          closeModal();
-          toast("Import complete", "The alert config in the file is now in use.");
-          return true;
+        let text = checked?.text;
+        if (!text) {
+          const file = $("#import-file").files[0];
+          if (!file) throw new Error("Choose a file exported from KloudView.");
+          text = await file.text();
         }
-        const file = $("#import-file").files[0];
-        if (!file) throw new Error("Choose a file exported from KloudView.");
-        const text = await file.text();
-        let plan;
+        let step;
         try {
-          plan = await api("/api/v1/alert-config/import?dryRun=true", { method: "POST", body: text });
+          step = await stepAlertImport(text, checked?.plan);
         } catch (error) {
+          checked = null;
+          $("[data-confirm]").textContent = t("Check file");
           setHTML(
             $("#import-result"),
             `<div class="warning-box"><b>${escapeHTML(error.message)}</b><ul>${(error.problems || []).map((problem) => `<li>${escapeHTML(problem)}</li>`).join("")}</ul></div>`,
           );
           return true;
         }
-        checked = text;
-        setHTML(
-          $("#import-result"),
-          `<div class="spec-grid"><div class="spec"><label>Create</label><span class="mono">${escapeHTML(plan.created)}</span></div><div class="spec"><label>Replace</label><span class="mono">${escapeHTML(plan.updated)}</span></div><div class="spec"><label>Unchanged</label><span class="mono">${escapeHTML(plan.unchanged)}</span></div><div class="spec"><label>Skip</label><span class="mono">${escapeHTML(plan.skipped)}</span></div></div><div class="table-wrap"><table class="table"><tbody>${plan.items.map((item) => `<tr><td>${escapeHTML(item.kind)}</td><td>${escapeHTML(item.name)}</td><td class="mono">${escapeHTML(item.action)}${item.reason ? ` (${escapeHTML(item.reason)})` : ""}</td></tr>`).join("")}</tbody></table></div>`,
-        );
+        if (step.applied) {
+          await hydrate();
+          closeModal();
+          toast("Import complete", "The alert config in the file is now in use.");
+          return true;
+        }
+        checked = { text, plan: step.preview.plan };
+        setHTML($("#import-result"), alertImportPreview(step.preview, step.changed));
         $("[data-confirm]").textContent = t("Import");
         return true;
       },

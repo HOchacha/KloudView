@@ -44,6 +44,7 @@ export async function api(path, options = {}) {
     const payload = await response.json().catch(() => null);
     const error = new Error(payload?.error?.message || `API ${response.status}`);
     error.status = response.status;
+    error.code = payload?.error?.code;
     // An import refused in full lists every reason.
     error.problems = payload?.problems || [];
     throw error;
