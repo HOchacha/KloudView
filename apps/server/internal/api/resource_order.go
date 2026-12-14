@@ -28,7 +28,7 @@ var resourceSortKeys = map[string]func(domain.Resource) (sortValue, bool){
 		return sortValue{text: r.AgentID}, r.AgentID != ""
 	},
 	"updated": func(r domain.Resource) (sortValue, bool) {
-		return sortValue{number: float64(r.UpdatedAt.UnixNano())}, !r.UpdatedAt.IsZero()
+		return sortValue{nanos: r.UpdatedAt.UnixNano()}, !r.UpdatedAt.IsZero()
 	},
 }
 
@@ -38,6 +38,9 @@ var healthRank = map[domain.Health]float64{domain.HealthHealthy: 0, domain.Healt
 type sortValue struct {
 	text   string
 	number float64
+	// nanos holds a time exactly: as a float64, nanoseconds since 1970 are
+	// rounded to about 256ns, and updates that close together would tie.
+	nanos int64
 }
 
 func (a sortValue) compare(b sortValue) int {
@@ -50,7 +53,7 @@ func (a sortValue) compare(b sortValue) int {
 	case a.number > b.number:
 		return 1
 	}
-	return 0
+	return cmp.Compare(a.nanos, b.nanos)
 }
 
 // naturalCompare orders text with its digit runs read as numbers, so host-2
