@@ -127,7 +127,7 @@ function groupCards() {
   return `<div class="card-body"><div class="group-grid">${cards
     .map(
       (g) =>
-        `<div class="group-card ${state.overviewGroup === g.id ? "selected" : ""}" data-overview-group="${g.id || "all"}"><div class="group-top"><div class="group-name">${escapeHTML(g.name)}</div><span class="status-pill ${statusClass(g.status)}">${g.status}</span></div><div class="group-count">${g.count}<span class="muted" style="font:11px Inter"> resources</span></div><div class="stack"><span class="s-ok" style="width:${g.count ? (g.ok / g.count) * 100 : 0}%"></span><span class="s-warn" style="width:${g.count ? (g.warn / g.count) * 100 : 0}%"></span><span class="s-crit" style="width:${g.count ? (g.crit / g.count) * 100 : 0}%"></span><span class="s-unknown" style="width:${g.count ? ((g.unknown || 0) / g.count) * 100 : 0}%"></span></div><div class="group-foot"><span><b class="ok">${g.ok}</b> healthy · <b class="warn">${g.warn}</b> warn · <b class="critical">${g.crit}</b> crit</span><span>${g.unknown || 0} unknown</span></div></div>`,
+        `<div class="group-card ${state.overviewGroup === g.id ? "selected" : ""}" data-overview-group="${escapeHTML(g.id) || "all"}"><div class="group-top"><div class="group-name">${escapeHTML(g.name)}</div><span class="status-pill ${statusClass(g.status)}">${escapeHTML(g.status)}</span></div><div class="group-count">${escapeHTML(g.count)}<span class="muted" style="font:11px Inter"> resources</span></div><div class="stack"><span class="s-ok" style="width:${g.count ? (g.ok / g.count) * 100 : 0}%"></span><span class="s-warn" style="width:${g.count ? (g.warn / g.count) * 100 : 0}%"></span><span class="s-crit" style="width:${g.count ? (g.crit / g.count) * 100 : 0}%"></span><span class="s-unknown" style="width:${g.count ? ((g.unknown || 0) / g.count) * 100 : 0}%"></span></div><div class="group-foot"><span><b class="ok">${escapeHTML(g.ok)}</b> healthy · <b class="warn">${escapeHTML(g.warn)}</b> warn · <b class="critical">${escapeHTML(g.crit)}</b> crit</span><span>${escapeHTML(g.unknown) || 0} unknown</span></div></div>`,
     )
     .join("")}</div></div>`;
 }
@@ -174,7 +174,7 @@ function attention() {
       ? items
           .map(
             (it) =>
-              `<div class="attention"${it.resource ? ` data-live-resource="${escapeHTML(it.resource)}"` : ""}><i class="sev ${it.sev === "warn" ? "warn" : ""}"></i><div><div class="att-title">${escapeHTML(it.title)}</div><div class="att-desc">${escapeHTML(it.desc)}</div></div><div class="att-time">${it.time}</div></div>`,
+              `<div class="attention"${it.resource ? ` data-live-resource="${escapeHTML(it.resource)}"` : ""}><i class="sev ${it.sev === "warn" ? "warn" : ""}"></i><div><div class="att-title">${escapeHTML(it.title)}</div><div class="att-desc">${escapeHTML(it.desc)}</div></div><div class="att-time">${escapeHTML(it.time)}</div></div>`,
           )
           .join("")
       : '<div class="empty">All resources healthy · no active alerts</div>'
@@ -216,7 +216,7 @@ function heatmap(tier) {
           : state.metric === "health"
             ? cell.health === "warning"
               ? "warn"
-              : cell.health
+              : escapeHTML(cell.health)
             : state.metric === "network"
               ? value > 0
                 ? "busy"
@@ -275,7 +275,7 @@ function chart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${latest.count} samples in bucket</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(latest.count)} samples in bucket</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 // Throughput chart: bytes/s on its own axis, scaled to peak.
@@ -313,7 +313,7 @@ function liveResourceKpis() {
   // The same figure as Capacity & usage and the utilization page: the online
   // hosts' share of cores and memory in use. Guests and processes run on
   // those hosts, so their load is already in it.
-  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${m.count} hosts reporting · ${m.observedAt ? formatTime(m.observedAt) : "waiting"}</div><div class="grid kpis">${kpi("LIVE CPU", fmt(m.cpuAvg), `Of host cores · busiest ${fmt(m.cpuMax)}`, usageTone(m.cpuAvg))}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Of host memory · busiest ${fmt(m.memoryMax)}`, usageTone(m.memoryAvg))}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean across hosts · fullest ${fmt(m.diskMax)}`, usageTone(m.diskAvg))}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
+  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${escapeHTML(m.count)} hosts reporting · ${m.observedAt ? formatTime(m.observedAt) : "waiting"}</div><div class="grid kpis">${kpi("LIVE CPU", fmt(m.cpuAvg), `Of host cores · busiest ${fmt(m.cpuMax)}`, usageTone(m.cpuAvg))}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Of host memory · busiest ${fmt(m.memoryMax)}`, usageTone(m.memoryAvg))}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean across hosts · fullest ${fmt(m.diskMax)}`, usageTone(m.diskAvg))}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
 }
 // Verdict banner: current overall state.
 function statusHero() {
@@ -325,7 +325,7 @@ function statusHero() {
   return `<div class="status-hero ${level}${target ? " clickable" : ""}"${target ? ` data-page="${target}"` : ""}><div class="hero-verdict"><span class="hero-glyph">${glyph}</span><div><div class="hero-title">${title}${target ? ' <span class="hero-cta">→</span>' : ""}</div><div class="hero-sub">${sub}</div></div></div><div class="hero-stats">${stats
     .map(
       (stat) =>
-        `<div class="hero-stat"><div class="hs-value ${stat.tone}">${stat.value}</div><div class="hs-label">${escapeHTML(stat.label)}</div></div>`,
+        `<div class="hero-stat"><div class="hs-value ${escapeHTML(stat.tone)}">${escapeHTML(stat.value)}</div><div class="hs-label">${escapeHTML(stat.label)}</div></div>`,
     )
     .join("")}</div></div>`;
 }
@@ -340,7 +340,7 @@ function capacitySummary() {
     `<div class="cap-metric"><div class="cap-head"><span>${label}</span><b class="${usageTone(pct)}">${pct.toFixed(1)}%</b></div>${bar(pct, usageTone(pct))}<div class="muted mono">${sub}</div></div>`;
   return card(
     "Capacity & usage",
-    `<div class="card-body cap-grid">${metricCell("CPU of capacity", f.cpu, `${f.coresUsed.toFixed(1)} / ${f.coresTotal} cores · ${(f.coresTotal - f.coresUsed).toFixed(0)} free`)}${metricCell("Memory of capacity", f.memory, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`)}<div class="cap-flags"><div><b class="${f.saturated ? "critical" : "ok"}">${f.saturated}</b><span class="muted">saturated</span></div><div><b class="${f.idle ? "warn" : ""}">${f.idle}</b><span class="muted">idle</span></div></div></div>`,
+    `<div class="card-body cap-grid">${metricCell("CPU of capacity", f.cpu, `${f.coresUsed.toFixed(1)} / ${escapeHTML(f.coresTotal)} cores · ${(f.coresTotal - f.coresUsed).toFixed(0)} free`)}${metricCell("Memory of capacity", f.memory, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`)}<div class="cap-flags"><div><b class="${f.saturated ? "critical" : "ok"}">${escapeHTML(f.saturated)}</b><span class="muted">saturated</span></div><div><b class="${f.idle ? "warn" : ""}">${escapeHTML(f.idle)}</b><span class="muted">idle</span></div></div></div>`,
     `<button class="btn btn-sm" data-page="utilization">View utilization</button>`,
     "span-2",
   );
@@ -356,7 +356,7 @@ function overview() {
         ).filter(Boolean),
       ),
     ],
-    seg = `<div class="seg">${groupTypes.map((type) => `<button data-group-type="${type}" class="${state.groupBy === type ? "active" : ""}">${type[0].toUpperCase() + type.slice(1)}</button>`).join("")}</div>`;
+    seg = `<div class="seg">${groupTypes.map((type) => `<button data-group-type="${escapeHTML(type)}" class="${state.groupBy === type ? "active" : ""}">${escapeHTML(type[0].toUpperCase() + type.slice(1))}</button>`).join("")}</div>`;
   // Tiers the payload actually carries, so the segment does not flicker as
   // the health chips narrow what is counted. A fleet with none of them at all
   // keeps the standard set rather than losing the control entirely.
@@ -377,7 +377,7 @@ function overview() {
     count: candidates.filter((cell) => cell.type === type).length,
   }));
   const heatTier = heatmapTier(heatTypes, state.heatmapType, state.heatmapTypePinned);
-  const typeSeg = `<div class="seg heat-type-seg">${heatTypes.map((tier) => `<button data-heatmap-type="${escapeHTML(tier.type)}" class="${heatTier === tier.type ? "active" : ""}">${escapeHTML(tier.label)} <span class="seg-count mono">${tier.count}</span></button>`).join("")}</div>`;
+  const typeSeg = `<div class="seg heat-type-seg">${heatTypes.map((tier) => `<button data-heatmap-type="${escapeHTML(tier.type)}" class="${heatTier === tier.type ? "active" : ""}">${escapeHTML(tier.label)} <span class="seg-count mono">${escapeHTML(tier.count)}</span></button>`).join("")}</div>`;
   let metric = `<div class="seg"><button data-metric="health" class="${state.metric === "health" ? "active" : ""}">Health</button><button data-metric="cpu" class="${state.metric === "cpu" ? "active" : ""}">CPU</button><button data-metric="memory" class="${state.metric === "memory" ? "active" : ""}">Memory</button><button data-metric="disk" class="${state.metric === "disk" ? "active" : ""}">Disk</button><button data-metric="network" class="${state.metric === "network" ? "active" : ""}">Network</button></div>`,
     fleetFilters = `<div class="filterbar"><button class="filter-chip ${state.overviewGroup === "all" ? "active" : ""}" data-overview-group="all">All groups</button>${["all", "healthy", "warning", "critical", "unknown"].map((health) => `<button class="filter-chip ${state.overviewHealth === health && !state.anomaliesOnly ? "active" : ""}" data-overview-health="${health}">${health === "all" ? "All states" : health}</button>`).join("")}<button class="filter-chip ${state.anomaliesOnly ? "active" : ""}" data-overview-anomalies="true">Anomalies first</button></div>`;
   return (
@@ -436,8 +436,8 @@ function liveResourceTable(data, table, pickable = false) {
         health = m.health || r.health || "unknown";
       // A terminated resource is a record: its last health is history, not state.
       if (r.terminatedAt)
-        return `<tr class="row-terminated" data-live-resource="${r.id}">${pickCell(r)}<td class="row-head"><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r, true))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
-      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${r.id}">${pickCell(r)}<td class="row-head"><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r, true))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatTime(r.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
+        return `<tr class="row-terminated" data-live-resource="${escapeHTML(r.id)}">${pickCell(r)}<td class="row-head"><div class="resource"><span class="resource-icon">${escapeHTML(String(r.type).slice(0, 2).toUpperCase())}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r, true))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${escapeHTML(r.agentId) || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
+      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${escapeHTML(r.id)}">${pickCell(r)}<td class="row-head"><div class="resource"><span class="resource-icon">${escapeHTML(String(r.type).slice(0, 2).toUpperCase())}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r, true))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${escapeHTML(health)}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${escapeHTML(r.agentId) || "—"}</td><td class="mono muted">${formatTime(r.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${escapeHTML(r.id)}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${escapeHTML(r.id)}">Delete</button>`}</td></tr>`;
     })
     .join("") ||
     (!state.apiOnline
@@ -451,7 +451,7 @@ function liveResourceTable(data, table, pickable = false) {
 function resourcePickBar() {
   const count = state.resourcesPicked.length;
   if (!count) return "";
-  const total = state.liveResourceTotal || 0;
+  const total = Number(state.liveResourceTotal) || 0;
   return `<div class="filterbar attach-bar"><span><b class="mono">${count}</b> <span>${count === 1 ? "resource selected" : "resources selected"}</span></span>${total > count ? `<button class="btn btn-sm" data-action="pick-all-resources">Select all ${total} matching</button>` : ""}<button class="btn" data-action="bulk-set-tag">Set tag…</button><button class="btn" data-action="bulk-remove-tag">Remove tag…</button><button class="btn" data-action="bulk-add-group">Add to group…</button><button class="btn btn-danger" data-action="bulk-delete-resources">Delete…</button><button class="btn" data-action="clear-resource-picks">Clear</button></div>`;
 }
 
@@ -485,7 +485,7 @@ async function bulkResources(change) {
 function infrastructure() {
   // Server-side match covers name, id, type, and tags; no second filter here.
   let data = state.liveFilteredResources,
-    pageStart = state.liveResourceTotal ? state.resourceOffset + 1 : 0,
+    pageStart = state.liveResourceTotal ? Number(state.resourceOffset) + 1 : 0,
     pageEnd = Math.min(
       state.resourceOffset + data.length,
       state.liveResourceTotal,
@@ -496,7 +496,7 @@ function infrastructure() {
       "Browse and manage every physical, virtual, and container resource",
       `<button class="btn" data-action="export">${icon("download")}Export</button>`,
     ) +
-    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, "resources", true)}${pager("resources", state.resourceOffset, state.liveResourceTotal)}`, "")}`
+    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${escapeHTML(state.liveResourceTotal)} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, "resources", true)}${pager("resources", state.resourceOffset, state.liveResourceTotal)}`, "")}`
   );
 }
 
@@ -687,7 +687,7 @@ function liveResourceDetailPage() {
           ? activity
               .map(
                 (e) =>
-                  `<div class="relation-node"><span class="resource-icon">${e.kind}</span><div>${escapeHTML(e.title)}<div class="muted"><span>${escapeHTML(e.status)}</span> · <span>${escapeHTML(e.who)}</span></div></div><span class="mono muted" style="margin-left:auto">${formatWhen(e.when)}</span></div>`,
+                  `<div class="relation-node"><span class="resource-icon">${escapeHTML(e.kind)}</span><div>${escapeHTML(e.title)}<div class="muted"><span>${escapeHTML(e.status)}</span> · <span>${escapeHTML(e.who)}</span></div></div><span class="mono muted" style="margin-left:auto">${formatWhen(e.when)}</span></div>`,
               )
               .join("")
           : '<div class="empty">No task or session recorded for this resource</div>'
@@ -723,7 +723,7 @@ function liveResourceDetailPage() {
     "Sub-resources",
     `${subFilterbar}<div class="table-wrap"><table class="table"><thead><tr>${subTable.head}</tr></thead><tbody>${subRows}</tbody></table></div>${subPage.bar}`,
     can("relations", "create")
-      ? `<button class="btn btn-sm" data-action="attach-resource" data-host-id="${resource.id}">Attach resource</button>`
+      ? `<button class="btn btn-sm" data-action="attach-resource" data-host-id="${escapeHTML(resource.id)}">Attach resource</button>`
       : "",
   );
 
@@ -815,10 +815,10 @@ function liveResourceDetailPage() {
   const headBadges = `<span class="status-pill ${healthTone(health)}">${escapeHTML(health)}</span>${alerts.length ? `<span class="status-pill critical">${alerts.length} active alerts</span>` : ""}`;
   return `<div class="breadcrumb"><button class="link" data-page="infrastructure">Infrastructure</button> / <span>${escapeHTML(resource.name)}</span></div>${pageHead(
     `${escapeHTML(resource.name)} ${headBadges}`,
-    `${resource.type} · ${escapeHTML(groupName)} · ${resource.id}`,
+    `${escapeHTML(resource.type)} · ${escapeHTML(groupName)} · ${escapeHTML(resource.id)}`,
     `${maintenanceWindows(state.liveAlertSilences, resource.id).length ? `<button class="btn" data-action="end-maintenance" data-resource-id="${escapeHTML(resource.id)}" data-target-name="${escapeHTML(resource.name || "")}">End maintenance</button>` : `<button class="btn" data-action="resource-maintenance" data-resource-id="${escapeHTML(resource.id)}">Maintenance…</button>`}${resource.agentId && ["node", "hypervisor"].includes(resource.type) ? '<button class="btn btn-primary" data-action="connect-terminal">Open terminal</button>' : ""}`,
     true,
-  )}<div class="grid kpis">${kpi("CPU", pct(metric.cpu), isProcess || isContainer ? "Share of all cores" : isGuest ? (guestCores ? `Share of ${guestCores} vCPU` : "Share of its own cores") : ofTotal(shareOf(cap?.cores, metric.cpu), cap?.cores, "cores") || "Share of all cores", band(metric.cpu), "", metric.cpu)}${kpi("MEMORY", pct(metric.memory), isProcess ? ofTotal(guestMemoryUsed, hostMemoryOf(resource)) || "Share of installed memory" : isGuest ? ofTotal(guestMemoryUsed, guestMemory) || (isContainer ? "Share of installed memory" : "Share of assigned memory") : ofTotal(shareOf(cap?.memoryBytes, metric.memory), cap?.memoryBytes) || "Share of installed memory", band(metric.memory), "", metric.memory)}${isGuest ? "" : kpi("DISK", pct(metric.disk), ofTotal((diskTotal * Number(metric.disk || 0)) / 100, diskTotal) || "Share of disk capacity", band(metric.disk), "", metric.disk)}${isProcess ? kpi("THREADS", resource.attributes?.threads || "—", "Running now") : kpi("NETWORK", rates ? `<span class="kpi-split"><span>↓ ${formatBytes(rates.rx)}/s</span><span>↑ ${formatBytes(rates.tx)}/s</span></span>` : formatBytes(metric.network || 0) + "/s", rates ? "Receive / transmit" : "Receive and transmit")}</div>${tabBar}${body}`;
+  )}<div class="grid kpis">${kpi("CPU", pct(metric.cpu), isProcess || isContainer ? "Share of all cores" : isGuest ? (guestCores ? `Share of ${guestCores} vCPU` : "Share of its own cores") : ofTotal(shareOf(cap?.cores, metric.cpu), cap?.cores, "cores") || "Share of all cores", band(metric.cpu), "", metric.cpu)}${kpi("MEMORY", pct(metric.memory), isProcess ? ofTotal(guestMemoryUsed, hostMemoryOf(resource)) || "Share of installed memory" : isGuest ? ofTotal(guestMemoryUsed, guestMemory) || (isContainer ? "Share of installed memory" : "Share of assigned memory") : ofTotal(shareOf(cap?.memoryBytes, metric.memory), cap?.memoryBytes) || "Share of installed memory", band(metric.memory), "", metric.memory)}${isGuest ? "" : kpi("DISK", pct(metric.disk), ofTotal((diskTotal * Number(metric.disk || 0)) / 100, diskTotal) || "Share of disk capacity", band(metric.disk), "", metric.disk)}${isProcess ? kpi("THREADS", escapeHTML(resource.attributes?.threads || "—"), "Running now") : kpi("NETWORK", rates ? `<span class="kpi-split"><span>↓ ${formatBytes(rates.rx)}/s</span><span>↑ ${formatBytes(rates.tx)}/s</span></span>` : formatBytes(metric.network || 0) + "/s", rates ? "Receive / transmit" : "Receive and transmit")}</div>${tabBar}${body}`;
 }
 
 // One incident can be the reason for several alerts.
@@ -919,11 +919,11 @@ function utilizationPage() {
   );
   const chip = (key, label) =>
     `<button class="filter-chip ${filter === key ? "active" : ""}" data-util-filter="${key}">${label}</button>`;
-  const filterbar = `<div class="filterbar"><input id="util-filter" placeholder="Filter nodes…" value="${escapeHTML(state.utilQuery || "")}">${chip("all", `All nodes ${u.nodes.length}`)}${chip("saturated", `Saturated ${f.saturated}`)}${chip("idle", `Idle ${f.idle}`)}</div>`;
+  const filterbar = `<div class="filterbar"><input id="util-filter" placeholder="Filter nodes…" value="${escapeHTML(state.utilQuery || "")}">${chip("all", `All nodes ${u.nodes.length}`)}${chip("saturated", `Saturated ${escapeHTML(f.saturated)}`)}${chip("idle", `Idle ${escapeHTML(f.idle)}`)}</div>`;
   // Same vocabulary as the map legend, so a state reads identically in both.
   const badge = (s) =>
-    `<span class="status-pill ${s === "saturated" ? "critical" : s === "idle" ? "warn" : "ok"}">${LOAD_LABELS[s] || s}</span>`;
-  const kpis = `<div class="grid kpis">${kpi("TOTAL CPU", `${f.cpu.toFixed(1)}%`, `${f.coresUsed.toFixed(1)} / ${f.coresTotal} cores`, usageTone(f.cpu))}${kpi("TOTAL MEMORY", `${f.memory.toFixed(1)}%`, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`, usageTone(f.memory))}${kpi("CPU HEADROOM", `${(f.coresTotal - f.coresUsed).toFixed(0)}`, "cores available")}${kpi("IDLE", String(f.idle), "under 10% used", f.idle ? "warn" : "")}${kpi("SATURATED", String(f.saturated), "over 85% used", f.saturated ? "critical" : "ok")}</div>`;
+    `<span class="status-pill ${s === "saturated" ? "critical" : s === "idle" ? "warn" : "ok"}">${LOAD_LABELS[s] || escapeHTML(s)}</span>`;
+  const kpis = `<div class="grid kpis">${kpi("TOTAL CPU", `${f.cpu.toFixed(1)}%`, `${f.coresUsed.toFixed(1)} / ${escapeHTML(f.coresTotal)} cores`, usageTone(f.cpu))}${kpi("TOTAL MEMORY", `${f.memory.toFixed(1)}%`, `${formatBytes(f.memUsedBytes)} / ${formatBytes(f.memTotalBytes)}`, usageTone(f.memory))}${kpi("CPU HEADROOM", `${(f.coresTotal - f.coresUsed).toFixed(0)}`, "cores available")}${kpi("IDLE", escapeHTML(f.idle), "under 10% used", f.idle ? "warn" : "")}${kpi("SATURATED", escapeHTML(f.saturated), "over 85% used", f.saturated ? "critical" : "ok")}</div>`;
   const loadRank = (s) => Object.keys(LOAD_LABELS).indexOf(s);
   const nodeTable = sortedTable("utilNodes", filtered, [
     { key: "name", label: "Node", value: (n) => n.name },
@@ -939,7 +939,7 @@ function utilizationPage() {
     ? nodePage.slice
         .map(
           (n) =>
-            `<tr data-live-resource="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span><div>${escapeHTML(n.name)}<div class="muted mono">${n.cores ? `${n.cores} cores · ${formatBytes(n.memoryBytes)}` : "no inventory"}</div></div></div></td><td>${badge(n.state)}</td><td class="mono num">${n.cpu.toFixed(1)}%</td><td class="mono num">${n.memory.toFixed(1)}%</td><td class="mono num">${n.disk.toFixed(1)}%</td><td class="mono num">${n.cores ? `${n.coresUsed.toFixed(1)} / ${n.cores}` : "—"}</td><td class="mono num">${formatBytes(n.network)}/s</td></tr>`,
+            `<tr data-live-resource="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span><div>${escapeHTML(n.name)}<div class="muted mono">${n.cores ? `${escapeHTML(n.cores)} cores · ${formatBytes(n.memoryBytes)}` : "no inventory"}</div></div></div></td><td>${badge(n.state)}</td><td class="mono num">${n.cpu.toFixed(1)}%</td><td class="mono num">${n.memory.toFixed(1)}%</td><td class="mono num">${n.disk.toFixed(1)}%</td><td class="mono num">${n.cores ? `${n.coresUsed.toFixed(1)} / ${escapeHTML(n.cores)}` : "—"}</td><td class="mono num">${formatBytes(n.network)}/s</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="7"><div class="empty">No nodes</div></td></tr>';
@@ -957,7 +957,7 @@ function utilizationPage() {
     ? groupTable.rows
         .map(
           (g) =>
-            `<tr><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div></td><td class="mono">${escapeHTML(g.type)}</td><td class="mono num">${g.nodes}</td><td class="mono num">${g.cpu.toFixed(1)}%</td><td class="mono num">${g.memory.toFixed(1)}%</td><td class="mono num">${g.disk.toFixed(1)}%</td><td class="mono num">${g.idle}</td><td class="mono num">${g.saturated}</td></tr>`,
+            `<tr><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div></td><td class="mono">${escapeHTML(g.type)}</td><td class="mono num">${escapeHTML(g.nodes)}</td><td class="mono num">${g.cpu.toFixed(1)}%</td><td class="mono num">${g.memory.toFixed(1)}%</td><td class="mono num">${g.disk.toFixed(1)}%</td><td class="mono num">${escapeHTML(g.idle)}</td><td class="mono num">${escapeHTML(g.saturated)}</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="8"><div class="empty">No groups</div></td></tr>';
@@ -966,7 +966,7 @@ function utilizationPage() {
       ? `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">Avg CPU</th><th class="num">Avg Mem</th>${extra.head}</tr></thead><tbody>${list
           .map(
             (n) =>
-              `<tr data-live-resource="${n.id}"><td><div class="resource"><span class="resource-icon">${String(n.type).slice(0, 2).toUpperCase()}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${n.avgCpu.toFixed(1)}%</td><td class="mono num">${n.avgMemory.toFixed(1)}%</td>${extra.cell(n)}</tr>`,
+              `<tr data-live-resource="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${n.avgCpu.toFixed(1)}%</td><td class="mono num">${n.avgMemory.toFixed(1)}%</td>${extra.cell(n)}</tr>`,
           )
           .join("")}</tbody></table></div>`
       : `<div class="empty">${extra.empty}</div>`;
@@ -976,17 +976,17 @@ function utilizationPage() {
     '<div class="section-label">Rightsizing</div>' +
     card(
       "Reclaim candidates",
-      `${recRows(reclaimNodes, { head: '<th class="num">Reclaimable</th>', cell: (n) => `<td class="mono num">${n.cores} cores · ${formatBytes(n.memoryBytes)}</td>`, empty: "No sustained-idle nodes" })}`,
-      `<span class="muted">${f.reclaim} nodes · ${f.reclaimCores.toFixed(0)} cores · ${formatBytes(f.reclaimMemBytes)}</span>`,
+      `${recRows(reclaimNodes, { head: '<th class="num">Reclaimable</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores)} cores · ${formatBytes(n.memoryBytes)}</td>`, empty: "No sustained-idle nodes" })}`,
+      `<span class="muted">${escapeHTML(f.reclaim)} nodes · ${f.reclaimCores.toFixed(0)} cores · ${formatBytes(f.reclaimMemBytes)}</span>`,
     ) +
     '<div style="height:12px"></div>' +
     card(
       "Scale candidates",
-      `${recRows(scaleNodes, { head: '<th class="num">Cores</th>', cell: (n) => `<td class="mono num">${n.cores || "—"}</td>`, empty: "No sustained-saturated nodes" })}`,
-      `<span class="muted">${f.scale} nodes</span>`,
+      `${recRows(scaleNodes, { head: '<th class="num">Cores</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores) || "—"}</td>`, empty: "No sustained-saturated nodes" })}`,
+      `<span class="muted">${escapeHTML(f.scale)} nodes</span>`,
     );
   const series = u.series || [];
-  const forecastThresholdPct = (u.forecast || [])[0]?.threshold || 85;
+  const forecastThresholdPct = Number((u.forecast || [])[0]?.threshold) || 85;
   const clampPct = (v) => Math.max(0, Math.min(100, Number(v) || 0));
   const horizon = (fx) => {
     if (fx.daysToFull < 0)
@@ -1001,7 +1001,7 @@ function utilizationPage() {
           : d < 730
             ? `~${Math.round(d / 30)} months`
             : "> 2 years";
-    return { text: `Reaches ${fx.threshold}% in ${t}`, tone: d < 14 ? "critical" : d < 60 ? "warn" : "ok" };
+    return { text: `Reaches ${escapeHTML(fx.threshold)}% in ${t}`, tone: d < 14 ? "critical" : d < 60 ? "warn" : "ok" };
   };
   const fcell = (label, metric) => {
     const fx = (u.forecast || []).find((x) => x.metric === metric);
@@ -1010,7 +1010,7 @@ function utilizationPage() {
     const dir = fx.slopePerDay > 0.05 ? "up" : fx.slopePerDay < -0.05 ? "down" : "";
     const arrow = dir === "up" ? "▲" : dir === "down" ? "▼" : "▬";
     const sign = fx.slopePerDay >= 0 ? "+" : "";
-    return `<div class="forecast-cell"><div class="forecast-head"><span class="muted">${label}</span><span class="status-pill ${h.tone}">${h.text}</span></div><div class="forecast-metrics"><span>Now <b>${fx.current.toFixed(1)}%</b></span><span>Trend <b class="trend-${dir || "flat"}">${arrow} ${sign}${fx.slopePerDay.toFixed(2)}%/day</b></span><span>In 30 days <b>${fx.projected30d.toFixed(1)}%</b></span><span class="muted">confidence ${fx.confidence}</span></div></div>`;
+    return `<div class="forecast-cell"><div class="forecast-head"><span class="muted">${label}</span><span class="status-pill ${h.tone}">${h.text}</span></div><div class="forecast-metrics"><span>Now <b>${fx.current.toFixed(1)}%</b></span><span>Trend <b class="trend-${dir || "flat"}">${arrow} ${sign}${fx.slopePerDay.toFixed(2)}%/day</b></span><span>In 30 days <b>${fx.projected30d.toFixed(1)}%</b></span><span class="muted">confidence ${escapeHTML(fx.confidence)}</span></div></div>`;
   };
   const netPeak = Math.max(1, ...series.map((p) => Number(p.network || 0)));
   const headroomY = (118 - forecastThresholdPct * 1.12).toFixed(1);
@@ -1153,7 +1153,7 @@ function networkTab() {
     ? groups
         .map(
           (g) =>
-            `<tr class="${state.netGroup === g.id ? "picked" : ""}" data-net-group="${escapeHTML(g.id)}"><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div></td><td class="mono">${escapeHTML(g.type)}</td><td class="mono num">${g.nodes}</td><td class="mono num">${rate(g.rx)}</td><td class="mono num">${rate(g.tx)}</td><td>${bar(total(g), groupPeak)}</td></tr>`,
+            `<tr class="${state.netGroup === g.id ? "picked" : ""}" data-net-group="${escapeHTML(g.id)}"><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div></td><td class="mono">${escapeHTML(g.type)}</td><td class="mono num">${escapeHTML(g.nodes)}</td><td class="mono num">${rate(g.rx)}</td><td class="mono num">${rate(g.tx)}</td><td>${bar(total(g), groupPeak)}</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="6"><div class="empty">No groups hold a host</div></td></tr>';
@@ -1167,7 +1167,7 @@ function networkTab() {
     ? nodePage.slice
         .map((n) => {
           const nic = (n.uplinks || [])[0];
-          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${String(n.type).slice(0, 2).toUpperCase()}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num">${n.guestCount ? `${n.guestCount} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
+          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num">${n.guestCount ? `${escapeHTML(n.guestCount)} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
         })
         .join("")
     : '<tr><td colspan="7"><div class="empty">No hosts report network</div></td></tr>';
@@ -1369,7 +1369,7 @@ function workloadsSection(workloads, badge) {
               item.network === null
                 ? `<td class="mono num muted">—</td>`
                 : `<td class="mono num" title="${escapeHTML(`RX ${formatBytes(item.networkRx)}/s · TX ${formatBytes(item.networkTx)}/s`)}">${formatBytes(item.network)}/s</td>`
-            }<td class="mono num">${item.processes || "—"}</td></tr>`,
+            }<td class="mono num">${escapeHTML(item.processes) || "—"}</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="10"><div class="empty">No workload matches the current filters</div></td></tr>';
@@ -1529,11 +1529,11 @@ function infraMapPage() {
         ? `<div class="map-children">${kids
             .map(
               (k) =>
-                `<span class="map-chip ${childTone(k)}" data-live-resource="${k.id}" title="${escapeHTML(k.name)}"><i class="dot"></i>${k.type === "vm" ? "VM" : "CT"} ${escapeHTML(k.name)}</span>`,
+                `<span class="map-chip ${childTone(k)}" data-live-resource="${escapeHTML(k.id)}" title="${escapeHTML(k.name)}"><i class="dot"></i>${k.type === "vm" ? "VM" : "CT"} ${escapeHTML(k.name)}</span>`,
             )
             .join("")}</div>`
         : "";
-    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-expanded="${open}" aria-label="${open ? "Hide guests" : "Show guests"}" title="${open ? "Hide guests" : "Show guests"}">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${guestTags(kids)}${childChips}</div>`;
+    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${escapeHTML(n.id)}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${escapeHTML(n.id)}" aria-expanded="${open}" aria-label="${open ? "Hide guests" : "Show guests"}" title="${open ? "Hide guests" : "Show guests"}">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${guestTags(kids)}${childChips}</div>`;
   };
 
   // Name/group text filter combined with a load-state filter.
@@ -1594,7 +1594,7 @@ function infraMapPage() {
       ? `<span class="filterbar-spacer"></span>${orderedDims
           .map(
             (d) =>
-              `<button class="filter-chip ${d === dim ? "active" : ""}" data-map-group-by="${d}">By ${d}</button>`,
+              `<button class="filter-chip ${d === dim ? "active" : ""}" data-map-group-by="${escapeHTML(d)}">By ${escapeHTML(d)}</button>`,
           )
           .join("")}`
       : ""
@@ -1640,10 +1640,10 @@ function groupsPage(mode = "all") {
               return `<tr><td><div class="resource"><span class="resource-icon">GR</span>${escapeHTML(g.name)}</div>${
                 g.mode === "dynamic"
                   ? `<div class="muted mono">${Object.entries(g.selector || {})
-                      .map(([key, value]) => `${key}=${value}`)
+                      .map(([key, value]) => `${escapeHTML(key)}=${escapeHTML(value)}`)
                       .join(", ")}</div>`
                   : ""
-              }</td><td>${g.type}</td><td><span class="status-pill ${g.mode === "dynamic" ? "warn" : ""}">${g.mode || "static"}</span></td><td class="mono muted">${g.path || "—"}</td><td class="mono">${count}</td><td><button class="btn btn-sm" data-action="manage-members" data-group-id="${g.id}">Members</button> <button class="btn btn-sm" data-action="edit-group" data-group-id="${g.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${g.id}">Delete</button></td></tr>`;
+              }</td><td>${escapeHTML(g.type)}</td><td><span class="status-pill ${g.mode === "dynamic" ? "warn" : ""}">${escapeHTML(g.mode) || "static"}</span></td><td class="mono muted">${escapeHTML(g.path) || "—"}</td><td class="mono">${count}</td><td><button class="btn btn-sm" data-action="manage-members" data-group-id="${escapeHTML(g.id)}">Members</button> <button class="btn btn-sm" data-action="edit-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
             })
             .join("")
         : `<tr><td colspan="6"><div class="empty">No groups configured</div></td></tr>`
@@ -1671,7 +1671,7 @@ function tagsPage() {
       "Tag index used by dynamic groups, alert selectors, and access scopes",
       `<button class="btn btn-primary" data-action="create-resource">+ Add tagged resource</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Key</th><th>Value</th><th>Resources</th><th>Types</th><th>Action</th></tr></thead><tbody>${tags.length ? tags.map((tag) => `<tr><td class="mono">${tag.key}</td><td><span class="scope-badge">${tag.value}</span></td><td>${tag.resources.length}</td><td>${[...new Set(tag.resources.map((resource) => resource.type))].join(", ")}</td><td><button class="btn btn-sm" data-tag-query="${tag.key}=${tag.value}">View resources</button></td></tr>`).join("") : '<tr><td colspan="5"><div class="empty">No resource tags</div></td></tr>'}</tbody></table></div></div>`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Key</th><th>Value</th><th>Resources</th><th>Types</th><th>Action</th></tr></thead><tbody>${tags.length ? tags.map((tag) => `<tr><td class="mono">${escapeHTML(tag.key)}</td><td><span class="scope-badge">${escapeHTML(tag.value)}</span></td><td>${tag.resources.length}</td><td>${escapeHTML([...new Set(tag.resources.map((resource) => resource.type))].join(", "))}</td><td><button class="btn btn-sm" data-tag-query="${escapeHTML(tag.key)}=${escapeHTML(tag.value)}">View resources</button></td></tr>`).join("") : '<tr><td colspan="5"><div class="empty">No resource tags</div></td></tr>'}</tbody></table></div></div>`
   );
 }
 
@@ -1691,10 +1691,10 @@ function rolloutBanner() {
   }
   const tone = stalled.length ? "warn" : rollout.onTarget === rollout.total ? "ok" : "";
   const headline = stalled.length
-    ? `${stalled.length} of ${rollout.total} agents have not taken ${escapeHTML(rollout.target)}`
+    ? `${stalled.length} of ${escapeHTML(rollout.total)} agents have not taken ${escapeHTML(rollout.target)}`
     : rollout.onTarget === rollout.total
       ? `Every agent is on ${escapeHTML(rollout.target)}`
-      : `${rollout.onTarget} of ${rollout.total} agents are on ${escapeHTML(rollout.target)}`;
+      : `${escapeHTML(rollout.onTarget)} of ${escapeHTML(rollout.total)} agents are on ${escapeHTML(rollout.target)}`;
   const names = stalled.length
     ? `<div class="hero-sub mono">${stalled.map(escapeHTML).join(", ")}</div>`
     : "";
@@ -1710,7 +1710,7 @@ function fleetPage() {
   );
   // From the overview, which counts every kind: the resource list the console
   // keeps leaves processes out, so counting it said "0 processes".
-  const count = (type) => state.liveOverview?.types?.[type] || 0;
+  const count = (type) => Number(state.liveOverview?.types?.[type]) || 0;
   const inventoryOf = (a) => invByAgent.get(a.id) || {};
   const table = sortedTable("agents", data, [
     {
@@ -1740,7 +1740,7 @@ function fleetPage() {
         ? table.rows
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${escapeHTML(inv.cpuCount)} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
@@ -1782,7 +1782,7 @@ function agentInventoryPage() {
         `<button class="tab ${key === agentTab ? "active" : ""}" data-agent-tab="${key}">${label} <span class="count-badge">${specCount(d, key)}</span></button>`,
     )
     .join("")}</div>`;
-  return `<div class="breadcrumb"><button class="link" data-page="fleet">Agents</button> / <span>${agent?.hostname || report.agentId}</span></div>${pageHead(agent?.hostname || "Agent inventory", `${platform ? `${escapeHTML(platform)} · ` : ""}Observed ${formatDateTime(report.observedAt)}`, `${node ? `<button class="btn" data-live-resource="${escapeHTML(node.id)}">Open node</button>` : ""}<button class="btn btn-primary" data-action="create-operation" data-target-id="${escapeHTML(node?.id || "")}">Refresh inventory</button>`)}<div class="grid kpis">${kpi("CPU CORES", String(d.cpuCount || 0), used(usage?.cpu) || d.arch || "—")}${kpi("MEMORY", formatBytes(d.memoryBytes), used(usage?.memory) || "Installed capacity")}${kpi("DISKS", String((d.disks || []).length), used(usage?.disk) || "Block devices")}${kpi("NETWORK", String((d.interfaces || []).length), "Interfaces")}${kpi("PROCESSES", String((d.processes || []).length), "Running on this host")}</div>${agentTabs}${machineSpecs(d, agentTab)}`;
+  return `<div class="breadcrumb"><button class="link" data-page="fleet">Agents</button> / <span>${escapeHTML(agent?.hostname) || escapeHTML(report.agentId)}</span></div>${pageHead(escapeHTML(agent?.hostname || "Agent inventory"), `${platform ? `${escapeHTML(platform)} · ` : ""}Observed ${formatDateTime(report.observedAt)}`, `${node ? `<button class="btn" data-live-resource="${escapeHTML(node.id)}">Open node</button>` : ""}<button class="btn btn-primary" data-action="create-operation" data-target-id="${escapeHTML(node?.id || "")}">Refresh inventory</button>`)}<div class="grid kpis">${kpi("CPU CORES", escapeHTML(d.cpuCount || 0), used(usage?.cpu) || escapeHTML(d.arch || "—"))}${kpi("MEMORY", formatBytes(d.memoryBytes), used(usage?.memory) || "Installed capacity")}${kpi("DISKS", String((d.disks || []).length), used(usage?.disk) || "Block devices")}${kpi("NETWORK", String((d.interfaces || []).length), "Interfaces")}${kpi("PROCESSES", String((d.processes || []).length), "Running on this host")}</div>${agentTabs}${machineSpecs(d, agentTab)}`;
 }
 
 // Inventory sections: hardware is what the machine is, runtime what it runs.
@@ -1876,9 +1876,9 @@ function specCard(d, section) {
   const shown = items.slice(0, SPEC_ROW_CAP);
   const align = (i) => (section.numeric?.includes(i) ? ' class="num mono"' : "");
   return card(
-    section.title,
+    escapeHTML(section.title),
     items.length
-      ? `<div class="table-wrap scroll-list"><table class="table compact"><thead><tr>${section.columns.map((c, i) => `<th${align(i)}>${c}</th>`).join("")}</tr></thead><tbody data-i18n-skip>${shown
+      ? `<div class="table-wrap scroll-list"><table class="table compact"><thead><tr>${section.columns.map((c, i) => `<th${align(i)}>${escapeHTML(c)}</th>`).join("")}</tr></thead><tbody data-i18n-skip>${shown
           .map(
             (item) =>
               `<tr>${section.row(item).map((value, i) => `<td${align(i)}>${escapeHTML(String(value ?? "—"))}</td>`).join("")}</tr>`,
@@ -1909,7 +1909,7 @@ function rolesPage() {
       "Manage permissions by operational responsibility",
       `<button class="btn" data-action="test-access">Test access</button><button class="btn btn-primary" data-action="create-role">+ Create role</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Role</th><th>Type</th><th>Permissions</th><th>Usage</th><th>Actions</th></tr></thead><tbody>${data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">RB</span>${escapeHTML(r.name)}</div></td><td>${r.system ? "System" : "Custom"}</td><td>${r.permissions.map((p) => `<span class="tag">${p.resource}:${p.action}</span>`).join(" ")}</td><td class="mono">${state.liveBindings.filter((b) => b.roleId === r.id).length} bindings</td><td><button class="btn btn-sm" data-action="edit-role" data-role-id="${r.id}">${r.system ? "View" : "Edit"}</button>${r.system ? "" : ` <button class="btn btn-sm btn-danger" data-action="delete-role" data-target-name="${escapeHTML(r.name || "")}" data-role-id="${r.id}">Delete</button>`}</td></tr>`).join("")}</tbody></table></div></div>`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Role</th><th>Type</th><th>Permissions</th><th>Usage</th><th>Actions</th></tr></thead><tbody>${data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">RB</span>${escapeHTML(r.name)}</div></td><td>${r.system ? "System" : "Custom"}</td><td>${r.permissions.map((p) => `<span class="tag">${escapeHTML(p.resource)}:${escapeHTML(p.action)}</span>`).join(" ")}</td><td class="mono">${state.liveBindings.filter((b) => b.roleId === r.id).length} bindings</td><td><button class="btn btn-sm" data-action="edit-role" data-role-id="${escapeHTML(r.id)}">${r.system ? "View" : "Edit"}</button>${r.system ? "" : ` <button class="btn btn-sm btn-danger" data-action="delete-role" data-target-name="${escapeHTML(r.name || "")}" data-role-id="${escapeHTML(r.id)}">Delete</button>`}</td></tr>`).join("")}</tbody></table></div></div>`
   );
 }
 
@@ -1924,11 +1924,11 @@ function scopesPage() {
     `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Scope</th><th>Hierarchy paths</th><th>Tag selector</th><th>Usage</th><th>Actions</th></tr></thead><tbody>${data
       .map(
         (s) =>
-          `<tr><td><div class="resource"><span class="resource-icon">SC</span>${escapeHTML(s.name)}</div></td><td>${(s.paths || []).map((p) => `<span class="scope-badge">${p}</span>`).join(" ") || "—"}</td><td>${
+          `<tr><td><div class="resource"><span class="resource-icon">SC</span>${escapeHTML(s.name)}</div></td><td>${(s.paths || []).map((p) => `<span class="scope-badge">${escapeHTML(p)}</span>`).join(" ") || "—"}</td><td>${
             Object.entries(s.tags || {})
-              .map(([k, v]) => `${k}=${v}`)
+              .map(([k, v]) => `${escapeHTML(k)}=${escapeHTML(v)}`)
               .join(", ") || "—"
-          }</td><td class="mono">${state.liveBindings.filter((b) => b.scopeId === s.id).length} bindings</td><td><button class="btn btn-sm" data-action="edit-scope" data-scope-id="${s.id}">${s.system ? "View" : "Edit"}</button>${s.system ? "" : ` <button class="btn btn-sm btn-danger" data-action="delete-scope" data-target-name="${escapeHTML(s.name || "")}" data-scope-id="${s.id}">Delete</button>`}</td></tr>`,
+          }</td><td class="mono">${state.liveBindings.filter((b) => b.scopeId === s.id).length} bindings</td><td><button class="btn btn-sm" data-action="edit-scope" data-scope-id="${escapeHTML(s.id)}">${s.system ? "View" : "Edit"}</button>${s.system ? "" : ` <button class="btn btn-sm btn-danger" data-action="delete-scope" data-target-name="${escapeHTML(s.name || "")}" data-scope-id="${escapeHTML(s.id)}">Delete</button>`}</td></tr>`,
       )
       .join("")}</tbody></table></div></div>`
   );
@@ -1944,7 +1944,7 @@ function bindingsPage() {
       "Assign roles to users and teams within hierarchy scopes",
       `<button class="btn btn-primary" data-action="create-binding">+ Create binding</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Subject</th><th>Role</th><th>Scope</th><th>Expires</th><th>Created</th><th>Actions</th></tr></thead><tbody>${state.liveBindings.length ? state.liveBindings.map((b) => `<tr><td><div class="resource"><span class="resource-icon">ID</span>${users.has(b.subjectId) ? `<button class="link" data-open-user="${escapeHTML(b.subjectId)}">${escapeHTML(b.subjectId)}</button>` : escapeHTML(b.subjectId)}</div></td><td>${roles.get(b.roleId) || b.roleId}</td><td><span class="scope-badge">${scopes.get(b.scopeId) || b.scopeId}</span></td><td class="mono muted">${b.expiresAt ? formatDateTime(b.expiresAt) : "Never"}</td><td class="mono muted">${formatDate(b.createdAt)}</td><td><button class="btn btn-sm" data-action="edit-binding" data-binding-id="${b.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-binding" data-target-name="${escapeHTML(b.subjectId || "")}" data-binding-id="${b.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">No role bindings</div></td></tr>`}</tbody></table></div></div>`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Subject</th><th>Role</th><th>Scope</th><th>Expires</th><th>Created</th><th>Actions</th></tr></thead><tbody>${state.liveBindings.length ? state.liveBindings.map((b) => `<tr><td><div class="resource"><span class="resource-icon">ID</span>${users.has(b.subjectId) ? `<button class="link" data-open-user="${escapeHTML(b.subjectId)}">${escapeHTML(b.subjectId)}</button>` : escapeHTML(b.subjectId)}</div></td><td>${escapeHTML(roles.get(b.roleId) || b.roleId)}</td><td><span class="scope-badge">${escapeHTML(scopes.get(b.scopeId) || b.scopeId)}</span></td><td class="mono muted">${b.expiresAt ? formatDateTime(b.expiresAt) : "Never"}</td><td class="mono muted">${formatDate(b.createdAt)}</td><td><button class="btn btn-sm" data-action="edit-binding" data-binding-id="${escapeHTML(b.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-binding" data-target-name="${escapeHTML(b.subjectId || "")}" data-binding-id="${escapeHTML(b.id)}">Delete</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">No role bindings</div></td></tr>`}</tbody></table></div></div>`
   );
 }
 
@@ -1978,7 +1978,7 @@ function operationsPage() {
       `<button class="btn" data-action="refresh-data">Refresh</button><button class="btn" data-action="create-batch">+ New batch…</button><button class="btn btn-primary" data-action="create-operation">+ Run diagnostic</button>`,
     ) +
     batchCards() +
-    `<div class="grid kpis">${tile("all", "ALL TASKS", String(all.length), "Every request", count("failed") ? "" : "calm")}${tile("running", "RUNNING", String(count("running")), "Executing now", "info")}${tile("awaiting_approval", "AWAITING APPROVAL", String(count("awaiting_approval")), "Blocked on review", "warn")}${tile("failed", "FAILED", String(count("failed")), "Needs attention", count("failed") ? "critical" : "calm")}</div><div class="filterbar"><input id="op-filter" placeholder="Filter by task, target, requester, or reason…" value="${escapeHTML(state.opQuery || "")}">${status === "all" && !query ? "" : `<span class="mono muted">${data.length} of ${all.length}</span>`}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? slice.map((o) => `<tr data-action="view-operation" data-operation-id="${escapeHTML(o.id)}"><td><div class="resource"><span class="resource-icon">OP</span><div>${escapeHTML(o.type)}<div class="muted line-clip">${escapeHTML(o.reason || o.id)}</div></div></div></td><td class="${statusTone(o.status)}"><i class="dot"></i>${statusText(o.status)}</td><td>${o.targetIds.map((id) => `<button class="link mono" data-live-resource="${escapeHTML(id)}">${escapeHTML(id)}</button>`).join(", ")}</td><td>${escapeHTML(o.requestedBy)}</td><td class="mono muted">${formatWhen(o.updatedAt)}</td><td>${o.status === "awaiting_approval" ? `<button class="btn btn-sm btn-primary" data-action="approve-operation" data-operation-id="${escapeHTML(o.id)}">Approve</button>` : `<button class="btn btn-sm" data-action="view-operation" data-operation-id="${escapeHTML(o.id)}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No task matches this filter" : "No operations requested"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("all", "ALL TASKS", String(all.length), "Every request", count("failed") ? "" : "calm")}${tile("running", "RUNNING", String(count("running")), "Executing now", "info")}${tile("awaiting_approval", "AWAITING APPROVAL", String(count("awaiting_approval")), "Blocked on review", "warn")}${tile("failed", "FAILED", String(count("failed")), "Needs attention", count("failed") ? "critical" : "calm")}</div><div class="filterbar"><input id="op-filter" placeholder="Filter by task, target, requester, or reason…" value="${escapeHTML(state.opQuery || "")}">${status === "all" && !query ? "" : `<span class="mono muted">${data.length} of ${all.length}</span>`}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? slice.map((o) => `<tr data-action="view-operation" data-operation-id="${escapeHTML(o.id)}"><td><div class="resource"><span class="resource-icon">OP</span><div>${escapeHTML(o.type)}<div class="muted line-clip">${escapeHTML(o.reason || o.id)}</div></div></div></td><td class="${statusTone(o.status)}"><i class="dot"></i>${escapeHTML(statusText(o.status))}</td><td>${o.targetIds.map((id) => `<button class="link mono" data-live-resource="${escapeHTML(id)}">${escapeHTML(id)}</button>`).join(", ")}</td><td>${escapeHTML(o.requestedBy)}</td><td class="mono muted">${formatWhen(o.updatedAt)}</td><td>${o.status === "awaiting_approval" ? `<button class="btn btn-sm btn-primary" data-action="approve-operation" data-operation-id="${escapeHTML(o.id)}">Approve</button>` : `<button class="btn btn-sm" data-action="view-operation" data-operation-id="${escapeHTML(o.id)}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No task matches this filter" : "No operations requested"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -2089,15 +2089,15 @@ function incidentDetailPage() {
           const r = resourcesById.get(id),
             m = cells.get(id) || {},
             health = m.health || r?.health || "unknown";
-          return `<tr data-live-resource="${id}"><td><div class="resource"><span class="resource-icon">${(r?.type || "rl").slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r?.name || id)}<div class="muted mono">${escapeHTML(r?.type || id)}</div></div></div></td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td class="mono num">${pct(m, "cpu")}</td><td class="mono num">${pct(m, "memory")}</td><td class="mono num">${pct(m, "disk")}</td></tr>`;
+          return `<tr data-live-resource="${escapeHTML(id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML((r?.type || "rl").slice(0, 2).toUpperCase())}</span><div>${escapeHTML(r?.name || id)}<div class="muted mono">${escapeHTML(r?.type || id)}</div></div></div></td><td class="${healthTone(health)}"><i class="dot"></i>${escapeHTML(health)}</td><td class="mono num">${pct(m, "cpu")}</td><td class="mono num">${pct(m, "memory")}</td><td class="mono num">${pct(m, "disk")}</td></tr>`;
         })
         .join("")
     : '<tr><td colspan="5"><div class="empty">No resource linked to this incident</div></td></tr>';
-  return `<div class="breadcrumb"><button class="link" data-page="incidents">Incidents</button> / <span>${escapeHTML(incident.id)}</span></div>${pageHead(incident.title, incident.description || "Infrastructure incident", `<button class="btn" data-action="add-incident-note">+ Note</button><button class="btn" data-action="edit-incident">Edit</button><button class="btn btn-primary" data-action="change-incident-status">Change status</button><button class="btn btn-danger" data-action="delete-incident" data-target-name="${escapeHTML(incident.title || "")}">Delete</button>`, true)}${card(
+  return `<div class="breadcrumb"><button class="link" data-page="incidents">Incidents</button> / <span>${escapeHTML(incident.id)}</span></div>${pageHead(escapeHTML(incident.title), escapeHTML(incident.description || "Infrastructure incident"), `<button class="btn" data-action="add-incident-note">+ Note</button><button class="btn" data-action="edit-incident">Edit</button><button class="btn btn-primary" data-action="change-incident-status">Change status</button><button class="btn btn-danger" data-action="delete-incident" data-target-name="${escapeHTML(incident.title || "")}">Delete</button>`, true)}${card(
     "Affected resources",
     `<div class="table-wrap"><table class="table"><thead><tr><th>Resource</th><th>Health</th><th class="num">CPU</th><th class="num">Memory</th><th class="num">Disk</th></tr></thead><tbody>${affectedRows}</tbody></table></div>`,
     `<span class="muted">Click a row to inspect</span>`,
-  )}<div style="height:12px"></div><div class="detail-layout"><div>${card("Incident timeline", `<div class="card-body">${incidentTimelineBody(incident)}</div>`)}</div><div>${card("Incident details", `<div class="spec-grid"><div class="spec"><label>Status</label><span class="warn">${incident.status}</span></div><div class="spec"><label>Severity</label><span class="critical">${incident.severity}</span></div><div class="spec"><label>Commander</label><span>${incident.commander || "Unassigned"}</span></div><div class="spec"><label>Resources</label><span>${affected.length}</span></div></div>`)}<div style="height:12px"></div>${card("Linked alerts", `<div class="card-body">${
+  )}<div style="height:12px"></div><div class="detail-layout"><div>${card("Incident timeline", `<div class="card-body">${incidentTimelineBody(incident)}</div>`)}</div><div>${card("Incident details", `<div class="spec-grid"><div class="spec"><label>Status</label><span class="warn">${escapeHTML(incident.status)}</span></div><div class="spec"><label>Severity</label><span class="critical">${escapeHTML(incident.severity)}</span></div><div class="spec"><label>Commander</label><span>${escapeHTML(incident.commander) || "Unassigned"}</span></div><div class="spec"><label>Resources</label><span>${affected.length}</span></div></div>`)}<div style="height:12px"></div>${card("Linked alerts", `<div class="card-body">${
     linkedAlerts.length
       ? linkedAlerts
           .map(
@@ -2159,7 +2159,7 @@ function ruleCondition(rule) {
   const watch = WATCH_TEXT[rule.kind];
   if (watch) {
     const targets = watchTargetLabels(rule).join(", ");
-    return `<span title="${escapeHTML(`Fires when any of ${targets} ${watch.verb} for ${rule.duration}`)}"><span>${watch.option}</span> <span class="mono" data-i18n-skip>${escapeHTML(targets)}</span></span>`;
+    return `<span title="${escapeHTML(`Fires when any of ${targets} ${watch.verb} for ${rule.duration}`)}"><span>${escapeHTML(watch.option)}</span> <span class="mono" data-i18n-skip>${escapeHTML(targets)}</span></span>`;
   }
   return `<span title="${escapeHTML(`Fires when ${metricLabel(rule.metric)} stays ${rule.operator} ${thresholdLabel(rule)} for ${rule.duration}`)}"><span>${escapeHTML(metricLabel(rule.metric))}</span> <span class="mono">${escapeHTML(rule.operator)} ${escapeHTML(thresholdLabel(rule))}</span></span>`;
 }
@@ -2192,9 +2192,9 @@ function notificationRoutingPage() {
   let channels = new Map(state.liveNotificationChannels.map((item) => [item.id, item.name]));
   const del = pagedList(state.liveNotificationDeliveries, "deliveries");
   return pageHead("Alert delivery", "Inhibition policies, webhook routes, and delivery status", `<button class="btn" data-action="create-inhibition">+ Inhibition</button><button class="btn" data-action="create-channel">+ Channel</button><button class="btn btn-primary" data-action="create-route">+ Route</button>`) +
-    `<div class="card"><div class="card-head"><div class="card-title">Inhibition policies</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Source</th><th>Target</th><th>Scope</th><th>Equal labels</th><th>Actions</th></tr></thead><tbody>${state.liveAlertInhibitions.length ? state.liveAlertInhibitions.map((item) => `<tr><td>${escapeHTML(item.name)}</td><td class="critical">${item.sourceSeverity}</td><td class="warn">${item.targetSeverity}</td><td class="mono">${escapeHTML(item.scopePath || "*")}</td><td class="mono">${escapeHTML((item.equalLabels || []).join(", ") || "same resource")}</td><td><button class="btn btn-sm" data-action="edit-inhibition" data-id="${item.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-inhibition" data-target-name="${escapeHTML(item.name || "")}" data-id="${item.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No inhibition policies</div></td></tr>'}</tbody></table></div></div><div style="height:12px"></div>` +
-    `<div class="detail-layout"><div class="card"><div class="card-head"><div class="card-title">Webhook channels</div></div><div class="card-body">${state.liveNotificationChannels.length ? state.liveNotificationChannels.map((item) => `<div class="relation-node"><span class="resource-icon">WH</span><div><b>${escapeHTML(item.name)}</b><div class="mono muted">${escapeHTML(item.url)}</div></div><button class="btn btn-sm" style="margin-left:auto" data-action="edit-channel" data-id="${item.id}">Edit</button><button class="btn btn-sm btn-danger" data-action="delete-channel" data-target-name="${escapeHTML(item.name || "")}" data-id="${item.id}">Delete</button></div>`).join("") : '<div class="empty">No channels</div>'}</div></div><div class="card"><div class="card-head"><div class="card-title">Routes</div></div><div class="card-body">${state.liveNotificationRoutes.length ? state.liveNotificationRoutes.map((item) => `<div class="relation-node"><span class="resource-icon">RT</span><div><b>${escapeHTML(item.name)}</b><div class="muted">${escapeHTML((item.severities || []).join(", ") || "all severities")} · ${(item.channelIds || []).map((id) => escapeHTML(channels.get(id) || id)).join(", ")}</div></div><button class="btn btn-sm" style="margin-left:auto" data-action="edit-route" data-id="${item.id}">Edit</button><button class="btn btn-sm btn-danger" data-action="delete-route" data-target-name="${escapeHTML(item.name || "")}" data-id="${item.id}">Delete</button></div>`).join("") : '<div class="empty">No routes</div>'}</div></div></div><div style="height:12px"></div>` +
-    `<div class="card"><div class="card-head"><div class="card-title">Recent deliveries</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Alert</th><th>Event</th><th>Channel</th><th>Status</th><th>Attempts</th></tr></thead><tbody>${state.liveNotificationDeliveries.length ? del.slice.map((item) => `<tr><td class="mono muted">${formatTime(item.createdAt)}</td><td class="mono">${item.alertId}</td><td>${item.event}</td><td>${escapeHTML(channels.get(item.channelId) || item.channelId)}</td><td class="${item.status === "succeeded" ? "ok" : item.status === "failed" ? "critical" : "warn"}">${item.status}</td><td>${item.attempts}</td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No deliveries</div></td></tr>'}</tbody></table></div>${del.bar}</div>`;
+    `<div class="card"><div class="card-head"><div class="card-title">Inhibition policies</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Source</th><th>Target</th><th>Scope</th><th>Equal labels</th><th>Actions</th></tr></thead><tbody>${state.liveAlertInhibitions.length ? state.liveAlertInhibitions.map((item) => `<tr><td>${escapeHTML(item.name)}</td><td class="critical">${escapeHTML(item.sourceSeverity)}</td><td class="warn">${escapeHTML(item.targetSeverity)}</td><td class="mono">${escapeHTML(item.scopePath || "*")}</td><td class="mono">${escapeHTML((item.equalLabels || []).join(", ") || "same resource")}</td><td><button class="btn btn-sm" data-action="edit-inhibition" data-id="${escapeHTML(item.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-inhibition" data-target-name="${escapeHTML(item.name || "")}" data-id="${escapeHTML(item.id)}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No inhibition policies</div></td></tr>'}</tbody></table></div></div><div style="height:12px"></div>` +
+    `<div class="detail-layout"><div class="card"><div class="card-head"><div class="card-title">Webhook channels</div></div><div class="card-body">${state.liveNotificationChannels.length ? state.liveNotificationChannels.map((item) => `<div class="relation-node"><span class="resource-icon">WH</span><div><b>${escapeHTML(item.name)}</b><div class="mono muted">${escapeHTML(item.url)}</div></div><button class="btn btn-sm" style="margin-left:auto" data-action="edit-channel" data-id="${escapeHTML(item.id)}">Edit</button><button class="btn btn-sm btn-danger" data-action="delete-channel" data-target-name="${escapeHTML(item.name || "")}" data-id="${escapeHTML(item.id)}">Delete</button></div>`).join("") : '<div class="empty">No channels</div>'}</div></div><div class="card"><div class="card-head"><div class="card-title">Routes</div></div><div class="card-body">${state.liveNotificationRoutes.length ? state.liveNotificationRoutes.map((item) => `<div class="relation-node"><span class="resource-icon">RT</span><div><b>${escapeHTML(item.name)}</b><div class="muted">${escapeHTML((item.severities || []).join(", ") || "all severities")} · ${(item.channelIds || []).map((id) => escapeHTML(channels.get(id) || id)).join(", ")}</div></div><button class="btn btn-sm" style="margin-left:auto" data-action="edit-route" data-id="${escapeHTML(item.id)}">Edit</button><button class="btn btn-sm btn-danger" data-action="delete-route" data-target-name="${escapeHTML(item.name || "")}" data-id="${escapeHTML(item.id)}">Delete</button></div>`).join("") : '<div class="empty">No routes</div>'}</div></div></div><div style="height:12px"></div>` +
+    `<div class="card"><div class="card-head"><div class="card-title">Recent deliveries</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Alert</th><th>Event</th><th>Channel</th><th>Status</th><th>Attempts</th></tr></thead><tbody>${state.liveNotificationDeliveries.length ? del.slice.map((item) => `<tr><td class="mono muted">${formatTime(item.createdAt)}</td><td class="mono">${escapeHTML(item.alertId)}</td><td>${escapeHTML(item.event)}</td><td>${escapeHTML(channels.get(item.channelId) || item.channelId)}</td><td class="${item.status === "succeeded" ? "ok" : item.status === "failed" ? "critical" : "warn"}">${escapeHTML(item.status)}</td><td>${escapeHTML(item.attempts)}</td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No deliveries</div></td></tr>'}</tbody></table></div>${del.bar}</div>`;
 }
 
 function runbooksPage() {
@@ -2226,7 +2226,7 @@ function runbooksPage() {
       `<button class="btn btn-primary" data-action="create-runbook">+ Create runbook</button>`,
     ) +
     execKpis +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Runbook</th><th>Risk</th><th>Steps</th><th>Description</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">RB</span>${escapeHTML(r.name)}</div></td><td><span class="status-pill ${r.risk === "high" ? "critical" : r.risk === "low" ? "ok" : "warn"}">${escapeHTML(riskText(r.risk))}</span></td><td class="mono">${r.steps.length}</td><td>${r.description || "—"}</td><td><button class="btn btn-sm" data-action="execute-runbook" data-runbook-id="${r.id}">Run</button> <button class="btn btn-sm" data-action="edit-runbook" data-runbook-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-runbook" data-target-name="${escapeHTML(r.name || "")}" data-runbook-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="5"><div class="empty">No runbooks configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div><div class="card"><div class="card-head"><div class="card-title">Recent executions</div><input id="exec-filter" class="head-filter" placeholder="Filter executions…" value="${escapeHTML(state.execQuery || "")}"></div><div class="table-wrap"><table class="table"><thead><tr><th>Runbook</th><th>Status</th><th>Target</th><th>Steps</th><th>Requested by</th><th>Ran at</th><th>Action</th></tr></thead><tbody>${executions.length ? exec.slice.map((e) => `<tr data-action="view-execution" data-execution-id="${e.id}"><td><div class="resource"><span class="resource-icon">EX</span><div>${runbookName.has(e.runbookId) ? escapeHTML(runbookName.get(e.runbookId)) : e.runbookName ? `${escapeHTML(e.runbookName)} <span class="muted">(deleted)</span>` : '<span class="muted">Deleted runbook</span>'}<div class="muted mono">${e.id}</div></div></div></td><td class="${statusTone(e.status)}"><i class="dot"></i>${statusText(e.status)}</td><td class="mono">${e.targetIds.join(", ")}</td><td>${e.operationIds.length}</td><td>${e.requestedBy}</td><td class="mono muted">${formatWhen(e.updatedAt || e.createdAt)}</td><td>${e.status === "awaiting_approval" ? `<button class="btn btn-sm" data-action="approve-runbook" data-execution-id="${e.id}">Approve</button>` : `<button class="btn btn-sm" data-action="view-execution" data-execution-id="${e.id}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${state.liveExecutions.length ? "No execution matches this filter" : "No executions"}</div></td></tr>`}</tbody></table></div>${exec.bar}</div>`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Runbook</th><th>Risk</th><th>Steps</th><th>Description</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">RB</span>${escapeHTML(r.name)}</div></td><td><span class="status-pill ${r.risk === "high" ? "critical" : r.risk === "low" ? "ok" : "warn"}">${escapeHTML(riskText(r.risk))}</span></td><td class="mono">${r.steps.length}</td><td>${escapeHTML(r.description) || "—"}</td><td><button class="btn btn-sm" data-action="execute-runbook" data-runbook-id="${escapeHTML(r.id)}">Run</button> <button class="btn btn-sm" data-action="edit-runbook" data-runbook-id="${escapeHTML(r.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-runbook" data-target-name="${escapeHTML(r.name || "")}" data-runbook-id="${escapeHTML(r.id)}">Delete</button></td></tr>`).join("") : `<tr><td colspan="5"><div class="empty">No runbooks configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div><div class="card"><div class="card-head"><div class="card-title">Recent executions</div><input id="exec-filter" class="head-filter" placeholder="Filter executions…" value="${escapeHTML(state.execQuery || "")}"></div><div class="table-wrap"><table class="table"><thead><tr><th>Runbook</th><th>Status</th><th>Target</th><th>Steps</th><th>Requested by</th><th>Ran at</th><th>Action</th></tr></thead><tbody>${executions.length ? exec.slice.map((e) => `<tr data-action="view-execution" data-execution-id="${escapeHTML(e.id)}"><td><div class="resource"><span class="resource-icon">EX</span><div>${runbookName.has(e.runbookId) ? escapeHTML(runbookName.get(e.runbookId)) : e.runbookName ? `${escapeHTML(e.runbookName)} <span class="muted">(deleted)</span>` : '<span class="muted">Deleted runbook</span>'}<div class="muted mono">${escapeHTML(e.id)}</div></div></div></td><td class="${statusTone(e.status)}"><i class="dot"></i>${escapeHTML(statusText(e.status))}</td><td class="mono">${escapeHTML(e.targetIds.join(", "))}</td><td>${e.operationIds.length}</td><td>${escapeHTML(e.requestedBy)}</td><td class="mono muted">${formatWhen(e.updatedAt || e.createdAt)}</td><td>${e.status === "awaiting_approval" ? `<button class="btn btn-sm" data-action="approve-runbook" data-execution-id="${escapeHTML(e.id)}">Approve</button>` : `<button class="btn btn-sm" data-action="view-execution" data-execution-id="${escapeHTML(e.id)}">View</button>`}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${state.liveExecutions.length ? "No execution matches this filter" : "No executions"}</div></td></tr>`}</tbody></table></div>${exec.bar}</div>`
   );
 }
 
@@ -2284,7 +2284,7 @@ function managedTerminalPage() {
       ? `<div class="tabbar">${activeSessions
           .map(
             (s) =>
-              `<button class="tab ${active?.id === s.id ? "active" : ""}" data-term-tab="${s.id}">${escapeHTML(s.targetId)} <span class="muted mono">#${s.id.slice(-4)}</span></button>`,
+              `<button class="tab ${active?.id === s.id ? "active" : ""}" data-term-tab="${escapeHTML(s.id)}">${escapeHTML(s.targetId)} <span class="muted mono">#${escapeHTML(s.id.slice(-4))}</span></button>`,
           )
           .join("")}</div>`
       : "";
@@ -2292,7 +2292,7 @@ function managedTerminalPage() {
     ? sessions.slice
         .map(
           (s) =>
-            `<tr><td><div class="resource"><span class="resource-icon">TS</span><div><button class="link" data-live-resource="${escapeHTML(s.targetId)}">${escapeHTML(s.targetId)}</button><div class="muted mono">${s.id}</div></div></div></td><td>${escapeHTML(s.requestedBy)}</td><td><span class="status-pill ${statusTone(s.status)}">${statusText(s.status)}</span></td><td>${s.approvedBy ? escapeHTML(s.approvedBy) : "—"}</td><td class="mono muted">${formatWhen(s.createdAt)}</td><td class="mono muted">${s.closedAt ? formatWhen(s.closedAt) : "—"}</td><td>${s.status === "awaiting_approval" ? (s.requestedBy === state.subject && !can("terminal", "approve-self") ? `<span class="muted" title="Separation of duties: a different user must approve your own request">Needs another approver</span>` : `<button class="btn btn-sm btn-primary" data-action="approve-terminal" data-session-id="${s.id}">Approve</button>`) : `<button class="btn btn-sm" data-action="view-terminal-recording" data-session-id="${s.id}">Recording</button> <button class="btn btn-sm btn-danger" data-action="delete-terminal-recording" data-session-id="${s.id}">Delete</button>`}</td></tr>`,
+            `<tr><td><div class="resource"><span class="resource-icon">TS</span><div><button class="link" data-live-resource="${escapeHTML(s.targetId)}">${escapeHTML(s.targetId)}</button><div class="muted mono">${escapeHTML(s.id)}</div></div></div></td><td>${escapeHTML(s.requestedBy)}</td><td><span class="status-pill ${statusTone(s.status)}">${escapeHTML(statusText(s.status))}</span></td><td>${s.approvedBy ? escapeHTML(s.approvedBy) : "—"}</td><td class="mono muted">${formatWhen(s.createdAt)}</td><td class="mono muted">${s.closedAt ? formatWhen(s.closedAt) : "—"}</td><td>${s.status === "awaiting_approval" ? (s.requestedBy === state.subject && !can("terminal", "approve-self") ? `<span class="muted" title="Separation of duties: a different user must approve your own request">Needs another approver</span>` : `<button class="btn btn-sm btn-primary" data-action="approve-terminal" data-session-id="${escapeHTML(s.id)}">Approve</button>`) : `<button class="btn btn-sm" data-action="view-terminal-recording" data-session-id="${escapeHTML(s.id)}">Recording</button> <button class="btn btn-sm btn-danger" data-action="delete-terminal-recording" data-session-id="${escapeHTML(s.id)}">Delete</button>`}</td></tr>`,
         )
         .join("")
     : '<tr><td colspan="7"><div class="empty">No sessions requested</div></td></tr>';
@@ -2544,7 +2544,7 @@ function waitingNote(totals, containerTotal) {
 // Memory holds a day, so the longer choices are only offered when the server
 // keeps more.
 function logWindowControls() {
-  const days = state.logHistoryDays;
+  const days = Number(state.logHistoryDays) || 0;
   const windows = [
     [60, "Last hour"],
     [360, "Last 6 hours"],
@@ -2577,13 +2577,13 @@ function liveLogsSection(nodes, target, level, query, scope) {
   let dropped = 0;
   for (const window of counters) {
     for (const [name, count] of Object.entries(window.counts || {}))
-      totals[name] = (totals[name] || 0) + count;
+      totals[name] = (totals[name] || 0) + Number(count || 0);
     // Counted apart from the host's because it is read apart. One combined
     // number is dominated by whichever application talks most and answers to
     // no read anyone can make.
     for (const count of Object.values(window.containers || {}))
       containerTotal += Number(count || 0);
-    dropped += window.dropped || 0;
+    dropped += Number(window.dropped || 0);
   }
   // The window the server actually holds. Without a history streamed logs
   // live in memory only, so a restart starts it over; asking for 24 hours does
@@ -2632,7 +2632,7 @@ function liveLogsSection(nodes, target, level, query, scope) {
     ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Time</th><th>Node</th><th>Unit</th><th>Severity</th><th>Message</th></tr></thead><tbody data-i18n-skip>${logPage.slice
         .map(
           (line) =>
-            `<tr><td class="mono muted">${formatWhen(line.at)}</td><td class="mono">${escapeHTML(resourceName(line.nodeId))}</td><td class="mono">${escapeHTML(line.unit || "—")}</td><td class="${line.priority <= 3 ? "critical" : "warn"}"><i class="dot"></i>${escapeHTML(t(PRIORITY_LABELS[line.priority] || String(line.priority)))}</td><td class="log-message">${escapeHTML(line.message)}${line.repeat ? ` <span class="tag-chip">×${line.repeat + 1}</span>` : ""}</td></tr>`,
+            `<tr><td class="mono muted">${formatWhen(line.at)}</td><td class="mono">${escapeHTML(resourceName(line.nodeId))}</td><td class="mono">${escapeHTML(line.unit || "—")}</td><td class="${line.priority <= 3 ? "critical" : "warn"}"><i class="dot"></i>${escapeHTML(t(PRIORITY_LABELS[line.priority] || String(line.priority)))}</td><td class="log-message">${escapeHTML(line.message)}${line.repeat ? ` <span class="tag-chip">×${escapeHTML(line.repeat) + 1}</span>` : ""}</td></tr>`,
         )
         .join("")}</tbody></table></div>${logPage.bar}`
     : `<div class="empty">${LOG_EMPTY[scope] || LOG_EMPTY.live}${waitingNote(totals, containerTotal)}</div>`;
@@ -2648,7 +2648,7 @@ function liveLogsSection(nodes, target, level, query, scope) {
   // Counters cover every severity; only login and kernel lines are shipped.
   // Stated, so the chips beside the list are not read as lines being withheld.
   const note = volume
-    ? `<div class="page-sub" style="margin:-4px 0 12px">Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node.${state.logHistoryDays && !state.logHistoryDown ? ` Kept for ${state.logHistoryDays} days.` : windowStart ? ` Held since ${formatDateTime(windowStart)}.` : ""}</div>`
+    ? `<div class="page-sub" style="margin:-4px 0 12px">Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node.${state.logHistoryDays && !state.logHistoryDown ? ` Kept for ${escapeHTML(state.logHistoryDays)} days.` : windowStart ? ` Held since ${formatDateTime(windowStart)}.` : ""}</div>`
     : "";
   const down = state.logHistoryDown
     ? `<div class="warning-box">The log history cannot be read right now. Showing what this server has held in memory since it started.</div>`
@@ -2763,7 +2763,7 @@ function logsPage() {
     `<div class="grid kpis">${tile("all", "LINES", "Read from the node")}${tile("error", "ERRORS", "Failures and denials", count("error") ? "critical" : "calm")}${tile("warn", "WARNINGS", "Warnings", count("warn") ? "warn" : "calm")}${tile("auth", "ACCESS", "Sessions and sudo")}</div>` +
     card(
       capture
-        ? `${LOG_READ_SOURCES.find(([key]) => key === state.logReadSource)?.[1] || "Read"} · ${resourceName(target)}`
+        ? `${LOG_READ_SOURCES.find(([key]) => key === state.logReadSource)?.[1] || "Read"} · ${escapeHTML(resourceName(target))}`
         : "Logs",
       `${controls}${attachBar}<div class="term-body">${body}</div>`,
       capture?.capturedAt ? `<span class="muted">${formatWhen(capture.capturedAt)}</span>` : "",
@@ -2812,7 +2812,7 @@ function usersPage() {
           ? users
               .map(
                 (u) =>
-                  `<tr><td class="mono">${escapeHTML(u.username)}</td><td>${escapeHTML(u.displayName || "")}</td><td class="${u.status === "active" ? "ok" : "muted"}"><i class="dot"></i>${u.status}</td><td class="mono muted">${formatDate(u.createdAt)}</td><td><button class="btn btn-sm" data-action="edit-user" data-user-id="${u.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-user" data-target-name="${escapeHTML(u.username || "")}" data-user-id="${u.id}">Delete</button></td></tr>`,
+                  `<tr><td class="mono">${escapeHTML(u.username)}</td><td>${escapeHTML(u.displayName || "")}</td><td class="${u.status === "active" ? "ok" : "muted"}"><i class="dot"></i>${escapeHTML(u.status)}</td><td class="mono muted">${formatDate(u.createdAt)}</td><td><button class="btn btn-sm" data-action="edit-user" data-user-id="${escapeHTML(u.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-user" data-target-name="${escapeHTML(u.username || "")}" data-user-id="${escapeHTML(u.id)}">Delete</button></td></tr>`,
               )
               .join("")
           : '<tr><td colspan="5"><div class="empty">No users</div></td></tr>'
@@ -2823,7 +2823,7 @@ function usersPage() {
 
 function teamFields(team = {}) {
   let members = new Set(team.memberIds || []);
-  return `<div class="form-row"><label>NAME</label><input id="team-name" value="${escapeHTML(team.name || "")}" placeholder="Platform Team"></div><div class="form-row"><label>DESCRIPTION</label><input id="team-desc" value="${escapeHTML(team.description || "")}" placeholder="Owns platform services"></div><div class="form-row"><label>MEMBERS</label><select id="team-members" multiple size="6">${(state.liveUsers || []).map((u) => `<option value="${u.id}" ${members.has(u.id) ? "selected" : ""}>${escapeHTML(u.displayName || u.username)}</option>`).join("")}</select></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="team-name" value="${escapeHTML(team.name || "")}" placeholder="Platform Team"></div><div class="form-row"><label>DESCRIPTION</label><input id="team-desc" value="${escapeHTML(team.description || "")}" placeholder="Owns platform services"></div><div class="form-row"><label>MEMBERS</label><select id="team-members" multiple size="6">${(state.liveUsers || []).map((u) => `<option value="${escapeHTML(u.id)}" ${members.has(u.id) ? "selected" : ""}>${escapeHTML(u.displayName || u.username)}</option>`).join("")}</select></div>`;
 }
 
 function teamPayload() {
@@ -2852,7 +2852,7 @@ function teamsPage() {
           ? teams
               .map(
                 (t) =>
-                  `<tr><td>${escapeHTML(t.name)}</td><td class="muted">${escapeHTML(t.description || "")}</td><td>${(t.memberIds || []).length ? (t.memberIds || []).map((id) => escapeHTML(userName.get(id) || id)).join(", ") : '<span class="muted">—</span>'}</td><td><button class="btn btn-sm" data-action="edit-team" data-team-id="${t.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-team" data-target-name="${escapeHTML(t.name || "")}" data-team-id="${t.id}">Delete</button></td></tr>`,
+                  `<tr><td>${escapeHTML(t.name)}</td><td class="muted">${escapeHTML(t.description || "")}</td><td>${(t.memberIds || []).length ? (t.memberIds || []).map((id) => escapeHTML(userName.get(id) || id)).join(", ") : '<span class="muted">—</span>'}</td><td><button class="btn btn-sm" data-action="edit-team" data-team-id="${escapeHTML(t.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-team" data-target-name="${escapeHTML(t.name || "")}" data-team-id="${escapeHTML(t.id)}">Delete</button></td></tr>`,
               )
               .join("")
           : '<tr><td colspan="4"><div class="empty">No teams</div></td></tr>'
@@ -3241,7 +3241,7 @@ function sectionTabBar() {
   return `<div class="tabbar">${section.tabs
     .map(
       ([page, tabLabel]) =>
-        `<button class="tab ${state.page === page ? "active" : ""}" data-page="${page}">${tabLabel}</button>`,
+        `<button class="tab ${state.page === page ? "active" : ""}" data-page="${escapeHTML(page)}">${escapeHTML(tabLabel)}</button>`,
     )
     .join("")}</div>`;
 }
@@ -3678,13 +3678,13 @@ function resourceFields(resource = {}) {
   return `<div class="form-row"><label>NAME</label><input id="resource-name" value="${escapeHTML(resource.reportedName || resource.name || "")}" placeholder="e.g. legacy-node-01" ${locked}></div><div class="form-row"><label>ALIAS</label><input id="resource-alias" value="${escapeHTML(resource.alias || "")}" placeholder="e.g. Billing DB"><div class="field-hint">Shown in place of the name across the console. Agents never change it; leave empty to show the name.</div></div><div class="form-row"><label>TYPE</label><select id="resource-type" ${locked}>${types.map((value) => `<option value="${value}" ${resource.type === value ? "selected" : ""}>${value}</option>`).join("")}</select></div><div class="form-row"><label>HEALTH</label><select id="resource-health" ${locked}>${health.map((value) => `<option value="${value}" ${resource.health === value ? "selected" : ""}>${value}</option>`).join("")}</select></div><div class="form-row"><label>TAGS</label><input id="resource-tags" value="${Object.entries(
     resource.tags || {},
   )
-    .map(([key, value]) => `${key}=${value}`)
+    .map(([key, value]) => `${escapeHTML(key)}=${escapeHTML(value)}`)
     .join(
       ", ",
     )}" placeholder="environment=production, owner=platform"></div><div class="form-row"><label>ATTRIBUTES</label><input id="resource-attributes" ${locked} value="${Object.entries(
     resource.attributes || {},
   )
-    .map(([key, value]) => `${key}=${value}`)
+    .map(([key, value]) => `${escapeHTML(key)}=${escapeHTML(value)}`)
     .join(
       ", ",
     )}" placeholder="ip=10.0.0.10, os=linux"></div>${resource.agentId ? '<div class="warning-box">This resource is described by its agent. Only the alias and tags can be changed here.</div>' : ""}`;
@@ -3703,16 +3703,16 @@ function bindingFields(binding = {}) {
   let roles = state.liveRoles
       .map(
         (r) =>
-          `<option value="${r.id}" ${r.id === binding.roleId ? "selected" : ""}>${escapeHTML(r.name)}</option>`,
+          `<option value="${escapeHTML(r.id)}" ${r.id === binding.roleId ? "selected" : ""}>${escapeHTML(r.name)}</option>`,
       )
       .join(""),
     scopes = state.liveScopes
       .map(
         (s) =>
-          `<option value="${s.id}" ${s.id === binding.scopeId ? "selected" : ""}>${escapeHTML(s.name)}</option>`,
+          `<option value="${escapeHTML(s.id)}" ${s.id === binding.scopeId ? "selected" : ""}>${escapeHTML(s.name)}</option>`,
       )
       .join("");
-  return `${selectField("binding-subject", "SUBJECT", knownSubjects(true), binding.subjectId || "", { custom: true, skipI18n: true, hint: "A local account or a team." })}<div class="form-row"><label>ROLE</label><select id="binding-role">${roles}</select></div><div class="form-row"><label>SCOPE</label><select id="binding-scope">${scopes}</select></div><div class="form-row"><label>EXPIRES AT</label><input id="binding-expires" type="datetime-local" value="${binding.expiresAt ? binding.expiresAt.slice(0, 16) : ""}"></div>`;
+  return `${selectField("binding-subject", "SUBJECT", knownSubjects(true), binding.subjectId || "", { custom: true, skipI18n: true, hint: "A local account or a team." })}<div class="form-row"><label>ROLE</label><select id="binding-role">${roles}</select></div><div class="form-row"><label>SCOPE</label><select id="binding-scope">${scopes}</select></div><div class="form-row"><label>EXPIRES AT</label><input id="binding-expires" type="datetime-local" value="${escapeHTML(binding.expiresAt ? binding.expiresAt.slice(0, 16) : "")}"></div>`;
 }
 function bindingPayload() {
   let expires = $("#binding-expires").value;
@@ -3726,7 +3726,7 @@ function bindingPayload() {
 // Values ticked in one checkPicker.
 function pickerValues(name) {
   return [
-    ...document.querySelectorAll(`[data-picker="${name}"] [data-picker-row] input:checked`),
+    ...document.querySelectorAll(`[data-picker="${CSS.escape(name)}"] [data-picker-row] input:checked`),
   ].map((input) => input.value);
 }
 // Resource rows for checkPicker; the id disambiguates the repeats a fleet is
@@ -3873,7 +3873,7 @@ function incidentTimelineLink(event) {
 
 function incidentTimelineRow(event) {
   const derived = event.source === "derived",
-    tag = EVENT_TAGS[event.type] || event.type.slice(0, 2).toUpperCase(),
+    tag = EVENT_TAGS[event.type] || escapeHTML(event.type.slice(0, 2).toUpperCase()),
     where = event.metadata?.resourceId,
     link = derived ? incidentTimelineLink(event) : null,
     open = derived
@@ -4319,7 +4319,7 @@ function selectField(id, label, options, value = "", opts = {}) {
       ? (Array.isArray(value) ? value : []).includes(option)
       : option === value;
   const list = opts.multiple ? [...new Set(options.filter(Boolean))] : all;
-  return `<div class="form-row"><label>${label}</label><select id="${id}" ${opts.multiple ? `multiple size="${Math.min(5, Math.max(3, list.length))}"` : ""} ${opts.custom ? "data-custom-select" : ""} ${opts.skipI18n ? "data-i18n-skip" : ""}>${list.map((option) => `<option value="${escapeHTML(option)}" ${selected(option) ? "selected" : ""}>${escapeHTML(option)}</option>`).join("")}${opts.custom ? '<option value="__custom__">Custom…</option>' : ""}</select>${opts.hint ? `<div class="field-hint">${opts.hint}</div>` : ""}</div>`;
+  return `<div class="form-row"><label>${label}</label><select id="${id}" ${opts.multiple ? `multiple size="${Math.min(5, Math.max(3, list.length))}"` : ""} ${opts.custom ? "data-custom-select" : ""} ${opts.skipI18n ? "data-i18n-skip" : ""}>${list.map((option) => `<option value="${escapeHTML(option)}" ${selected(option) ? "selected" : ""}>${escapeHTML(option)}</option>`).join("")}${opts.custom ? '<option value="__custom__">Custom…</option>' : ""}</select>${opts.hint ? `<div class="field-hint">${escapeHTML(opts.hint)}</div>` : ""}</div>`;
 }
 
 // Hierarchy paths in use, from groups and from assigned scopes.
@@ -4388,7 +4388,7 @@ function alertRuleFields(rule = {}) {
     ["<=", "≤ at or below"],
   ];
   const kind = WATCH_TEXT[rule.kind] || rule.kind === "vm-state" ? rule.kind : "metric";
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${text.option}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Fixed readings by label, then each mount, disk and NIC a node reported under
 // its family, then a way to type a name no node has sent yet.
@@ -4470,7 +4470,7 @@ function rememberExpectedHosts(value) {
 // the box counts without pressing Add. Read from the chips, not the hidden
 // field, because a command pattern may hold a comma.
 function pickedTargets(kind) {
-  const fields = document.querySelector(`#modal-root [data-watch-kind="${kind}"]`);
+  const fields = document.querySelector(`#modal-root [data-watch-kind="${CSS.escape(kind)}"]`);
   if (!fields) return [];
   const targets = [...fields.querySelectorAll("[data-tag-remove]")].map((chip) => chip.dataset.tagRemove);
   const typed = fields.querySelector(".tag-custom")?.value.trim();
@@ -4535,7 +4535,7 @@ function channelFields(item = {}) { return `<div class="form-row"><label>NAME</l
 // The list masks headers and the body template; sending them back masked
 // keeps the stored values.
 function channelPayload(item = {}) { return {name:$("#channel-name").value,type:"webhook",url:$("#channel-url").value,headers:item.headers,bodyTemplate:item.bodyTemplate,enabled:$("#channel-enabled").value === "true"}; }
-function routeFields(item = {}) { let options=state.liveNotificationChannels.map((channel)=>`<option value="${channel.id}" ${(item.channelIds || []).includes(channel.id)?"selected":""}>${escapeHTML(channel.name)}</option>`).join(""); return `<div class="form-row"><label>NAME</label><input id="route-name" value="${escapeHTML(item.name || "")}" placeholder="Critical production"></div><div class="form-row"><label>CHANNELS</label><select id="route-channels" multiple>${options}</select></div>${selectField("route-severities", "SEVERITIES", ["critical", "warning"], item.severities || ["critical"], { multiple: true })}${selectField("route-events", "EVENTS", ["firing", "resolved"], item.events || ["firing", "resolved"], { multiple: true })}${scopeField("route-scope", item.scopePath || state.scopePath)}<div class="form-row"><label>CONTINUE</label><select id="route-continue"><option value="false">Stop after route</option><option value="true" ${item.continue ? "selected" : ""}>Continue matching</option></select></div><div class="form-row"><label>ENABLED</label><select id="route-enabled"><option value="true">Enabled</option><option value="false" ${item.enabled === false ? "selected" : ""}>Disabled</option></select></div>`; }
+function routeFields(item = {}) { let options=state.liveNotificationChannels.map((channel)=>`<option value="${escapeHTML(channel.id)}" ${(item.channelIds || []).includes(channel.id)?"selected":""}>${escapeHTML(channel.name)}</option>`).join(""); return `<div class="form-row"><label>NAME</label><input id="route-name" value="${escapeHTML(item.name || "")}" placeholder="Critical production"></div><div class="form-row"><label>CHANNELS</label><select id="route-channels" multiple>${options}</select></div>${selectField("route-severities", "SEVERITIES", ["critical", "warning"], item.severities || ["critical"], { multiple: true })}${selectField("route-events", "EVENTS", ["firing", "resolved"], item.events || ["firing", "resolved"], { multiple: true })}${scopeField("route-scope", item.scopePath || state.scopePath)}<div class="form-row"><label>CONTINUE</label><select id="route-continue"><option value="false">Stop after route</option><option value="true" ${item.continue ? "selected" : ""}>Continue matching</option></select></div><div class="form-row"><label>ENABLED</label><select id="route-enabled"><option value="true">Enabled</option><option value="false" ${item.enabled === false ? "selected" : ""}>Disabled</option></select></div>`; }
 function routePayload(item = {}) { return {...item,name:$("#route-name").value,channelIds:[...$("#route-channels").selectedOptions].map((option)=>option.value),severities:[...$("#route-severities").selectedOptions].map((option)=>option.value),events:[...$("#route-events").selectedOptions].map((option)=>option.value),scopePath:$("#route-scope").value,continue:$("#route-continue").value === "true",enabled:$("#route-enabled").value === "true"}; }
 function runbookStepFields(step = {}, index = 0) {
   return `<div class="card-body" data-runbook-step><div style="display:flex;align-items:center;justify-content:space-between"><label data-step-number>STEP ${index + 1}</label><button type="button" class="btn btn-sm btn-danger" data-remove-step>Remove</button></div><div class="form-row"><label>NAME</label><input data-step-name value="${escapeHTML(step.name || "")}" placeholder="Step ${index + 1}"></div><div class="form-row"><label>OPERATION</label><select data-step-operation>${["inventory.refresh", "service.status", "service.restart"].map((x) => `<option value="${x}" ${x === (step.operation || "inventory.refresh") ? "selected" : ""}>${x}</option>`).join("")}</select></div><div class="form-row"><label>SERVICE</label><input data-step-service value="${escapeHTML(step.parameters?.service || "")}" placeholder="containerd.service · service operations only"></div></div>`;
@@ -5001,7 +5001,7 @@ async function action(a, el) {
   else if (a === "create-user")
     modal(
       "Add user",
-      `<div class="form-row"><label>USERNAME</label><input id="user-username" placeholder="jsmith" autocomplete="off"></div><div class="form-row"><label>DISPLAY NAME</label><input id="user-display" placeholder="Jane Smith"></div><div class="form-row"><label>PASSWORD</label><input id="user-password" type="password" placeholder="at least 6 characters" autocomplete="new-password"></div><div class="form-row"><label>CONFIRM PASSWORD</label><input id="user-password-confirm" type="password" autocomplete="new-password"></div><div class="form-row"><label>STATUS</label><select id="user-status"><option value="active">Active</option><option value="disabled">Disabled</option></select></div><div class="form-row"><label>ROLE</label><select id="user-role"><option value="">No role (assign later)</option>${state.liveRoles.map((role) => `<option value="${role.id}">${escapeHTML(role.name)}</option>`).join("")}</select></div><div class="form-row"><label>SCOPE</label><select id="user-scope">${state.liveScopes.map((scope) => `<option value="${scope.id}" ${scope.id === "scope-global" ? "selected" : ""}>${escapeHTML(scope.name)}</option>`).join("")}</select></div>`,
+      `<div class="form-row"><label>USERNAME</label><input id="user-username" placeholder="jsmith" autocomplete="off"></div><div class="form-row"><label>DISPLAY NAME</label><input id="user-display" placeholder="Jane Smith"></div><div class="form-row"><label>PASSWORD</label><input id="user-password" type="password" placeholder="at least 6 characters" autocomplete="new-password"></div><div class="form-row"><label>CONFIRM PASSWORD</label><input id="user-password-confirm" type="password" autocomplete="new-password"></div><div class="form-row"><label>STATUS</label><select id="user-status"><option value="active">Active</option><option value="disabled">Disabled</option></select></div><div class="form-row"><label>ROLE</label><select id="user-role"><option value="">No role (assign later)</option>${state.liveRoles.map((role) => `<option value="${escapeHTML(role.id)}">${escapeHTML(role.name)}</option>`).join("")}</select></div><div class="form-row"><label>SCOPE</label><select id="user-scope">${state.liveScopes.map((scope) => `<option value="${escapeHTML(scope.id)}" ${scope.id === "scope-global" ? "selected" : ""}>${escapeHTML(scope.name)}</option>`).join("")}</select></div>`,
       "Create user",
       false,
       async () => {
@@ -5325,7 +5325,7 @@ async function action(a, el) {
       status = a === "ack-alert" ? "acknowledged" : "resolved";
     modal(
       `${status[0].toUpperCase() + status.slice(1)} alert`,
-      `${selectField("alert-assignee", "ASSIGNEE", knownSubjects(), alert.assignee || state.subject, { custom: true, skipI18n: true })}<div class="form-row"><label>SUMMARY</label><textarea id="alert-summary">${alert.summary || ""}</textarea></div>`,
+      `${selectField("alert-assignee", "ASSIGNEE", knownSubjects(), alert.assignee || state.subject, { custom: true, skipI18n: true })}<div class="form-row"><label>SUMMARY</label><textarea id="alert-summary">${escapeHTML(alert.summary) || ""}</textarea></div>`,
       "Update alert",
       false,
       async () => {
@@ -5408,7 +5408,7 @@ async function action(a, el) {
     let options = state.liveAgents
       .map(
         (x) =>
-          `<option value="${x.nodeId}" ${x.nodeId === preset ? "selected" : ""}>${escapeHTML(x.hostname)} · ${x.nodeId}</option>`,
+          `<option value="${escapeHTML(x.nodeId)}" ${x.nodeId === preset ? "selected" : ""}>${escapeHTML(x.hostname)} · ${escapeHTML(x.nodeId)}</option>`,
       )
       .join("");
     modal(
@@ -5824,7 +5824,7 @@ async function action(a, el) {
     );
   else if (a === "execute-runbook") {
     let options = state.liveAgents
-      .map((x) => `<option value="${x.nodeId}">${escapeHTML(x.hostname)}</option>`)
+      .map((x) => `<option value="${escapeHTML(x.nodeId)}">${escapeHTML(x.hostname)}</option>`)
       .join("");
     modal(
       "Execute runbook",
@@ -5878,7 +5878,7 @@ async function action(a, el) {
       ? ops
           .map((o) => {
             const payload = prettyJSON(o.result || o.error || "");
-            return `<div class="step"><div class="step-head"><span class="mono">${escapeHTML(o.type)}</span><span class="${statusTone(o.status)}"><i class="dot"></i>${statusText(o.status)}</span><span class="mono muted">${formatWhen(o.updatedAt)}</span>${payload ? `<button class="btn btn-sm" data-copy="${escapeHTML(payload)}" style="margin-left:auto">Copy</button>` : ""}</div>${
+            return `<div class="step"><div class="step-head"><span class="mono">${escapeHTML(o.type)}</span><span class="${statusTone(o.status)}"><i class="dot"></i>${escapeHTML(statusText(o.status))}</span><span class="mono muted">${formatWhen(o.updatedAt)}</span>${payload ? `<button class="btn btn-sm" data-copy="${escapeHTML(payload)}" style="margin-left:auto">Copy</button>` : ""}</div>${
               payload
                 ? `<details class="step-result"><summary>${escapeHTML(summarizeResult(payload))}</summary><pre class="wrap-any scroll-list">${escapeHTML(payload)}</pre></details>`
                 : '<div class="step-result muted">No output recorded</div>'
@@ -5888,7 +5888,7 @@ async function action(a, el) {
       : '<div class="empty">No step operations recorded</div>';
     modal(
       `Execution · ${escapeHTML(runbookLabel)}`,
-      `<div class="spec-grid"><div class="spec"><label>Runbook</label><span>${escapeHTML(runbookLabel)}</span></div><div class="spec"><label>Status</label><span class="${statusTone(execution.status)}">${statusText(execution.status)}</span></div><div class="spec"><label>Target</label><span class="mono">${escapeHTML(execution.targetIds.join(", "))}</span></div><div class="spec"><label>Requested by</label><span>${escapeHTML(execution.requestedBy)}</span></div></div><div class="form-row"><label>STEPS EXECUTED</label></div>${steps}`,
+      `<div class="spec-grid"><div class="spec"><label>Runbook</label><span>${escapeHTML(runbookLabel)}</span></div><div class="spec"><label>Status</label><span class="${statusTone(execution.status)}">${escapeHTML(statusText(execution.status))}</span></div><div class="spec"><label>Target</label><span class="mono">${escapeHTML(execution.targetIds.join(", "))}</span></div><div class="spec"><label>Requested by</label><span>${escapeHTML(execution.requestedBy)}</span></div></div><div class="form-row"><label>STEPS EXECUTED</label></div>${steps}`,
       "Close",
       false,
       null,
@@ -5909,7 +5909,7 @@ async function action(a, el) {
       return;
     }
     let options = agents
-      .map((x) => `<option value="${x.nodeId}">${escapeHTML(x.hostname)}</option>`)
+      .map((x) => `<option value="${escapeHTML(x.nodeId)}">${escapeHTML(x.hostname)}</option>`)
       .join("");
     modal(
       "Request terminal session",
@@ -6031,7 +6031,7 @@ async function action(a, el) {
     const screen = blocks.join("");
     modal(
       "Masked terminal recording",
-      `<div class="terminal"><div class="terminal-head"><span class="term-dots"><i></i><i></i><i></i></span>${escapeHTML(session?.targetId || sessionId)} — replay<span style="margin-left:auto" class="term-dim">${events.length} events · ${recording.bytes} bytes${recording.truncated ? " · truncated" : ""}</span></div><div class="term-body"><pre class="terminal-screen rec-screen" data-i18n-skip>${screen || '<span class="rec-mark">Nothing was recorded for this session</span>'}</pre></div></div><div class="term-dim" style="margin:10px 0">Expires ${formatDateTime(recording.expiresAt)}</div><a class="btn" href="${url}" download="terminal-${recording.sessionId}.json">Download JSON</a>`,
+      `<div class="terminal"><div class="terminal-head"><span class="term-dots"><i></i><i></i><i></i></span>${escapeHTML(session?.targetId || sessionId)} — replay<span style="margin-left:auto" class="term-dim">${events.length} events · ${escapeHTML(recording.bytes)} bytes${recording.truncated ? " · truncated" : ""}</span></div><div class="term-body"><pre class="terminal-screen rec-screen" data-i18n-skip>${screen || '<span class="rec-mark">Nothing was recorded for this session</span>'}</pre></div></div><div class="term-dim" style="margin:10px 0">Expires ${formatDateTime(recording.expiresAt)}</div><a class="btn" href="${url}" download="terminal-${escapeHTML(recording.sessionId)}.json">Download JSON</a>`,
       "Close",
       false,
       async () => URL.revokeObjectURL(url),
@@ -6098,7 +6098,7 @@ async function action(a, el) {
     );
   } else if (a === "create-group") {
     let parents = state.liveGroups
-      .map((g) => `<option value="${g.id}">${escapeHTML(g.name)}</option>`)
+      .map((g) => `<option value="${escapeHTML(g.id)}">${escapeHTML(g.name)}</option>`)
       .join("");
     modal(
       "Create node group",
@@ -6129,7 +6129,7 @@ async function action(a, el) {
         .filter((g) => g.id !== group.id)
         .map(
           (g) =>
-            `<option value="${g.id}" ${g.id === group.parentId ? "selected" : ""}>${escapeHTML(g.name)}</option>`,
+            `<option value="${escapeHTML(g.id)}" ${g.id === group.parentId ? "selected" : ""}>${escapeHTML(g.name)}</option>`,
         )
         .join(""),
       selector = Object.entries(group.selector || {})
@@ -6137,7 +6137,7 @@ async function action(a, el) {
         .join(",");
     modal(
       "Edit node group",
-      `<div class="form-row"><label>GROUP NAME</label><input id="group-name" value="${escapeHTML(group.name)}"></div>${selectField("group-type", "GROUP TYPE", ["rack", "service", "cluster", "zone", "label"], group.type, { custom: true, skipI18n: true })}<div class="form-row"><label>PARENT</label><select id="group-parent"><option value="">No parent</option>${parents}</select></div><div class="form-row"><label>PATH</label><input id="group-path" value="${group.path || ""}"></div><div class="form-row"><label>MEMBERSHIP MODE</label><select id="group-mode"><option value="static" ${group.mode !== "dynamic" ? "selected" : ""}>Static</option><option value="dynamic" ${group.mode === "dynamic" ? "selected" : ""}>Dynamic</option></select></div>${tagSelectorField("group-selector", group.selector || {}, "DYNAMIC SELECTOR")}`,
+      `<div class="form-row"><label>GROUP NAME</label><input id="group-name" value="${escapeHTML(group.name)}"></div>${selectField("group-type", "GROUP TYPE", ["rack", "service", "cluster", "zone", "label"], group.type, { custom: true, skipI18n: true })}<div class="form-row"><label>PARENT</label><select id="group-parent"><option value="">No parent</option>${parents}</select></div><div class="form-row"><label>PATH</label><input id="group-path" value="${escapeHTML(group.path) || ""}"></div><div class="form-row"><label>MEMBERSHIP MODE</label><select id="group-mode"><option value="static" ${group.mode !== "dynamic" ? "selected" : ""}>Static</option><option value="dynamic" ${group.mode === "dynamic" ? "selected" : ""}>Dynamic</option></select></div>${tagSelectorField("group-selector", group.selector || {}, "DYNAMIC SELECTOR")}`,
       "Save changes",
       false,
       async () => {
@@ -6165,7 +6165,7 @@ async function action(a, el) {
     let current = existing
       .map((m) => {
         let resource = findResource(m.resourceId);
-        return `<div class="relation-node"><span class="resource-icon">${escapeHTML(String(resource?.type || "rs").slice(0, 2).toUpperCase())}</span><div><b>${escapeHTML(resource?.name || m.resourceId)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(resource ? `${t(TYPE_LABELS[resource.type] || resource.type)} · ${resourceIdentity(resource)}` : m.resourceId)}</div></div>${m.id.startsWith("dynamic-") ? '<span class="scope-badge">dynamic</span>' : `<button class="btn btn-sm btn-danger" data-remove-membership="${m.id}">Remove</button>`}</div>`;
+        return `<div class="relation-node"><span class="resource-icon">${escapeHTML(String(resource?.type || "rs").slice(0, 2).toUpperCase())}</span><div><b>${escapeHTML(resource?.name || m.resourceId)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(resource ? `${t(TYPE_LABELS[resource.type] || resource.type)} · ${resourceIdentity(resource)}` : m.resourceId)}</div></div>${m.id.startsWith("dynamic-") ? '<span class="scope-badge">dynamic</span>' : `<button class="btn btn-sm btn-danger" data-remove-membership="${escapeHTML(m.id)}">Remove</button>`}</div>`;
       })
       .join("");
     let pool = state.liveResources.filter((r) => !existingIDs.has(r.id));
@@ -6176,7 +6176,7 @@ async function action(a, el) {
           ? `<div class="warning-box">Dynamic membership: ${Object.entries(
               group.selector || {},
             )
-              .map(([k, v]) => `${k}=${v}`)
+              .map(([k, v]) => `${escapeHTML(k)}=${escapeHTML(v)}`)
               .join(", ")}</div>`
           : ""
       }<div class="form-row"><label>CURRENT MEMBERS</label>${current || '<div class="muted">No members</div>'}</div>${group.mode !== "dynamic" ? `<div class="form-row"><label>ADD RESOURCES</label>${checkPicker("members", resourcePickItems(pool), RESOURCE_KINDS, { empty: "All resources assigned" })}</div>` : ""}`,
@@ -6215,7 +6215,7 @@ async function action(a, el) {
   } else if (a === "connect-terminal")
     modal(
       "Request secure terminal session",
-      `<div class="form-row"><label>TARGET NODE</label><input value="${state.selectedResourceId || ""}" disabled></div><div class="form-row"><label>ACCESS REASON</label><textarea id="resource-terminal-reason" placeholder="Incident, ticket, or operational reason"></textarea></div><div class="warning-box">Independent approval is required before commands can run.</div>`,
+      `<div class="form-row"><label>TARGET NODE</label><input value="${escapeHTML(state.selectedResourceId) || ""}" disabled></div><div class="form-row"><label>ACCESS REASON</label><textarea id="resource-terminal-reason" placeholder="Incident, ticket, or operational reason"></textarea></div><div class="warning-box">Independent approval is required before commands can run.</div>`,
       "Request",
       false,
       async () => {
@@ -6377,7 +6377,7 @@ async function action(a, el) {
         checked = text;
         setHTML(
           $("#import-result"),
-          `<div class="spec-grid"><div class="spec"><label>Create</label><span class="mono">${plan.created}</span></div><div class="spec"><label>Replace</label><span class="mono">${plan.updated}</span></div><div class="spec"><label>Unchanged</label><span class="mono">${plan.unchanged}</span></div><div class="spec"><label>Skip</label><span class="mono">${plan.skipped}</span></div></div><div class="table-wrap"><table class="table"><tbody>${plan.items.map((item) => `<tr><td>${escapeHTML(item.kind)}</td><td>${escapeHTML(item.name)}</td><td class="mono">${escapeHTML(item.action)}${item.reason ? ` (${escapeHTML(item.reason)})` : ""}</td></tr>`).join("")}</tbody></table></div>`,
+          `<div class="spec-grid"><div class="spec"><label>Create</label><span class="mono">${escapeHTML(plan.created)}</span></div><div class="spec"><label>Replace</label><span class="mono">${escapeHTML(plan.updated)}</span></div><div class="spec"><label>Unchanged</label><span class="mono">${escapeHTML(plan.unchanged)}</span></div><div class="spec"><label>Skip</label><span class="mono">${escapeHTML(plan.skipped)}</span></div></div><div class="table-wrap"><table class="table"><tbody>${plan.items.map((item) => `<tr><td>${escapeHTML(item.kind)}</td><td>${escapeHTML(item.name)}</td><td class="mono">${escapeHTML(item.action)}${item.reason ? ` (${escapeHTML(item.reason)})` : ""}</td></tr>`).join("")}</tbody></table></div>`,
         );
         $("[data-confirm]").textContent = t("Import");
         return true;
@@ -6420,7 +6420,7 @@ async function action(a, el) {
     );
     modal(
       `Operation · ${escapeHTML(operation.id)}`,
-      `<div class="spec-grid"><div class="spec"><label>Type</label><span>${escapeHTML(operation.type)}</span></div><div class="spec"><label>Status</label><span>${escapeHTML(operation.status)}</span></div><div class="spec"><label>Target</label><span class="mono">${escapeHTML(operation.targetIds.join(", "))}</span></div><div class="spec"><label>Requested by</label><span>${escapeHTML(operation.requestedBy)}</span></div><div class="spec"><label>Attempts</label><span>${operation.attempts || 0}</span></div><div class="spec"><label>Updated</label><span>${formatDateTime(operation.updatedAt)}</span></div></div><div class="form-row"><label>REASON</label><div>${escapeHTML(operation.reason)}</div></div>${operation.result ? `<div class="form-row"><label>RESULT</label><pre class="term-output">${escapeHTML(operation.result)}</pre></div>` : ""}${operation.error ? `<div class="warning-box">${escapeHTML(operation.error)}</div>` : ""}`,
+      `<div class="spec-grid"><div class="spec"><label>Type</label><span>${escapeHTML(operation.type)}</span></div><div class="spec"><label>Status</label><span>${escapeHTML(operation.status)}</span></div><div class="spec"><label>Target</label><span class="mono">${escapeHTML(operation.targetIds.join(", "))}</span></div><div class="spec"><label>Requested by</label><span>${escapeHTML(operation.requestedBy)}</span></div><div class="spec"><label>Attempts</label><span>${escapeHTML(operation.attempts) || 0}</span></div><div class="spec"><label>Updated</label><span>${formatDateTime(operation.updatedAt)}</span></div></div><div class="form-row"><label>REASON</label><div>${escapeHTML(operation.reason)}</div></div>${operation.result ? `<div class="form-row"><label>RESULT</label><pre class="term-output">${escapeHTML(operation.result)}</pre></div>` : ""}${operation.error ? `<div class="warning-box">${escapeHTML(operation.error)}</div>` : ""}`,
       "Close",
     );
   } else if (a === "approve-operation") {
@@ -7414,7 +7414,7 @@ const METRIC_RANGES = [
 function metricRangeChips() {
   return `<span class="chip-row">${METRIC_RANGES.map(
     (range) =>
-      `<button class="filter-chip ${state.metricRange === range.key ? "active" : ""}" data-metric-range="${range.key}">${escapeHTML(range.label)}</button>`,
+      `<button class="filter-chip ${state.metricRange === range.key ? "active" : ""}" data-metric-range="${escapeHTML(range.key)}">${escapeHTML(range.label)}</button>`,
   ).join("")}</span>`;
 }
 
@@ -7540,7 +7540,7 @@ function trendMarkLayer(marks) {
   return `<div class="trend-marks">${marks
     .map(
       (mark) =>
-        `<i class="trend-mark ${mark.kind}" style="left:${(mark.x / 8).toFixed(2)}%" data-tip="${escapeHTML(`${formatWhen(new Date(mark.at).toISOString())} · ${escapeHTML(mark.label)}`)}"></i>`,
+        `<i class="trend-mark ${escapeHTML(mark.kind)}" style="left:${(mark.x / 8).toFixed(2)}%" data-tip="${escapeHTML(`${formatWhen(new Date(mark.at).toISOString())} · ${escapeHTML(mark.label)}`)}"></i>`,
     )
     .join("")}</div>`;
 }

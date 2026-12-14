@@ -72,7 +72,7 @@ export function sortHead(table, sort, columns) {
     .map(({ key, label, value, sorts, num, className = "" }) => {
       const classes = [className, num ? "num" : ""].filter(Boolean).join(" ");
       const cls = classes ? ` class="${classes}"` : "";
-      if (!value && !sorts) return `<th${cls}>${label}</th>`;
+      if (!value && !sorts) return `<th${cls}>${escapeHTML(label)}</th>`;
       const dir = sort?.key === key ? sort.dir : "";
       return `<th${cls} aria-sort="${ARIA[dir] || "none"}"><button type="button" class="sort-head${dir ? " sorted" : ""}" data-sort-table="${escapeHTML(table)}" data-sort-key="${escapeHTML(key)}">${escapeHTML(label)}<span class="sort-arrow" aria-hidden="true">${ARROW[dir] || "↕"}</span></button></th>`;
     })
