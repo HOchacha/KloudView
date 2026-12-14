@@ -439,11 +439,15 @@ type AlertSilence struct {
 	// ResourceIDs narrows the silence to these resources, on top of the scope
 	// and selector: planned work is usually on one host and what it runs, not
 	// on everything that shares its tags. Empty means no narrowing.
-	ResourceIDs []string  `json:"resourceIds,omitempty"`
-	StartsAt    time.Time `json:"startsAt"`
-	EndsAt      time.Time `json:"endsAt"`
-	CreatedBy   string    `json:"createdBy"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ResourceIDs []string `json:"resourceIds,omitempty"`
+	// Reason says why alerts are held, and NoticeID which announcement of
+	// planned work it is, so whoever finds the silence later need not ask.
+	Reason    string    `json:"reason,omitempty"`
+	NoticeID  string    `json:"noticeId,omitempty"`
+	StartsAt  time.Time `json:"startsAt"`
+	EndsAt    time.Time `json:"endsAt"`
+	CreatedBy string    `json:"createdBy"`
+	CreatedAt time.Time `json:"createdAt"`
 }
 
 type AlertInhibition struct {
@@ -673,6 +677,12 @@ type Team struct {
 // already admit. The caller has checked those; this adds the named list.
 func (s AlertSilence) Covers(resourceID string) bool {
 	return len(s.ResourceIDs) == 0 || slices.Contains(s.ResourceIDs, resourceID)
+}
+
+// Overlaps reports whether an alert was open at some moment of the window:
+// raised before it closed, and not resolved before it opened.
+func (s AlertSilence) Overlaps(alert Alert) bool {
+	return alert.StartedAt.Before(s.EndsAt) && (alert.ResolvedAt == nil || !alert.ResolvedAt.Before(s.StartsAt))
 }
 
 // ActiveAt reports whether the silence window contains the moment.

@@ -72,6 +72,13 @@ services:
       KLOUDVIEW_AUDIT_RETENTION_DAYS: ${KLOUDVIEW_AUDIT_RETENTION_DAYS:-}
       KLOUDVIEW_AUDIT_MAX_EVENTS: ${KLOUDVIEW_AUDIT_MAX_EVENTS:-}
       KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS: ${KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS:-}
+      # Heartbeat to a dead-man's-switch check URL or a messenger webhook, so
+      # someone outside notices when this server stops. Empty turns it off.
+      KLOUDVIEW_HEARTBEAT_URL: ${KLOUDVIEW_HEARTBEAT_URL:-}
+      KLOUDVIEW_HEARTBEAT_FAIL_URL: ${KLOUDVIEW_HEARTBEAT_FAIL_URL:-}
+      KLOUDVIEW_HEARTBEAT_METHOD: ${KLOUDVIEW_HEARTBEAT_METHOD:-}
+      KLOUDVIEW_HEARTBEAT_INTERVAL: ${KLOUDVIEW_HEARTBEAT_INTERVAL:-}
+      KLOUDVIEW_HEARTBEAT_TIMEOUT: ${KLOUDVIEW_HEARTBEAT_TIMEOUT:-}
       # What operators and agents reach this server on. A reverse proxy is
       # invisible from inside the process, so TLS has to be declared: the
       # startup hardening check warns while this is unset or http://.

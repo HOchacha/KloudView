@@ -1434,6 +1434,45 @@
         ]
       }
     },
+    "/api/v1/alert-silences/{id}/alerts": {
+      "get": {
+        "tags": [
+          "alert-silences"
+        ],
+        "operationId": "getApiV1AlertSilencesIdAlerts",
+        "summary": "GET /api/v1/alert-silences/{id}/alerts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/alerts": {
       "get": {
         "tags": [

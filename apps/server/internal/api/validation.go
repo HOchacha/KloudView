@@ -282,6 +282,10 @@ func validateMountCondition(rule domain.AlertRule) error {
 	return nil
 }
 
+// silenceReasonLimit bounds a silence's reason in bytes: a sentence or two
+// about the work, not a runbook.
+const silenceReasonLimit = 1000
+
 func validateAlertSilence(silence domain.AlertSilence) error {
 	if err := validateName(silence.Name); err != nil {
 		return err
@@ -296,6 +300,14 @@ func validateAlertSilence(silence domain.AlertSilence) error {
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
 			return fmt.Errorf("selector keys and values are required")
 		}
+	}
+	// Optional here so the scripts that open silences keep working; the
+	// console asks for a reason every time.
+	if len(silence.Reason) > silenceReasonLimit {
+		return fmt.Errorf("reason is longer than %d characters", silenceReasonLimit)
+	}
+	if len(silence.NoticeID) > nameLimit {
+		return fmt.Errorf("notice id is longer than %d characters", nameLimit)
 	}
 	if len(silence.ResourceIDs) > 500 {
 		return fmt.Errorf("a silence names at most 500 resources")

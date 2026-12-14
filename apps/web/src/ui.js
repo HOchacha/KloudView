@@ -612,3 +612,27 @@ export function watchCondition(kind, labels) {
   for (const [other, spec] of Object.entries(WATCH_KINDS)) condition[spec.field] = other === kind ? labels.map(spec.write) : undefined;
   return condition;
 }
+
+// A host is busy from this share of CPU or memory: the map colours its tile so,
+// and a map sparkline draws a dashed line here.
+export const BUSY_PERCENT = 60;
+
+// A map group's sparkline for the last hour. A percentage is drawn on the full
+// 0–100% range with a dashed line at BUSY_PERCENT, so a flat 9% sits low in its
+// box instead of filling it; drawn to its own peak, a calm line and a pegged one
+// looked the same. A rate has no ceiling, so it is drawn to its own peak and the
+// tooltip names the range and the scale.
+export function tinySpark(values, color, { label = "", percent = false, format = (v) => `${v.toFixed(0)}%` } = {}) {
+  if (values.length < 2) return "";
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const top = percent ? 100 : high * 1.15 || 1;
+  const y = (v) => (17 - (Math.min(Math.max(v, 0), top) / top) * 15).toFixed(1);
+  const step = 60 / (values.length - 1);
+  const points = values.map((v, i) => `${(i * step).toFixed(1)},${y(v)}`).join(" ");
+  const rule = (at, dash) =>
+    `<line x1="0" x2="60" y1="${y(at)}" y2="${y(at)}" stroke="currentColor" stroke-opacity="${dash ? 0.45 : 0.25}"${dash ? ' stroke-dasharray="2 2"' : ""} vector-effect="non-scaling-stroke"/>`;
+  const range = `${label} last hour ${format(low)}–${format(high)}`;
+  const title = percent ? `${range} · scale 0–100% · dashed line ${BUSY_PERCENT}%` : `${range} · scale 0 to peak`;
+  return `<span class="map-spark-wrap" title="${escapeHTML(title)}"><svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">${rule(0, false)}${percent ? rule(BUSY_PERCENT, true) : ""}<polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg></span>`;
+}
