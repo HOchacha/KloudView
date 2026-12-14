@@ -33,6 +33,11 @@ func main() {
 		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
 		os.Exit(1)
 	}
+	trustedProxies, proxiesErr := api.ParseTrustedProxies(os.Getenv("KLOUDVIEW_TRUSTED_PROXIES"))
+	if proxiesErr != nil {
+		slog.Error("invalid KLOUDVIEW_TRUSTED_PROXIES", "error", proxiesErr)
+		os.Exit(1)
+	}
 	webRoot := os.Getenv("KLOUDVIEW_WEB_ROOT")
 	statePath := os.Getenv("KLOUDVIEW_STATE_PATH")
 	accessPath := os.Getenv("KLOUDVIEW_ACCESS_STATE_PATH")
@@ -125,7 +130,8 @@ func main() {
 		slog.Warn("not production hardened", "item", warning)
 	}
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
-		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
+		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
+		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies)
 	if database != nil {
 		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit).WithLogHistory(database)
 		memory.KeepLogHistory()

@@ -1,7 +1,6 @@
 # Address operators and agents reach the server on. Behind a TLS proxy this is
-# the https:// address, and the proxy must pass X-Forwarded-Proto and
-# X-Forwarded-Host. The agent installer builds its URLs from the request, so
-# agents fetch the binary from wherever they fetched the installer.
+# the https:// address, and the proxy must pass X-Forwarded-Proto. The agent
+# installer's URLs are this address, whatever the request says.
 kloudview_public_url: https://kloudview.example.com
 
 # The release server.yml deploys. Kept here, the release production runs is in

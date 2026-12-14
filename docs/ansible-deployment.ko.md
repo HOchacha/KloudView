@@ -42,8 +42,8 @@
   바이너리, 이후 업데이트를 모두 서버에서 받고, 서버에 보고합니다.
 - PostgreSQL은 Compose 네트워크 안에서만 접근할 수 있습니다.
 - TLS 프록시는 플레이북에 **포함되어 있지 않습니다.** 서버 호스트의 8080 포트(`kloudview_server_http_port`)가
-  열리므로 그 앞에 `X-Forwarded-Proto`와 `X-Forwarded-Host` 헤더를 넘기는 프록시를
-  두세요([이유](deployment.md#behind-a-tls-ingress)).
+  열리므로 그 앞에 `X-Forwarded-Proto` 헤더를 넘기는 프록시를
+  두세요([이유](deployment.md#behind-a-tls-ingress)). 설치 스크립트의 URL은 `kloudview_public_url`입니다.
 
 ### 무엇이 어디에 놓이는가
 

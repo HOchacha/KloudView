@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -62,6 +63,8 @@ type Server struct {
 	canary               string
 	canarySoak           time.Duration
 	releases             releaseCache
+	publicURL            string
+	trustedProxies       []netip.Prefix
 	// lockedPasswordMu keeps two matches for one account to one alert.
 	lockedPasswordMu sync.Mutex
 	// checkPassword is auth.CheckPassword, swapped in tests to count checks.

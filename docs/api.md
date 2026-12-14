@@ -272,6 +272,11 @@ that put an agent on a host and take it off again. Neither needs authentication:
 installer takes the enrollment token as an argument, so the URL carries no secret, and
 the uninstaller touches only the host it runs on.
 
+The installer names the server's address, taken from `KLOUDVIEW_PUBLIC_URL` or else
+from the request ([deployment.md](deployment.md#behind-a-tls-ingress)). An address that
+is not a plain `http`/`https` origin is answered `400 origin_unverified`, or `500` when
+it is `KLOUDVIEW_PUBLIC_URL` that does not fit, and never with a script.
+
 An agent's ID and node ID are derived from its hostname, so hostnames must be unique
 across the fleet. Enrollment carries the host's own machine ID, and a second machine
 claiming a name another holds is refused with `agent_hostname_taken`; the same machine

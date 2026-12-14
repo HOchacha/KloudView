@@ -29,8 +29,8 @@ and enables the systemd unit. The remote shell and automatic updates stay off un
 asked for over https; see [Terminal and automatic updates](#terminal-and-automatic-updates). The token is an argument, so it never appears in the
 URL or in a proxy log.
 
-Behind a TLS ingress, set `X-Forwarded-Proto` and `X-Forwarded-Host`; the script's
-URLs follow them. Over plain HTTP the script can be replaced in transit by anyone on
+The script's URLs are `KLOUDVIEW_PUBLIC_URL` on the server; set it behind a TLS
+ingress ([why](deployment.md#behind-a-tls-ingress)). Over plain HTTP the script can be replaced in transit by anyone on
 the network path, and it is piped into a root shell — serve the console over HTTPS
 before using this on a network you do not control.
 
