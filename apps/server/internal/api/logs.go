@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,7 +17,9 @@ import (
 const (
 	logBatchMaxLines  = 2000
 	logBatchMaxLength = 4000
-	logWindowMaxAge   = 24 * time.Hour
+	// logUnitMaxLength is past any systemd unit or syslog identifier.
+	logUnitMaxLength = 256
+	logWindowMaxAge  = 24 * time.Hour
 	// logClockSkew is how far ahead of the server a node's clock may run and
 	// still be believed.
 	logClockSkew = 5 * time.Minute
@@ -69,6 +72,10 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 	if len(request.Lines) > logBatchMaxLines {
 		request.Lines = request.Lines[:logBatchMaxLines]
 	}
+	// A line is kept for the history's retention counted from its own time,
+	// so a time far off would keep it for years or drop it at once. It is
+	// held to the window it came in, and to what the server's clock allows.
+	earliest, latest := request.To.Add(-logWindowMaxAge), now.Add(logClockSkew)
 	lines := make([]domain.LogLine, 0, len(request.Lines))
 	for _, item := range request.Lines {
 		if item.Priority < 0 || item.Priority > 7 {
@@ -81,11 +88,40 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 		if len(message) > logBatchMaxLength {
 			message = message[:logBatchMaxLength]
 		}
-		lines = append(lines, domain.LogLine{At: item.At, Priority: item.Priority, Unit: item.Unit, Message: message, Repeat: item.Repeat})
+		at := item.At
+		if at.IsZero() {
+			at = request.To
+		}
+		if at.Before(earliest) {
+			at = earliest
+		} else if at.After(latest) {
+			at = latest
+		}
+		unit := item.Unit
+		if len(unit) > logUnitMaxLength {
+			unit = unit[:logUnitMaxLength]
+		}
+		lines = append(lines, domain.LogLine{At: at, Priority: item.Priority, Unit: unit, Message: message, Repeat: logCount(item.Repeat)})
 	}
-	counters := domain.LogCounters{From: request.From, To: request.To, Counts: request.Counters, Containers: request.Containers, Dropped: request.Dropped}
+	if request.From.Before(earliest) || request.From.After(request.To) {
+		request.From = time.Time{}
+	}
+	counters := domain.LogCounters{From: request.From, To: request.To, Counts: logCounts(request.Counters), Containers: logCounts(request.Containers), Dropped: logCount(request.Dropped)}
 	s.store.AddLogBatch(request.NodeID, agentID, counters, lines)
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// logCount holds a count an agent sent to what the history can store: never
+// below zero, never past a 32-bit column.
+func logCount(value int) int {
+	return min(max(value, 0), math.MaxInt32)
+}
+
+func logCounts(values map[string]int) map[string]int {
+	for name, value := range values {
+		values[name] = logCount(value)
+	}
+	return values
 }
 
 func (s *Server) listLogLines(w http.ResponseWriter, r *http.Request) {
