@@ -29,7 +29,7 @@ func main() {
 		slog.Error("invalid server secrets", "error", err)
 		os.Exit(1)
 	}
-	heartbeat, heartbeatErr := api.ParseHeartbeatConfig(os.Getenv("KLOUDVIEW_HEARTBEAT_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_METHOD"), os.Getenv("KLOUDVIEW_HEARTBEAT_INTERVAL"), os.Getenv("KLOUDVIEW_HEARTBEAT_TIMEOUT"))
+	heartbeat, heartbeatErr := api.ParseHeartbeatConfig(os.Getenv("KLOUDVIEW_HEARTBEAT_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_FAIL_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_METHOD"), os.Getenv("KLOUDVIEW_HEARTBEAT_INTERVAL"), os.Getenv("KLOUDVIEW_HEARTBEAT_TIMEOUT"))
 	if heartbeatErr != nil {
 		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
 		os.Exit(1)
@@ -43,9 +43,14 @@ func main() {
 	var memory *store.Memory
 	var err error
 	if databaseURL != "" {
+		connectStarted := time.Now()
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		database, err = connectPostgres(startupCtx, databaseURL)
 		cancel()
+		if err == nil {
+			// Connecting includes the migrations, which can lock tables.
+			slog.Info("startup load step", "step", "database connected and migrated", "duration", time.Since(connectStarted).Round(time.Millisecond))
+		}
 		if err == nil {
 			memory, databaseAccess, err = database.Load(context.Background())
 		}

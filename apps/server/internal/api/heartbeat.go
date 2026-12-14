@@ -22,6 +22,10 @@ import (
 // URL turns the heartbeat off.
 type HeartbeatConfig struct {
 	URL string
+	// FailURL, when set, takes the beats sent while saves are failing, so a
+	// check that has a fail endpoint (healthchecks.io's /fail) pages on it
+	// instead of reading the beat as healthy.
+	FailURL string
 	// Method is POST, which sends the body below and suits both a webhook
 	// and a check URL, or GET, for a check URL that takes no body.
 	Method   string
@@ -32,15 +36,18 @@ type HeartbeatConfig struct {
 // ParseHeartbeatConfig checks the operator's settings once, at startup, so a
 // typo stops the server instead of leaving the heartbeat silently off: a
 // heartbeat that never starts looks exactly like a server that died.
-func ParseHeartbeatConfig(rawURL, method, interval, timeout string) (HeartbeatConfig, error) {
+func ParseHeartbeatConfig(rawURL, failURL, method, interval, timeout string) (HeartbeatConfig, error) {
 	if rawURL == "" {
 		return HeartbeatConfig{}, nil
 	}
-	config := HeartbeatConfig{URL: rawURL, Method: http.MethodPost, Interval: time.Minute, Timeout: 10 * time.Second}
-	parsed, err := url.Parse(rawURL)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+	config := HeartbeatConfig{URL: rawURL, FailURL: failURL, Method: http.MethodPost, Interval: time.Minute, Timeout: 10 * time.Second}
+	if !webURL(rawURL) {
 		return HeartbeatConfig{}, errors.New("heartbeat URL must be an http or https URL")
 	}
+	if failURL != "" && !webURL(failURL) {
+		return HeartbeatConfig{}, errors.New("heartbeat fail URL must be an http or https URL")
+	}
+	var err error
 	switch method {
 	case "", http.MethodPost:
 	case http.MethodGet:
@@ -61,6 +68,11 @@ func ParseHeartbeatConfig(rawURL, method, interval, timeout string) (HeartbeatCo
 	// A send still waiting when the next is due would queue beats behind it.
 	config.Timeout = min(config.Timeout, config.Interval)
 	return config, nil
+}
+
+func webURL(raw string) bool {
+	parsed, err := url.Parse(raw)
+	return err == nil && (parsed.Scheme == "http" || parsed.Scheme == "https") && parsed.Host != ""
 }
 
 // heartbeatBody is what each beat says about the server. LastSaveOK is null
@@ -95,9 +107,18 @@ func (s *Server) heartbeatBody(now time.Time) heartbeatBody {
 		body.LastSaveOK = &ok
 	}
 	// text is the field a Slack-style incoming webhook posts; a check URL
-	// ignores it.
-	body.Text = fmt.Sprintf("KloudView %s is running: %d/%d agents online, %d alerts firing", body.Version, body.AgentsOnline, body.AgentsTotal, body.AlertsFiring)
+	// ignores it. A server that runs but cannot save loses every change when
+	// it stops, so the beat must not read as healthy.
+	state := "is running"
+	if body.saveFailing() {
+		state = "is running but NOT SAVING"
+	}
+	body.Text = fmt.Sprintf("KloudView %s %s: %d/%d agents online, %d alerts firing", body.Version, state, body.AgentsOnline, body.AgentsTotal, body.AlertsFiring)
 	return body
+}
+
+func (body heartbeatBody) saveFailing() bool {
+	return body.LastSaveOK != nil && !*body.LastSaveOK
 }
 
 // SendHeartbeats beats now and then every interval until ctx ends. It runs on
@@ -107,7 +128,9 @@ func (s *Server) SendHeartbeats(ctx context.Context, config HeartbeatConfig) {
 	if config.URL == "" {
 		return
 	}
-	client := &http.Client{Timeout: config.Timeout}
+	// A redirect is not followed: the receiver was named by the operator, and
+	// a followed one would put the new URL into the error the log keeps.
+	client := &http.Client{Timeout: config.Timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ticker := time.NewTicker(config.Interval)
 	defer ticker.Stop()
 	for {
@@ -124,15 +147,20 @@ func (s *Server) SendHeartbeats(ctx context.Context, config HeartbeatConfig) {
 }
 
 func (s *Server) sendHeartbeat(ctx context.Context, client *http.Client, config HeartbeatConfig) error {
+	body := s.heartbeatBody(time.Now().UTC())
+	target := config.URL
+	if config.FailURL != "" && body.saveFailing() {
+		target = config.FailURL
+	}
 	var payload io.Reader
 	if config.Method == http.MethodPost {
-		encoded, err := json.Marshal(s.heartbeatBody(time.Now().UTC()))
+		encoded, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
 		payload = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(ctx, config.Method, config.URL, payload)
+	request, err := http.NewRequestWithContext(ctx, config.Method, target, payload)
 	if err != nil {
 		return errors.New("heartbeat request could not be built")
 	}

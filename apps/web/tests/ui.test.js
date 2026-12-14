@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  chartAxis,
+  BUSY_PERCENT,
+  tinySpark,
   alertPickNoun,
   pickedForDelete,
   batchProgress,
@@ -504,4 +507,34 @@ test("fleetVerdict reads a reporting fleet", () => {
   const muted = fleetVerdict({ total: 3, healthy: 3 }, [{ status: "silenced" }], agents);
   assert.equal(muted.level, "warn");
   assert.equal(muted.title, "Alerts are silenced");
+});
+
+// A percentage sits on a 0–100% scale: a flat 9% is drawn near the floor, not
+// stretched to fill the box, and a dashed line marks the busy mark.
+test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () => {
+  const ys = (html) =>
+    html.match(/points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  const calm = tinySpark([9, 9, 9], "#000", { label: "CPU", percent: true });
+  const pegged = tinySpark([95, 95, 95], "#000", { label: "CPU", percent: true });
+  assert.ok(ys(calm)[0] > 15, `9% at y=${ys(calm)[0]}, want near the floor (17)`);
+  assert.ok(ys(pegged)[0] < 4, `95% at y=${ys(pegged)[0]}, want near the top`);
+  assert.match(calm, /stroke-dasharray/);
+  assert.match(calm, new RegExp(`title="CPU last hour 9%–9% · scale 0–100% · dashed line ${BUSY_PERCENT}%"`));
+  const rate = tinySpark([1, 4, 2], "#000", { label: "NET↓", format: (v) => `${v} B/s` });
+  assert.doesNotMatch(rate, /stroke-dasharray/);
+  assert.match(rate, /title="NET↓ last hour 1 B\/s–4 B\/s · scale 0 to peak"/);
+  assert.equal(tinySpark([5], "#000", { percent: true }), "");
+});
+
+// Each axis label sits on the height its value is drawn at (y = 118 - v/top *
+// 112 of a 120-high viewBox), which is also where .chart-grid strikes a line.
+test("a chart's axis labels sit on the heights their values are drawn at", () => {
+  const html = chartAxis(200, (v) => `${v}`);
+  const placed = [...html.matchAll(/top:([\d.]+)%">(\d+)</g)].map((m) => [Number(m[2]), Number(m[1])]);
+  assert.equal(placed.length, 5);
+  for (const [value, top] of placed) {
+    const drawnAt = ((118 - (value / 200) * 112) / 120) * 100;
+    assert.ok(Math.abs(top - drawnAt) < 0.01, `${value} labelled at ${top}%, drawn at ${drawnAt}%`);
+  }
+  assert.deepEqual(placed.map(([, top]) => top), [5, 28.33, 51.67, 75, 98.33]);
 });

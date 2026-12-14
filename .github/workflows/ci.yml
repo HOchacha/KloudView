@@ -1,9 +1,19 @@
 name: CI
 
+# CI runs on main and on integration/** branches, not on each pull request.
+# Two or three reviewed PRs are merged together onto main in one
+# integration/<date-n> branch, tested once there, and then merged one by one;
+# a failing batch is rerun without the PR that broke it. workflow_dispatch
+# runs it by hand. A newer push to the same branch cancels the run still
+# going, so a row of merges to main tests only the last one.
 on:
   push:
-    branches: [main]
-  pull_request:
+    branches: [main, "integration/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

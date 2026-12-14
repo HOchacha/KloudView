@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -337,7 +338,15 @@ func (p *Postgres) loadInventories(ctx context.Context, memory *Memory) error {
 	return nil
 }
 
+// loadStep logs how long one step of Load took, so a slow start can be traced
+// to the step that grew: production went from 18s to 28s with nothing saying
+// where.
+func loadStep(step string, started time.Time, attrs ...any) {
+	slog.Info("startup load step", append([]any{"step", step, "duration", time.Since(started).Round(time.Millisecond)}, attrs...)...)
+}
+
 func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
+	started := time.Now()
 	var stateData []byte
 	err := p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'state'`).Scan(&stateData)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -346,16 +355,24 @@ func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	loadStep("state document read", started, "bytes", len(stateData))
+	started = time.Now()
 	memory, err := RestoreState(stateData)
 	if err != nil {
 		return nil, nil, err
 	}
+	loadStep("state document decoded", started)
+	started = time.Now()
 	if err := p.loadResources(ctx, memory); err != nil {
 		return nil, nil, err
 	}
+	loadStep("resources", started)
+	started = time.Now()
 	if err := p.loadInventories(ctx, memory); err != nil {
 		return nil, nil, err
 	}
+	loadStep("inventories", started)
+	started = time.Now()
 	rows, err := p.pool.Query(ctx, `
 WITH binned AS (
     SELECT resource_id,
@@ -412,6 +429,7 @@ ORDER BY resource_id, sampled_at`)
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	loadStep("recent metrics", started, "resources", len(metrics))
 	memory.mu.Lock()
 	memory.metrics = metrics
 	memory.mu.Unlock()

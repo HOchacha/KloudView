@@ -77,6 +77,7 @@ services:
       # Heartbeat to a dead-man's-switch check URL or a messenger webhook, so
       # someone outside notices when this server stops. Empty turns it off.
       KLOUDVIEW_HEARTBEAT_URL: ${KLOUDVIEW_HEARTBEAT_URL:-}
+      KLOUDVIEW_HEARTBEAT_FAIL_URL: ${KLOUDVIEW_HEARTBEAT_FAIL_URL:-}
       KLOUDVIEW_HEARTBEAT_METHOD: ${KLOUDVIEW_HEARTBEAT_METHOD:-}
       KLOUDVIEW_HEARTBEAT_INTERVAL: ${KLOUDVIEW_HEARTBEAT_INTERVAL:-}
       KLOUDVIEW_HEARTBEAT_TIMEOUT: ${KLOUDVIEW_HEARTBEAT_TIMEOUT:-}
