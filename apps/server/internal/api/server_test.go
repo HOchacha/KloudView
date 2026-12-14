@@ -812,7 +812,8 @@ func TestMetricSummary(t *testing.T) {
 	authorize(request)
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"cpuAvg":60`) {
+	// The fleet is its hosts: the VM's load is already in node-01's.
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"count":1,"cpuAvg":40,`) {
 		t.Fatalf("summary = %s", recorder.Body.String())
 	}
 }

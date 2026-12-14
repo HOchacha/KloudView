@@ -939,16 +939,24 @@ func (s *Memory) LatestMetric(resourceID string) (domain.MetricSample, bool) {
 	return samples[len(samples)-1], true
 }
 
-// carriesFleetTraffic reports whether a resource's network counts toward the
-// fleet's total. A guest's traffic leaves through its host's NIC and is
-// already in the host's number; adding the guest again would count it twice.
+// fleetHost reports whether a resource is one of the hosts the fleet figures
+// are made of. A guest's traffic leaves through its host's NIC, and its CPU
+// and memory are drawn from its host's, as are a process's: counting them
+// again would count the same work twice, and averaging thousands of
+// processes in with a few dozen hosts drags every figure toward zero.
 // The caller holds s.mu.
-func (s *Memory) carriesFleetTraffic(resourceID string) bool {
+func (s *Memory) fleetHost(resourceID string) bool {
 	resource, ok := s.resources[resourceID]
 	if !ok {
 		return true
 	}
 	return resource.Type == domain.ResourceNode || resource.Type == domain.ResourceHypervisor
+}
+
+// hostCapacity is a resource's cores and memory from its agent's inventory,
+// zero when there is none. The caller holds s.mu.
+func (s *Memory) hostCapacity(resourceID string) (cores, memoryBytes float64) {
+	return s.inventories[s.resources[resourceID].AgentID].Capacity()
 }
 
 func (s *Memory) LatestMetrics() map[string]domain.MetricSample {
@@ -1030,83 +1038,80 @@ func (s *Memory) AggregatedMetrics(since time.Time, bucket time.Duration) []doma
 	return s.AggregatedMetricsFor(since, bucket, nil)
 }
 
-// AggregatedMetricsFor buckets the samples of the resources in allowed. A nil
-// allowed means every resource; an empty one means none. Callers narrow a
+// AggregatedMetricsFor buckets the samples of the hosts in allowed. A nil
+// allowed means every host; an empty one means none. Callers narrow a
 // caller's visible set into allowed, so an empty map must never be read as
 // "no filter": that would widen a request that matched nothing to the fleet.
+//
+// Each host's samples in a bucket are averaged first, so a host that reported
+// twice counts once. CPU, memory and disk then combine as a domain.Usage, and
+// network is each host's rate summed into the fleet's throughput.
 func (s *Memory) AggregatedMetricsFor(since time.Time, bucket time.Duration, allowed map[string]bool) []domain.MetricPoint {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if bucket <= 0 {
 		bucket = time.Minute
 	}
-	points := map[int64]*domain.MetricPoint{}
-	// Network is a counter, so its rate is derived per resource from consecutive
-	// samples, averaged within a bucket, then summed across hosts to give the
-	// fleet-total throughput (consistent with the live network KPI). Guests are
-	// left out: their traffic is already in their host's.
-	type netAcc struct {
-		rx, tx float64
-		n      int
+	type hostBucket struct {
+		cpu, memory, disk float64
+		samples           int
+		rx, tx            float64
+		rates             int
 	}
-	bucketNet := map[int64]map[string]*netAcc{}
+	buckets := map[int64]map[string]*hostBucket{}
 	for resourceID, samples := range s.metrics {
 		if allowed != nil && !allowed[resourceID] {
 			continue
 		}
-		fleetTraffic := s.carriesFleetTraffic(resourceID)
+		if !s.fleetHost(resourceID) {
+			continue
+		}
 		var previous *domain.MetricSample
 		for i := range samples {
 			sample := samples[i]
 			if !sample.Timestamp.Before(since) {
 				key := sample.Timestamp.UnixNano() / bucket.Nanoseconds()
-				point, ok := points[key]
-				if !ok {
-					point = &domain.MetricPoint{Timestamp: time.Unix(0, key*bucket.Nanoseconds()).UTC()}
-					points[key] = point
+				if buckets[key] == nil {
+					buckets[key] = map[string]*hostBucket{}
 				}
-				point.Count++
-				point.CPU += sample.CPU
-				point.Memory += sample.Memory
-				point.Disk += sample.Disk
-				if previous != nil && fleetTraffic {
+				host := buckets[key][resourceID]
+				if host == nil {
+					host = &hostBucket{}
+					buckets[key][resourceID] = host
+				}
+				host.samples++
+				host.cpu += sample.CPU
+				host.memory += sample.Memory
+				host.disk += sample.Disk
+				// Network is a counter, so its rate comes from consecutive samples.
+				if previous != nil {
 					seconds := sample.Timestamp.Sub(previous.Timestamp).Seconds()
 					if seconds > 0 && sample.NetworkRx >= previous.NetworkRx && sample.NetworkTx >= previous.NetworkTx {
-						if bucketNet[key] == nil {
-							bucketNet[key] = map[string]*netAcc{}
-						}
-						acc := bucketNet[key][resourceID]
-						if acc == nil {
-							acc = &netAcc{}
-							bucketNet[key][resourceID] = acc
-						}
-						acc.rx += float64(sample.NetworkRx-previous.NetworkRx) / seconds
-						acc.tx += float64(sample.NetworkTx-previous.NetworkTx) / seconds
-						acc.n++
+						host.rx += float64(sample.NetworkRx-previous.NetworkRx) / seconds
+						host.tx += float64(sample.NetworkTx-previous.NetworkTx) / seconds
+						host.rates++
 					}
 				}
 			}
 			previous = &samples[i]
 		}
 	}
-	for key, resources := range bucketNet {
-		point := points[key]
-		if point == nil {
-			continue
-		}
-		for _, acc := range resources {
-			if acc.n > 0 {
-				point.NetworkRxRate += acc.rx / float64(acc.n)
-				point.NetworkTxRate += acc.tx / float64(acc.n)
+	items := make([]domain.MetricPoint, 0, len(buckets))
+	for key, hosts := range buckets {
+		point := domain.MetricPoint{Timestamp: time.Unix(0, key*bucket.Nanoseconds()).UTC()}
+		var usage domain.Usage
+		for resourceID, host := range hosts {
+			n := float64(host.samples)
+			cores, memoryBytes := s.hostCapacity(resourceID)
+			usage.Add(host.cpu/n, host.memory/n, host.disk/n, cores, memoryBytes)
+			point.Count += host.samples
+			if host.rates > 0 {
+				point.NetworkRxRate += host.rx / float64(host.rates)
+				point.NetworkTxRate += host.tx / float64(host.rates)
 			}
 		}
-	}
-	items := make([]domain.MetricPoint, 0, len(points))
-	for _, point := range points {
-		point.CPU /= float64(point.Count)
-		point.Memory /= float64(point.Count)
-		point.Disk /= float64(point.Count)
-		items = append(items, *point)
+		point.CPU, point.Memory, point.Disk = usage.CPU(), usage.Memory(), usage.Disk()
+		items = append(items, point)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Timestamp.Before(items[j].Timestamp) })
 	return items
@@ -1116,10 +1121,14 @@ func (s *Memory) MetricSummary(resourceID string) domain.MetricSummary {
 	return s.MetricSummaryFor(resourceID, nil)
 }
 
+// MetricSummaryFor is one resource's latest figures, or with no resourceID
+// the fleet's: its hosts' latest samples combined as a domain.Usage, the
+// busiest host as the maximum, and the hosts' network summed.
 func (s *Memory) MetricSummaryFor(resourceID string, allowed map[string]bool) domain.MetricSummary {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	summary := domain.MetricSummary{ResourceID: resourceID}
+	var usage domain.Usage
 	for id, samples := range s.metrics {
 		if resourceID != "" && id != resourceID {
 			continue
@@ -1130,27 +1139,17 @@ func (s *Memory) MetricSummaryFor(resourceID string, allowed map[string]bool) do
 		if len(samples) == 0 {
 			continue
 		}
+		if resourceID == "" && !s.fleetHost(id) {
+			continue
+		}
 		sample := samples[len(samples)-1]
-		summary.Count++
-		summary.CPUAvg += sample.CPU
-		summary.MemoryAvg += sample.Memory
-		summary.DiskAvg += sample.Disk
-		if sample.CPU > summary.CPUMax {
-			summary.CPUMax = sample.CPU
-		}
-		if sample.Memory > summary.MemoryMax {
-			summary.MemoryMax = sample.Memory
-		}
-		if sample.Disk > summary.DiskMax {
-			summary.DiskMax = sample.Disk
-		}
+		cores, memoryBytes := s.hostCapacity(id)
+		usage.Add(sample.CPU, sample.Memory, sample.Disk, cores, memoryBytes)
+		summary.CPUMax = max(summary.CPUMax, sample.CPU)
+		summary.MemoryMax = max(summary.MemoryMax, sample.Memory)
+		summary.DiskMax = max(summary.DiskMax, sample.Disk)
 		if sample.Timestamp.After(summary.ObservedAt) {
 			summary.ObservedAt = sample.Timestamp
-		}
-		// One resource asked for by id is its own traffic; the fleet is its
-		// hosts', since a guest's bytes are in its host's already.
-		if resourceID == "" && !s.carriesFleetTraffic(id) {
-			continue
 		}
 		summary.NetworkRx += sample.NetworkRx
 		summary.NetworkTx += sample.NetworkTx
@@ -1167,12 +1166,8 @@ func (s *Memory) MetricSummaryFor(resourceID string, allowed map[string]bool) do
 			}
 		}
 	}
-	if summary.Count > 0 {
-		divisor := float64(summary.Count)
-		summary.CPUAvg /= divisor
-		summary.MemoryAvg /= divisor
-		summary.DiskAvg /= divisor
-	}
+	summary.Count = usage.Hosts
+	summary.CPUAvg, summary.MemoryAvg, summary.DiskAvg = usage.CPU(), usage.Memory(), usage.Disk()
 	return summary
 }
 

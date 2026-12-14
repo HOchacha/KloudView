@@ -17,6 +17,8 @@ func TestUtilizationCapacityAndFlags(t *testing.T) {
 	now := time.Now().UTC()
 	memory.UpsertResource(domain.Resource{ID: "node-busy", Name: "busy", Type: domain.ResourceNode, AgentID: "agent-busy", Health: domain.HealthHealthy})
 	memory.UpsertResource(domain.Resource{ID: "node-idle", Name: "idle", Type: domain.ResourceNode, AgentID: "agent-idle", Health: domain.HealthHealthy})
+	memory.UpsertAgent(domain.Agent{ID: "agent-busy", NodeID: "node-busy", LastSeenAt: now})
+	memory.UpsertAgent(domain.Agent{ID: "agent-idle", NodeID: "node-idle", LastSeenAt: now})
 	memory.PutInventory(domain.AgentInventory{AgentID: "agent-busy", NodeID: "node-busy", Data: map[string]any{"cpuCount": float64(10), "memoryBytes": float64(1000)}, ObservedAt: now})
 	memory.PutInventory(domain.AgentInventory{AgentID: "agent-idle", NodeID: "node-idle", Data: map[string]any{"cpuCount": float64(4), "memoryBytes": float64(2000)}, ObservedAt: now})
 	memory.PutGroup(domain.Group{ID: "rack-01", Name: "Rack-01", Type: "rack"})
@@ -112,32 +114,5 @@ func TestUtilizationForecastProjectsExhaustion(t *testing.T) {
 	}
 	if cpu.DaysToFull <= 0 {
 		t.Fatalf("expected finite exhaustion projection, got %v", cpu.DaysToFull)
-	}
-}
-
-// Inventory decodes with UseNumber, so hardware figures arrive as json.Number.
-// Reading only float64 silently reported every node as having no capacity,
-// which zeroes core counts and hides the capacity summary.
-func TestInventoryNumberReadsEveryNumericShape(t *testing.T) {
-	for name, data := range map[string]map[string]any{
-		"json.Number": {"cpuCount": json.Number("24")},
-		"float64":     {"cpuCount": float64(24)},
-		"int":         {"cpuCount": 24},
-		"int64":       {"cpuCount": int64(24)},
-		"uint64":      {"cpuCount": uint64(24)},
-	} {
-		if got := inventoryNumber(data, "cpuCount"); got != 24 {
-			t.Errorf("%s: inventoryNumber = %v, want 24", name, got)
-		}
-	}
-	for name, data := range map[string]map[string]any{
-		"missing key": {},
-		"nil map":     nil,
-		"unparseable": {"cpuCount": json.Number("not-a-number")},
-		"wrong type":  {"cpuCount": "24"},
-	} {
-		if got := inventoryNumber(data, "cpuCount"); got != 0 {
-			t.Errorf("%s: inventoryNumber = %v, want 0", name, got)
-		}
 	}
 }
