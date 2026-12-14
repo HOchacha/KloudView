@@ -45,6 +45,7 @@ type Server struct {
 	saveHealth         saveHealth
 	logFlushHealth     logFlushHealth
 	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
+	recentMetrics      func(context.Context, string) ([]domain.MetricSample, error)
 	logHistory         LogHistory
 	notificationClient *http.Client
 	overviewCacheMu    sync.RWMutex
@@ -115,6 +116,13 @@ func (s *Server) WithStorageHealth(check func(context.Context) error) *Server {
 // one. Without it the metric endpoint only reaches back as far as memory holds.
 func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)) *Server {
 	s.metricHistory = read
+	return s
+}
+
+// WithRecentMetrics supplies the reader for a resource's last day while a
+// restart is still loading it into memory.
+func (s *Server) WithRecentMetrics(read func(context.Context, string) ([]domain.MetricSample, error)) *Server {
+	s.recentMetrics = read
 	return s
 }
 
@@ -1597,7 +1605,7 @@ func (s *Server) listMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ranged {
-		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID)})
+		s.listRecentMetrics(w, r, resourceID)
 		return
 	}
 	if s.metricHistory == nil {
@@ -1612,6 +1620,25 @@ func (s *Server) listMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "from": from, "to": to, "source": "history"})
+}
+
+// listRecentMetrics answers with the series memory holds. While a restart is
+// still loading the last day, memory holds minutes of it, so the day is read
+// from the database and what arrived since is merged over it. Should that
+// read fail, the minutes are what there is, and the answer says so.
+func (s *Server) listRecentMetrics(w http.ResponseWriter, r *http.Request, resourceID string) {
+	if s.recentMetrics == nil || !s.store.RecentMetricsLoading() {
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID)})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	loaded, err := s.recentMetrics(ctx, resourceID)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID), "loading": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.MetricsWith(resourceID, loaded)})
 }
 
 // parseMetricWindow reads from/to. Absent both, the caller serves the live
@@ -1695,7 +1722,7 @@ func (s *Server) metricTimeseries(w http.ResponseWriter, r *http.Request) {
 		}
 		allowed = narrowed
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.AggregatedMetricsFor(since, time.Duration(bucketSeconds)*time.Second, allowed)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.AggregatedMetricsFor(since, time.Duration(bucketSeconds)*time.Second, allowed), "loading": s.store.RecentMetricsLoading()})
 }
 
 func (s *Server) createAlert(w http.ResponseWriter, r *http.Request) {

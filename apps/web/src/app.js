@@ -277,6 +277,15 @@ function seriesCaption(latest) {
   return latest.hosts == null ? bucket : `${Number(latest.hosts)} hosts · ${bucket}`;
 }
 
+// After a restart the server serves before it has read the last day back,
+// and a fleet series or a day's average drawn until then covers minutes.
+const DAY_LOADING = "Reading the last day back after a restart";
+function dayLoadingNote() {
+  return state.liveMetricSeriesLoading
+    ? `<span class="muted">${DAY_LOADING}</span>`
+    : "";
+}
+
 function chart() {
   let data = state.liveMetricSeries;
   if (!data.length)
@@ -295,7 +304,7 @@ function chart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))}</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))}</span>${dayLoadingNote()}</div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 // Throughput chart: bytes/s on its own axis, scaled to peak.
@@ -321,7 +330,7 @@ function networkChart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))} · peak ${formatBytes(peak)}/s</span></div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))} · peak ${formatBytes(peak)}/s</span>${dayLoadingNote()}</div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 function liveResourceKpis() {
@@ -979,13 +988,13 @@ function utilizationPage() {
     '<div class="section-label">Rightsizing</div>' +
     card(
       "Reclaim candidates",
-      `${recRows(reclaimNodes, { head: '<th class="num">Reclaimable</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores)} cores · ${formatBytes(n.memoryBytes)}</td>`, empty: "No sustained-idle nodes" })}`,
+      `${recRows(reclaimNodes, { head: '<th class="num">Reclaimable</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores)} cores · ${formatBytes(n.memoryBytes)}</td>`, empty: u.loading ? DAY_LOADING : "No sustained-idle nodes" })}`,
       `<span class="muted">${escapeHTML(f.reclaim)} nodes · ${f.reclaimCores.toFixed(0)} cores · ${formatBytes(f.reclaimMemBytes)}</span>`,
     ) +
     '<div style="height:12px"></div>' +
     card(
       "Scale candidates",
-      `${recRows(scaleNodes, { head: '<th class="num">Cores</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores) || "—"}</td>`, empty: "No sustained-saturated nodes" })}`,
+      `${recRows(scaleNodes, { head: '<th class="num">Cores</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores) || "—"}</td>`, empty: u.loading ? DAY_LOADING : "No sustained-saturated nodes" })}`,
       `<span class="muted">${escapeHTML(f.scale)} nodes</span>`,
     );
   const series = u.series || [];
@@ -7233,11 +7242,11 @@ function bind() {
     metricWindow.onchange = async () => {
       state.metricMinutes = Number(metricWindow.value);
       try {
-        state.liveMetricSeries = (
-          await api(
-            `/api/v1/metrics/timeseries?minutes=${state.metricMinutes}&bucketSeconds=${state.metricMinutes >= 360 ? 300 : 60}`,
-          )
-        ).items || [];
+        const series = await api(
+          `/api/v1/metrics/timeseries?minutes=${state.metricMinutes}&bucketSeconds=${state.metricMinutes >= 360 ? 300 : 60}`,
+        );
+        state.liveMetricSeries = series.items || [];
+        state.liveMetricSeriesLoading = Boolean(series.loading);
         render();
       } catch (error) {
         toast("Metric refresh failed", error.message);
@@ -8274,6 +8283,7 @@ async function refresh() {
     state.liveRelations = relations.items || [];
     state.liveMetrics = metrics;
     state.liveMetricSeries = metricSeries.items || [];
+    state.liveMetricSeriesLoading = Boolean(metricSeries.loading);
     state.liveOverview = overviewData;
     state.liveAlerts = serverAlerts.items || [];
     state.liveIncidents = incidents.items || [];

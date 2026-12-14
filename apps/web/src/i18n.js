@@ -248,6 +248,7 @@ export const ko = {
   "No exhaustion projected": "소진 예측 없음",
   "At capacity now": "현재 용량 한계",
   "Not enough history yet for a trend": "추세 분석에 필요한 이력이 부족합니다",
+  "Reading the last day back after a restart": "재시작 후 지난 하루 기록을 불러오는 중",
   "Total CPU": "전체 CPU",
   "Total memory": "전체 메모리",
   "Nodes by usage": "사용량별 노드",
