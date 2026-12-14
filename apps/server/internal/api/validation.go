@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -97,18 +96,6 @@ func validateRole(role access.Role) error {
 	return nil
 }
 
-// What a rule may be written against: shares of capacity and rates first, then
-// the counters the kernel keeps.
-var alertMetrics = map[string]bool{
-	"cpu": true, "memory": true, "disk": true,
-	"network_rx_rate": true, "network_tx_rate": true,
-	"oom_kills": true, "throttled_usec": true, "throttled_count": true,
-}
-
-// The subset measured out of 100, and so the only ones a threshold above 100
-// is meaningless for.
-var percentMetrics = map[string]bool{"cpu": true, "memory": true, "disk": true}
-
 func validateAlertRule(rule domain.AlertRule) error {
 	if err := validateName(rule.Name); err != nil {
 		return err
@@ -116,7 +103,8 @@ func validateAlertRule(rule domain.AlertRule) error {
 	if rule.Metric == "" || rule.Operator == "" || rule.Duration == "" {
 		return fmt.Errorf("metric, operator and duration are required")
 	}
-	if !alertMetrics[rule.Metric] {
+	reading, known := domain.LookupMetric(rule.Metric)
+	if !known {
 		return fmt.Errorf("unsupported metric")
 	}
 	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" {
@@ -129,10 +117,11 @@ func validateAlertRule(rule domain.AlertRule) error {
 	if rule.Severity != "warning" && rule.Severity != "critical" {
 		return fmt.Errorf("severity must be warning or critical")
 	}
-	// A share cannot exceed 100. A rate or a counter has no such ceiling: "the
-	// kernel has killed something twice" and "held off the CPU for 4,000,000
-	// microseconds" are both ordinary numbers.
-	if rule.Threshold < 0 || (percentMetrics[rule.Metric] && rule.Threshold > 100) {
+	// A share cannot exceed 100, nor a link state 1. A rate or a counter has no
+	// such ceiling: "the kernel has killed something twice" and "held off the
+	// CPU for 4,000,000 microseconds" are both ordinary numbers.
+	ceiling, capped := reading.Unit.Ceiling()
+	if rule.Threshold < 0 || (capped && rule.Threshold > ceiling) {
 		return fmt.Errorf("threshold is outside the metric range")
 	}
 	for key, value := range rule.Selector {
@@ -520,12 +509,7 @@ func validateResource(resource *domain.Resource) error {
 // by whatever the agent sends and lands in every stored sample. A misbehaving
 // or compromised agent should cost one rejected sample, not an unbounded row
 // repeated every ten seconds.
-const (
-	metricValueLimit    = 64
-	metricNameMaxLength = 48
-)
-
-var metricNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+const metricValueLimit = 64
 
 func validateMetricSample(sample domain.MetricSample, now time.Time) error {
 	for name, value := range map[string]float64{"cpu": sample.CPU, "memory": sample.Memory, "disk": sample.Disk} {
@@ -537,8 +521,8 @@ func validateMetricSample(sample domain.MetricSample, now time.Time) error {
 		return fmt.Errorf("a sample carries %d named readings; at most %d", len(sample.Values), metricValueLimit)
 	}
 	for name, value := range sample.Values {
-		if len(name) > metricNameMaxLength || !metricNamePattern.MatchString(name) {
-			return fmt.Errorf("metric name %q is not a lowercase identifier of at most %d characters", name, metricNameMaxLength)
+		if !domain.ValidReadingName(name) {
+			return fmt.Errorf("metric name %q is not a lowercase identifier of at most %d characters", name, domain.ReadingNameMaxLength)
 		}
 		// A rule compares a number; NaN compares false against everything and
 		// an infinity compares true against everything, so neither is a

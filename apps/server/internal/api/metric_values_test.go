@@ -58,7 +58,7 @@ func TestNamedReadingsAreBounded(t *testing.T) {
 
 	for _, name := range []string{
 		"", "Uppercase", "has space", "has-dash", "9leading", "trailing.dot",
-		strings.Repeat("a", metricNameMaxLength+1),
+		strings.Repeat("a", domain.ReadingNameMaxLength+1),
 	} {
 		if err := validateMetricSample(domain.MetricSample{Values: map[string]float64{name: 1}}, now); err == nil {
 			t.Errorf("metric name %q was accepted", name)

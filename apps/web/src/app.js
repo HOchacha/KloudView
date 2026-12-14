@@ -9,6 +9,8 @@ import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
   alertPickNoun,
+  familyChoices,
+  metricReading,
   pickedForDelete,
   batchProgress,
   bulkOutcome,
@@ -2008,7 +2010,7 @@ function alertRulesPage() {
       "Manage metric thresholds, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${escapeHTML(metricLabel(r.metric))}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -3120,50 +3122,62 @@ function modal(
         (el) => !el.disabled && el.offsetParent !== null,
       );
   (firstField || $("#modal-root [data-close]"))?.focus();
-  // Threshold unit follows the metric: a percentage for cpu/memory/disk, a
-  // byte-rate selector for the network metrics.
-  const metricSelect = $("#rule-metric");
-  if (metricSelect) {
+  // Threshold unit follows the metric: a byte-rate selector for a rate, a
+  // suffix for anything else.
+  if ($("#rule-metric")) {
     const applyUnit = () => {
-      const spec = METRIC_UNITS[metricSelect.value] || METRIC_UNITS.cpu;
+      const spec = readingOf($("#rule-metric").value);
       const rate = spec.unit === "rate";
       $("#rule-threshold-unit").style.display = rate ? "" : "none";
       $("#rule-threshold-unit-text").style.display = rate ? "none" : "";
-      // A counter is a count, so it carries neither a percent sign nor a
-      // ceiling of 100.
-      $("#rule-threshold-unit-text").textContent = spec.unit === "count" ? "" : "%";
-      $("#rule-threshold").max = spec.max ?? "";
-      setHTML($("#rule-metric-hint"), spec.hint);
+      $("#rule-threshold-unit-text").textContent = UNIT_SUFFIX[spec.unit] || "";
+      $("#rule-threshold").max = UNIT_MAX[spec.unit] ?? "";
+      setHTML(
+        $("#rule-metric-hint"),
+        escapeHTML(spec.hint || "A reading a node sends, such as fs_root or link_eth0."),
+      );
     };
     // The whole condition read back as one sentence, so the operator, the
     // number, its unit, and the duration are seen together.
     const preview = () => {
-      const spec = METRIC_UNITS[metricSelect.value] || METRIC_UNITS.cpu;
+      const metric = $("#rule-metric").value;
+      const spec = readingOf(metric);
       const raw = $("#rule-threshold").value.trim();
       const unit =
         spec.unit === "rate"
           ? " " + $("#rule-threshold-unit").selectedOptions[0]?.textContent
-          : spec.unit === "count"
-            ? ""
-            : "%";
+          : UNIT_SUFFIX[spec.unit] || "";
       const duration = $("#rule-duration")?.value.trim() || "0s";
       setHTML(
         $("#rule-preview"),
         raw === ""
           ? "Enter a threshold to see when this rule fires."
           : escapeHTML(
-              `Fires when ${metricLabel(metricSelect.value)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
+              `Fires when ${metricLabel(metric)} stays ${$("#rule-operator").value} ${raw}${unit} for ${duration}`,
             ),
       );
     };
-    metricSelect.onchange = () => {
+    const changed = () => {
       applyUnit();
       preview();
     };
+    // "Another reading…" swaps the select for a text box under the same id, for
+    // a mount or NIC no node has reported yet.
+    $("#rule-metric").onchange = (event) => {
+      if (event.target.value === "__custom__") {
+        const input = document.createElement("input");
+        input.placeholder = "fs_var_lib_mysql";
+        event.target.removeAttribute("id");
+        input.id = "rule-metric";
+        event.target.replaceWith(input);
+        input.oninput = changed;
+        input.focus();
+      }
+      changed();
+    };
     ["#rule-operator", "#rule-threshold-unit"].forEach((s) => ($(s).onchange = preview));
     ["#rule-threshold", "#rule-duration"].forEach((s) => $(s) && ($(s).oninput = preview));
-    applyUnit();
-    preview();
+    changed();
   }
   // Option filters: rebuild the list from the full set, always keeping the
   // options already chosen so a filtered-out selection is never dropped.
@@ -3472,27 +3486,19 @@ function optionFilter(id, placeholder = "Filter…") {
   return `<input class="option-filter" data-option-filter="${id}" placeholder="${placeholder}" autocomplete="off">`;
 }
 
-// What each metric measures and the unit its threshold is given in.
-const METRIC_UNITS = {
-  cpu: { unit: "%", max: 100, hint: "Share of all cores, averaged over the sample." },
-  memory: { unit: "%", max: 100, hint: "Share of installed memory in use." },
-  disk: { unit: "%", max: 100, hint: "Share of the root filesystem in use." },
-  network_rx_rate: { unit: "rate", hint: "Inbound throughput on the node's physical NICs." },
-  network_tx_rate: { unit: "rate", hint: "Outbound throughput on the node's physical NICs." },
-  // Counters, not shares. They only rise, so a threshold is a count since the
-  // container started rather than a level it sits at, and the hint says so:
-  // "> 0" means it has happened at all.
-  oom_kills: { unit: "count", hint: "Times the kernel killed something in this container. Over 0 means it has happened at all." },
-  throttled_usec: { unit: "count", hint: "Microseconds the kernel held this container off the CPU for exceeding its quota." },
-  throttled_count: { unit: "count", hint: "Periods in which this container was held off the CPU." },
-};
-// A stored threshold in the unit its metric is read in: a share as a
-// percentage, a rate as bytes per second scaled to KB/MB/GB, a counter bare.
+// How a threshold reads in each unit of the server's metric catalog.
+const UNIT_SUFFIX = { percent: "%", ms: " ms" };
+const UNIT_MAX = { percent: 100, bool: 1 };
+// The catalog entry for a metric, or a bare count for a name it does not know,
+// so an unknown name is shown as typed rather than as a percentage.
+const readingOf = (metric) =>
+  metricReading(state.metricCatalog, metric) || { name: metric, unit: "count", label: metric, hint: "" };
+// A stored threshold in the unit its metric is read in: a rate as bytes per
+// second scaled to KB/MB/GB, anything else with its suffix.
 function thresholdLabel(rule) {
-  const spec = METRIC_UNITS[rule.metric];
-  if (!spec || spec.unit === "count") return String(rule.threshold);
-  if (spec.unit === "rate") return `${formatBytes(rule.threshold)}/s`;
-  return `${rule.threshold}%`;
+  const { unit } = readingOf(rule.metric);
+  if (unit === "rate") return `${formatBytes(rule.threshold)}/s`;
+  return `${rule.threshold}${UNIT_SUFFIX[unit] || ""}`;
 }
 const RATE_UNITS = [
   ["B/s", 1],
@@ -3987,32 +3993,20 @@ const LOAD_LABELS = {
   saturated: "Saturated",
 };
 
-// Display names for the metric identifiers the API stores, and what a rule can
-// be written against. The first five are shares of capacity; the rest are
-// counters the kernel keeps.
-const METRIC_LABELS = {
-  cpu: "CPU",
-  memory: "Memory",
-  disk: "Disk",
-  network_rx_rate: "Network (RX rate)",
-  network_tx_rate: "Network (TX rate)",
-  oom_kills: "OOM kills",
-  throttled_usec: "CPU throttled (µs)",
-  throttled_count: "CPU throttled (periods)",
+// A fixed reading reads as its label; one mount's or NIC's reading is its
+// name, fs_var_lib_mysql, which says which one better than any label.
+const metricLabel = (metric) => {
+  const reading = readingOf(metric);
+  return reading.family ? metric : reading.label;
 };
-const metricLabel = (metric) => METRIC_LABELS[metric] || metric;
-
-// Counters carry meaning as a change, not a level. The console marks which
-// kind of number a rule compares, so a threshold is not read as a rate.
-const COUNTER_METRICS = new Set(["oom_kills", "throttled_usec", "throttled_count"]);
 
 // Rule summaries are stored with the metric identifier; substitute the display
 // name so existing alerts read the same as new ones.
-const summaryLabel = (summary) =>
-  `${summary || ""}`.replace(
-    new RegExp(`^(${Object.keys(METRIC_LABELS).join("|")})\\b`),
-    (metric) => metricLabel(metric),
-  );
+const summaryLabel = (summary) => {
+  const text = `${summary || ""}`;
+  const metric = /^[a-z][a-z0-9_]*/.exec(text)?.[0];
+  return metric ? metricLabel(metric) + text.slice(metric.length) : text;
+};
 
 // Identities that can be assigned: local accounts and teams.
 function knownSubjects(includeTeams = false) {
@@ -4083,7 +4077,7 @@ function tagChip(pair) {
 function alertRuleFields(rule = {}) {
   // A network threshold is stored in bytes/second; show it in the largest unit
   // that keeps the number readable.
-  const isRate = (rule.metric || "cpu").startsWith("network_");
+  const isRate = readingOf(rule.metric || "cpu").unit === "rate";
   const parts = isRate ? rateParts(rule.threshold) : null;
   const thresholdValue = isRate ? parts.value : (rule.threshold ?? 90);
   const thresholdScale = isRate ? parts.scale : 1;
@@ -4095,7 +4089,16 @@ function alertRuleFields(rule = {}) {
     ["<", "< below"],
     ["<=", "≤ at or below"],
   ];
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>METRIC</label><select id="rule-metric">${Object.keys(METRIC_LABELS).map((x) => `<option value="${x}" ${x === (rule.metric || "cpu") ? "selected" : ""}>${metricLabel(x)}</option>`).join("")}</select><div class="field-hint" id="rule-metric-hint">${METRIC_UNITS[rule.metric || "cpu"].hint}</div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+}
+// Fixed readings by label, then each mount, disk and NIC a node reported under
+// its family, then a way to type a name no node has sent yet.
+function metricSelect(selected) {
+  const option = (name, text) =>
+    `<option value="${escapeHTML(name)}" ${name === selected ? "selected" : ""}>${escapeHTML(text)}</option>`;
+  const fixed = state.metricCatalog.filter((reading) => !reading.family);
+  const groups = familyChoices(state.metricCatalog, state.reportedMetrics, selected);
+  return `<select id="rule-metric">${fixed.map((reading) => option(reading.name, reading.label)).join("")}${groups.map(({ reading, names }) => `<optgroup label="${escapeHTML(t(reading.label))}" data-i18n-skip>${names.map((name) => option(name, name)).join("")}</optgroup>`).join("")}<option value="__custom__">Another reading…</option></select>`;
 }
 function alertRulePayload(rule = {}) {
   return {
@@ -4105,7 +4108,7 @@ function alertRulePayload(rule = {}) {
     operator: $("#rule-operator").value,
     threshold:
       Number($("#rule-threshold").value) *
-      ($("#rule-metric").value.startsWith("network_")
+      (readingOf($("#rule-metric").value).unit === "rate"
         ? Number($("#rule-threshold-unit").value) || 1
         : 1),
     duration: $("#rule-duration").value,
@@ -7790,6 +7793,8 @@ async function refresh() {
     if (superseded()) return;
     state.liveOperations = operations.items || [];
     state.liveAlertRules = rules.items || [];
+    state.metricCatalog = rules.metrics || [];
+    state.reportedMetrics = rules.reportedMetrics || [];
 	    state.liveAlertSilences = silences.items || [];
 	    state.liveAlertInhibitions = inhibitions.items || [];
 	    state.liveNotificationChannels = notificationChannels.items || [];
