@@ -227,3 +227,38 @@ func TestTheMachineActorNamesAreReservedUsernames(t *testing.T) {
 		}
 	}
 }
+
+// The console asks access/evaluate-batch about every action it can show, on
+// every render. More of those than people's cap holds must not push out what a
+// person did, and none of them is an event.
+func TestConsoleAccessQuestionsKeepEveryPersonsEvent(t *testing.T) {
+	memory, handler := auditFixture(t)
+	if recorder := serve(handler, http.MethodPost, "/api/v1/groups", `{"name":"Rack-01","type":"rack"}`, authorize); recorder.Code != http.StatusCreated {
+		t.Fatalf("person's POST status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	before := auditTargets(memory)
+	for index := 0; index < store.DefaultAuditRetention.MaxPeople+1000; index++ {
+		path, question := "/api/v1/access/evaluate-batch", `{"requests":[{"resource":"resources","action":"read"},{"resource":"roles","action":"update"}]}`
+		if index%2 == 1 {
+			path, question = "/api/v1/access/evaluate", `{"resource":"resources","action":"read"}`
+		}
+		if recorder := serve(handler, http.MethodPost, path, question, authorize); recorder.Code != http.StatusOK {
+			t.Fatalf("question %d to %s: %d %s", index, path, recorder.Code, recorder.Body.String())
+		}
+	}
+	after := auditTargets(memory)
+	if strings.Join(after, "\n") != strings.Join(before, "\n") {
+		t.Fatalf("the questions changed the audit log: %d events before, %d after, newest %q", len(before), len(after), after[:min(len(after), 3)])
+	}
+}
+
+// A refused question is still recorded: who asked without a session is an event.
+func TestARefusedAccessQuestionIsAudited(t *testing.T) {
+	memory, handler := auditFixture(t)
+	if recorder := serve(handler, http.MethodPost, "/api/v1/access/evaluate-batch", `{"requests":[]}`, nil); recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated question: status %d", recorder.Code)
+	}
+	if targets := auditTargets(memory); len(targets) == 0 || targets[0] != "anonymous POST /api/v1/access/evaluate-batch failed" {
+		t.Fatalf("audit = %q", targets)
+	}
+}
