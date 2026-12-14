@@ -78,8 +78,10 @@ func TestAggregatedMetrics(t *testing.T) {
 	memory.UpsertResource(domain.Resource{ID: "node-02", Type: domain.ResourceNode})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: start, CPU: 20, Memory: 40, Disk: 60})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-02", Timestamp: start.Add(10 * time.Second), CPU: 40, Memory: 60, Disk: 80})
+	// A host that reported twice is one host: the console says "2 hosts".
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-02", Timestamp: start.Add(20 * time.Second), CPU: 40, Memory: 60, Disk: 80})
 	items := memory.AggregatedMetrics(start.Add(-time.Second), time.Minute)
-	if len(items) != 1 || items[0].Count != 2 || items[0].CPU != 30 || items[0].Memory != 50 || items[0].Disk != 70 {
+	if len(items) != 1 || items[0].Count != 3 || items[0].Hosts != 2 || items[0].CPU != 30 || items[0].Memory != 50 || items[0].Disk != 70 {
 		t.Fatalf("aggregated metrics = %+v", items)
 	}
 }

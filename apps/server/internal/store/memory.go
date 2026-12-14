@@ -1127,6 +1127,7 @@ func (s *Memory) AggregatedMetricsFor(since time.Time, bucket time.Duration, all
 			cores, memoryBytes := s.hostCapacity(resourceID)
 			usage.Add(host.cpu/n, host.memory/n, host.disk/n, cores, memoryBytes)
 			point.Count += host.samples
+			point.Hosts++
 			if host.rates > 0 {
 				point.NetworkRxRate += host.rx / float64(host.rates)
 				point.NetworkTxRate += host.tx / float64(host.rates)
