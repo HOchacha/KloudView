@@ -151,8 +151,8 @@ to now). Lines come newest first, at most `limit` (default 500, at most 2000). A
 read decides which nodes the caller may see first, so its page limit is honest. Lines
 are stored as the node produced them; secret values are masked on read for every
 subject without the `logs:read-raw` permission, which only role-admin holds.
-Usernames, source addresses, ports, ttys, and commands are never masked. NUL bytes
-and broken UTF-8 are removed on ingest.
+Usernames, source addresses, ports, ttys, and commands are never masked. A NUL or
+broken UTF-8, which PostgreSQL refuses, is written to the history as U+FFFD.
 
 Both answers carry `from`, `to` and `source`. Without a database the server holds
 lines and counts in memory for 24 hours (at most 20000 lines per node), `minutes`

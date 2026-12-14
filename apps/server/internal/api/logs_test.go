@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
@@ -259,39 +258,6 @@ func TestLogRangeWithoutHistoryReadsMemory(t *testing.T) {
 		answer := readLogAnswer(t, handler, path+"?"+window)
 		if answer.Source != "memory" || answer.HistoryDays != 0 || len(answer.Items) != 1 {
 			t.Fatalf("%s: %+v, want the one item inside the range from memory", path, answer)
-		}
-	}
-}
-
-// The database refuses NUL and broken UTF-8 in text; one such line would fail
-// every history write after it.
-func TestLogIngestKeepsLinesStorable(t *testing.T) {
-	handler, agentID, nodeID, credential := logHandler(t)
-	now := time.Now().UTC()
-	// A cut through a three-byte character lands at the length cap.
-	long := strings.Repeat("x", logBatchMaxLength-1) + "가나"
-	payload, err := json.Marshal(map[string]any{"nodeId": nodeID, "to": now, "counters": map[string]int{"err": 2}, "lines": []map[string]any{
-		{"at": now, "priority": 3, "unit": "ker\u0000nel", "message": "before\u0000after"},
-		{"at": now.Add(time.Second), "priority": 3, "unit": "kernel", "message": long},
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if code := postLogs(t, handler, agentID, credential, string(payload)); code != http.StatusAccepted {
-		t.Fatalf("ingest status %d", code)
-	}
-	var response struct {
-		Items []domain.LogLine `json:"items"`
-	}
-	if err := json.Unmarshal([]byte(getBody(t, handler, "/api/v1/logs/lines?minutes=60")), &response); err != nil {
-		t.Fatal(err)
-	}
-	if len(response.Items) != 2 {
-		t.Fatalf("lines = %d", len(response.Items))
-	}
-	for _, line := range response.Items {
-		if strings.ContainsRune(line.Message+line.Unit, 0) || !utf8.ValidString(line.Message) {
-			t.Fatalf("unstorable line kept: %q", line.Message)
 		}
 	}
 }

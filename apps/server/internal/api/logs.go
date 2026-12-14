@@ -74,17 +74,14 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 		if item.Priority < 0 || item.Priority > 7 {
 			continue
 		}
-		// The database refuses NUL and broken UTF-8 in text, and one such line
-		// would fail every history write after it.
-		message := strings.ToValidUTF8(strings.ReplaceAll(strings.TrimSpace(item.Message), "\x00", ""), "")
+		message := strings.TrimSpace(item.Message)
 		if message == "" {
 			continue
 		}
 		if len(message) > logBatchMaxLength {
-			message = strings.ToValidUTF8(message[:logBatchMaxLength], "")
+			message = message[:logBatchMaxLength]
 		}
-		unit := strings.ToValidUTF8(strings.ReplaceAll(item.Unit, "\x00", ""), "")
-		lines = append(lines, domain.LogLine{At: item.At, Priority: item.Priority, Unit: unit, Message: message, Repeat: item.Repeat})
+		lines = append(lines, domain.LogLine{At: item.At, Priority: item.Priority, Unit: item.Unit, Message: message, Repeat: item.Repeat})
 	}
 	counters := domain.LogCounters{From: request.From, To: request.To, Counts: request.Counters, Containers: request.Containers, Dropped: request.Dropped}
 	s.store.AddLogBatch(request.NodeID, agentID, counters, lines)

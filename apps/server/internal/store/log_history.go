@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/textclean"
 )
 
 // DefaultLogRetentionDays is how long streamed lines and counts are kept
@@ -128,7 +129,7 @@ func (p *Postgres) FlushLogs(ctx context.Context, memory *Memory) error {
 	if len(batch.lines) > 0 {
 		rows := make([][]any, 0, len(batch.lines))
 		for _, line := range batch.lines {
-			rows = append(rows, []any{line.NodeID, line.At, line.ID, line.AgentID, int16(line.Priority), line.Unit, line.Message, int32(line.Repeat)})
+			rows = append(rows, []any{textclean.Text(line.NodeID), line.At, textclean.Text(line.ID), textclean.Text(line.AgentID), int16(line.Priority), textclean.Text(line.Unit), textclean.Text(line.Message), int32(line.Repeat)})
 		}
 		columns := []string{"node_id", "at", "id", "agent_id", "priority", "unit", "message", "repeat"}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"log_lines"}, columns, pgx.CopyFromRows(rows)); err != nil {
@@ -144,7 +145,7 @@ func (p *Postgres) FlushLogs(ctx context.Context, memory *Memory) error {
 		rows := make([][]any, 0, len(minutes))
 		for key, minute := range minutes {
 			at, _ := time.Parse(time.RFC3339, key[1])
-			row := []any{key[0], at}
+			row := []any{textclean.Text(key[0]), at}
 			for _, count := range minute.counts {
 				row = append(row, int32(count))
 			}

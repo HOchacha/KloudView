@@ -144,3 +144,23 @@ func TestPruneLogsKeepsTheRetention(t *testing.T) {
 		t.Fatalf("counts after pruning = %+v, %v", counters, err)
 	}
 }
+
+// PostgreSQL refuses NUL and broken UTF-8 in text. A line carrying either is
+// still written, so it cannot fail every history write after it.
+func TestLogHistoryWritesLinesPostgresWouldRefuse(t *testing.T) {
+	database := openLogHistory(t)
+	now := time.Now().UTC()
+	memory := NewMemory()
+	memory.KeepLogHistory()
+	memory.AddLogBatch("node-a", "agent-a", domain.LogCounters{To: now, Counts: map[string]int{"err": 2}}, []domain.LogLine{
+		{At: now, Priority: 3, Unit: "ker\x00nel", Message: "before\x00after"},
+		{At: now, Priority: 3, Unit: "kernel", Message: "cut through \xea\xb0"},
+	})
+	if err := database.FlushLogs(context.Background(), memory); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := database.LogLines(context.Background(), nil, now.Add(-time.Hour), now.Add(time.Hour), 10)
+	if err != nil || len(lines) != 2 {
+		t.Fatalf("lines = %+v, %v", lines, err)
+	}
+}
