@@ -183,6 +183,62 @@ systemd applies those together with whatever the `kloudview` account belongs to,
 either is enough. Adding a group to the account takes effect on the next start of the
 service, not on the next beat: a running process cannot be given one.
 
+## Host readings
+
+Each metric sample carries CPU, memory, root disk and network totals, and named readings
+that alert rules and charts can use by name. The agent reads them from `/proc`, `/sys`
+and the kernel clock, as the unprivileged `kloudview` user.
+
+| Reading | Unit | Value |
+|---|---|---|
+| `swap` | % | Swap in use. Absent on a host without swap. |
+| `cpu_iowait` | % | Share of CPU time spent waiting on I/O since the previous sample. |
+| `fs_max`, `inode_max` | % | The fullest local mount, for space and for inodes. |
+| `fs_<mount>`, `inode_<mount>` | % | Space and inodes used on one local mount, as `df` and `df -i` count them. |
+| `nfs_<mount>` | % | Space used on one NFS mount. |
+| `nfs_stalled` | count | NFS mounts whose `statfs` did not answer within 2 seconds. Sent when the host has an NFS mount. |
+| `disk_util_max`, `disk_util_<disk>` | % | Share of time a physical disk had I/O in flight since the previous sample. |
+| `link_down` | count | Physical NICs that are up and have no carrier. |
+| `link_<nic>` | 1 or 0 | Whether a physical NIC that is up has a carrier. |
+| `nic_errors_<nic>`, `nic_drops_<nic>` | per second | Receive and transmit errors, and receive and transmit drops, on a physical NIC since the previous sample. |
+| `ntp_synced` | 1 or 0 | 1 when a time daemon (timesyncd, chrony or ntpd) has the kernel clock synchronised. |
+| `ntp_maxerror_ms` | ms | The kernel's upper bound on the clock error. The real error is at most this, and usually far less, so an alert on it fires early rather than late. |
+| `net_rx_<nic>`, `net_tx_<nic>` | bytes per second | Throughput on a physical NIC, for up to 8 NICs. |
+
+Mount, disk and NIC names become part of the reading name. `/` is `root`,
+`/var/lib/mysql` is `var_lib_mysql`, and any character other than a letter or a digit
+becomes `_`. A name longer than 48 characters keeps its first part and ends in `_` and
+an 8-character hash of the full path.
+
+- Local mounts are ext2, ext3, ext4, xfs, btrfs, zfs, vfat and f2fs. tmpfs, overlay
+  and the kernel's own mounts are left out. A bind mount is counted once, under the
+  first mount of its device.
+- A btrfs or vfat mount has no inode reading, because those filesystems report no inode
+  total.
+- An NFS mount whose `statfs` has not returned is not asked again until that call
+  returns. Until then it has no `nfs_<mount>` reading and counts in `nfs_stalled`.
+- Physical disks are whole disks with hardware behind them. Partitions, loop, ram,
+  zram, nbd, md and device-mapper devices, and optical drives are left out. A
+  device-mapper volume sits on a physical disk that has its own reading, and its
+  `dm-N` number can change at boot.
+- A NIC that is administratively down has no carrier to read. It has no `link_<nic>`
+  reading and does not count in `link_down`.
+- A rate needs two samples. A counter that goes backwards, after a driver reload for
+  example, skips one sample.
+
+The server accepts at most 64 named readings in a sample. Past that, the agent drops
+readings in this order, last first, and the same readings every time:
+
+1. `swap`, `cpu_iowait`, `fs_max`, `inode_max`, `nfs_stalled`, `disk_util_max`,
+   `link_down`, `ntp_synced` and `ntp_maxerror_ms`.
+2. `net_rx_<nic>` and `net_tx_<nic>`.
+3. `fs_<mount>` and `inode_<mount>` for each local mount, then `nfs_<mount>`.
+4. `link_<nic>`, `nic_errors_<nic>` and `nic_drops_<nic>`.
+5. `disk_util_<disk>`.
+
+A host with more mounts than fit still reports `fs_max` and `inode_max` over all of
+them, so a rule on those covers every mount.
+
 ## Adding a runtime later
 
 A hypervisor or container runtime installed after the agent is found on the next beat —
