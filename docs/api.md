@@ -366,7 +366,7 @@ Exports are audited although they are reads, because they are data leaving the s
 
 ### Alert history
 
-Deleting an alert takes it off the live list (`GET /api/v1/alerts`) and keeps it in the history for 400 days from the delete, marked with `deletedAt`. Alerts that are not deleted are kept without a limit. `silencedAt` is set the first time an alert is silenced and stays after it resolves. A condition that starts while a silence already covers its target raises no alert, so it is in no history.
+Deleting an alert takes it off the live list (`GET /api/v1/alerts`) and keeps it in the history for 400 days from the delete, marked with `deletedAt`. The server drops deleted alerts older than that every 10 minutes, at most 1000 a run. Alerts that are not deleted are kept without a limit. `silencedAt` is set the first time an alert is silenced and stays after it resolves. A condition that starts while a silence already covers its target raises no alert, so it is in no history.
 
 ### Alert config file
 

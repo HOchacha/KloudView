@@ -7,7 +7,7 @@ import (
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
-func TestADeletedAlertSurvivesARestartAndExpiresAfterRetention(t *testing.T) {
+func TestADeletedAlertSurvivesARestart(t *testing.T) {
 	memory := NewMemory()
 	start := time.Now().UTC().Add(-time.Hour)
 	memory.PutAlert(domain.Alert{ID: "alert-a", Name: "a", Status: "firing", ResourceID: "node-01", StartedAt: start})
@@ -40,20 +40,37 @@ func TestADeletedAlertSurvivesARestartAndExpiresAfterRetention(t *testing.T) {
 	if len(history) != 1 || history[0].DeletedAt == nil {
 		t.Fatalf("history = %+v, want the deleted alert", history)
 	}
+}
 
-	// Past retention, the next delete sweeps it out.
-	expired := time.Now().UTC().Add(-domain.AlertHistoryRetention - time.Hour)
-	restored.mu.Lock()
-	old := restored.alerts["alert-a"]
-	old.DeletedAt = &expired
-	restored.alerts["alert-a"] = old
-	restored.mu.Unlock()
-	restored.PutAlert(domain.Alert{ID: "alert-b", Name: "b", Status: "firing", ResourceID: "node-01"})
-	if err := restored.DeleteAlert("alert-b"); err != nil {
-		t.Fatal(err)
+// Nothing but the sweep removes a deleted alert: no later delete is needed,
+// one run removes at most its limit, and a younger deleted alert stays.
+func TestThePurgeSweepDropsDeletedAlertsPastRetentionInBoundedRuns(t *testing.T) {
+	memory := NewMemory()
+	for _, id := range []string{"old-1", "old-2", "old-3", "recent"} {
+		memory.PutAlert(domain.Alert{ID: id, Name: id, Status: "firing", ResourceID: "node-01"})
+		if err := memory.DeleteAlert(id); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if got := restored.AlertHistory(time.Time{}, time.Now().UTC().Add(time.Minute)); len(got) != 1 || got[0].ID != "alert-b" {
-		t.Fatalf("history = %+v, want only alert-b", got)
+	expired := time.Now().UTC().Add(-domain.AlertHistoryRetention - time.Hour)
+	memory.mu.Lock()
+	for _, id := range []string{"old-1", "old-2", "old-3"} {
+		old := memory.alerts[id]
+		old.DeletedAt = &expired
+		memory.alerts[id] = old
+	}
+	memory.mu.Unlock()
+	everything := func() []domain.Alert { return memory.AlertHistory(time.Time{}, time.Now().UTC().Add(time.Minute)) }
+
+	cutoff := time.Now().UTC().Add(-domain.AlertHistoryRetention)
+	if purged := memory.PurgeDeletedAlerts(cutoff, 2); purged != 2 || len(everything()) != 2 {
+		t.Fatalf("first run purged %d, history = %+v; want 2 purged and 2 left", purged, everything())
+	}
+	if purged := memory.PurgeDeletedAlerts(cutoff, 2); purged != 1 {
+		t.Fatalf("second run purged %d, want the last expired one", purged)
+	}
+	if got := everything(); len(got) != 1 || got[0].ID != "recent" {
+		t.Fatalf("history = %+v, want only the alert deleted within retention", got)
 	}
 }
 

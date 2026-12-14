@@ -1,9 +1,46 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
+
+// A server that restarts with an alert deleted 401 days ago drops it on its
+// own, with no other alert deleted to set the purge off.
+func TestTheServerPurgesAlertsDeletedPastRetentionUnprompted(t *testing.T) {
+	deleted := func(age time.Duration) string {
+		return time.Now().UTC().Add(-age).Format(time.RFC3339)
+	}
+	state := fmt.Sprintf(`{"alerts":{
+		"expired":{"id":"expired","name":"old","status":"resolved","resourceId":"node-01","startedAt":%q,"deletedAt":%q},
+		"kept":{"id":"kept","name":"recent","status":"resolved","resourceId":"node-01","startedAt":%q,"deletedAt":%q}}}`,
+		deleted(402*24*time.Hour), deleted(401*24*time.Hour), deleted(300*24*time.Hour), deleted(299*24*time.Hour))
+	memory, err := store.RestoreState([]byte(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := func() []domain.Alert { return memory.AlertHistory(time.Time{}, time.Now().UTC()) }
+	if len(history()) != 2 {
+		t.Fatalf("restored history = %+v", history())
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go purgeAlertHistory(ctx, memory, 10*time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); len(history()) != 1; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("history = %+v, want the alert deleted 401 days ago gone", history())
+		}
+	}
+	if got := history(); got[0].ID != "kept" {
+		t.Fatalf("history = %+v, want the alert deleted 299 days ago kept", got)
+	}
+}
 
 // A path that does not exist yet is a new store, not an error.
 func TestLoadStateReadsBackWhatItWrote(t *testing.T) {

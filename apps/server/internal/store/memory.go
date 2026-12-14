@@ -1266,8 +1266,8 @@ func (s *Memory) Alert(id string) (domain.Alert, bool) {
 	return item, ok
 }
 
-// DeleteAlert takes an alert off the live list and keeps it in the history,
-// and drops deleted alerts that have outlived AlertHistoryRetention.
+// DeleteAlert takes an alert off the live list and keeps it in the history.
+// PurgeDeletedAlerts drops it once it has outlived AlertHistoryRetention.
 func (s *Memory) DeleteAlert(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1278,13 +1278,26 @@ func (s *Memory) DeleteAlert(id string) error {
 	now := time.Now().UTC()
 	alert.DeletedAt = &now
 	s.alerts[id] = alert
-	cutoff := now.Add(-domain.AlertHistoryRetention)
+	return nil
+}
+
+// PurgeDeletedAlerts drops at most limit alerts deleted before cutoff and
+// returns how many it dropped. The limit bounds one run; a backlog is worked
+// off by the runs after it.
+func (s *Memory) PurgeDeletedAlerts(cutoff time.Time, limit int) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	purged := 0
 	for key, item := range s.alerts {
+		if purged == limit {
+			break
+		}
 		if item.DeletedAt != nil && item.DeletedAt.Before(cutoff) {
 			delete(s.alerts, key)
+			purged++
 		}
 	}
-	return nil
+	return purged
 }
 
 func (s *Memory) PutIncident(incident domain.Incident) domain.Incident {
