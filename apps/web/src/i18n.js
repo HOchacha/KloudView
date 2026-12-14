@@ -248,6 +248,7 @@ export const ko = {
   "No exhaustion projected": "소진 예측 없음",
   "At capacity now": "현재 용량 한계",
   "Not enough history yet for a trend": "추세 분석에 필요한 이력이 부족합니다",
+  "Reading the last day back after a restart": "재시작 후 지난 하루 기록을 불러오는 중",
   "Total CPU": "전체 CPU",
   "Total memory": "전체 메모리",
   "Nodes by usage": "사용량별 노드",
@@ -335,8 +336,10 @@ export const ko = {
     "시스템 저널과 /var/log를 읽습니다. systemd-journal·adm 그룹이 필요합니다.",
   "Discovers containers and reads their cgroup usage. Needs the container runtime group.":
     "컨테이너를 탐지하고 cgroup 사용량을 읽습니다. 컨테이너 런타임 그룹이 필요합니다.",
-  "Offers approval-gated shell sessions on this host.":
-    "이 호스트에서 승인 기반 셸 세션을 제공합니다.",
+  "Offers approval-gated shell sessions on this host. Off unless chosen, and only over https.":
+    "이 호스트에서 승인 기반 셸 세션을 제공합니다. 선택해야 켜지며, https에서만 켤 수 있습니다.",
+  "Remote shell and automatic updates need https. This console is served over plain http, where anyone on the network path could send a host commands or a binary, so the installer leaves both off.":
+    "원격 접속과 자동 업데이트에는 https가 필요합니다. 이 콘솔은 암호화되지 않은 http로 제공되어 네트워크 경로상의 누구나 호스트에 명령이나 바이너리를 보낼 수 있으므로, 설치 스크립트는 둘 다 끈 채로 설치합니다.",
   "Attach resource": "리소스 연결",
   "Detach resource": "리소스 연결 해제",
   Attach: "연결",
@@ -870,6 +873,9 @@ export const ko = {
   "Receive and transmit": "수신 + 송신",
   "No active alert": "활성 알림 없음",
   "Last update": "최종 갱신",
+  "Reboot logs": "재부팅 로그",
+  "Kept across reboots": "재부팅 후에도 보존",
+  "Lost at reboot": "재부팅 시 사라짐",
   "Approved by": "승인자",
   Requested: "요청 시각",
   Ended: "종료 시각",
@@ -1288,8 +1294,10 @@ export const ko = {
   "Automatic updates": "자동 업데이트",
   "Discovers guests and reads their usage from the hypervisor. Needs the libvirt group.":
     "하이퍼바이저에서 게스트를 발견하고 사용량을 읽습니다. libvirt 그룹이 필요합니다.",
-  "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again.":
-    "서버가 제공하는 빌드를 받습니다. 끄면 이 호스트가 고정되며, 설치 명령을 다시 실행해 갱신합니다.",
+  "Lets the server replace the agent binary. Off unless chosen, and only over https. Without it, update the host by running the install command again.":
+    "서버가 에이전트 바이너리를 교체할 수 있게 합니다. 선택해야 켜지며, https에서만 켤 수 있습니다. 끄면 설치 명령을 다시 실행해 호스트를 갱신합니다.",
+  "Keeps the journal across reboots. A Storage= the host already sets is left alone.":
+    "재부팅 후에도 저널을 보존합니다. 호스트에 이미 있는 Storage= 설정은 건드리지 않습니다.",
   "Upgrade agents": "에이전트 업그레이드",
   REGISTERED: "등록됨",
   ONLINE: "온라인",

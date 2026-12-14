@@ -55,17 +55,18 @@ all:
           ansible_user: admin
 
         # Per-host installer options override the default (all collections on).
-        # This host runs no containers or VMs and should never offer a shell.
+        # This host runs no containers or VMs. Remote shell and auto-update are
+        # off unless kloudview_agent_terminal / kloudview_agent_auto_update are
+        # true, and need an https kloudview_agent_server_url.
         batch-01:
           ansible_host: 192.0.2.41
           kloudview_agent_options:
             - --no-containers
             - --no-vms
-            - --no-terminal
 
       # Group-wide variables for every agent host.
       # vars:
-      #   kloudview_agent_options: ["--no-terminal"]
+      #   kloudview_agent_terminal: true
 
 # ---------------------------------------------------------------------------
 # Many hosts of one kind: write a range instead of one entry each, and group

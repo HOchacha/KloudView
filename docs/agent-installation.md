@@ -25,11 +25,12 @@ curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s --
 The script picks the build for the host's architecture, verifies its SHA-256 against
 the digest the server published, creates the unprivileged `kloudview` account,
 installs the binary under `/var/lib/kloudview/bin`, writes `/etc/kloudview/agent.env`,
-and enables the systemd unit. The token is an argument, so it never appears in the
+and enables the systemd unit. The remote shell and automatic updates stay off unless
+asked for over https; see [Terminal and automatic updates](#terminal-and-automatic-updates). The token is an argument, so it never appears in the
 URL or in a proxy log.
 
-Behind a TLS ingress, set `X-Forwarded-Proto` and `X-Forwarded-Host`; the script's
-URLs follow them. Over plain HTTP the script can be replaced in transit by anyone on
+The script's URLs are `KLOUDVIEW_PUBLIC_URL` on the server; set it behind a TLS
+ingress ([why](deployment.md#behind-a-tls-ingress)). Over plain HTTP the script can be replaced in transit by anyone on
 the network path, and it is piped into a root shell — serve the console over HTTPS
 before using this on a network you do not control.
 
@@ -39,14 +40,15 @@ The agent runs unprivileged, so what it can read is decided by group membership.
 collection is enabled by default and can be turned off, in the console's install
 dialog or as an argument:
 
-All are on by default; each option turns one off.
-
 | Option | Turns off |
 |---|---|
 | `--no-logs` | Journal and `/var/log` reads, and log streaming. Skips `systemd-journal` and `adm` |
-| `--auto-update` | Lets the server replace the agent binary. Off unless given |
 | `--no-containers` | Container discovery and cgroup usage. Skips the container runtime group |
-| `--no-terminal` | Approval-gated shell sessions |
+| `--no-vms` | The hypervisor, so no virtual machines are discovered. Skips `libvirt` |
+| `--no-persistent-journal` | Keeping the journal across reboots. See [Reboot logs](#reboot-logs) |
+
+The remote shell and automatic updates are off unless asked for. See
+[Terminal and automatic updates](#terminal-and-automatic-updates).
 
 ```bash
 curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s -- <token> --no-logs
@@ -57,6 +59,40 @@ and reports severity counters of zero, which reads as a quiet node rather than a
 one. Without the container runtime group, a host running containers reports none. The
 installer prints the groups it actually granted and warns about any that the host does
 not have.
+
+### Terminal and automatic updates
+
+| Option | Turns on |
+|---|---|
+| `--terminal` | Approval-gated shell sessions (`KLOUDVIEW_TERMINAL_ENABLED=true`) |
+| `--auto-update` | The server may replace the agent binary (`KLOUDVIEW_AUTO_UPDATE=true`) |
+
+Both let whoever controls the agent's connection to the server run code on the host:
+the shell runs the commands it is sent, and an update installs the binary it is
+offered. Over plain http anyone on the network path between the host and the server
+could be that party, so the installer refuses both unless the server address it
+writes is https. The install still goes ahead, with both off, and ends with:
+
+```text
+WARNING: --terminal refused: the server is http://10.0.0.10:9080, plain http, where anyone on the network path could send this host commands or a binary. Serve the console over https (docs/agent-installation.md, Terminal and automatic updates) and run the installer again with its https address.
+```
+
+http to the host itself (`127.0.0.1`, `localhost` or `[::1]`) is allowed: it crosses
+no network, which is the case for a development server on the same machine or a local
+TLS tunnel. `127.0.0.1.example.com` is not loopback. The console's install dialog
+applies the same rule: served over plain http, it disables both toggles and says why.
+
+`--no-terminal` and `--no-auto-update` are still accepted, and keep both off.
+
+**Reinstalling turns them off.** The installer rewrites `/etc/kloudview/agent.env`
+on every run, so a rerun without `--terminal` or `--auto-update`, or over plain http,
+turns off what the host had on, and says so:
+
+```text
+NOTE: terminal was on for this host and is now off. Run the installer with --terminal over https to keep it.
+```
+
+To keep either on a host, rerun with the option and an https server address.
 
 Log collection resumes where it stopped. The agent stores the journal cursor of
 each window the server accepted, in `journal-cursor` beside its identity, and seeks
@@ -71,6 +107,32 @@ its registration and the fresh token goes unused.
 
 The binary lives under the state directory rather than `/usr/local/bin` so the agent
 can replace it during a self-update without running as root.
+
+### Reboot logs
+
+The logs that say why a node rebooted are only there after the reboot if journald
+writes them to disk. With its default `Storage=auto`, journald does that only when
+`/var/log/journal` exists; otherwise it writes to `/run`, which the reboot empties.
+Ubuntu's systemd package creates the directory on a fresh install (Debian 244.1-2,
+so Ubuntu 20.04 and later), but a minimal image, a container-built host or an
+operator can leave a node without it.
+
+By default the installer creates `/var/log/journal` when it is missing, with the
+ownership, mode and ACLs systemd's own `tmpfiles.d` sets, and runs
+`journalctl --flush` to move the current journal there. It writes no journald
+configuration and does not restart journald. The journal's size stays journald's
+own limit: 10% of the filesystem, at most 4G.
+
+If `journald.conf` or any `journald.conf.d` file already sets `Storage=`, the
+directory is not created and the installer prints where it is set. A rerun on a
+host that already keeps its journal changes nothing.
+`--no-persistent-journal` (the install dialog's "Reboot logs" toggle, or
+`kloudview_agent_persistent_journal: false` in Ansible) skips all of this.
+
+Each node's detail page shows **Reboot logs**: "Kept across reboots" when journald
+writes under `/var/log/journal`, "Lost at reboot" when it writes under `/run`, and
+"Unknown" for an agent older than this check. The uninstaller leaves
+`/var/log/journal`, which holds the host's own logs.
 
 ## Virtual machines
 
@@ -106,10 +168,11 @@ its architecture, verifies the size and digest before installing, keeps the prev
 binary as `<binary>.previous`, and exits so systemd starts the new build. A digest
 mismatch aborts the update and leaves the running binary untouched.
 
-The installer turns this on, because a fleet that does not take the build it is
-offered reports a released rollout and stays where it was. Install with
-`--no-auto-update` to pin a host instead; it then takes a new build when the install
-command is run on it again.
+The installer turns this on only with `--auto-update` and an https server address;
+see [Terminal and automatic updates](#terminal-and-automatic-updates). Without it a
+host is pinned, and takes a new build when the install command is run on it again. A
+pinned host does not take the build a rollout offers, so the Agents page names it as
+not having taken the build.
 
 The Agent is a single Go binary that connects to the Server from the managed host using an outbound connection.
 
@@ -157,7 +220,7 @@ with `--no-logs`.
 | `KLOUDVIEW_TERMINAL_ENABLED` | `false` | Whether to run approved terminal sessions |
 | `KLOUDVIEW_TERMINAL_USER` | none | Account to drop privileges to when running terminals/commands |
 | `KLOUDVIEW_LOG_STREAM` | `true` | Stream warning-and-worse journal lines plus login activity |
-| `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true`; `--no-auto-update` pins a host instead |
+| `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true` only with `--auto-update` over https |
 
 An agent's identity comes from its hostname, so **hostnames must be unique across the
 fleet**; a second machine enrolling under a name another holds is refused. Installing

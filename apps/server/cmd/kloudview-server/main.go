@@ -33,6 +33,11 @@ func main() {
 		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
 		os.Exit(1)
 	}
+	trustedProxies, proxiesErr := api.ParseTrustedProxies(os.Getenv("KLOUDVIEW_TRUSTED_PROXIES"))
+	if proxiesErr != nil {
+		slog.Error("invalid KLOUDVIEW_TRUSTED_PROXIES", "error", proxiesErr)
+		os.Exit(1)
+	}
 	webRoot := os.Getenv("KLOUDVIEW_WEB_ROOT")
 	statePath := os.Getenv("KLOUDVIEW_STATE_PATH")
 	accessPath := os.Getenv("KLOUDVIEW_ACCESS_STATE_PATH")
@@ -125,9 +130,10 @@ func main() {
 		slog.Warn("not production hardened", "item", warning)
 	}
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
-		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
+		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
+		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit).WithLogHistory(database)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithAuditLog(audit).WithLogHistory(database)
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -162,6 +168,7 @@ func main() {
 	slog.Info("server started", "address", addr)
 	go func() { errors <- server.ListenAndServe() }()
 	if database != nil {
+		go loadRecentMetrics(ctx, database, memory)
 		go ensureTimeIndexes(ctx, database, timeIndexRetry)
 	}
 	var serverErr error
@@ -307,6 +314,34 @@ func flushLogHistory(ctx context.Context, apiServer *api.Server, memory *store.M
 	err := database.FlushLogs(ctx, memory)
 	apiServer.RecordLogFlush(err, time.Now().UTC())
 	return err
+}
+
+// recentMetricsRetry is how long a failed read of the last day waits before
+// it is tried again. Until one succeeds the server serves the samples that
+// arrive, and day-long figures fall back to the database or say they are
+// still loading.
+const recentMetricsRetry = 30 * time.Second
+
+// loadRecentMetrics reads the last day of samples back once the server is
+// serving: production spent 28s on it before answering anything.
+func loadRecentMetrics(ctx context.Context, database *store.Postgres, memory *store.Memory) {
+	for {
+		started := time.Now()
+		resources, err := database.LoadRecentMetrics(ctx, memory)
+		if err == nil {
+			slog.Info("recent metrics loaded in background", "duration", time.Since(started).Round(time.Millisecond), "resources", resources)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("recent metrics load failed; serving live samples", "error", err, "duration", time.Since(started).Round(time.Millisecond), "retryIn", recentMetricsRetry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(recentMetricsRetry):
+		}
+	}
 }
 
 // Metric maintenance runs beside the saves. Pruning deletes what each kind no
