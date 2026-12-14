@@ -14,6 +14,7 @@ import {
   escapeHTML,
   failureCard,
   formatBytes,
+  guestTags,
   networkShares,
   uplinkRates,
   heatmapTier,
@@ -285,4 +286,22 @@ test("uplinkRates pairs each NIC's readings, busiest first", () => {
     ],
   );
   assert.deepEqual(uplinkRates(undefined), []);
+});
+
+test("guestTags counts a node's guests as separate tags", () => {
+  const html = guestTags([
+    { type: "vm" },
+    { type: "container" },
+    { type: "vm" },
+    { type: "process" },
+  ]);
+  assert.match(html, /^<div class="map-node-kids">/);
+  // One tag per kind, each its own text node so translation sees it whole.
+  assert.deepEqual(
+    [...html.matchAll(/<span class="map-kid-tag">([^<]*)<\/span>/g)].map((m) => m[1]),
+    ["2 VM", "1 CT"],
+  );
+  assert.equal(guestTags([{ type: "container" }]).match(/map-kid-tag/g).length, 1);
+  assert.equal(guestTags([]), "");
+  assert.equal(guestTags(undefined), "");
 });

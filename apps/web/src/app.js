@@ -21,6 +21,7 @@ import {
   heatmapTier,
   incidentTitleFor,
   formatBytes,
+  guestTags,
   keyValues,
   localDateTime,
   networkShares,
@@ -1434,8 +1435,6 @@ function infraMapPage() {
     const kids = (outgoing.get(n.id) || [])
       .map((id) => resources.get(id))
       .filter((k) => k && ["vm", "container"].includes(k.type));
-    const vmN = kids.filter((k) => k.type === "vm").length;
-    const ctrN = kids.filter((k) => k.type === "container").length;
     const open = state.mapExpanded.has(n.id);
     const childChips =
       open && kids.length
@@ -1446,10 +1445,7 @@ function infraMapPage() {
             )
             .join("")}</div>`
         : "";
-    const summary = [vmN ? `${vmN} VM` : "", ctrN ? `${ctrN} CT` : ""]
-      .filter(Boolean)
-      .join(" · ");
-    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-label="Toggle children">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${summary ? `<div class="map-node-kids muted">${summary}</div>` : ""}${childChips}</div>`;
+    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-label="Toggle children">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${guestTags(kids)}${childChips}</div>`;
   };
 
   // Name/group text filter combined with a load-state filter.

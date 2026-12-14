@@ -1211,9 +1211,23 @@ tr[data-live-resource],
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* Guests hosted on the node, set off from the figures by a rule and drawn as
+   tags so a count is not read as one more figure. */
 .map-node-kids {
-  margin-top: 3px;
-  font-size: 11px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+.map-kid-tag {
+  font: 600 11px "DM Mono";
+  padding: 1px 7px;
+  border-radius: 10px;
+  color: var(--blue);
+  background: color-mix(in srgb, var(--blue) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--blue) 35%, transparent);
 }
 .map-children {
   display: flex;

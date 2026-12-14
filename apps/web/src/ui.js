@@ -361,3 +361,18 @@ export function uplinkRates(values) {
     (a, b) => b.rx + b.tx - (a.rx + a.tx) || a.name.localeCompare(b.name),
   );
 }
+
+// The guests a map node hosts, counted by kind and drawn as tags under the
+// node's figures, so "3 VM" is not read as one more metric. Empty when the
+// node hosts none.
+export function guestTags(guests) {
+  const count = (type) => (guests || []).filter((g) => g.type === type).length;
+  const tags = [
+    [count("vm"), "VM"],
+    [count("container"), "CT"],
+  ]
+    .filter(([n]) => n > 0)
+    .map(([n, kind]) => `<span class="map-kid-tag">${n} ${kind}</span>`)
+    .join("");
+  return tags ? `<div class="map-node-kids">${tags}</div>` : "";
+}
