@@ -1238,6 +1238,11 @@ export const ko = {
     "API, 에이전트, 승인, 터미널 변경에 대한 불변 활동 기록",
   "Export page": "페이지 내보내기",
   Actor: "행위자",
+  People: "사람",
+  Unauthenticated: "인증 없음",
+  Everyone: "전체",
+  "Any action": "모든 작업",
+  "No events match this filter": "필터에 맞는 이벤트가 없습니다",
   Result: "결과",
 
   // Generic / placeholder pages

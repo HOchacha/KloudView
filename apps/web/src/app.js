@@ -1,5 +1,5 @@
 import { api, apiCollection } from "./api.js";
-import { card, checkPicker, icon, kpi, pageHead, renderShell } from "./components.js";
+import { auditFilterBar, card, checkPicker, icon, kpi, pageHead, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import { getLang, setLang, t, translateLive } from "./i18n.js";
@@ -2572,7 +2572,8 @@ function auditPage() {
       "Record of every change across the API, agents, approvals, and terminals",
       `<button class="btn" data-action="export">${icon("download")}Export page</button><button class="btn" data-action="refresh-data">Refresh</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Source</th></tr></thead><tbody>${data.map((e) => `<tr><td class="mono muted">${formatWhen(e.timestamp)}</td><td>${escapeHTML(e.actor)}</td><td class="mono">${escapeHTML(e.action)}</td><td class="mono">${escapeHTML(e.target)}</td><td class="${e.result === "succeeded" ? "ok" : "critical"}"><i class="dot"></i>${escapeHTML(e.result)}</td><td class="mono muted">${escapeHTML(e.sourceIp || "—")}</td></tr>`).join("")}</tbody></table></div><div class="pagination"><button class="btn btn-sm" data-audit-page="previous" ${state.auditOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">${pageStart}–${pageEnd} of ${state.auditTotal}</span><button class="btn btn-sm" data-audit-page="next" ${state.auditOffset + state.auditPageSize >= state.auditTotal ? "disabled" : ""}>Next</button></div></div>`
+    auditFilterBar(state.auditActor, state.auditAction) +
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Source</th></tr></thead><tbody>${data.length ? data.map((e) => `<tr><td class="mono muted">${formatWhen(e.timestamp)}</td><td>${escapeHTML(e.actor)}</td><td class="mono">${escapeHTML(e.action)}</td><td class="mono">${escapeHTML(e.target)}</td><td class="${e.result === "succeeded" ? "ok" : "critical"}"><i class="dot"></i>${escapeHTML(e.result)}</td><td class="mono muted">${escapeHTML(e.sourceIp || "—")}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">No events match this filter</div></td></tr>`}</tbody></table></div><div class="pagination"><button class="btn btn-sm" data-audit-page="previous" ${state.auditOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">${pageStart}–${pageEnd} of ${state.auditTotal}</span><button class="btn btn-sm" data-audit-page="next" ${state.auditOffset + state.auditPageSize >= state.auditTotal ? "disabled" : ""}>Next</button></div></div>`
   );
 }
 
@@ -6207,6 +6208,15 @@ function bind() {
         render();
       }),
   );
+  document.querySelectorAll("[data-audit-actor], [data-audit-action]").forEach(
+    (button) =>
+      (button.onclick = () => {
+        if ("auditActor" in button.dataset) state.auditActor = button.dataset.auditActor;
+        else state.auditAction = button.dataset.auditAction;
+        state.auditOffset = 0;
+        loadAudit();
+      }),
+  );
   document.querySelectorAll("[data-audit-page]").forEach(
     (button) =>
       (button.onclick = () => {
@@ -7554,6 +7564,8 @@ async function loadAudit() {
       limit: state.auditPageSize,
       offset: state.auditOffset,
     });
+    if (state.auditActor) parameters.set("actor", state.auditActor);
+    if (state.auditAction) parameters.set("action", state.auditAction);
     let result = await api("/api/v1/audit-events?" + parameters.toString());
     state.liveAudit = result.items || [];
     state.auditOffset = result.offset ?? state.auditOffset;

@@ -134,6 +134,8 @@ export const state = {
   auditTotal: 0,
   auditOffset: 0,
   auditPageSize: 200,
+  auditActor: "people",
+  auditAction: "",
   permissions: {},
   apiOnline: false,
   lastSyncAt: null,
