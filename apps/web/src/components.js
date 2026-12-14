@@ -1,4 +1,5 @@
 import { formatTime, getLang } from "./i18n.js";
+import { navPage } from "./navigation.js";
 import { getTheme } from "./theme.js";
 import { escapeHTML } from "./ui.js";
 
@@ -43,12 +44,13 @@ export function icon(name) {
 
 export function renderShell(content, state, navigation) {
   const label = (name) => `<span class="nav-text">${name}</span>`;
+  const current = navPage(state);
   const navigationHTML = navigation
     .map((item) => {
       if (item.label) return `<div class="nav-label">${item.label}</div>`;
       const active =
-        state.page === item.page ||
-        (item.tabs && item.tabs.some((t) => t[0] === state.page));
+        current === item.page ||
+        (item.tabs && item.tabs.some((t) => t[0] === current));
       return `<button class="nav-item ${active ? "active" : ""}" data-page="${item.page}"><span class="nav-icon">${icon(item.icon)}</span>${label(item.name)}${item.badge ? `<span class="nav-badge">${item.badge}</span>` : ""}</button>`;
     })
     .join("");

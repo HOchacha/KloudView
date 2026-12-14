@@ -27,6 +27,24 @@ test("renderShell marks the active page and escapes search input", () => {
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
 });
 
+test("renderShell marks the section a detail view belongs to, however it was reached", () => {
+  const sections = [
+    { page: "overview", icon: "overview", name: "Dashboard" },
+    { page: "incidents", icon: "incidents", name: "Incidents" },
+    { page: "infrastructure", icon: "inventory", name: "Resources" },
+    { page: "fleet", icon: "fleet", name: "Agents" },
+  ];
+  const active = (route) =>
+    [...renderShell("", { ...shellState, ...route }, sections).matchAll(
+      /class="nav-item active" data-page="([^"]+)"/g,
+    )].map((match) => match[1]);
+  // A reload of /resources/{id} starts from the dashboard's page key.
+  assert.deepEqual(active({ page: "overview", selectedResourceId: "r1" }), ["infrastructure"]);
+  assert.deepEqual(active({ page: "overview", selectedAgentId: "a1" }), ["fleet"]);
+  assert.deepEqual(active({ page: "infrastructure", selectedIncidentId: "i1" }), ["incidents"]);
+  assert.deepEqual(active({ page: "overview" }), ["overview"]);
+});
+
 test("shared components preserve content slots", () => {
   assert.match(pageHead("Title", "Subtitle", "Action"), /Title.*Subtitle.*Action/);
   assert.match(kpi("CPU", "42%", "Average", "info"), /CPU.*42%.*Average/);
