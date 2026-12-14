@@ -49,6 +49,38 @@ type Host struct {
 	// than quiet. Null when the mount table could not be read.
 	Unreadable          []metrics.UnreadableMount `json:"unreadable"`
 	UnreadableTruncated bool                      `json:"unreadableTruncated,omitempty"`
+	// Sysctls are the kernel parameters the server's sysctl rules name, read
+	// with ReadSysctls. Absent when none were asked for, which the server
+	// takes as not collected.
+	Sysctls []Sysctl `json:"sysctls,omitempty"`
+	// Probes is what the agent says of the collection config the server
+	// sends it. An agent without it takes none.
+	Probes *Probes `json:"probes,omitempty"`
+}
+
+// Probes reports the collection config: the newest document shape this
+// agent reads, the version it applied, and why it refused the last one it
+// was sent, if it did.
+type Probes struct {
+	ConfigSchema  int    `json:"configSchema"`
+	ConfigVersion string `json:"configVersion"`
+	ConfigError   string `json:"configError"`
+	// Ping is the state of probing: ok, denied (the kernel refuses this
+	// agent ICMP, Reason says why) or idle (no targets).
+	Ping *PingStatus `json:"ping,omitempty"`
+	// Unavailable lists readings the config asks for that cannot arrive,
+	// such as the gateway's on a node with no default route.
+	Unavailable []UnavailableReading `json:"unavailable,omitempty"`
+}
+
+type PingStatus struct {
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type UnavailableReading struct {
+	Reading string `json:"reading"`
+	Reason  string `json:"reason"`
 }
 
 type Disk struct {

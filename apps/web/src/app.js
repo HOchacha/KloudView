@@ -29,6 +29,7 @@ import {
   watchCondition,
   watchTargetLabels,
   familyChoices,
+  pingProbe,
   metricReading,
   pickedForDelete,
   batchProgress,
@@ -2143,6 +2144,13 @@ const WATCH_TEXT = {
     known: () => state.reportedMounts,
     verb: "is not mounted",
   },
+  sysctl: {
+    option: "Kernel parameter",
+    field: "KERNEL PARAMETERS",
+    hint: "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random, keys naming a secret and keys ending in _key are refused.",
+    known: () => [],
+    verb: "does not hold its expected value",
+  },
 };
 
 // A watched target's state as the node's watch list shows it.
@@ -2153,6 +2161,15 @@ const WATCH_STATES = {
   failed: "Failed",
   inactive: "Inactive",
   unreadable: "Unreadable",
+  match: "Matches",
+  mismatch: "Mismatch",
+};
+
+// Why the agent did not send a target the server asked it to collect.
+const WATCH_UNKNOWN = {
+  "agent-update": "Agent update needed",
+  "config-pending": "Waiting for the agent to apply its config",
+  "config-rejected": "The agent refused its config",
 };
 
 // A node's watch list: each target its rules watch and what its latest
@@ -2161,10 +2178,12 @@ const WATCH_STATES = {
 function watchesCard(watches) {
   const watchState = (w) =>
     w.state === "unknown"
-      ? ["unknown", "Not reported by this agent"]
+      ? ["unknown", WATCH_UNKNOWN[w.reason] || "Not reported by this agent"]
       : w.state === "unreadable"
         ? ["unknown", WATCH_STATES.unreadable]
-        : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
+        : w.kind === "sysctl" && w.state === "absent"
+          ? [w.firing ? "critical" : "warn", "Not in this kernel"]
+          : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
   const ruleKind = (w) =>
     w.kind === "metric" ? `<span class="mono" data-i18n-skip>${escapeHTML(w.metric)}</span>` : WATCH_TEXT[w.kind]?.option || escapeHTML(w.kind);
   return card(
@@ -2174,10 +2193,15 @@ function watchesCard(watches) {
         ? watches.items
             .map((w) => {
               const [tone, label] = watchState(w);
-              return `<tr><td class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
+              const refusal = w.reason === "config-rejected" ? `<div class="muted mono" data-i18n-skip>${escapeHTML(w.summary)}</div>` : "";
+              const values =
+                w.kind === "sysctl" && w.expected
+                  ? `<div class="muted"><span>Expected</span> <span class="mono" data-i18n-skip>${escapeHTML(w.expected)}</span> · <span>Actual</span> <span class="mono" data-i18n-skip>${escapeHTML(w.actual || "—")}</span></div>`
+                  : "";
+              return `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</span>${values}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${refusal}${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
             })
             .join("")
-        : `<tr><td colspan="4"><div class="empty">No service, process, port, or mount rule applies to this node</div></td></tr>`
+        : `<tr><td colspan="4"><div class="empty">No service, process, port, mount, or kernel parameter rule applies to this node</div></td></tr>`
     }</tbody></table></div>`,
     watches.observedAt ? `<span class="muted">Observed ${formatDateTime(watches.observedAt)}</span>` : "",
   );
@@ -3399,6 +3423,7 @@ function modal(
   if ($("#rule-metric")) {
     const applyUnit = () => {
       const spec = readingOf($("#rule-metric").value);
+      $("#rule-probe-row").hidden = pingProbe($("#rule-metric").value)?.address === undefined;
       const rate = spec.unit === "rate";
       $("#rule-threshold-unit").style.display = rate ? "" : "none";
       $("#rule-threshold-unit-text").style.display = rate ? "none" : "";
@@ -4434,7 +4459,7 @@ function alertRuleFields(rule = {}) {
     ["increased", "Δ rose by more than"],
   ];
   const kind = WATCH_TEXT[rule.kind] || rule.kind === "vm-state" ? rule.kind : "metric";
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""} ${x === "increased" && !readingOf(rule.metric || "cpu").cumulative ? "hidden disabled" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row" id="rule-probe-row" hidden><label>PROBE ADDRESS</label><input id="rule-probe-address" value="${escapeHTML(rule.probe?.address || "")}" placeholder="10.0.0.1"><div class="field-hint">The IPv4 address to ping, such as 10.0.0.1. Every rule on this target name must give the same address. ping_loss_gw and ping_rtt_gw ping the node's default gateway and take no address. Hostnames and IPv6 are not pinged.</div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""} ${x === "increased" && !readingOf(rule.metric || "cpu").cumulative ? "hidden disabled" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Why a rule is edited or deleted. The rule's change history keeps it beside
 // what changed and who changed it.
@@ -4484,6 +4509,7 @@ function alertRulePayload(rule = {}) {
     ...common,
     ...watchCondition("metric", []),
     metric: $("#rule-metric").value,
+    probe: pingProbe($("#rule-metric").value, $("#rule-probe-address").value),
     operator: $("#rule-operator").value,
     threshold:
       Number($("#rule-threshold").value) *

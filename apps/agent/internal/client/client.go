@@ -27,6 +27,25 @@ type Client struct {
 
 const protocolVersion = "1"
 
+// The most of each response the agent reads. Production talks plain http, so
+// a man in the middle or a fake server picks the body, and an unbounded read
+// lets it fill the agent's memory. A longer body is an error and none of it
+// is used.
+const (
+	// agentResponseLimit bounds enrollment and heartbeat responses: the
+	// agent's own record, a rotated credential, one release per
+	// architecture, and a collection config the agent refuses past 24 KiB.
+	// Together they come to under 30 KiB.
+	agentResponseLimit = 64 << 10
+	// operationResponseLimit bounds a claimed operation. The server takes its
+	// reason and a runbook step's parameters from request bodies it caps at
+	// 1 MiB each, and its JSON escaping can grow a byte to six.
+	operationResponseLimit = 16 << 20
+	// terminalCommandResponseLimit bounds a claimed terminal command, whose
+	// command the server caps at 4096 bytes.
+	terminalCommandResponseLimit = 64 << 10
+)
+
 type HTTPError struct {
 	StatusCode int
 	Status     string
@@ -96,11 +115,14 @@ func (c *Client) Enroll(host inventory.Host) (string, string, error) {
 	return response.Agent.ID, response.Agent.NodeID, nil
 }
 
-// HeartbeatResponse carries the build the server wants this agent to run.
+// HeartbeatResponse carries the build the server wants this agent to run,
+// and while the agent's reported version is stale, its collection config.
+// The config is kept raw here and decoded strictly by probe.DecodeConfig.
 type HeartbeatResponse struct {
 	TargetVersion string               `json:"targetVersion"`
 	Releases      []selfupdate.Release `json:"releases"`
 	Credential    string               `json:"credential"`
+	Config        json.RawMessage      `json:"config"`
 }
 
 func (c *Client) Heartbeat(agentID, nodeID string, host inventory.Host) (HeartbeatResponse, error) {
@@ -223,7 +245,7 @@ func (c *Client) ClaimOperation(agentID string) (*Operation, error) {
 		return nil, &HTTPError{StatusCode: response.StatusCode, Status: response.Status}
 	}
 	var operation Operation
-	if err := json.NewDecoder(response.Body).Decode(&operation); err != nil {
+	if err := decodeResponse(response.Body, &operation, operationResponseLimit); err != nil {
 		return nil, err
 	}
 	return &operation, nil
@@ -252,7 +274,7 @@ func (c *Client) ClaimTerminalCommand(agentID string) (*TerminalCommand, error) 
 		return nil, &HTTPError{StatusCode: response.StatusCode, Status: response.Status}
 	}
 	var command TerminalCommand
-	if err := json.NewDecoder(response.Body).Decode(&command); err != nil {
+	if err := decodeResponse(response.Body, &command, terminalCommandResponseLimit); err != nil {
 		return nil, err
 	}
 	return &command, nil
@@ -305,7 +327,20 @@ func (c *Client) doWithToken(method, path string, payload, target any, token str
 		return &HTTPError{StatusCode: response.StatusCode, Status: response.Status}
 	}
 	if target != nil {
-		return json.NewDecoder(response.Body).Decode(target)
+		return decodeResponse(response.Body, target, agentResponseLimit)
 	}
 	return nil
+}
+
+// decodeResponse reads at most limit bytes of body into target, and fails on
+// a body any longer without decoding any of it.
+func decodeResponse(body io.Reader, target any, limit int64) error {
+	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > limit {
+		return fmt.Errorf("server response is over %d bytes", limit)
+	}
+	return json.Unmarshal(data, target)
 }

@@ -544,6 +544,15 @@ export function metricReading(catalog, name) {
 // under their family: what the nodes reported, plus the name the rule being
 // edited already carries so editing never drops it. Families nobody reported
 // are left out.
+// The probe a ping reading is written against: ping_loss_gw and ping_rtt_gw
+// probe the node's default gateway, and any other name the address typed
+// for it. Other readings take none.
+export function pingProbe(metric, address = "") {
+  const name = /^ping_(?:loss|rtt)_(.+)$/.exec(metric)?.[1];
+  if (!name) return undefined;
+  return name === "gw" ? { name, gateway: true } : { name, address: address.trim() };
+}
+
 export function familyChoices(catalog, reported, current = "") {
   const groups = new Map();
   for (const name of new Set([...(reported || []), current].filter(Boolean))) {
@@ -599,7 +608,8 @@ export function pageOf(offset, total, size = PAGE_SIZE) {
 // What a rule can watch on a node besides a reading, and how each kind's
 // targets read as text in the form, the rules table, and an alert: a unit, a
 // process name or a /command pattern/, a port as tcp/443 or tcp/10.0.0.5:443,
-// and a mount path. The same text is the alert's unit.
+// a mount path, and a kernel parameter as key=expected. The same text, up to
+// a kernel parameter's =, is the alert's unit.
 export const WATCH_KINDS = {
   service: { field: "units", read: (unit) => unit, write: (text) => text },
   process: {
@@ -623,6 +633,14 @@ export const WATCH_KINDS = {
     },
   },
   mount: { field: "mounts", read: (path) => path, write: (text) => text },
+  sysctl: {
+    field: "sysctls",
+    read: (target) => `${target.key}=${target.expected}`,
+    write: (text) => {
+      const [key, ...expected] = text.split("=");
+      return { key: key.trim(), expected: expected.join("=").trim() };
+    },
+  },
 };
 
 // A watch rule's targets as text, one per alert it can raise.

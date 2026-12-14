@@ -111,6 +111,39 @@ test("a rule on a mount the agent cannot read reads Unreadable on the node", asy
   }
 });
 
+// A kernel parameter's row shows its key, the value the rule expects and the
+// one the node holds, each written as text.
+test("a kernel parameter reads its expected and actual value on the node", async () => {
+  const { watchesCard } = await loadApp(["watchesCard"]);
+  const html = watchesCard({
+    items: [
+      { ruleName: "Kernel tuning", kind: "sysctl", target: "vm.swappiness", state: "mismatch", healthy: false, firing: true, expected: "10<b>", actual: "60<img src=x>" },
+      { ruleName: "Kernel tuning", kind: "sysctl", target: "net.ipv4.ip_forward", state: "unknown", healthy: false, firing: false, expected: "0" },
+    ],
+    observedAt: null,
+  });
+  assert.match(html, /vm\.swappiness<\/span><div class="muted"><span>Expected<\/span> <span class="mono" data-i18n-skip>10&lt;b&gt;<\/span> · <span>Actual<\/span> <span class="mono" data-i18n-skip>60&lt;img src=x&gt;<\/span>/);
+  assert.match(html, /<span>Mismatch<\/span> <span class="status-pill critical">firing<\/span>/);
+  assert.match(html, /<span>Actual<\/span> <span class="mono" data-i18n-skip>—<\/span>/);
+  assert.match(html, /<span>Not reported by this agent<\/span>/);
+  assert.doesNotMatch(html, /<img|<b>/);
+});
+
+// A key the agent never sent says why: the agent is too old to be told what
+// to collect, has not applied it yet, or refused it, with the agent's reason.
+test("a target the agent was not sent says why", async () => {
+  const { watchesCard } = await loadApp(["watchesCard"]);
+  const row = (reason, summary = "") => ({ ruleName: "Kernel tuning", kind: "sysctl", target: "vm.swappiness", state: "unknown", healthy: false, firing: false, expected: "10", reason, summary });
+  const html = watchesCard({
+    items: [row("agent-update"), row("config-pending"), row("config-rejected", "sysctl vm.swappiness: the agent rejected its collection config: config is 30000 bytes<b>")],
+    observedAt: null,
+  });
+  assert.match(html, /<span>Agent update needed<\/span>/);
+  assert.match(html, /<span>Waiting for the agent to apply its config<\/span>/);
+  assert.match(html, /<span>The agent refused its config<\/span><div class="muted mono" data-i18n-skip>sysctl vm\.swappiness: the agent rejected its collection config: config is 30000 bytes&lt;b&gt;<\/div>/);
+  assert.doesNotMatch(html, /<b>/);
+});
+
 // A rule's change history reads who changed it, each field before and after,
 // and why, with every recorded value written as text. Its labels read in
 // Korean.
