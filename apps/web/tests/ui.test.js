@@ -2,7 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  chartAxis,
+  BUSY_PERCENT,
+  tinySpark,
   alertPickNoun,
+  watchCondition,
+  watchTargetLabels,
   pickedForDelete,
   batchProgress,
   bulkOutcome,
@@ -12,9 +17,11 @@ import {
   windowFrom,
   chartMarks,
   escapeHTML,
+  labelCardCells,
   failureCard,
   fleetVerdict,
   formatBytes,
+  resourceFact,
   guestTags,
   networkShares,
   percentAxisTop,
@@ -504,4 +511,90 @@ test("fleetVerdict reads a reporting fleet", () => {
   const muted = fleetVerdict({ total: 3, healthy: 3 }, [{ status: "silenced" }], agents);
   assert.equal(muted.level, "warn");
   assert.equal(muted.title, "Alerts are silenced");
+});
+
+test("a watch rule's targets read as the text its alerts name them by, and back", () => {
+  const rule = {
+    kind: "port",
+    ports: [
+      { protocol: "tcp", port: 3306 },
+      { protocol: "tcp", port: 443, address: "10.0.0.5" },
+      { protocol: "udp", port: 53, address: "::1" },
+    ],
+  };
+  const labels = watchTargetLabels(rule);
+  assert.deepEqual(labels, ["tcp/3306", "tcp/10.0.0.5:443", "udp/[::1]:53"]);
+  assert.deepEqual(watchCondition("port", labels).ports, rule.ports);
+  assert.deepEqual(watchCondition("port", ["3306"]).ports, [{ protocol: "tcp", port: 3306 }]);
+
+  const processes = watchCondition("process", ["mysqld", "/java .*cloudstack/", "/"]);
+  assert.deepEqual(processes.processes, [{ name: "mysqld" }, { command: "java .*cloudstack" }, { name: "/" }]);
+  assert.deepEqual(watchTargetLabels(processes), ["mysqld", "/java .*cloudstack/", "/"]);
+  // Switching an edited rule's kind drops the old kind's targets.
+  assert.equal(processes.units, undefined);
+  assert.equal(processes.ports, undefined);
+  assert.deepEqual(watchTargetLabels({ kind: "mount", mounts: ["/data"] }), ["/data"]);
+  assert.deepEqual(watchTargetLabels({ kind: "metric", metric: "cpu" }), []);
+});
+
+// The VM facts read "CPU TIME NANOS 82938757031000"; the unit belongs in the value.
+test("resource facts carry their unit in the value, not the name", () => {
+  assert.deepEqual(resourceFact("cpuTimeNanos", "82938757031000"), ["cpuTime", "23h 2m"]);
+  assert.deepEqual(resourceFact("diskWriteBytes", "46315802624"), ["diskWrite", "43.1 GB"]);
+  assert.deepEqual(resourceFact("state", "shut off"), ["state", "shut off"]);
+  assert.deepEqual(resourceFact("memoryBytes", ""), ["memoryBytes", ""]);
+});
+
+// A percentage sits on a 0–100% scale: a flat 9% is drawn near the floor, not
+// stretched to fill the box, and a dashed line marks the busy mark.
+test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () => {
+  const ys = (html) =>
+    html.match(/points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  const calm = tinySpark([9, 9, 9], "#000", { label: "CPU", percent: true });
+  const pegged = tinySpark([95, 95, 95], "#000", { label: "CPU", percent: true });
+  assert.ok(ys(calm)[0] > 15, `9% at y=${ys(calm)[0]}, want near the floor (17)`);
+  assert.ok(ys(pegged)[0] < 4, `95% at y=${ys(pegged)[0]}, want near the top`);
+  assert.match(calm, /stroke-dasharray/);
+  assert.match(calm, new RegExp(`title="CPU last hour 9%–9% · scale 0–100% · dashed line ${BUSY_PERCENT}%"`));
+  const rate = tinySpark([1, 4, 2], "#000", { label: "NET↓", format: (v) => `${v} B/s` });
+  assert.doesNotMatch(rate, /stroke-dasharray/);
+  assert.match(rate, /title="NET↓ last hour 1 B\/s–4 B\/s · scale 0 to peak"/);
+  assert.equal(tinySpark([5], "#000", { percent: true }), "");
+});
+
+// A minimal table as the parsed page holds it: headers, then rows of cells.
+function cardTable(headers, rows) {
+  const cell = (colSpan = 1) => ({ colSpan, dataset: {} });
+  const body = rows.map((spans) => ({ children: spans.map(cell) }));
+  return {
+    table: {
+      querySelectorAll: (selector) =>
+        selector === "thead th" ? headers.map((text) => ({ textContent: ` ${text} ` })) : body,
+    },
+    body,
+  };
+}
+
+// On a phone the header row is hidden, so each card value names its column.
+test("each cell of a card table carries its column's label", () => {
+  const { table, body } = cardTable(["", "Resource", "Health", "Actions"], [[1, 1, 1, 1], [4]]);
+  labelCardCells({ querySelectorAll: (selector) => (selector === "table.table-cards" ? [table] : []) });
+  assert.deepEqual(
+    body[0].children.map((c) => c.dataset.label),
+    [undefined, "Resource", "Health", "Actions"],
+  );
+  assert.equal(body[1].children[0].dataset.label, undefined, "an empty-state row spans the table");
+});
+
+// Each axis label sits on the height its value is drawn at (y = 118 - v/top *
+// 112 of a 120-high viewBox), which is also where .chart-grid strikes a line.
+test("a chart's axis labels sit on the heights their values are drawn at", () => {
+  const html = chartAxis(200, (v) => `${v}`);
+  const placed = [...html.matchAll(/top:([\d.]+)%">(\d+)</g)].map((m) => [Number(m[2]), Number(m[1])]);
+  assert.equal(placed.length, 5);
+  for (const [value, top] of placed) {
+    const drawnAt = ((118 - (value / 200) * 112) / 120) * 100;
+    assert.ok(Math.abs(top - drawnAt) < 0.01, `${value} labelled at ${top}%, drawn at ${drawnAt}%`);
+  }
+  assert.deepEqual(placed.map(([, top]) => top), [5, 28.33, 51.67, 75, 98.33]);
 });

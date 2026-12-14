@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -29,7 +28,7 @@ func main() {
 		slog.Error("invalid server secrets", "error", err)
 		os.Exit(1)
 	}
-	heartbeat, heartbeatErr := api.ParseHeartbeatConfig(os.Getenv("KLOUDVIEW_HEARTBEAT_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_METHOD"), os.Getenv("KLOUDVIEW_HEARTBEAT_INTERVAL"), os.Getenv("KLOUDVIEW_HEARTBEAT_TIMEOUT"))
+	heartbeat, heartbeatErr := api.ParseHeartbeatConfig(os.Getenv("KLOUDVIEW_HEARTBEAT_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_FAIL_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_METHOD"), os.Getenv("KLOUDVIEW_HEARTBEAT_INTERVAL"), os.Getenv("KLOUDVIEW_HEARTBEAT_TIMEOUT"))
 	if heartbeatErr != nil {
 		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
 		os.Exit(1)
@@ -43,9 +42,14 @@ func main() {
 	var memory *store.Memory
 	var err error
 	if databaseURL != "" {
+		connectStarted := time.Now()
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		database, err = connectPostgres(startupCtx, databaseURL)
 		cancel()
+		if err == nil {
+			// Connecting includes the migrations, which can lock tables.
+			slog.Info("startup load step", "step", "database connected and migrated", "duration", time.Since(connectStarted).Round(time.Millisecond))
+		}
 		if err == nil {
 			memory, databaseAccess, err = database.Load(context.Background())
 		}
@@ -75,11 +79,16 @@ func main() {
 		}
 		accessEngine = loaded
 	}
-	memory.SetAuditRetention(store.AuditRetention{
+	auditRetention := store.AuditRetention{
 		MaxAge:     store.AuditRetentionDays(getenvInt("KLOUDVIEW_AUDIT_RETENTION_DAYS", int(store.DefaultAuditRetention.MaxAge.Hours()/24))),
 		MaxPeople:  getenvInt("KLOUDVIEW_AUDIT_MAX_EVENTS", store.DefaultAuditRetention.MaxPeople),
 		MaxMachine: getenvInt("KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS", store.DefaultAuditRetention.MaxMachine),
-	})
+	}
+	memory.SetAuditRetention(auditRetention)
+	var audit *store.PostgresAudit
+	if database != nil {
+		audit = database.Audit(auditRetention)
+	}
 	type seedUser struct{ username, display, password string }
 	seedUsers := []seedUser{{"admin", "Administrator", getenv("KLOUDVIEW_ADMIN_PASSWORD", "admin")}}
 	for _, seed := range seedUsers {
@@ -118,7 +127,7 @@ func main() {
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithLogHistory(database)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit).WithLogHistory(database)
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -134,8 +143,19 @@ func main() {
 			persist(ctx, apiServer, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
+	var auditDone, logHistoryDone chan struct{}
 	if database != nil {
 		go maintainMetrics(ctx, database)
+		auditDone = make(chan struct{})
+		go func() {
+			defer close(auditDone)
+			maintainAudit(ctx, audit)
+		}()
+		logHistoryDone = make(chan struct{})
+		go func() {
+			defer close(logHistoryDone)
+			writeLogHistory(ctx, apiServer, memory, database)
+		}()
 	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
@@ -162,6 +182,18 @@ func main() {
 	defer cancelFinalSave()
 	if err := saveState(finalSaveCtx, memory, accessEngine, database, statePath, accessPath); err != nil {
 		slog.Error("state save failed", "error", err)
+	}
+	if audit != nil {
+		<-auditDone
+		if err := audit.Flush(finalSaveCtx); err != nil {
+			slog.Error("audit flush failed", "error", err)
+		}
+	}
+	if logHistoryDone != nil {
+		<-logHistoryDone
+		if err := flushLogHistory(context.Background(), apiServer, memory, database, 10*time.Second); err != nil {
+			slog.Error("log history write failed", "error", err)
+		}
 	}
 	if serverErr != nil {
 		os.Exit(1)
@@ -213,7 +245,7 @@ func loadState(path string) (*store.Memory, error) {
 func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	reportedDrops, reportedLost := 0, 0
+	reportedDrops := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -232,12 +264,45 @@ func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, a
 				slog.Warn("metric samples dropped: the write queue is full", "total", dropped)
 				reportedDrops = dropped
 			}
-			if lost := memory.LogHistoryLost(); lost > reportedLost {
-				slog.Warn("log lines aged out of memory before the database took them", "total", lost)
-				reportedLost = lost
-			}
 		}
 	}
+}
+
+// The log history is written on its own clock and connection, never inside
+// the state save: a slow or stuck log write must not delay a save, and its
+// failure is not a failed save. Each write gets logFlushTimeout; what it did
+// not write is retried on the next tick.
+const (
+	logFlushInterval = 5 * time.Second
+	logFlushTimeout  = 30 * time.Second
+)
+
+func writeLogHistory(ctx context.Context, apiServer *api.Server, memory *store.Memory, database *store.Postgres) {
+	ticker := time.NewTicker(logFlushInterval)
+	defer ticker.Stop()
+	reportedLost := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if err := flushLogHistory(ctx, apiServer, memory, database, logFlushTimeout); err != nil && ctx.Err() != nil {
+			return
+		}
+		if lost := memory.LogHistoryLost(); lost > reportedLost {
+			slog.Warn("log lines aged out of memory before the database took them", "total", lost)
+			reportedLost = lost
+		}
+	}
+}
+
+func flushLogHistory(ctx context.Context, apiServer *api.Server, memory *store.Memory, database *store.Postgres, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := database.FlushLogs(ctx, memory)
+	apiServer.RecordLogFlush(err, time.Now().UTC())
+	return err
 }
 
 // Metric maintenance runs beside the saves. Pruning deletes what each kind no
@@ -283,19 +348,55 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 	}
 }
 
+// Audit events wait in memory at most auditFlushInterval before they are
+// written, and that is what a crash loses. Pruning by age is cheap on the
+// timestamp index and runs hourly, first at start.
+const (
+	auditFlushInterval = time.Second
+	auditPruneInterval = time.Hour
+)
+
+func maintainAudit(ctx context.Context, audit *store.PostgresAudit) {
+	flush := time.NewTicker(auditFlushInterval)
+	defer flush.Stop()
+	prune := time.NewTicker(auditPruneInterval)
+	defer prune.Stop()
+	pruneAudit := func() {
+		if deleted, err := audit.Prune(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("audit pruning failed", "error", err)
+		} else if deleted > 0 {
+			slog.Info("audit events past retention deleted", "count", deleted)
+		}
+	}
+	pruneAudit()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-prune.C:
+			pruneAudit()
+		case <-flush.C:
+			// Logged when writes start failing and when they recover, not
+			// every second in between.
+			err := audit.Flush(ctx)
+			if err != nil && !failing && ctx.Err() == nil {
+				slog.Error("audit write failed; events are held in memory until it recovers", "error", err)
+			} else if err == nil && failing {
+				slog.Info("audit writes recovered")
+			}
+			failing = err != nil
+		}
+	}
+}
+
 func saveState(ctx context.Context, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) error {
 	if database != nil {
 		accessData, err := accessEngine.MarshalState()
 		if err != nil {
 			return err
 		}
-		// Logs are written apart from the state, so a failure in one never
-		// holds up the other; what was not written is retried next time.
-		saveErr := database.Save(ctx, memory, accessData)
-		if err := database.FlushLogs(ctx, memory); err != nil {
-			saveErr = errors.Join(saveErr, fmt.Errorf("log history: %w", err))
-		}
-		return saveErr
+		return database.Save(ctx, memory, accessData)
 	}
 	if path != "" {
 		if err := memory.Save(path); err != nil {

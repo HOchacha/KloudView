@@ -60,6 +60,21 @@ export function formatWhen(value) {
   return formatAt(value, today ? TIME : { month: "numeric", day: "numeric", ...CLOCK });
 }
 
+// A length of time, to its two largest units: "23h 2m", "23시간 2분".
+export function formatSpan(seconds) {
+  const total = Math.floor(Number(seconds));
+  if (!Number.isFinite(total) || total < 0) return "—";
+  const names = lang === "ko" ? ["일", "시간", "분", "초"] : ["d", "h", "m", "s"];
+  const parts = [Math.floor(total / 86400), Math.floor((total % 86400) / 3600), Math.floor((total % 3600) / 60), total % 60];
+  const first = parts.findIndex((part) => part > 0);
+  if (first < 0) return `0${names[3]}`;
+  return parts
+    .slice(first, first + 2)
+    .map((part, i) => (part ? `${part}${names[first + i]}` : ""))
+    .filter(Boolean)
+    .join(" ");
+}
+
 // Server text that embeds a timestamp (an alert's "last seen …") carries it as
 // RFC 3339 in UTC; show it the way every other time on the page is shown.
 const RFC3339 = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g;
@@ -386,6 +401,8 @@ export const ko = {
   "Show only critical resources": "심각한 리소스만 표시",
   "Toggle children": "하위 항목 펼치기/접기",
   "CPU saturation": "CPU 포화",
+  "Core service down": "핵심 서비스 중단",
+  "VM crashed": "VM 크래시",
   "Platform Team": "플랫폼 팀",
   "Owns platform services": "플랫폼 서비스 담당",
   "Change ticket or incident": "변경 티켓 또는 장애",
@@ -1041,10 +1058,33 @@ export const ko = {
   WATCHES: "감시 대상",
   "A metric reading": "메트릭 값",
   "Service state": "서비스 상태",
+  "VM stopped by its host": "호스트로 인한 VM 중지",
+  "Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.":
+    "VM이 크래시되거나, libvirt가 호스트 쪽 사유로 꺼짐·일시정지를 보고하면 발동합니다. QEMU 종료, 게스트 시작 실패, 디스크 응답 없음(NFS 장애처럼 I/O 오류로 일시정지) 등이 해당합니다. 소유자가 직접 끈 VM이나 운영자가 일시정지·강제 종료한 VM은 발동하지 않습니다.",
+  "A VM rule watches libvirt guests for a stop the host caused, told apart by libvirt's reason: shut off after a crash or failed start, or paused on an I/O error. A guest shut down by its owner does not fire.":
+    "VM 규칙은 호스트 때문에 멈춘 libvirt 게스트를 감시하며, libvirt가 알려 주는 사유로 구분합니다. 크래시나 시작 실패로 꺼진 경우, I/O 오류로 일시정지된 경우가 해당합니다. 소유자가 직접 종료한 게스트는 발동하지 않습니다.",
   "SERVICE UNITS": "서비스 유닛",
   "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.":
     "노드에서 이 systemd 유닛 중 하나라도 실패·중지·재시작 중이거나 없으면 발동합니다. 유닛마다 알림이 따로 생깁니다.",
-  "Add a unit to see when this rule fires.": "유닛을 추가하면 이 규칙이 언제 발동하는지 표시됩니다.",
+  "Add a target to see when this rule fires.": "감시 대상을 추가하면 이 규칙이 언제 발동하는지 표시됩니다.",
+  "Process running": "프로세스 실행",
+  "Port listening": "포트 수신 대기",
+  "Mount present": "마운트 존재",
+  PORTS: "포트",
+  "MOUNT PATHS": "마운트 경로",
+  "A process name, such as mysqld, or a command-line pattern between slashes, such as /java .*cloudstack/. Fires when no running process matches on a node. Each process raises its own alert.":
+    "mysqld 같은 프로세스 이름, 또는 /java .*cloudstack/처럼 슬래시로 감싼 명령줄 패턴입니다. 노드에서 일치하는 실행 중 프로세스가 없으면 발동합니다. 프로세스마다 알림이 따로 생깁니다.",
+  "A protocol and port, such as tcp/3306 or udp/53, or one address, such as tcp/10.0.0.5:443. Fires when nothing listens there on a node. A socket on 0.0.0.0 or :: counts for every address.":
+    "tcp/3306, udp/53 같은 프로토콜과 포트, 또는 tcp/10.0.0.5:443처럼 주소 하나입니다. 노드에서 그곳을 수신 대기하는 소켓이 없으면 발동합니다. 0.0.0.0이나 ::에 바인딩된 소켓은 모든 주소로 칩니다.",
+  "An absolute path, such as /var/lib/mysql. Fires when nothing is mounted there on a node.":
+    "/var/lib/mysql 같은 절대 경로입니다. 노드에서 그 경로에 마운트된 것이 없으면 발동합니다.",
+  Watched: "감시",
+  "Watched targets": "감시 대상",
+  Since: "감지 시각",
+  Present: "있음",
+  Absent: "없음",
+  "Not reported by this agent": "이 에이전트가 보고하지 않음",
+  "No service, process, port, or mount rule applies to this node": "이 노드에 적용되는 서비스·프로세스·포트·마운트 규칙이 없습니다",
   Acknowledge: "확인",
   Resolve: "해결",
   "No server alerts": "서버 알림 없음",
@@ -1302,7 +1342,7 @@ export const ko = {
   "Incident details": "장애 세부 정보",
 
   // Alert rules / silences / routing
-  "Manage metric thresholds, watched services, duration, severity, and hierarchy scope":
+  "Manage metric thresholds, watched targets, duration, severity, and hierarchy scope":
     "메트릭 임계값, 감시 서비스, 지속 시간, 심각도, 계층 범위를 관리합니다",
   "+ Silence window": "+ 무음 창",
   "+ New rule": "+ 새 규칙",
@@ -1820,6 +1860,8 @@ function translateAlertSummary(text) {
     : undefined;
 }
 
+// The map header's figure names, for its sparkline tooltips.
+const MAP_FIGURE_KO = { CPU: "CPU", MEM: "메모리", DSK: "디스크", "NET↓": "네트워크↓", "NET↑": "네트워크↑" };
 const patterns = [
   [/^(\d+) hosts will run this$/, (m) => `호스트 ${m[1]}대에서 실행됩니다`],
   [/^Every connected node \((\d+)\)$/, (m) => `연결된 모든 노드 (${m[1]})`],
@@ -1870,13 +1912,28 @@ const patterns = [
     (m) => `${m[2]} 동안 ${ko[m[1]] ?? m[1]}이(가) ${m[4]} ${{ ">": "초과", ">=": "이상", "<": "미만", "<=": "이하" }[m[3]]}이면 발동`,
   ],
   [
-    /^Fires when any of (.+) is not active for (.+)$/,
-    (m) => `${m[1]} 중 하나라도 ${m[2]} 동안 active가 아니면 발동`,
+    /^Fires when any of (.+) is not (active|running|listening|mounted) for (.+)$/,
+    (m) =>
+      `${m[1]} 중 하나라도 ${m[3]} 동안 ${{ active: "active가 아니면", running: "실행 중이 아니면", listening: "수신 대기하지 않으면", mounted: "마운트되어 있지 않으면" }[m[2]]} 발동`,
+  ],
+  // A process, port or mount alert's summary: "port tcp/3306 is absent".
+  [
+    /^(process|port|mount) (.+) is (present|absent)$/,
+    (m) => `${{ process: "프로세스", port: "포트", mount: "마운트" }[m[1]]} ${m[2]}: ${m[3] === "present" ? "있음" : "없음"}`,
   ],
   // A service alert's summary: "mysql.service is inactive (activating/auto-restart)".
   [
     /^(\S+\.service) is (active|failed|inactive|absent)( \(.+\))?$/,
     (m) => `${m[1]}: ${{ active: "활성", failed: "실패", inactive: "비활성", absent: "없음" }[m[2]]}${m[3] || ""}`,
+  ],
+  [
+    /^Fires when a VM is crashed, or shut off or paused by a host fault, for (.+)$/,
+    (m) => `VM이 ${m[1]} 동안 크래시 상태이거나 호스트 장애로 꺼짐·일시정지 상태이면 발동`,
+  ],
+  // A vm-state alert's summary: "web-01 is shut off (crashed)".
+  [
+    /^(.+) is (shut off|paused|crashed)( \(\w+\))?$/,
+    (m) => `${m[1]}: ${{ "shut off": "꺼짐", paused: "일시정지", crashed: "크래시" }[m[2]]}${m[3] || ""}`,
   ],
   [/^Alerts during · (.+)$/, (m) => `무음 기간의 알림 · ${m[1]}`],
   [/^Agent stopped reporting: (.+)$/, (m) => `에이전트 보고 중단: ${m[1]}`],
@@ -2005,6 +2062,15 @@ const patterns = [
     /^(\d+) hosts · CPU (.+)% · MEM (.+)% · DSK (.+)% · NET↓ (.+) · NET↑ (.+)$/,
     (m) =>
       `호스트 ${m[1]} · CPU ${m[2]}% · 메모리 ${m[3]}% · 디스크 ${m[4]}% · 네트워크↓ ${m[5]} · 네트워크↑ ${m[6]}`,
+  ],
+  // A map sparkline's tooltip: its range over the hour and the scale it is drawn on.
+  [
+    /^(CPU|MEM|DSK|NET↓|NET↑) last hour (.+)–(.+) · scale 0–100% · dashed line (\d+)%$/,
+    (m) => `${MAP_FIGURE_KO[m[1]]} 최근 1시간 ${m[2]}–${m[3]} · 눈금 0–100% · 점선 ${m[4]}%`,
+  ],
+  [
+    /^(CPU|MEM|DSK|NET↓|NET↑) last hour (.+)–(.+) · scale 0 to peak$/,
+    (m) => `${MAP_FIGURE_KO[m[1]]} 최근 1시간 ${m[2]}–${m[3]} · 눈금 0부터 최고값까지`,
   ],
   [/^(\d+) visible groups$/, (m) => `그룹 ${m[1]}개`],
   [/^(\d+) unknown$/, (m) => `${m[1]} 알 수 없음`],

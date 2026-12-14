@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -102,7 +103,90 @@ ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS values_max jsonb NOT NULL DEF
 -- recorded; those take the kind from the resource while it still exists.
 ALTER TABLE metric_samples ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
 ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
+`, `
+-- The audit log. Rows are only ever inserted; the server deletes them only
+-- when they pass the retention window, or for machine rows, the machine cap.
+CREATE TABLE IF NOT EXISTS audit_events (
+    seq bigserial PRIMARY KEY,
+    id text NOT NULL,
+    at timestamptz NOT NULL,
+    actor text NOT NULL,
+    -- An agent or an unauthenticated caller rather than a person.
+    machine boolean NOT NULL,
+    action text NOT NULL,
+    target text NOT NULL,
+    result text NOT NULL,
+    source_ip text NOT NULL,
+    -- From metadata, which also keeps them: what a reader is authorized by.
+    resource_id text NOT NULL,
+    scope text NOT NULL,
+    metadata jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_events_at ON audit_events (at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS audit_events_people_at ON audit_events (at DESC, seq DESC) WHERE NOT machine;
+CREATE INDEX IF NOT EXISTS audit_events_actor_at ON audit_events (actor, at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS audit_events_action_at ON audit_events (lower(action), at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS audit_events_machine_seq ON audit_events (seq) WHERE machine;
+`, `
+-- No statement changes an audit row or empties the table. A delete passes only
+-- in a transaction that set kloudview.audit_prune, which the server's two
+-- prunes do. Anyone connected as the server's role can set it too.
+CREATE OR REPLACE FUNCTION audit_events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('kloudview.audit_prune', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'audit_events is append-only: % refused', TG_OP;
+END $$;
+DROP TRIGGER IF EXISTS audit_events_no_update ON audit_events;
+CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_append_only();
+DROP TRIGGER IF EXISTS audit_events_prune_only ON audit_events;
+CREATE TRIGGER audit_events_prune_only BEFORE DELETE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_append_only();
+DROP TRIGGER IF EXISTS audit_events_no_truncate ON audit_events;
+CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON audit_events
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only();
+`, `
+-- Reads an audit event's time from a state document, or NULL when it is
+-- missing or not a time. A bad value must not fail the move, and with it the
+-- server's start.
+CREATE OR REPLACE FUNCTION kloudview_audit_time(value text) RETURNS timestamptz
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN value::timestamptz;
+EXCEPTION WHEN others THEN
+    RETURN NULL;
+END $$;
 `}
+
+// auditFromStateDocument moves the audit events a state document still carries
+// into the audit table and takes them out of the document, in one transaction,
+// so a second run finds nothing to move. An event whose time is missing or
+// unreadable is kept, stamped with the time of the move and marked
+// timestampInvalid in its metadata: dropping it loses evidence, and the epoch
+// would put it straight under the retention sweep. It runs on every start rather than
+// once, because an older server started against the same database writes
+// audit back into the document.
+const auditFromStateDocument = `
+WITH moved AS (
+    INSERT INTO audit_events (id, at, actor, machine, action, target, result, source_ip, resource_id, scope, metadata)
+    SELECT coalesce(e->>'id', ''), coalesce(kloudview_audit_time(e->>'timestamp'), now()), coalesce(e->>'actor', ''),
+           -- Not domain.AuditEvent.ByPerson: a refused sign-in that named an
+           -- account is a person's attempt and stays with people's events.
+           coalesce(e->>'actor', '') = 'agent'
+             OR (coalesce(e->>'actor', '') = 'anonymous' AND coalesce(e#>>'{metadata,attemptedUser}', '') = ''),
+           coalesce(e->>'action', ''), coalesce(e->>'target', ''), coalesce(e->>'result', ''),
+           coalesce(e->>'sourceIp', ''), coalesce(e#>>'{metadata,resourceId}', ''), coalesce(e#>>'{metadata,scope}', ''),
+           CASE WHEN jsonb_typeof(e->'metadata') = 'object' THEN e->'metadata' ELSE '{}'::jsonb END
+             || CASE WHEN kloudview_audit_time(e->>'timestamp') IS NULL
+                     THEN jsonb_build_object('timestampInvalid', coalesce(e->>'timestamp', '(missing)'))
+                     ELSE '{}'::jsonb END
+    FROM kloudview_documents d, jsonb_array_elements(d.payload->'audit') WITH ORDINALITY AS a(e, n)
+    WHERE d.kind = 'state' AND jsonb_typeof(d.payload->'audit') = 'array'
+    ORDER BY 2, n
+)
+UPDATE kloudview_documents SET payload = payload - 'audit' WHERE kind = 'state' AND payload ? 'audit'`
 
 type Postgres struct {
 	pool *pgxpool.Pool
@@ -122,6 +206,8 @@ type Postgres struct {
 	accessDigest [32]byte
 	// logRetention is how long streamed log lines and their counts are kept.
 	logRetention time.Duration
+	// logReads holds a slot for each log read in progress.
+	logReads chan struct{}
 }
 
 // rollupSweepChunk is how much of the raw window one sweep statement
@@ -220,7 +306,7 @@ func OpenPostgres(ctx context.Context, databaseURL string) (*Postgres, error) {
 	}
 	// Retention defaults: raw covers incident investigation at
 	// full fidelity, rollups carry the year at a minute with peaks preserved.
-	return &Postgres{pool: pool, retention: RetentionPolicy{Default: MetricRetention{RawDays: 30, RollupDays: 400}}, rollupSeconds: 60, prunedTo: map[string]time.Time{}, logRetention: DefaultLogRetentionDays * 24 * time.Hour}, nil
+	return &Postgres{pool: pool, retention: RetentionPolicy{Default: MetricRetention{RawDays: 30, RollupDays: 400}}, rollupSeconds: 60, prunedTo: map[string]time.Time{}, logRetention: DefaultLogRetentionDays * 24 * time.Hour, logReads: make(chan struct{}, logReadSlots)}, nil
 }
 
 func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
@@ -253,6 +339,9 @@ func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if _, err := tx.Exec(ctx, postgresEnsure); err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, auditFromStateDocument); err != nil {
+		return fmt.Errorf("moving audit events out of the state document: %w", err)
 	}
 	// New tables are created here rather than numbered: branches developed
 	// side by side each append a migration, and two that take the same number
@@ -337,7 +426,15 @@ func (p *Postgres) loadInventories(ctx context.Context, memory *Memory) error {
 	return nil
 }
 
+// loadStep logs how long one step of Load took, so a slow start can be traced
+// to the step that grew: production went from 18s to 28s with nothing saying
+// where.
+func loadStep(step string, started time.Time, attrs ...any) {
+	slog.Info("startup load step", append([]any{"step", step, "duration", time.Since(started).Round(time.Millisecond)}, attrs...)...)
+}
+
 func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
+	started := time.Now()
 	var stateData []byte
 	err := p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'state'`).Scan(&stateData)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -346,16 +443,34 @@ func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	loadStep("state document read", started, "bytes", len(stateData))
+	started = time.Now()
 	memory, err := RestoreState(stateData)
 	if err != nil {
 		return nil, nil, err
 	}
+	loadStep("state document decoded", started)
+	started = time.Now()
 	if err := p.loadResources(ctx, memory); err != nil {
 		return nil, nil, err
 	}
+	loadStep("resources", started)
+	started = time.Now()
 	if err := p.loadInventories(ctx, memory); err != nil {
 		return nil, nil, err
 	}
+	loadStep("inventories", started)
+	started = time.Now()
+	// Only the samples of resources the store holds. A pruned process keeps its
+	// rows until retention takes them, and reloading them would put a day of
+	// series for resources that no longer exist back into memory: about 14k
+	// in production, each one startup time and memory for nothing.
+	memory.mu.RLock()
+	known := make([]string, 0, len(memory.resources))
+	for id := range memory.resources {
+		known = append(known, id)
+	}
+	memory.mu.RUnlock()
 	rows, err := p.pool.Query(ctx, `
 WITH binned AS (
     SELECT resource_id,
@@ -364,6 +479,7 @@ WITH binned AS (
            max(network_rx) AS network_rx, max(network_tx) AS network_tx
     FROM metric_samples
     WHERE sampled_at >= now() - interval '24 hours'
+      AND resource_id = ANY($1)
       AND sampled_at < now() - interval '1 hour'
     GROUP BY resource_id, 2
 ), binned_peaks AS (
@@ -377,6 +493,7 @@ WITH binned AS (
                max((e.value)::numeric) AS peak
         FROM metric_samples s, LATERAL jsonb_each(s.values) AS e
         WHERE s.sampled_at >= now() - interval '24 hours'
+          AND s.resource_id = ANY($1)
           AND s.sampled_at < now() - interval '1 hour'
         GROUP BY 1, 2, 3
     ) per_key
@@ -385,6 +502,7 @@ WITH binned AS (
     SELECT resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values
     FROM metric_samples
     WHERE sampled_at >= now() - interval '1 hour'
+      AND resource_id = ANY($1)
     UNION ALL
     SELECT b.resource_id, b.sampled_at, b.cpu, b.memory, b.disk, b.network_rx, b.network_tx,
            coalesce(p.values, '{}'::jsonb)
@@ -393,7 +511,7 @@ WITH binned AS (
 )
 SELECT resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values
 FROM retained
-ORDER BY resource_id, sampled_at`)
+ORDER BY resource_id, sampled_at`, known)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -412,6 +530,7 @@ ORDER BY resource_id, sampled_at`)
 	if err := rows.Err(); err != nil {
 		return nil, nil, err
 	}
+	loadStep("recent metrics", started, "resources", len(metrics))
 	memory.mu.Lock()
 	memory.metrics = metrics
 	memory.mu.Unlock()

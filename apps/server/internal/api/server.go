@@ -27,6 +27,7 @@ import (
 
 type Server struct {
 	store              *store.Memory
+	audit              auditLog
 	access             *access.Engine
 	enrollmentKey      string
 	credentialKey      string
@@ -38,6 +39,7 @@ type Server struct {
 	storageHealth      func(context.Context) error
 	saveMu             sync.Mutex
 	saveHealth         saveHealth
+	logFlushHealth     logFlushHealth
 	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
 	logHistory         LogHistory
 	notificationClient *http.Client
@@ -121,12 +123,24 @@ func (s *Server) WithLogHistory(history LogHistory) *Server {
 	return s
 }
 
+// auditLog is where audit events go: memory by default, the database once
+// WithAuditLog names it.
+type auditLog interface {
+	AddAudit(domain.AuditEvent)
+	AuditPage(context.Context, store.AuditQuery) (store.AuditPage, error)
+}
+
+func (s *Server) WithAuditLog(log auditLog) *Server {
+	s.audit = log
+	return s
+}
+
 func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 	return NewWithAccess(memory, access.NewEngine(), enrollmentKey, webRoot)
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), devHeaderAuth: true}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), devHeaderAuth: true}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
@@ -321,7 +335,8 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	current.Status = "online"
 	current.LastSeenAt = time.Now().UTC()
 	updated := s.store.UpsertAgent(current)
-	s.evaluateServiceRules(updated.ID, current.LastSeenAt)
+	s.evaluateWatchRules(updated.ID, current.LastSeenAt)
+	s.evaluateVMStateRules(updated.ID, current.LastSeenAt)
 	if resource, exists := s.store.Resource(current.NodeID); exists {
 		if resource.Attributes == nil {
 			resource.Attributes = map[string]string{}
@@ -449,7 +464,8 @@ func (s *Server) putInventory(w http.ResponseWriter, r *http.Request) {
 	inventory := domain.AgentInventory{AgentID: agent.ID, NodeID: agent.NodeID, Data: data, ObservedAt: time.Now().UTC()}
 	s.reconcileInventory(inventory)
 	stored := s.store.PutInventory(inventory)
-	s.evaluateServiceRules(agent.ID, inventory.ObservedAt)
+	s.evaluateWatchRules(agent.ID, inventory.ObservedAt)
+	s.evaluateVMStateRules(agent.ID, inventory.ObservedAt)
 	writeJSON(w, http.StatusOK, stored)
 }
 
@@ -533,7 +549,7 @@ func (s *Server) reconcileInventory(inventory domain.AgentInventory) {
 				}
 				alias, tags = previous.Alias, previous.Tags
 			}
-			s.store.UpsertResource(domain.Resource{ID: resourceID, Name: name, Alias: alias, Type: kind.resourceType, Health: inventoryHealth(item), AgentID: inventory.AgentID, Attributes: attributes, Tags: tags, LastSeenAt: observed})
+			s.store.UpsertResource(domain.Resource{ID: resourceID, Name: name, Alias: alias, Type: kind.resourceType, Health: inventoryHealth(kind.resourceType, item), AgentID: inventory.AgentID, Attributes: attributes, Tags: tags, LastSeenAt: observed})
 			s.store.PutRelation(domain.Relation{ID: stableID("relation", inventory.NodeID+"-"+kind.relationType+"-"+resourceID), SourceID: inventory.NodeID, TargetID: resourceID, Type: kind.relationType})
 		}
 	}
@@ -676,10 +692,16 @@ func healthReason(resource domain.Resource, alertHealth map[string]domain.Health
 	return ""
 }
 
-// inventoryHealth grades a reported state. A zombie is a child the parent has
-// not reaped yet, ordinary on Linux and self-clearing, so it is a warning;
-// critical is reserved for a runtime reporting a workload as dead.
-func inventoryHealth(item map[string]any) domain.Health {
+// inventoryHealth grades a reported state. A guest is graded on its state and
+// libvirt's reason for it (domain.ObserveVM). Elsewhere a zombie is a child the
+// parent has not reaped yet, ordinary on Linux and self-clearing, so it is a
+// warning; critical is reserved for a runtime reporting a workload as dead.
+func inventoryHealth(resourceType domain.ResourceType, item map[string]any) domain.Health {
+	if resourceType == domain.ResourceVM {
+		state, _ := item["state"].(string)
+		reason, _ := item["stateReason"].(string)
+		return domain.ObserveVM(state, reason).Health
+	}
 	state := strings.ToLower(fmt.Sprint(item["state"]))
 	if strings.Contains(state, "zombie") || strings.HasPrefix(state, "z ") {
 		return domain.HealthWarning
@@ -692,6 +714,7 @@ func inventoryHealth(item map[string]any) domain.Health {
 	}
 	return domain.HealthHealthy
 }
+
 func (s *Server) listResources(w http.ResponseWriter, r *http.Request) {
 	limit := 200
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
@@ -1412,7 +1435,7 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 	for _, rule := range s.store.ListAlertRules() {
 		// A log count is summed from log reports, never read off a sample,
 		// even one that carries a value by the same name.
-		if !rule.Enabled || rule.IsService() || logCountRule(rule) {
+		if !rule.Enabled || !rule.IsMetric() || logCountRule(rule) {
 			continue
 		}
 		if !s.store.ResourceMatchesScope(sample.ResourceID, rule.ScopePath, rule.Selector) {
@@ -1431,7 +1454,7 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 }
 
 // alertKey names one condition the server tracks: a rule on a resource, and
-// for a service rule one of the units it watches.
+// for a service, process, port or mount rule one of the targets it watches.
 func alertKey(ruleID, resourceID, unit string) string {
 	if unit == "" {
 		return ruleID + ":" + resourceID
@@ -2078,11 +2101,16 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 func (s *Server) listAlertRules(w http.ResponseWriter, r *http.Request) {
 	items := []domain.AlertRule{}
 	for _, rule := range s.store.ListAlertRules() {
-		if s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: rule.ScopePath, Tags: rule.Selector}).Allowed {
+		if s.mayReadAlertRule(r, rule) {
 			items = append(items, rule)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r), "reportedServices": s.reportedServices(r)})
+	options := s.reportedWatchOptions(r)
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r), "reportedServices": options.Services, "reportedProcesses": options.Processes, "reportedPorts": options.Ports, "reportedMounts": options.Mounts})
+}
+
+func (s *Server) mayReadAlertRule(r *http.Request, rule domain.AlertRule) bool {
+	return s.access.Evaluate(access.Request{SubjectID: s.subjectFromRequest(r), Resource: "alert-rules", Action: "read", ResourcePath: rule.ScopePath, Tags: rule.Selector}).Allowed
 }
 
 // reportedFamilyReadings are the per-mount, per-disk and per-NIC names the
@@ -2667,53 +2695,33 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	actor := r.URL.Query().Get("actor")
-	action := r.URL.Query().Get("action")
-	items := make([]domain.AuditEvent, 0)
 	subject := s.subjectFromRequest(r)
 	allowed := s.resourceAuthorizer(r, "audit", "read")
-	for _, event := range s.store.Audit() {
-		if !auditActorMatches(event, actor) || (action != "" && !strings.EqualFold(event.Action, action)) {
-			continue
-		}
-		if resourceID := event.Metadata["resourceId"]; resourceID != "" {
-			if allowed(resourceID) {
-				items = append(items, event)
+	page, err := s.audit.AuditPage(r.Context(), store.AuditQuery{
+		Actor:  r.URL.Query().Get("actor"),
+		Action: r.URL.Query().Get("action"),
+		Limit:  limit,
+		Offset: offset,
+		Visible: func(key store.AuditKey) bool {
+			if key.ResourceID != "" {
+				return allowed(key.ResourceID)
 			}
-			continue
-		}
-		eventScope := event.Metadata["scope"]
-		if eventScope == "" {
-			eventScope = "*"
-		}
-		decision := s.access.Evaluate(access.Request{SubjectID: subject, Resource: "audit", Action: "read", ResourcePath: eventScope})
-		if decision.Allowed {
-			items = append(items, event)
-		}
+			scope := key.Scope
+			if scope == "" {
+				scope = "*"
+			}
+			return s.access.Evaluate(access.Request{SubjectID: subject, Resource: "audit", Action: "read", ResourcePath: scope}).Allowed
+		},
+	})
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", err.Error())
+		return
 	}
-	total := len(items)
-	if offset > total {
-		offset = total
-	}
-	end := min(offset+limit, total)
-	response := map[string]any{"items": items[offset:end], "total": total, "limit": limit, "offset": offset}
-	if end < total {
+	response := map[string]any{"items": page.Items, "total": page.Total, "limit": limit, "offset": page.Offset}
+	if end := page.Offset + len(page.Items); end < page.Total {
 		response["nextOffset"] = end
 	}
 	writeJSON(w, http.StatusOK, response)
-}
-
-// auditActorMatches reads the actor filter: "people" is every signed-in
-// person, any other value one actor by name, and none everyone.
-func auditActorMatches(event domain.AuditEvent, actor string) bool {
-	switch actor {
-	case "":
-		return true
-	case "people":
-		return event.ByPerson()
-	default:
-		return event.Actor == actor
-	}
 }
 
 func (s *Server) claimOperation(w http.ResponseWriter, r *http.Request) {

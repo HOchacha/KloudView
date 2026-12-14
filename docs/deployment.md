@@ -103,13 +103,26 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size |
 | `KLOUDVIEW_METRIC_RETENTION` | `process=14/0,vm=30/90,container=30/90` | Per-kind raw/rollup days; a kind not named takes the two settings above. See docs/postgresql.md |
 | `KLOUDVIEW_LOG_RETENTION_DAYS` | `14` | Days streamed log lines and per-minute log counts are kept in PostgreSQL. Without a database they are held in memory for a day |
-| `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `90` | Days an audit event is kept, at most 3650 |
-| `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Most of people's audit events kept, whatever their age |
+| `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `365` | Days an audit event is kept, at most 3650 |
+| `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Without a database, the most of people's audit events kept. With one, people's events are kept for the full retention and this bounds only events waiting to be written |
 | `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS` | `5000` | Most audit events kept from agents and unauthenticated callers, capped apart so a flood of them cannot push out people's |
 | `KLOUDVIEW_HEARTBEAT_URL` | unset | Where the server says it is alive, so someone outside notices when it stops: a dead-man's-switch check URL or a messenger webhook. Unset turns the heartbeat off |
+| `KLOUDVIEW_HEARTBEAT_FAIL_URL` | unset | Where beats go while the server is running but its saves keep failing, such as a check's `/fail` URL. Unset sends them to `KLOUDVIEW_HEARTBEAT_URL`, with `text` saying "NOT SAVING" and `lastSaveOk` false. Redirects are not followed for either URL |
 | `KLOUDVIEW_HEARTBEAT_METHOD` | `POST` | `POST` sends the JSON below; `GET` sends a bare ping, for a check URL that takes no body |
 | `KLOUDVIEW_HEARTBEAT_INTERVAL` | `1m` | Time between beats, at least `10s`. Set the check's grace above it |
 | `KLOUDVIEW_HEARTBEAT_TIMEOUT` | `10s` | How long one beat may take; held to the interval |
+
+### Audit log in PostgreSQL
+
+With `KLOUDVIEW_DATABASE_URL` set, audit events live in the `audit_events` table, not in the state document. The table is append-only: no API route changes or deletes a row. The server deletes rows in two cases only. An hourly sweep removes rows older than `KLOUDVIEW_AUDIT_RETENTION_DAYS`. Each write that carries machine events trims machine rows to the newest `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS`.
+
+The database enforces this too. Triggers on `audit_events` refuse every `UPDATE` and `TRUNCATE`. They refuse a `DELETE` unless its transaction first ran `SET LOCAL kloudview.audit_prune = 'on'`, which the two prunes do. The setting ends with that transaction, so a pooled connection never carries it to the next caller.
+
+This stops application bugs and casual edits. It does not stop someone who holds the server's database credentials. Anyone connected as the same database role can run `SET LOCAL kloudview.audit_prune = 'on'` and delete rows, or drop the triggers. Real separation needs a separate role that owns the table, with the server's role granted only `INSERT` and `SELECT` plus a `SECURITY DEFINER` prune function. That setup is not decided yet.
+
+A request adds its event to an in-memory buffer, which is written once a second, at shutdown, and before every audit read. A crash loses at most the last second of events.
+
+On every start, the server moves any audit events still inside the state document into the table and removes them from the document, in one transaction. A 28 MB document holding 30,000 events, the most the old caps allowed, took 1.4 s locally. Starting an older server against the same database is safe. It does not read the table, so its audit page shows only events made while it ran. It writes those events into the state document, and the next start of a current server moves them into the table.
 
 If the Server needs a separate Web origin, specify the single origin to allow in `KLOUDVIEW_CORS_ORIGIN`. The default is same-origin only.
 

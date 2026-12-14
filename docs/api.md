@@ -112,10 +112,10 @@ Group health includes direct members, the members of all descendant groups, and 
 
 The fleet's figures are the same computation everywhere: `/metrics/summary` with no resource (also `metrics` in the overview), each `/metrics/timeseries` bucket, and the `fleet` and `groups` rollups of `/utilization`.
 
-- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures.
+- Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures. A sample whose resource the server no longer holds, such as a pruned process's reloaded after a restart, counts nowhere.
 - CPU and Memory are the share of the hosts' cores and memory in use, from each host's inventory, so a large host counts for more than a small one. A host with no inventory is left out of CPU and Memory unless no host has one, in which case they are the plain mean.
-- Disk is the mean across hosts.
-- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts, and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
+- Disk is the mean of the hosts' root filesystem in use. Agents report it as a share, not in bytes, so there is no capacity to weigh it by. A host that has not sent a sample yet is not in any figure.
+- `/metrics/summary` and the `/utilization` rollups take each host's latest sample, and only from hosts whose agent is online. `/utilization` still lists the others in `nodes`, marked `metricsStale`. In a timeseries bucket each host's samples are averaged first. `count` in the summary is the number of hosts in the figures, which the console shows as "hosts reporting", and `cpuMax`, `memoryMax`, and `diskMax` are the busiest host's.
 - `/metrics/summary?resourceId=` returns that one resource's own figures, whatever its kind.
 
 `GET /api/v1/network` breaks network load down by level, over the resources the caller can read. Every rate is in bytes/s, and every list is sorted busiest first.
@@ -159,15 +159,25 @@ lines and counts in memory for 24 hours (at most 20000 lines per node), `minutes
 stops at 1440, a restart starts the window over, and `source` is `memory`. With
 `KLOUDVIEW_DATABASE_URL` set they are also written to PostgreSQL (`log_lines`, and
 `log_counts`: one row per node and minute with a column per priority for the host
-and for its containers) on each five-second save, kept for
+and for its containers) every five seconds, apart from the state save, kept for
 `KLOUDVIEW_LOG_RETENTION_DAYS` (default 14), and read from there: `source` is
 `history`, `historyDays` is the retention, and `minutes` reaches as far back as
 it. Counts over a long range come summed into about 240 buckets per node. A line
 reaches the history up to five seconds after it arrives. When the database cannot
 answer a read, the server answers from memory with `historyUnavailable: true`.
-When it cannot take a write, memory keeps what it owes and the next save writes
-it; what ages out of memory first (a day, or 20000 lines per node) is lost from
-the history, and the server logs how many lines that was.
+When it cannot take a write within 30 seconds, memory keeps what it owes and the
+next write retries it; a write whose commit went through but whose reply was lost
+is not added twice. Lines that age out of memory first (a day, or 20000 lines per
+node) are lost from the history, and the server logs how many. A failing log write
+never fails a state save: after three in a row `/healthz` still answers 200 and adds
+`"logHistory": "write failing"`. Memory keeps counts one entry per node and minute,
+so a node that reports every few seconds still keeps the whole day.
+
+A line's `at` is held between 24 hours before its window's `to` and five minutes
+past the server's clock, its unit is cut at 256 bytes, and `repeat` and every count
+are held between 0 and 2147483647. History reads use at most three of the server's
+ten database connections, stop after ten seconds, and never reach past the
+retention.
 
 The heartbeat response's `targetVersion` is per agent, not fleet-wide. With
 `KLOUDVIEW_AGENT_CANARY` naming a node (by hostname, node ID or agent ID), that node
@@ -238,7 +248,7 @@ The `log_` readings come with `"source": "logs"` in the catalog. No sample carri
 
 A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 
-A rule has a `kind`: `metric`, the default, or `service`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
+A rule has a `kind`: `metric`, the default, `service`, or `vm-state`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
 
 ```json
 {"name": "Control plane", "kind": "service", "units": ["cloudstack-management", "mysql", "openvpn@server"],
@@ -256,7 +266,58 @@ The `.service` suffix is optional, so `mysql` and `mysql.service` are the same u
 
 Only `active` is healthy. `reloading` counts as active because the service keeps running while it rereads its configuration. `activating` does not, because a unit that crashes and restarts sits in `activating (auto-restart)` between attempts. The duration is the grace for a slow start. Each unit raises its own alert on the node, with `unit` set and a summary such as `mysql.service is inactive (activating/auto-restart)`, so a second unit failing pages on its own. The alert resolves when the unit is active again.
 
-The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
+The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. Nor is an inventory that arrived more than 10 minutes ago, twice the agent's cadence: the agent's reports have stopped, or are refused (an inventory over 1 MiB is) while its heartbeats still arrive. No alert is raised or resolved on it until a fresh one arrives. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
+
+### Process, port and mount rules
+
+Three more kinds watch for something that must exist on a node: `process`, `port` and `mount`. Each takes 1 to 32 targets in its own field, no metric condition, and no other kind's field:
+
+```json
+{"name": "WAS processes", "kind": "process", "processes": [{"name": "mysqld"}, {"command": "java .*ServerDaemon"}], "duration": "5m", "severity": "critical", "selector": {"role": "was"}, "enabled": true}
+{"name": "DB and web ports", "kind": "port", "ports": [{"protocol": "tcp", "port": 3306}, {"protocol": "tcp", "port": 443, "address": "10.0.0.5"}, {"protocol": "tcp", "port": 80}], "duration": "1m", "severity": "critical", "enabled": true}
+{"name": "Secondary storage", "kind": "mount", "mounts": ["/mnt/secondary", "/var/lib/mysql"], "duration": "0s", "severity": "warning", "enabled": true}
+```
+
+| Kind | A target is present when the latest inventory shows |
+|---|---|
+| `process` with `name` | a process whose kernel name is `name`, or whose executable's file name is. The kernel keeps 15 bytes of a name, so `cloudstack-agent` matches a process listed as `cloudstack-agen` that runs `/usr/bin/cloudstack-agent`. Zombies do not count. |
+| `process` with `command` | a process whose command line (its arguments joined by spaces, as `ps -ef` prints them) matches the regular expression `command` (RE2 syntax, at most 256 characters). |
+| `port` | a TCP socket in LISTEN, or for `udp` a bound socket with no peer, on `port`. With `address`, the socket is bound to that address, to `0.0.0.0` for an IPv4 address, or to `::`. |
+| `mount` | a filesystem mounted at exactly that absolute path. |
+
+Each target raises its own alert while it is absent for the rule's duration, with `unit` set to its label (`mysqld`, `/java .*ServerDaemon/`, `tcp/3306`, `tcp/10.0.0.5:443`, `/mnt/secondary`) and a summary such as `port tcp/3306 is absent`. The alert resolves when the target is back. Evaluation follows service rules: on each inventory and each heartbeat, not for a node whose agent is offline or is silenced, and not for a kind the inventory has no list for. An agent older than these rules sends no `listeners` or `mounts`, so its port and mount rules stay quiet; process rules work with every agent version. An inventory more than 10 minutes old is not evaluated, as for service rules. If the agent cut a list short (`processesTruncated`, `listenersTruncated`, `mountsTruncated`), a target missing from it is not reported absent. A mount target at or below a path in `mountsHidden` is not evaluated at all.
+
+The agent reads listening sockets from `/proc/net/tcp`, `tcp6`, `udp` and `udp6`, and mounts from `/proc/1/mountinfo`, the host's mount namespace. It leaves out kernel filesystems such as `proc`, `cgroup2` and `overlay`, and tmpfs under `/run` and `/var/lib/kubelet`. It does not send what was mounted, because a `curlftpfs` or `sshfs` source can carry a password. Both are inventory lists, beside `processes`, each capped at 1024 entries with `listenersTruncated` or `mountsTruncated` set when cut:
+
+```json
+"listeners": [{"protocol": "tcp", "address": "0.0.0.0", "port": 3306}, {"protocol": "udp", "address": "127.0.0.53", "port": 53}],
+"mounts": [{"path": "/var/lib/mysql", "fstype": "xfs"}],
+"mountsHidden": ["/home", "/root", "/run/user", "/tmp", "/var/tmp"]
+```
+
+The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp` in the agent's own mount namespace. Read from there, an NFS `/home` that has dropped would still look mounted. When `/proc/1/mountinfo` cannot be read (for example `/proc` mounted with `hidepid`), the agent reads its own namespace, leaves those five paths and everything below them out of `mounts`, and lists them in `mountsHidden`. A mount rule on a hidden path then shows `unknown` and never fires. `mountsHidden` is absent when the host's namespace was read.
+
+`GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
+
+`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
+
+A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
+
+| State | Reason | Resource health | `vm-state` rule fires |
+|---|---|---|---|
+| `running`, `blocked` | any | healthy | no |
+| `crashed` | any | critical | yes |
+| `shut off` | `crashed` (QEMU died), `failed` (could not start), `daemon` (killed by libvirtd) | critical | yes |
+| `paused` | `ioerror` (its disk stopped answering, as when NFS hangs), `watchdog`, `crashed`, `postcopy_failed`, `api_error` | critical | yes |
+| `shut off` | `shutdown` (from inside the guest), `destroyed`, `saved`, `migrated`, `from_snapshot`, `unknown` | warning | no |
+| `paused` | `user`, `migration`, `save`, `dump`, `snapshot` and the rest | warning | no |
+| `shutting down`, `suspended` | any | warning | no |
+
+`unknown` does not fire. It is what an older agent sends, and what libvirt reports for a guest it has not run since libvirtd started, so after a host reboot every guest that was left off reads `shut off (unknown)`. The hypervisor's own offline alert covers the reboot. The summary reads `web-01 is shut off (crashed)`. The guests come from the hypervisor's latest inventory and their state from the VM metric path, which updates it every tick, so a crash is seen within a tick. A guest no longer in the inventory resolves its alert. As with service rules, the duration is rechecked on each heartbeat, and a hypervisor whose agent is offline is not evaluated:
+
+```json
+{"name": "Guest stopped by host", "kind": "vm-state", "duration": "10m", "severity": "critical", "enabled": true}
+```
 
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
@@ -275,15 +336,15 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
 
-`actor` narrows to one actor by name, or to `people` for every signed-in person (neither `agent` nor `anonymous`). `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
+`actor` narrows to one actor by name, or to `people` for every person: signed-in actors (neither `agent` nor `anonymous`) and refused sign-ins that named an account. `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
 
 Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
 
-Events are kept 90 days. People's events and machine events (`agent`, `anonymous`) are capped apart, at 25,000 and 5,000, so that refused agents retrying cannot push out what people did. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
+Events are kept 365 days. Machine events (`agent`, `anonymous`) are capped at the newest 5,000, apart from people's, so that refused agents retrying cannot push out what people did. Without a database, people's events are also capped at 25,000. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 
-An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet.
+An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet. A sign-in or sign-out is recorded under the account it signed in or out. A refused sign-in stays `anonymous` and keeps the username it gave, trimmed to 64 characters, in `metadata.attemptedUser`; it is filed with people's events and counts against their cap. The password is never recorded.
 
 Reads are not recorded, and neither is a work poll that found nothing: an agent claims terminal and operation work every few seconds, and recording the empty answers would push what people did out of the log.
 

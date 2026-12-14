@@ -1,7 +1,10 @@
 package store
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -14,17 +17,73 @@ import (
 // history writer also copies them there, and keeps them for as long as the
 // operator chose; memory is then the write buffer and the fallback.
 const (
-	logRetention      = 24 * time.Hour
-	logLinesPerNode   = 20000
-	logWindowsPerNode = 24 * 60
+	logRetention    = 24 * time.Hour
+	logLinesPerNode = 20000
 )
 
-// KeepLogHistory marks lines and windows as owed to the database until
-// markLogsFlushed says they are written.
+// logMinute is one node's counts for one minute: the host's journal, then its
+// containers', each in domain.LogPriorityNames order.
+type logMinute struct {
+	counts  [2 * len(domain.LogPriorityNames)]int
+	dropped int
+}
+
+func (m *logMinute) add(other *logMinute) {
+	for index, count := range other.counts {
+		m.counts[index] += count
+	}
+	m.dropped += other.dropped
+}
+
+// nodeMinute is one minute of a node's counts as memory holds them.
+type nodeMinute struct {
+	at time.Time
+	logMinute
+}
+
+// logMinuteKey names one node's minute in what is owed to the database.
+type logMinuteKey struct {
+	node   string
+	minute int64
+}
+
+// logBatch is one write to the database: the lines numbered past the last
+// write up to upTo, and the counts added since. id is fixed when the batch is
+// taken, so a write retried after a lost commit reply is recognised as done.
+type logBatch struct {
+	id      string
+	lines   []domain.LogLine
+	minutes map[logMinuteKey]*logMinute
+	upTo    uint64
+}
+
+// KeepLogHistory marks lines and counts as owed to the database until a
+// batch carrying them is written.
 func (s *Memory) KeepLogHistory() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.logHistory = true
+}
+
+// windowMinute is the minute a reporting window is filed under: the one
+// holding its midpoint. The agent reports at least once a minute, so a window
+// rarely spans more than about one.
+func windowMinute(window domain.LogCounters) time.Time {
+	at := window.To
+	if !window.From.IsZero() && window.From.Before(window.To) {
+		at = window.From.Add(window.To.Sub(window.From) / 2)
+	}
+	return at.UTC().Truncate(time.Minute)
+}
+
+// windowCounts is a window's counts in logMinute's layout.
+func windowCounts(window domain.LogCounters) *logMinute {
+	minute := &logMinute{dropped: window.Dropped}
+	for position, name := range domain.LogPriorityNames {
+		minute.counts[position] = window.Counts[name]
+		minute.counts[len(domain.LogPriorityNames)+position] = window.Containers[name]
+	}
+	return minute
 }
 
 // AddLogBatch records one reporting window from a node.
@@ -33,7 +92,9 @@ func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters
 	defer s.mu.Unlock()
 	if s.logLines == nil {
 		s.logLines = map[string][]domain.LogLine{}
-		s.logCounters = map[string][]domain.LogCounters{}
+	}
+	if s.logMinutes == nil {
+		s.logMinutes = map[string][]nodeMinute{}
 	}
 	cutoff := time.Now().UTC().Add(-logRetention)
 	// Reads walk a node's window backwards and stop at the retention edge, so
@@ -55,28 +116,50 @@ func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters
 	s.logLines[nodeID], lost = trimLogLines(s.logLines[nodeID], cutoff, s.owedAfter())
 	s.logHistoryLost += lost
 
-	counters.NodeID = nodeID
-	s.logSeq++
-	counters.Seq = s.logSeq
-	s.logCounters[nodeID] = append(s.logCounters[nodeID], counters)
-	windows := s.logCounters[nodeID]
-	kept := windows[:0]
-	for _, window := range windows {
-		if window.To.After(cutoff) {
-			kept = append(kept, window)
+	at, counts := windowMinute(counters), windowCounts(counters)
+	s.logMinutes[nodeID] = addLogMinute(s.logMinutes[nodeID], at, counts, cutoff)
+	if s.logHistory {
+		if s.logOwed == nil {
+			s.logOwed = map[logMinuteKey]*logMinute{}
+		}
+		key := logMinuteKey{node: nodeID, minute: at.Unix()}
+		if owed := s.logOwed[key]; owed != nil {
+			owed.add(counts)
+		} else {
+			s.logOwed[key] = counts
 		}
 	}
-	if len(kept) > logWindowsPerNode {
-		kept = kept[len(kept)-logWindowsPerNode:]
-	}
-	s.logCounters[nodeID] = append([]domain.LogCounters(nil), kept...)
 }
 
-// owedAfter is the sequence past which a trimmed line was never written to
-// the database. Without history nothing is owed.
+// addLogMinute adds counts to a node's minute at, keeping the minutes in
+// order and dropping those that have aged out. One entry per minute, rather
+// than per report, is what lets a node that reports every few seconds keep
+// the whole day: the size is set by time, not by how often it speaks.
+func addLogMinute(minutes []nodeMinute, at time.Time, counts *logMinute, cutoff time.Time) []nodeMinute {
+	if !at.Add(time.Minute).After(cutoff) {
+		return minutes
+	}
+	position := sort.Search(len(minutes), func(i int) bool { return !minutes[i].at.Before(at) })
+	if position < len(minutes) && minutes[position].at.Equal(at) {
+		minutes[position].add(counts)
+	} else {
+		minutes = slices.Insert(minutes, position, nodeMinute{at: at, logMinute: *counts})
+	}
+	expired := sort.Search(len(minutes), func(i int) bool { return minutes[i].at.Add(time.Minute).After(cutoff) })
+	if expired > 0 {
+		minutes = append(minutes[:0], minutes[expired:]...)
+	}
+	return minutes
+}
+
+// owedAfter is the sequence past which a trimmed line has not been taken into
+// a write. Without history nothing is owed.
 func (s *Memory) owedAfter() uint64 {
 	if !s.logHistory {
 		return math.MaxUint64
+	}
+	if s.logInflight != nil {
+		return s.logInflight.upTo
 	}
 	return s.logFlushedSeq
 }
@@ -114,40 +197,46 @@ func (s *Memory) LogHistoryLost() int {
 	return s.logHistoryLost
 }
 
-// logBatch is what the database does not have yet, up to sequence upTo.
-type logBatch struct {
-	lines   []domain.LogLine
-	windows []domain.LogCounters
-	upTo    uint64
-}
-
-// unflushedLogs collects every line and window numbered past what the
-// database has. Each node's slices are in arrival order, so the walk stops at
-// the first one already written.
-func (s *Memory) unflushedLogs() logBatch {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	batch := logBatch{upTo: s.logSeq}
-	if !s.logHistory {
-		return batch
+// takeLogBatch returns the batch to write next. A batch whose write failed is
+// returned again, unchanged, until one succeeds: its id is what lets the
+// database tell a retry from new data. Otherwise it is every line numbered
+// past the last write and every count added since. Nil when nothing is owed.
+func (s *Memory) takeLogBatch() *logBatch {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.logInflight != nil {
+		return s.logInflight
 	}
+	if !s.logHistory || s.logSeq == s.logFlushedSeq && len(s.logOwed) == 0 {
+		return nil
+	}
+	batch := &logBatch{id: newLogBatchID(), upTo: s.logSeq, minutes: s.logOwed}
+	// Each node's lines are in arrival order, so the walk stops at the first
+	// one already written.
 	for _, lines := range s.logLines {
 		for index := len(lines) - 1; index >= 0 && lines[index].Seq > s.logFlushedSeq; index-- {
 			batch.lines = append(batch.lines, lines[index])
 		}
 	}
-	for _, windows := range s.logCounters {
-		for index := len(windows) - 1; index >= 0 && windows[index].Seq > s.logFlushedSeq; index-- {
-			batch.windows = append(batch.windows, windows[index])
-		}
-	}
+	s.logOwed = nil
+	s.logInflight = batch
 	return batch
 }
 
-func (s *Memory) markLogsFlushed(upTo uint64) {
+// logBatchWritten records that the database has batch.
+func (s *Memory) logBatchWritten(batch *logBatch) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.logFlushedSeq = max(s.logFlushedSeq, upTo)
+	if s.logInflight == batch {
+		s.logInflight = nil
+	}
+	s.logFlushedSeq = max(s.logFlushedSeq, batch.upTo)
+}
+
+func newLogBatchID() string {
+	var id [16]byte
+	_, _ = rand.Read(id[:])
+	return hex.EncodeToString(id[:])
 }
 
 // LogLines returns streamed lines after from and up to to, newest first, for
@@ -202,23 +291,38 @@ func (s *Memory) LogLines(allowed map[string]bool, from, to time.Time, limit int
 	return items
 }
 
-// LogCounterWindows returns the severity counts of windows ending after from
-// and by to, newest last, so a chart reads left to right.
+// LogCounterWindows returns each node's counts by minute for the minutes
+// overlapping from to to, oldest first, so a chart reads left to right.
 func (s *Memory) LogCounterWindows(allowed map[string]bool, from, to time.Time) []domain.LogCounters {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	items := []domain.LogCounters{}
-	for id, windows := range s.logCounters {
+	for id, minutes := range s.logMinutes {
 		if allowed != nil && !allowed[id] {
 			continue
 		}
-		for _, window := range windows {
-			if window.To.After(from) && !window.To.After(to) {
-				items = append(items, window)
+		for _, minute := range minutes {
+			if !minute.at.Add(time.Minute).After(from) || minute.at.After(to) {
+				continue
 			}
+			window := domain.LogCounters{NodeID: id, From: minute.at, To: minute.at.Add(time.Minute), Counts: map[string]int{}, Containers: map[string]int{}, Dropped: minute.dropped}
+			for position, name := range domain.LogPriorityNames {
+				if count := minute.counts[position]; count > 0 {
+					window.Counts[name] = count
+				}
+				if count := minute.counts[len(domain.LogPriorityNames)+position]; count > 0 {
+					window.Containers[name] = count
+				}
+			}
+			items = append(items, window)
 		}
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].To.Before(items[j].To) })
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].From.Equal(items[j].From) {
+			return items[i].From.Before(items[j].From)
+		}
+		return items[i].NodeID < items[j].NodeID
+	})
 	return items
 }
 

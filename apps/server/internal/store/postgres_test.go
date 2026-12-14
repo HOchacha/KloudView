@@ -28,6 +28,7 @@ func TestPostgresRoundTrip(t *testing.T) {
 	}
 	memory := NewMemory()
 	memory.PutGroup(domain.Group{ID: "rack-01", Name: "Rack 01", Type: "rack"})
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node", Type: domain.ResourceNode})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: time.Now().UTC().Truncate(time.Microsecond), CPU: 42, Memory: 64, Disk: 30, NetworkRx: 100, NetworkTx: 200})
 	accessData := []byte(`{"roles":{},"scopes":{},"bindings":{}}`)
 	if err := database.Save(ctx, memory, accessData); err != nil {
@@ -477,5 +478,33 @@ func TestAnAuditEventWithANulStillSaves(t *testing.T) {
 	}
 	if target := restored.Audit()[0].Target; target != "/api/v1/\uFFFD\uFFFD" {
 		t.Fatalf("target saved as %q", target)
+	}
+}
+
+// A restart reloads recent samples only for resources the store holds: a
+// pruned process's rows wait in the table for retention, not in memory.
+func TestLoadSkipsSamplesOfResourcesNoLongerHeld(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-kept", Name: "node", Type: domain.ResourceNode})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC().Add(-time.Minute)
+	for _, id := range []string{"node-kept", "process-pruned"} {
+		if _, err := database.pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values) VALUES ($1, $2, 10, 0, 0, 0, 0, '{}')`, id, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restored, _, err := database.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := restored.LatestMetrics()
+	if _, ok := latest["node-kept"]; !ok {
+		t.Fatal("the held node's samples were not reloaded")
+	}
+	if _, ok := latest["process-pruned"]; ok {
+		t.Fatal("a pruned process's samples were reloaded")
 	}
 }

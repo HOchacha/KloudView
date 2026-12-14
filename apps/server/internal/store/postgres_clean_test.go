@@ -46,6 +46,9 @@ func TestPostgresSavesStringsPostgresRefuses(t *testing.T) {
 			return operation.Result
 		}},
 		{"metric sample resource id", func(m *Memory) {
+			// Its resource too: a restart reloads samples only for resources
+			// the store holds.
+			m.UpsertResource(domain.Resource{ID: "process-" + bad, Name: "sh", Type: domain.ResourceProcess})
 			m.AddMetric(domain.MetricSample{ResourceID: "process-" + bad, Timestamp: now, CPU: 1})
 		}, func(m *Memory) string {
 			for id := range m.LatestMetrics() {

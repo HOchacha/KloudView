@@ -116,9 +116,20 @@ would cost about 26 GB a year for four nodes alone.
 
 With a database, streamed journald lines go to `log_lines` and per-node, per-minute
 counts by priority go to `log_counts`, both kept for `KLOUDVIEW_LOG_RETENTION_DAYS`
-(default 14) and pruned in the hourly pass. The write rides on the five-second save
-in its own transaction; what a failed write carried stays owed in memory, which holds
-a day or 20000 lines per node, and the next save writes it.
+(default 14) and pruned in the hourly pass. The write runs every five seconds on its
+own loop, apart from the state save, in its own transaction with a 30-second limit.
+What a failed write carried stays owed in memory, which holds a day or 20000 lines
+per node, and the next write retries it. Each write records its batch id in
+`log_flushes` in the same transaction, so a retry of one that did commit adds nothing.
+Counts go in by one `INSERT ... SELECT FROM unnest(...)`, with no temporary table,
+and an addition that would pass a column's 32-bit ceiling stops there.
+
+Reads take at most three of the pool's ten connections, so the state save and the
+log write always have one. They run read-only with a ten-second `statement_timeout`,
+are planned for their own arguments rather than a cached generic plan, and never
+read past the retention. A read scoped to some nodes walks each node's
+`(node_id, at)` index on its own, so a quiet node costs its own page whatever the
+busy nodes logged.
 
 Measured on the development host for 43 nodes at an assumed 20 lines per node per
 minute (`TestLogHistoryAtFleetScale`, seven runs each; this host's disk was the limit,

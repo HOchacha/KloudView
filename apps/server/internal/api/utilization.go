@@ -209,7 +209,7 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 		if !s.authorizeResourceTarget(r, "resources", "read", resource.ID) {
 			continue
 		}
-		metric := latest[resource.ID]
+		metric, sampled := latest[resource.ID]
 		cores, memoryBytes := inventoryByAgent[resource.AgentID].Capacity()
 		coresUsedNode := cores * metric.CPU / 100
 		memUsedNode := memoryBytes * metric.Memory / 100
@@ -236,7 +236,8 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 		}
 
 		network := rates[resource.ID]
-		reporting := resource.AgentID == "" || online[resource.AgentID]
+		// A host that has not sent a sample has no usage to count, not 0%.
+		reporting := sampled && (resource.AgentID == "" || online[resource.AgentID])
 		nodes = append(nodes, utilizationNode{
 			ID: resource.ID, Name: resource.DisplayName(), Type: string(resource.Type),
 			CPU: metric.CPU, Memory: metric.Memory, Disk: metric.Disk, Network: network.Rx + network.Tx,

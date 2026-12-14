@@ -1,4 +1,4 @@
-import { translateFragment } from "./i18n.js";
+import { formatSpan, translateFragment } from "./i18n.js";
 
 export const escapeHTML = (value) =>
   String(value ?? "")
@@ -30,6 +30,7 @@ export function setHTML(target, html) {
   });
   nameFields(template.content);
   translateFragment(template.content);
+  labelCardCells(template.content);
   target.replaceChildren(template.content.cloneNode(true));
 }
 
@@ -46,6 +47,19 @@ function nameFields(root) {
     if (!field || field.closest("label")) continue;
     if (!field.id) field.id = `field-${++generatedFieldId}`;
     label.setAttribute("for", field.id);
+  }
+}
+
+// A table drawn as cards on a phone loses its header row, so each cell carries
+// its column's name for the card to show. Read after translation, so the
+// label is in the reader's language.
+export function labelCardCells(root) {
+  for (const table of root.querySelectorAll("table.table-cards")) {
+    const headers = [...table.querySelectorAll("thead th")].map((th) => th.textContent.trim());
+    for (const row of table.querySelectorAll("tbody tr"))
+      [...row.children].forEach((cell, index) => {
+        if (headers[index] && cell.colSpan <= 1) cell.dataset.label = headers[index];
+      });
   }
 }
 
@@ -283,6 +297,18 @@ export function formatBytes(value) {
     unit++;
   }
   return `${size.toFixed(unit ? 1 : 0)} ${units[unit]}`;
+}
+
+// A resource attribute as the facts card shows it, as [key, text]. The agent
+// names a counter by its unit (cpuTimeNanos, diskWriteBytes), so the unit moves
+// out of the name and into the value: "Disk Write 43.1 GB", not
+// "DISK WRITE BYTES 46315802624".
+export function resourceFact(key, value) {
+  const number = Number(value);
+  const numeric = String(value).trim() !== "" && Number.isFinite(number);
+  if (numeric && key.endsWith("Bytes")) return [key.slice(0, -"Bytes".length), formatBytes(number)];
+  if (numeric && key.endsWith("Nanos")) return [key.slice(0, -"Nanos".length), formatSpan(number / 1e9)];
+  return [key, String(value)];
 }
 
 // The CPU, memory and disk of some hosts, as the server's domain.Usage gives
@@ -568,4 +594,80 @@ export function pageOf(offset, total, size = PAGE_SIZE) {
     last: Math.min(start + size, total),
     at,
   };
+}
+
+// What a rule can watch on a node besides a reading, and how each kind's
+// targets read as text in the form, the rules table, and an alert: a unit, a
+// process name or a /command pattern/, a port as tcp/443 or tcp/10.0.0.5:443,
+// and a mount path. The same text is the alert's unit.
+export const WATCH_KINDS = {
+  service: { field: "units", read: (unit) => unit, write: (text) => text },
+  process: {
+    field: "processes",
+    read: (target) => (target.name ? target.name : `/${target.command}/`),
+    write: (text) =>
+      text.length > 2 && text.startsWith("/") && text.endsWith("/")
+        ? { command: text.slice(1, -1) }
+        : { name: text },
+  },
+  port: {
+    field: "ports",
+    read: (target) =>
+      `${target.protocol}/${target.address ? `${target.address.includes(":") ? `[${target.address}]` : target.address}:` : ""}${target.port}`,
+    write: (text) => {
+      const [, protocol = "tcp", rest] = /^(?:(tcp|udp)\/)?(.*)$/i.exec(text.trim());
+      const at = /^(?:\[([^\]]+)\]|([^:]+)):(\d+)$/.exec(rest);
+      const target = { protocol: protocol.toLowerCase(), port: Number(at ? at[3] : rest) };
+      if (at) target.address = at[1] || at[2];
+      return target;
+    },
+  },
+  mount: { field: "mounts", read: (path) => path, write: (text) => text },
+};
+
+// A watch rule's targets as text, one per alert it can raise.
+export function watchTargetLabels(rule) {
+  const spec = WATCH_KINDS[rule.kind];
+  return spec ? (rule[spec.field] || []).map(spec.read) : [];
+}
+
+// The condition fields of a rule watching these targets, with every other
+// kind's cleared so an edited rule does not keep its old kind's list.
+export function watchCondition(kind, labels) {
+  const condition = { kind, metric: "", operator: "", threshold: 0 };
+  for (const [other, spec] of Object.entries(WATCH_KINDS)) condition[spec.field] = other === kind ? labels.map(spec.write) : undefined;
+  return condition;
+}
+
+// A host is busy from this share of CPU or memory: the map colours its tile so,
+// and a map sparkline draws a dashed line here.
+export const BUSY_PERCENT = 60;
+
+// A map group's sparkline for the last hour. A percentage is drawn on the full
+// 0–100% range with a dashed line at BUSY_PERCENT, so a flat 9% sits low in its
+// box instead of filling it; drawn to its own peak, a calm line and a pegged one
+// looked the same. A rate has no ceiling, so it is drawn to its own peak and the
+// tooltip names the range and the scale.
+export function tinySpark(values, color, { label = "", percent = false, format = (v) => `${v.toFixed(0)}%` } = {}) {
+  if (values.length < 2) return "";
+  const low = Math.min(...values);
+  const high = Math.max(...values);
+  const top = percent ? 100 : high * 1.15 || 1;
+  const y = (v) => (17 - (Math.min(Math.max(v, 0), top) / top) * 15).toFixed(1);
+  const step = 60 / (values.length - 1);
+  const points = values.map((v, i) => `${(i * step).toFixed(1)},${y(v)}`).join(" ");
+  const rule = (at, dash) =>
+    `<line x1="0" x2="60" y1="${y(at)}" y2="${y(at)}" stroke="currentColor" stroke-opacity="${dash ? 0.45 : 0.25}"${dash ? ' stroke-dasharray="2 2"' : ""} vector-effect="non-scaling-stroke"/>`;
+  const range = `${label} last hour ${format(low)}–${format(high)}`;
+  const title = percent ? `${range} · scale 0–100% · dashed line ${BUSY_PERCENT}%` : `${range} · scale 0 to peak`;
+  return `<span class="map-spark-wrap" title="${escapeHTML(title)}"><svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">${rule(0, false)}${percent ? rule(BUSY_PERCENT, true) : ""}<polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg></span>`;
+}
+
+// The scale beside a plot. Each label sits on the height its value is drawn
+// at: every chart maps a value v of top to y = 118 - v/top * 112 in a
+// 120-high viewBox, and .chart-grid strikes its lines at the same heights.
+export function chartAxis(top, format) {
+  return `<div class="chart-axis">${[1, 0.75, 0.5, 0.25, 0]
+    .map((fraction) => `<span style="top:${(((118 - fraction * 112) / 120) * 100).toFixed(2)}%">${escapeHTML(format(top * fraction))}</span>`)
+    .join("")}</div>`;
 }
