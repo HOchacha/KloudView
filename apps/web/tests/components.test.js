@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { auditFilterBar, card, checkPicker, kpi, pageHead, pager, renderShell } from "../src/components.js";
+import { readFileSync } from "node:fs";
+
+import { auditEventsQuery, auditFilterBar, card, checkPicker, kpi, pageHead, pager, renderShell } from "../src/components.js";
 
 const shellState = {
   mobileSidebarOpen: false,
@@ -164,4 +166,34 @@ test("the audit filter bar starts on people and says so in Korean", async () => 
   } finally {
     setLang("en");
   }
+});
+
+// The audit page fetches what the lit chips say. Each chip's value is what the
+// page sends, and no other path into the page builds its own query: the
+// periodic refresh once fetched the unfiltered log and wrote it over the
+// People view.
+test("each audit chip asks the server for what it names", () => {
+  const html = auditFilterBar("people", "");
+  const chips = Object.fromEntries(
+    [...html.matchAll(/data-audit-actor="([^"]*)">([^<]*)</g)].map((m) => [m[2], m[1]]),
+  );
+  const sent = (actor, action = "") =>
+    Object.fromEntries(new URL(auditEventsQuery({ offset: 25, actor, action }), "http://x").searchParams);
+  assert.deepEqual(sent(chips.People), { limit: "25", offset: "25", actor: "people" });
+  assert.deepEqual(sent(chips.Agents), { limit: "25", offset: "25", actor: "agent" });
+  assert.deepEqual(sent(chips.Everyone), { limit: "25", offset: "25" });
+  assert.deepEqual(sent(chips.People, "DELETE"), { limit: "25", offset: "25", actor: "people", action: "DELETE" });
+
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(app, /audit-events/, "fetch the audit log through auditEventsQuery");
+});
+
+// A session that ended is learnt from the reads failing. The permission
+// question is a POST, audited when refused, so it waits for the reads.
+test("the refresh asks about permissions only after its reads are answered", () => {
+  const app = readFileSync(new URL("../src/app.js", import.meta.url), "utf8");
+  const refresh = app.slice(app.indexOf("async function refresh()"));
+  const reads = refresh.slice(refresh.indexOf("await Promise.all(["), refresh.indexOf("]);"));
+  assert.doesNotMatch(reads, /permissionDecisions\(/);
+  assert.match(refresh.slice(refresh.indexOf("]);")), /await permissionDecisions\(\)/);
 });

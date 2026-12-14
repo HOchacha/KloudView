@@ -600,10 +600,18 @@ const (
 	AuditActorAnonymous = "anonymous"
 )
 
-// ByPerson reports whether a signed-in person did this, rather than an agent
-// or a caller nobody authenticated.
+// AuditAttemptedUser is the metadata key for the username a refused sign-in
+// gave. The actor stays anonymous: nobody proved that name.
+const AuditAttemptedUser = "attemptedUser"
+
+// ByPerson reports whether a person did this, rather than an agent or a caller
+// nobody authenticated. A sign-in refused for a named account is a person's
+// attempt, kept with people's events so guessing at an account shows there.
 func (e AuditEvent) ByPerson() bool {
-	return e.Actor != AuditActorAgent && e.Actor != AuditActorAnonymous
+	if e.Actor == AuditActorAnonymous {
+		return e.Metadata[AuditAttemptedUser] != ""
+	}
+	return e.Actor != AuditActorAgent
 }
 
 // LogLine is one line the agent shipped continuously: warning and worse, plus

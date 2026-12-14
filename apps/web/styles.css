@@ -1023,10 +1023,6 @@ tr[data-live-resource],
 .mini-trend .spark-area {
   /* Room for the axis labels beneath the plot. */
   height: 132px;
-  padding-left: 34px;
-}
-.mini-trend .chart-axis {
-  width: 30px;
 }
 @media (max-width: 720px) {
   .mini-trend-grid {
@@ -1706,22 +1702,28 @@ td.num,
   background: #28666a;
 }
 .spark-area {
+  /* Left room for the scale, so the plot starts where the labels end. Wide
+     enough for a rate such as "238.8MB/s"; at 30px it ran into the card's
+     edge. */
+  --axis: 54px;
   height: 150px;
   position: relative;
-  /* Left room for the scale, so the plot starts where the labels end. */
-  padding: 10px 0 0 40px;
+  padding: 10px 0 0 var(--axis);
 }
 .chart-grid {
   position: absolute;
-  inset: 10px 0 18px 40px;
-  /* Four bands, so a line sits at every quarter of the plot whatever height
-     the plot happens to be. The old rule struck one every 30px regardless,
-     which put them at no particular value and overflowed a short box. */
-  background: repeating-linear-gradient(
-    to bottom,
-    var(--line) 0 1px,
-    transparent 1px 25%
-  );
+  inset: 10px 0 18px var(--axis);
+  /* A line at each value the axis names: 100%, 75%, 50%, 25% and 0 of the
+     scale. Every chart draws a value v of top at y = 118 - v/top * 112 in its
+     120-high viewBox, so those sit at 5%, 28.33%, 51.67%, 75% and 98.33% of
+     the plot, not at even quarters of the box; lines at the quarters put each
+     label a few pixels off its own value. */
+  background:
+    linear-gradient(var(--line), var(--line)) 0 5% / 100% 1px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 28.33% / 100% 1px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 51.67% / 100% 1px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 75% / 100% 1px no-repeat,
+    linear-gradient(var(--line), var(--line)) 0 98.33% / 100% 1px no-repeat;
 }
 /* An SVG is a replaced element: given top and bottom it still takes its height
    from its own aspect ratio, so the plot has to be told what it is. It is the
@@ -1731,9 +1733,9 @@ td.num,
 .spark-area svg {
   position: absolute;
   top: 10px;
-  left: 40px;
+  left: var(--axis);
   right: 0;
-  width: calc(100% - 40px);
+  width: calc(100% - var(--axis));
   height: 122px;
 }
 /* The scale the line is drawn against, so a peak can be read rather than
@@ -1741,23 +1743,21 @@ td.num,
 .chart-axis {
   position: absolute;
   inset: 10px auto 18px 0;
-  width: 30px;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-end;
+  width: calc(var(--axis) - 6px);
   font-size: 10px;
   line-height: 1;
   color: var(--dim);
   font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
-.mini-trend .chart-grid,
-.mini-trend .spark-area svg {
-  left: 34px;
+/* Each label is centred on the line of its value, set by chartAxis. */
+.chart-axis span {
+  position: absolute;
+  right: 0;
+  transform: translateY(-50%);
+  white-space: nowrap;
 }
 .mini-trend .spark-area svg {
-  width: calc(100% - 34px);
   height: 104px;
 }
 /* Action marks laid over a plot.
@@ -1768,7 +1768,7 @@ td.num,
 .trend-marks {
   position: absolute;
   top: 10px;
-  left: 40px;
+  left: var(--axis);
   right: 0;
   height: 122px;
   /* Click-through, so the chart underneath is still readable; only the marks
@@ -1776,7 +1776,6 @@ td.num,
   pointer-events: none;
 }
 .mini-trend .trend-marks {
-  left: 34px;
   height: 104px;
 }
 .trend-mark {
@@ -1861,7 +1860,7 @@ td.num,
 .chart-labels {
   position: absolute;
   bottom: 0;
-  left: 40px;
+  left: var(--axis);
   right: 0;
   display: flex;
   justify-content: space-between;

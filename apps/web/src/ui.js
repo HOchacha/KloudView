@@ -636,3 +636,12 @@ export function tinySpark(values, color, { label = "", percent = false, format =
   const title = percent ? `${range} · scale 0–100% · dashed line ${BUSY_PERCENT}%` : `${range} · scale 0 to peak`;
   return `<span class="map-spark-wrap" title="${escapeHTML(title)}"><svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">${rule(0, false)}${percent ? rule(BUSY_PERCENT, true) : ""}<polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg></span>`;
 }
+
+// The scale beside a plot. Each label sits on the height its value is drawn
+// at: every chart maps a value v of top to y = 118 - v/top * 112 in a
+// 120-high viewBox, and .chart-grid strikes its lines at the same heights.
+export function chartAxis(top, format) {
+  return `<div class="chart-axis">${[1, 0.75, 0.5, 0.25, 0]
+    .map((fraction) => `<span style="top:${(((118 - fraction * 112) / 120) * 100).toFixed(2)}%">${escapeHTML(format(top * fraction))}</span>`)
+    .join("")}</div>`;
+}
