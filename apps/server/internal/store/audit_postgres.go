@@ -83,6 +83,9 @@ func (a *PostgresAudit) write(ctx context.Context, people, machine []domain.Audi
 		return err
 	}
 	if len(machine) > 0 {
+		if _, err := tx.Exec(ctx, auditPrune); err != nil {
+			return err
+		}
 		// Everything older than the newest MaxMachine machine rows. The partial
 		// index on seq makes this a walk of MaxMachine index entries.
 		if _, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE machine AND seq <= (
@@ -100,10 +103,25 @@ func pgText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
+// auditPrune lets the rest of its transaction delete audit rows, which the
+// table's trigger otherwise refuses. It ends with the transaction.
+const auditPrune = `SET LOCAL kloudview.audit_prune = 'on'`
+
 // Prune deletes rows past the retention window.
 func (a *PostgresAudit) Prune(ctx context.Context) (int64, error) {
-	tag, err := a.pool.Exec(ctx, `DELETE FROM audit_events WHERE at < $1`, time.Now().Add(-a.retention.MaxAge))
-	return tag.RowsAffected(), err
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, auditPrune); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, `DELETE FROM audit_events WHERE at < $1`, time.Now().Add(-a.retention.MaxAge))
+	if err != nil {
+		return 0, err
+	}
+	return tag.RowsAffected(), tx.Commit(ctx)
 }
 
 // AuditPage writes what is buffered first, so a reader sees their own action,

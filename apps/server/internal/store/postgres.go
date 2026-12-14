@@ -125,6 +125,26 @@ CREATE INDEX IF NOT EXISTS audit_events_people_at ON audit_events (at DESC, seq 
 CREATE INDEX IF NOT EXISTS audit_events_actor_at ON audit_events (actor, at DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS audit_events_action_at ON audit_events (lower(action), at DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS audit_events_machine_seq ON audit_events (seq) WHERE machine;
+`, `
+-- No statement changes an audit row or empties the table. A delete passes only
+-- in a transaction that set kloudview.audit_prune, which the server's two
+-- prunes do. Anyone connected as the server's role can set it too.
+CREATE OR REPLACE FUNCTION audit_events_append_only() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' AND current_setting('kloudview.audit_prune', true) = 'on' THEN
+        RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'audit_events is append-only: % refused', TG_OP;
+END $$;
+DROP TRIGGER IF EXISTS audit_events_no_update ON audit_events;
+CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_append_only();
+DROP TRIGGER IF EXISTS audit_events_prune_only ON audit_events;
+CREATE TRIGGER audit_events_prune_only BEFORE DELETE ON audit_events
+    FOR EACH ROW EXECUTE FUNCTION audit_events_append_only();
+DROP TRIGGER IF EXISTS audit_events_no_truncate ON audit_events;
+CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON audit_events
+    FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only();
 `}
 
 // auditFromStateDocument moves the audit events a state document still carries

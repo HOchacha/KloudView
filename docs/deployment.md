@@ -100,6 +100,10 @@ it; the Agents page leads with the same count.
 
 With `KLOUDVIEW_DATABASE_URL` set, audit events live in the `audit_events` table, not in the state document. The table is append-only: no API route changes or deletes a row. The server deletes rows in two cases only. An hourly sweep removes rows older than `KLOUDVIEW_AUDIT_RETENTION_DAYS`. Each write that carries machine events trims machine rows to the newest `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS`.
 
+The database enforces this too. Triggers on `audit_events` refuse every `UPDATE` and `TRUNCATE`. They refuse a `DELETE` unless its transaction first ran `SET LOCAL kloudview.audit_prune = 'on'`, which the two prunes do. The setting ends with that transaction, so a pooled connection never carries it to the next caller.
+
+This stops application bugs and casual edits. It does not stop someone who holds the server's database credentials. Anyone connected as the same database role can run `SET LOCAL kloudview.audit_prune = 'on'` and delete rows, or drop the triggers. Real separation needs a separate role that owns the table, with the server's role granted only `INSERT` and `SELECT` plus a `SECURITY DEFINER` prune function. That setup is not decided yet.
+
 A request adds its event to an in-memory buffer, which is written once a second, at shutdown, and before every audit read. A crash loses at most the last second of events.
 
 On every start, the server moves any audit events still inside the state document into the table and removes them from the document, in one transaction. A 28 MB document holding 30,000 events, the most the old caps allowed, took 1.4 s locally. Starting an older server against the same database is safe. It does not read the table, so its audit page shows only events made while it ran. It writes those events into the state document, and the next start of a current server moves them into the table.

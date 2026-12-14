@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -24,10 +26,26 @@ func openAuditTest(t *testing.T, retention AuditRetention) (*Postgres, *Postgres
 		t.Fatal(err)
 	}
 	t.Cleanup(database.Close)
-	if _, err := database.pool.Exec(ctx, `TRUNCATE kloudview_documents, resources, agent_inventories, audit_events`); err != nil {
+	if _, err := database.pool.Exec(ctx, `TRUNCATE kloudview_documents, resources, agent_inventories`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pgx.BeginFunc(ctx, database.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, auditPrune); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM audit_events`)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	return database, database.Audit(retention), ctx
+}
+
+func refusedAsAppendOnly(t *testing.T, err error, statement string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), "audit_events is append-only") {
+		t.Fatalf("%s: got %v, want the append-only refusal", statement, err)
+	}
 }
 
 func everyone(AuditKey) bool { return true }
@@ -243,5 +261,102 @@ func TestAuditMovesOutOfTheStateDocumentOnce(t *testing.T) {
 	}
 	if count(t, database, ctx, `SELECT count(*) FROM kloudview_documents WHERE kind = 'state' AND payload ? 'audit'`) != 0 {
 		t.Fatal("a save wrote audit back into the state document")
+	}
+}
+
+// Without the prune setting the table refuses every change to a row and
+// every way of emptying it, and the row reads back as it was written. A
+// second migration run changes nothing and leaves the refusals in place.
+func TestAuditTableRefusesUpdateDeleteAndTruncate(t *testing.T) {
+	database, audit, ctx := openAuditTest(t, DefaultAuditRetention)
+	event := domain.AuditEvent{ID: "rule-change", Timestamp: time.Now().UTC().Truncate(time.Microsecond), Actor: "operator", Action: "PUT", Target: "/api/v1/alert-rules/cpu", Result: "succeeded"}
+	if err := audit.write(ctx, []domain.AuditEvent{event}, nil); err != nil {
+		t.Fatal(err)
+	}
+	state := func() string {
+		var ledger, triggers string
+		if err := database.pool.QueryRow(ctx, `SELECT string_agg(version || '@' || applied_at, ',' ORDER BY version) FROM kloudview_schema_migrations`).Scan(&ledger); err != nil {
+			t.Fatal(err)
+		}
+		if err := database.pool.QueryRow(ctx, `SELECT string_agg(tgname || '#' || oid, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'audit_events'::regclass AND NOT tgisinternal`).Scan(&triggers); err != nil {
+			t.Fatal(err)
+		}
+		return ledger + " " + triggers
+	}
+	before := state()
+	if err := migratePostgres(ctx, database.pool); err != nil {
+		t.Fatal(err)
+	}
+	if after := state(); after != before {
+		t.Fatalf("a second migration run changed the schema:\n%s\n%s", before, after)
+	}
+	for _, statement := range []string{
+		`UPDATE audit_events SET result = 'failed'`,
+		`DELETE FROM audit_events`,
+		`TRUNCATE audit_events`,
+	} {
+		_, err := database.pool.Exec(ctx, statement)
+		refusedAsAppendOnly(t, err, statement)
+	}
+	page, err := audit.AuditPage(ctx, AuditQuery{Limit: 10, Visible: everyone})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(page.Items, []domain.AuditEvent{event}) {
+		t.Fatalf("the event changed: %+v", page.Items)
+	}
+}
+
+// The prune setting lasts only for the prune's transaction. The pool hands
+// its one connection to the next caller, and a plain delete there is refused
+// after the machine cap and after the time sweep alike.
+func TestAuditPruneSettingEndsWithItsTransaction(t *testing.T) {
+	openAuditTest(t, DefaultAuditRetention)
+	ctx := context.Background()
+	databaseURL := os.Getenv("KLOUDVIEW_TEST_DATABASE_URL")
+	separator := "?"
+	if strings.Contains(databaseURL, "?") {
+		separator = "&"
+	}
+	database, err := OpenPostgres(ctx, databaseURL+separator+"pool_max_conns=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(database.Close)
+	audit := database.Audit(AuditRetention{MaxAge: AuditRetentionDays(365), MaxPeople: 10, MaxMachine: 1})
+	pid := func() int {
+		var pid int
+		if err := database.pool.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid); err != nil {
+			t.Fatal(err)
+		}
+		return pid
+	}
+	connection := pid()
+	plainDeleteRefused := func(after string, rows int) {
+		t.Helper()
+		_, err := database.pool.Exec(ctx, `DELETE FROM audit_events`)
+		refusedAsAppendOnly(t, err, "DELETE after "+after)
+		if got := countAudit(t, database, ctx, "true"); got != rows {
+			t.Fatalf("after %s: %d rows, want %d", after, got, rows)
+		}
+	}
+	now := time.Now().UTC()
+	if err := audit.write(ctx,
+		[]domain.AuditEvent{{ID: "expired", Timestamp: now.Add(-366 * 24 * time.Hour), Actor: "operator"}},
+		[]domain.AuditEvent{{ID: "capped", Timestamp: now.Add(-time.Minute), Actor: domain.AuditActorAgent}, {ID: "kept", Timestamp: now, Actor: domain.AuditActorAgent}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	plainDeleteRefused("the machine cap", 2)
+	deleted, err := audit.Prune(ctx)
+	if err != nil || deleted != 1 {
+		t.Fatalf("the time sweep deleted %d: %v", deleted, err)
+	}
+	plainDeleteRefused("the time sweep", 1)
+	if pid() != connection {
+		t.Fatal("the pool did not reuse its connection")
+	}
+	if countAudit(t, database, ctx, "id = 'kept'") != 1 {
+		t.Fatal("the wrong row survived")
 	}
 }
