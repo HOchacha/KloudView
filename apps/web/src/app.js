@@ -19,6 +19,8 @@ import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
+  BUSY_PERCENT,
+  tinySpark,
   alertPickNoun,
   familyChoices,
   metricReading,
@@ -1327,14 +1329,6 @@ function mapTrend(ids) {
 // A line small enough to sit beside a number. It is scaled to its own peak, so
 // it shows the shape of the last hour rather than its level; the number beside
 // it gives the level.
-function tinySpark(values, color) {
-  if (values.length < 2) return "";
-  const peak = Math.max(...values) * 1.15 || 1;
-  const step = 60 / (values.length - 1);
-  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(17 - (v / peak) * 15).toFixed(1)}`).join(" ");
-  return `<svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
-}
-
 function infraMapPage() {
   const head = pageHead(
     "Infrastructure Map",
@@ -1391,7 +1385,7 @@ function infraMapPage() {
     if (u) {
       if (u.state === "saturated") return "saturated";
       if (u.state === "idle") return "idle";
-      if (u.cpu >= 60 || u.memory >= 60) return "busy";
+      if (u.cpu >= BUSY_PERCENT || u.memory >= BUSY_PERCENT) return "busy";
       return "normal";
     }
     const health = cells.get(n.id)?.health || n.health;
@@ -1469,8 +1463,11 @@ function infraMapPage() {
     const usage = hostUsage(figures);
     const rate = (key) => figures.reduce((sum, u) => sum + Number(u[key] || 0), 0);
     const trend = mapTrend(list.map((node) => node.id));
-    const spark = (key, color) => tinySpark(trend.map((point) => Number(point[key] || 0)), color);
-    const stat = `${list.length} hosts · CPU ${usage.cpu.toFixed(0)}%${spark("cpu", "#629cf6")} · MEM ${usage.memory.toFixed(0)}%${spark("memory", "#9d85f5")} · DSK ${usage.disk.toFixed(0)}%${spark("disk", "#f2b84b")} · NET↓ ${formatBytes(rate("networkRx"))}/s${spark("networkRxRate", "#45d49b")} · NET↑ ${formatBytes(rate("networkTx"))}/s${spark("networkTxRate", "#3fb8c9")}`;
+    const series = (key) => trend.map((point) => Number(point[key] || 0));
+    const pctSpark = (key, label, color) => tinySpark(series(key), color, { label, percent: true });
+    const rateSpark = (key, label, color) =>
+      tinySpark(series(key), color, { label, format: (v) => `${formatBytes(v)}/s` });
+    const stat = `${list.length} hosts · CPU ${usage.cpu.toFixed(0)}%${pctSpark("cpu", "CPU", "#629cf6")} · MEM ${usage.memory.toFixed(0)}%${pctSpark("memory", "MEM", "#9d85f5")} · DSK ${usage.disk.toFixed(0)}%${pctSpark("disk", "DSK", "#f2b84b")} · NET↓ ${formatBytes(rate("networkRx"))}/s${rateSpark("networkRxRate", "NET↓", "#45d49b")} · NET↑ ${formatBytes(rate("networkTx"))}/s${rateSpark("networkTxRate", "NET↑", "#3fb8c9")}`;
     return `<div class="map-group"><div class="map-group-head"><div class="map-group-title"><span class="map-group-name">${escapeHTML(name)}</span>${type ? `<span class="map-type">${escapeHTML(type)}</span>` : ""}</div><div class="map-group-stat muted" title="Lines show the last hour">${stat}</div></div><div class="map-nodes">${list.map(nodeTile).join("")}</div></div>`;
   };
   const boxes = [...buckets.entries()]
