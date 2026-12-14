@@ -68,7 +68,7 @@ test("sentences that embed a formatted time translate in Korean", () => {
   const rows = inLang("ko", () => {
     const at = formatDateTime(AT);
     return [
-      `Every severity but debug streams in as it happens. The 3 debug entries in this window are counted only — reach them with a journal read. Held since ${at}.`,
+      `Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node. Held since ${at}.`,
       `Last update ${formatTime(AT)}`,
       `Observed ${at}`,
       `Expires ${at}`,
@@ -76,7 +76,7 @@ test("sentences that embed a formatted time translate in Korean", () => {
     ].map(translateLive);
   });
   assert.deepEqual(rows, [
-    "디버그를 제외한 모든 심각도가 발생 즉시 들어옵니다. 이 구간의 디버그 3건은 개수만 집계되며, 저널 조회로 확인하세요. 2026. 12. 14. 14:17:29부터 보관 중입니다.",
+    "로그인과 커널 활동만 줄 단위로 들어옵니다. 목록 옆의 개수는 이 구간에 노드가 기록한 모든 항목이며, 나머지는 노드에서 읽어 오세요. 2026. 12. 14. 14:17:29부터 보관 중입니다.",
     "최종 갱신 14:17:29",
     "수집 시각 2026. 12. 14. 14:17:29",
     "만료 2026. 12. 14. 14:17:29",
