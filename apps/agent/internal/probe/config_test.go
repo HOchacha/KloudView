@@ -29,6 +29,7 @@ func TestDecodeConfigRefusesTheWholeDocument(t *testing.T) {
 		"129 keys":                `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[` + keys(129) + `]}}`,
 		"a kernel.random key":     `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":["vm.swappiness","kernel.random.boot_id"]}}`,
 		"a key naming a secret":   `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":["net.ipv4.tcp_fastopen_secret"]}}`,
+		"a key ending in _key":    `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":["net.ipv4.tcp_fastopen_key"]}}`,
 		"a path instead of a key": `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":["../../etc/shadow"]}}`,
 		"not a document":          `"vm.swappiness"`,
 	} {

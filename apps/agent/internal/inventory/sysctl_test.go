@@ -19,6 +19,7 @@ func TestSysctlsReadOnlyTheAskedKeysUnderProcSys(t *testing.T) {
 	writeProcFile(t, root, "sys/net/ipv4/conf/eth0/rp_filter", "1\n")
 	writeProcFile(t, root, "sys/kernel/random/boot_id", "boot\n")
 	writeProcFile(t, root, "sys/net/ipv4/tcp_fastopen_secret", "secret\n")
+	writeProcFile(t, root, "sys/net/ipv4/tcp_fastopen_key", "00000000-00000000-00000000-00000000\n")
 	writeProcFile(t, root, "sys/vm/overcommit_memory", "0\n")
 	writeProcFile(t, root, "sys/kernel/long", strings.Repeat("9", sysctlValueLimit+1))
 	writeProcFile(t, root, "etc/shadow", "root:x\n")
@@ -26,7 +27,7 @@ func TestSysctlsReadOnlyTheAskedKeysUnderProcSys(t *testing.T) {
 	got := sysctls(root, []string{
 		"vm.swappiness", "net.ipv4.tcp_rmem", "vm.swappiness", "net.ipv4.conf.eth0.rp_filter",
 		"net.bridge.bridge-nf-call-iptables", "kernel.long",
-		"kernel.random.boot_id", "net.ipv4.tcp_fastopen_secret", "net.ipv4.conf.*.rp_filter", "..etc.shadow", "vm/overcommit_memory",
+		"kernel.random.boot_id", "net.ipv4.tcp_fastopen_secret", "net.ipv4.tcp_fastopen_key", "net.ipv4.conf.*.rp_filter", "..etc.shadow", "vm/overcommit_memory",
 	})
 	want := []Sysctl{
 		{Key: "kernel.long", Error: "too long"},

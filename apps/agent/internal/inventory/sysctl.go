@@ -35,10 +35,11 @@ const (
 var sysctlKey = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)+$`)
 
 // SysctlKeyAllowed refuses what the server refuses: kernel.random holds the
-// boot ID and entropy state, and a key naming a secret is one.
+// boot ID and entropy state, and a key naming a secret or ending in _key,
+// such as net.ipv4.tcp_fastopen_key, holds one.
 func SysctlKeyAllowed(key string) bool {
 	return len(key) <= 128 && sysctlKey.MatchString(key) &&
-		key != "kernel.random" && !strings.HasPrefix(key, "kernel.random.") && !strings.Contains(key, "secret")
+		key != "kernel.random" && !strings.HasPrefix(key, "kernel.random.") && !strings.Contains(key, "secret") && !strings.HasSuffix(key, "_key")
 }
 
 // ReadSysctls reads the kernel parameters the server's rules name, and no

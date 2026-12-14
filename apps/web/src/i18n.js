@@ -1164,8 +1164,8 @@ export const ko = {
     "이 노드에 적용되는 서비스·프로세스·포트·마운트·커널 파라미터 규칙이 없습니다",
   "Kernel parameter": "커널 파라미터",
   "KERNEL PARAMETERS": "커널 파라미터",
-  "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random and keys naming a secret are refused.":
-    "키와 기대값입니다. 예: vm.swappiness=10, net.ipv4.tcp_rmem=4096 131072 6291456. 노드의 값이 다르거나 키가 없으면 발동합니다. 값은 단어별로, 정수는 수치로 비교합니다. 와일드카드, kernel.random, secret이 들어간 키는 받지 않습니다.",
+  "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random, keys naming a secret and keys ending in _key are refused.":
+    "키와 기대값입니다. 예: vm.swappiness=10, net.ipv4.tcp_rmem=4096 131072 6291456. 노드의 값이 다르거나 키가 없으면 발동합니다. 값은 단어별로, 정수는 수치로 비교합니다. 와일드카드, kernel.random, secret이 들어간 키, _key로 끝나는 키는 받지 않습니다.",
   Matches: "일치",
   Mismatch: "불일치",
   Expected: "기대값",

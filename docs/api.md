@@ -384,7 +384,7 @@ A `sysctl` rule names 1 to 32 kernel parameters and the value each must hold, wi
 {"name": "Kernel tuning", "kind": "sysctl", "sysctls": [{"key": "vm.swappiness", "expected": "10"}, {"key": "net.ipv4.tcp_rmem", "expected": "4096 131072 6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "expected": "1"}], "duration": "0s", "severity": "warning", "enabled": true}
 ```
 
-A `key` is dotted lowercase words (`a-z`, `0-9`, `_`, `-`), at least two of them, at most 128 bytes, as `sysctl` names it: `net.ipv4.conf.eth0.rp_filter`, never `net/ipv4/...` or a wildcard such as `net.ipv4.conf.*.rp_filter`. `kernel.random` and everything under it (the boot ID and entropy state) and any key containing `secret` are refused, by the server and again by the agent. `expected` is at most 256 characters, not blank, with no control characters other than whitespace. A key may appear once per rule.
+A `key` is dotted lowercase words (`a-z`, `0-9`, `_`, `-`), at least two of them, at most 128 bytes, as `sysctl` names it: `net.ipv4.conf.eth0.rp_filter`, never `net/ipv4/...` or a wildcard such as `net.ipv4.conf.*.rp_filter`. `kernel.random` and everything under it (the boot ID and entropy state) any key containing `secret`, and any key ending in `_key` (`net.ipv4.tcp_fastopen_key`) are refused, by the server and again by the agent. `expected` is at most 256 characters, not blank, with no control characters other than whitespace. A key may appear once per rule.
 
 The value is compared word by word, so the kernel's tabs and trailing newline do not count, and a word that is an integer is compared by value, so `010` matches `10`. Anything else is compared as text: `1.0` does not match `1`.
 
