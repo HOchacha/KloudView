@@ -152,6 +152,8 @@ Inventory also lists the host's listening sockets, read from `/proc/net/tcp`, `t
 
 The mount list is read from init's mount namespace because the agent's own one differs: the unit's `ProtectHome=true` and `PrivateTmp=true` lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, so from inside the unit a dropped NFS `/home` still looks mounted. If `/proc/1/mountinfo` cannot be read, for example with `/proc` mounted `hidepid=2` or a unit given `ProtectProc=invisible`, the agent falls back to its own namespace and reports those five paths as hidden. Mount rules on them, or on anything below them, then show `unknown` and never fire.
 
+Kernel parameter (`sysctl`) rules are compared against values the agent reads from `/proc/sys`, and only for the keys the server names; the agent has no built-in list and never reads a directory. A key must be dotted lowercase words, so it names exactly one file under `/proc/sys`, and keys under `kernel.random`, containing `secret` or ending in `_key` (such as `net.ipv4.tcp_fastopen_key`) are refused. At most 128 keys are read, and a value over 1024 bytes is reported as too long rather than sent. The unit's `ProtectKernelTunables=true` makes `/proc/sys` read-only to the agent, which only reads it. A root-only key, such as a write-only `vm.drop_caches`, is reported as unreadable and its rule shows `unknown`. `net.*` keys are those of the agent's network namespace, the host's under the shipped unit. The keys arrive with the heartbeat response, as the agent's collection config (see Collection config in `docs/api.md`). The agent refuses a whole document that carries anything it does not know, more than 128 keys or more than 24 KiB, keeps the keys it had, and reports why in its inventory. The keys are held in memory only, so a restarted agent reads none until its first heartbeat.
+
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
 ## Configuration
@@ -338,6 +340,20 @@ The script touches only the host it runs on. The console keeps the node, its
 resources and their history; the agent stops reporting and goes offline. Removing the
 agent in the console as well discards that node, every resource under it, and all of
 their metrics — do that only when the history is meant to go too.
+
+## Ping targets
+
+Ping rules (`ping_loss_<target>`, `ping_rtt_<target>`) make the agent send ICMP echoes to the IPv4 targets those rules name, and to the default gateway only when a rule names `gw`. It has no built-in target. It opens unprivileged ICMP datagram sockets (`SOCK_DGRAM`, `IPPROTO_ICMP`). It needs no capability: the unit adds no `CAP_NET_RAW` and keeps `NoNewPrivileges=true`. Only IPv4 targets are probed.
+
+The kernel allows those sockets only to groups inside `net.ipv4.ping_group_range`. Ubuntu leaves it at `1 0`, which allows no group (its `ping` works through a file capability instead). Under `1 0` the agent sends no ping reading, its inventory reports `ping.state` `denied` with the range and its gid, and the node shows its ping rules as unreadable. Allowing it is a decision for the site, and the install script does not make it. To allow only the agent's group:
+
+```bash
+gid=$(getent group kloudview | cut -d: -f3)
+echo "net.ipv4.ping_group_range = $gid $gid" | sudo tee /etc/sysctl.d/60-kloudview-ping.conf
+sudo sysctl --system
+```
+
+The range is one contiguous span of gids, so naming only the `kloudview` gid grants nothing to other users. The agent opens a socket per echo, so the next round, within a minute, picks up the change without a restart.
 
 ## Permission boundary
 
