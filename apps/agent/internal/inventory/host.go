@@ -49,6 +49,10 @@ type Host struct {
 	// than quiet. Null when the mount table could not be read.
 	Unreadable          []metrics.UnreadableMount `json:"unreadable"`
 	UnreadableTruncated bool                      `json:"unreadableTruncated,omitempty"`
+	// Sysctls are the kernel parameters the server's sysctl rules name, read
+	// with ReadSysctls. Absent when none were asked for, which the server
+	// takes as not collected.
+	Sysctls []Sysctl `json:"sysctls,omitempty"`
 }
 
 type Disk struct {

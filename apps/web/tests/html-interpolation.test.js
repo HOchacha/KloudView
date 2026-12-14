@@ -110,3 +110,21 @@ test("a rule on a mount the agent cannot read reads Unreadable on the node", asy
     setLang("en");
   }
 });
+
+// A kernel parameter's row shows its key, the value the rule expects and the
+// one the node holds, each written as text.
+test("a kernel parameter reads its expected and actual value on the node", async () => {
+  const { watchesCard } = await loadApp(["watchesCard"]);
+  const html = watchesCard({
+    items: [
+      { ruleName: "Kernel tuning", kind: "sysctl", target: "vm.swappiness", state: "mismatch", healthy: false, firing: true, expected: "10<b>", actual: "60<img src=x>" },
+      { ruleName: "Kernel tuning", kind: "sysctl", target: "net.ipv4.ip_forward", state: "unknown", healthy: false, firing: false, expected: "0" },
+    ],
+    observedAt: null,
+  });
+  assert.match(html, /vm\.swappiness<\/span><div class="muted"><span>Expected<\/span> <span class="mono" data-i18n-skip>10&lt;b&gt;<\/span> · <span>Actual<\/span> <span class="mono" data-i18n-skip>60&lt;img src=x&gt;<\/span>/);
+  assert.match(html, /<span>Mismatch<\/span> <span class="status-pill critical">firing<\/span>/);
+  assert.match(html, /<span>Actual<\/span> <span class="mono" data-i18n-skip>—<\/span>/);
+  assert.match(html, /<span>Not reported by this agent<\/span>/);
+  assert.doesNotMatch(html, /<img|<b>/);
+});

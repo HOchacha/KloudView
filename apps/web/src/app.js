@@ -2123,6 +2123,13 @@ const WATCH_TEXT = {
     known: () => state.reportedMounts,
     verb: "is not mounted",
   },
+  sysctl: {
+    option: "Kernel parameter",
+    field: "KERNEL PARAMETERS",
+    hint: "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random and keys naming a secret are refused.",
+    known: () => [],
+    verb: "does not hold its expected value",
+  },
 };
 
 // A watched target's state as the node's watch list shows it.
@@ -2133,6 +2140,8 @@ const WATCH_STATES = {
   failed: "Failed",
   inactive: "Inactive",
   unreadable: "Unreadable",
+  match: "Matches",
+  mismatch: "Mismatch",
 };
 
 // A node's watch list: each target its rules watch and what its latest
@@ -2154,10 +2163,14 @@ function watchesCard(watches) {
         ? watches.items
             .map((w) => {
               const [tone, label] = watchState(w);
-              return `<tr><td class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
+              const values =
+                w.kind === "sysctl" && w.expected
+                  ? `<div class="muted"><span>Expected</span> <span class="mono" data-i18n-skip>${escapeHTML(w.expected)}</span> · <span>Actual</span> <span class="mono" data-i18n-skip>${escapeHTML(w.actual || "—")}</span></div>`
+                  : "";
+              return `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</span>${values}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
             })
             .join("")
-        : `<tr><td colspan="4"><div class="empty">No service, process, port, or mount rule applies to this node</div></td></tr>`
+        : `<tr><td colspan="4"><div class="empty">No service, process, port, mount, or kernel parameter rule applies to this node</div></td></tr>`
     }</tbody></table></div>`,
     watches.observedAt ? `<span class="muted">Observed ${formatDateTime(watches.observedAt)}</span>` : "",
   );

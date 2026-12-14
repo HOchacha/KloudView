@@ -341,7 +341,35 @@ A metric rule on one of those readings neither fires nor resolves on that node, 
 
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
 
-`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
+### Kernel parameter rules
+
+A `sysctl` rule names 1 to 32 kernel parameters and the value each must hold, with no metric condition and no other kind's field:
+
+```json
+{"name": "Kernel tuning", "kind": "sysctl", "sysctls": [{"key": "vm.swappiness", "expected": "10"}, {"key": "net.ipv4.tcp_rmem", "expected": "4096 131072 6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "expected": "1"}], "duration": "0s", "severity": "warning", "enabled": true}
+```
+
+A `key` is dotted lowercase words (`a-z`, `0-9`, `_`, `-`), at least two of them, at most 128 bytes, as `sysctl` names it: `net.ipv4.conf.eth0.rp_filter`, never `net/ipv4/...` or a wildcard such as `net.ipv4.conf.*.rp_filter`. `kernel.random` and everything under it (the boot ID and entropy state) and any key containing `secret` are refused, by the server and again by the agent. `expected` is at most 256 characters, not blank, with no control characters other than whitespace. A key may appear once per rule.
+
+The value is compared word by word, so the kernel's tabs and trailing newline do not count, and a word that is an integer is compared by value, so `010` matches `10`. Anything else is compared as text: `1.0` does not match `1`.
+
+The agent reads only the keys the server gives it, from `/proc/sys/<key with dots as slashes>`, at most 128 keys and 1024 bytes each, and sends them in its inventory:
+
+```json
+"sysctls": [{"key": "vm.swappiness", "value": "60"}, {"key": "net.ipv4.tcp_rmem", "value": "4096\t131072\t6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "error": "absent"}, {"key": "vm.drop_caches", "error": "unreadable"}]
+```
+
+| What the inventory says of a key | State | Alert |
+|---|---|---|
+| a `value` equal to `expected` | `match` | resolves |
+| a `value` that differs | `mismatch` | fires, summary `sysctl vm.swappiness is 60, expected 10` |
+| `error` `absent`: this kernel has no such key, such as a bridge key without `br_netfilter` loaded | `absent` | fires, summary `sysctl net.bridge.bridge-nf-call-iptables is absent, expected 1` |
+| `error` `unreadable` or `too long` | `unknown` | neither fires nor resolves |
+| nothing: the key is not in `sysctls`, or there is no `sysctls` | `unknown` | neither fires nor resolves |
+
+Each key raises its own alert with `unit` set to the key. Evaluation otherwise follows the other watch rules: on each inventory and heartbeat, not on an offline or silenced node, not on an inventory more than 10 minutes old. Delivering a rule's keys to the agent is not part of this release: until it is, no agent sends `sysctls`, and every sysctl rule shows `unknown` on every node.
+
+`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port, mount and sysctl rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A sysctl rule has one item per key, with `expected` and, when the agent read the key, `actual`, both with their words separated by one space; `state` is `match`, `mismatch`, `absent` or `unknown`, as in the table above. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
 
 A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
 

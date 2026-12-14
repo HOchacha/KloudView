@@ -535,6 +535,16 @@ test("a watch rule's targets read as the text its alerts name them by, and back"
   assert.equal(processes.ports, undefined);
   assert.deepEqual(watchTargetLabels({ kind: "mount", mounts: ["/data"] }), ["/data"]);
   assert.deepEqual(watchTargetLabels({ kind: "metric", metric: "cpu" }), []);
+
+  // A kernel parameter is key=expected; the value may hold spaces and an =.
+  const sysctls = watchCondition("sysctl", ["vm.swappiness=10", " net.ipv4.tcp_rmem = 4096 131072 6291456", "kernel.core_pattern=|/bin/x a=b"]);
+  assert.deepEqual(sysctls.sysctls, [
+    { key: "vm.swappiness", expected: "10" },
+    { key: "net.ipv4.tcp_rmem", expected: "4096 131072 6291456" },
+    { key: "kernel.core_pattern", expected: "|/bin/x a=b" },
+  ]);
+  assert.deepEqual(watchTargetLabels(sysctls), ["vm.swappiness=10", "net.ipv4.tcp_rmem=4096 131072 6291456", "kernel.core_pattern=|/bin/x a=b"]);
+  assert.equal(sysctls.mounts, undefined);
 });
 
 // The VM facts read "CPU TIME NANOS 82938757031000"; the unit belongs in the value.
