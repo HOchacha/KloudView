@@ -13,6 +13,7 @@ import (
 // VMStats is one domain's reading, in the shape the server ingests.
 type VMStats struct {
 	State            string  `json:"state,omitempty"`
+	StateReason      string  `json:"stateReason,omitempty"`
 	VCPUs            int     `json:"vcpus,omitempty"`
 	CPUPercent       float64 `json:"cpuPercent"`
 	MemoryBytes      uint64  `json:"memoryBytes,omitempty"`
@@ -55,6 +56,7 @@ func VirtualMachineStats() map[string]VMStats {
 		seen[name] = true
 		item := VMStats{
 			State:            vm.State,
+			StateReason:      vm.StateReason,
 			VCPUs:            vm.VCPUs,
 			MemoryBytes:      vm.MemoryUsedBytes,
 			MemoryLimitBytes: vm.MemoryBytes,

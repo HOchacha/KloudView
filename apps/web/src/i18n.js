@@ -60,6 +60,21 @@ export function formatWhen(value) {
   return formatAt(value, today ? TIME : { month: "numeric", day: "numeric", ...CLOCK });
 }
 
+// A length of time, to its two largest units: "23h 2m", "23시간 2분".
+export function formatSpan(seconds) {
+  const total = Math.floor(Number(seconds));
+  if (!Number.isFinite(total) || total < 0) return "—";
+  const names = lang === "ko" ? ["일", "시간", "분", "초"] : ["d", "h", "m", "s"];
+  const parts = [Math.floor(total / 86400), Math.floor((total % 86400) / 3600), Math.floor((total % 3600) / 60), total % 60];
+  const first = parts.findIndex((part) => part > 0);
+  if (first < 0) return `0${names[3]}`;
+  return parts
+    .slice(first, first + 2)
+    .map((part, i) => (part ? `${part}${names[first + i]}` : ""))
+    .filter(Boolean)
+    .join(" ");
+}
+
 // Server text that embeds a timestamp (an alert's "last seen …") carries it as
 // RFC 3339 in UTC; show it the way every other time on the page is shown.
 const RFC3339 = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g;
@@ -1020,6 +1035,11 @@ export const ko = {
   WATCHES: "감시 대상",
   "A metric reading": "메트릭 값",
   "Service state": "서비스 상태",
+  "VM stopped by its host": "호스트로 인한 VM 중지",
+  "Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.":
+    "VM이 크래시되거나, libvirt가 호스트 쪽 사유로 꺼짐·일시정지를 보고하면 발동합니다. QEMU 종료, 게스트 시작 실패, 디스크 응답 없음(NFS 장애처럼 I/O 오류로 일시정지) 등이 해당합니다. 소유자가 직접 끈 VM이나 운영자가 일시정지·강제 종료한 VM은 발동하지 않습니다.",
+  "A VM rule watches libvirt guests for a stop the host caused, told apart by libvirt's reason: shut off after a crash or failed start, or paused on an I/O error. A guest shut down by its owner does not fire.":
+    "VM 규칙은 호스트 때문에 멈춘 libvirt 게스트를 감시하며, libvirt가 알려 주는 사유로 구분합니다. 크래시나 시작 실패로 꺼진 경우, I/O 오류로 일시정지된 경우가 해당합니다. 소유자가 직접 종료한 게스트는 발동하지 않습니다.",
   "SERVICE UNITS": "서비스 유닛",
   "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.":
     "노드에서 이 systemd 유닛 중 하나라도 실패·중지·재시작 중이거나 없으면 발동합니다. 유닛마다 알림이 따로 생깁니다.",
@@ -1854,6 +1874,15 @@ const patterns = [
   [
     /^(\S+\.service) is (active|failed|inactive|absent)( \(.+\))?$/,
     (m) => `${m[1]}: ${{ active: "활성", failed: "실패", inactive: "비활성", absent: "없음" }[m[2]]}${m[3] || ""}`,
+  ],
+  [
+    /^Fires when a VM is crashed, or shut off or paused by a host fault, for (.+)$/,
+    (m) => `VM이 ${m[1]} 동안 크래시 상태이거나 호스트 장애로 꺼짐·일시정지 상태이면 발동`,
+  ],
+  // A vm-state alert's summary: "web-01 is shut off (crashed)".
+  [
+    /^(.+) is (shut off|paused|crashed)( \(\w+\))?$/,
+    (m) => `${m[1]}: ${{ "shut off": "꺼짐", paused: "일시정지", crashed: "크래시" }[m[2]]}${m[3] || ""}`,
   ],
   [/^Alerts during · (.+)$/, (m) => `무음 기간의 알림 · ${m[1]}`],
   [/^Agent stopped reporting: (.+)$/, (m) => `에이전트 보고 중단: ${m[1]}`],

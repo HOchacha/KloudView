@@ -217,7 +217,7 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 
 A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 
-A rule has a `kind`: `metric`, the default, or `service`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
+A rule has a `kind`: `metric`, the default, `service`, or `vm-state`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
 
 ```json
 {"name": "Control plane", "kind": "service", "units": ["cloudstack-management", "mysql", "openvpn@server"],
@@ -236,6 +236,24 @@ The `.service` suffix is optional, so `mysql` and `mysql.service` are the same u
 Only `active` is healthy. `reloading` counts as active because the service keeps running while it rereads its configuration. `activating` does not, because a unit that crashes and restarts sits in `activating (auto-restart)` between attempts. The duration is the grace for a slow start. Each unit raises its own alert on the node, with `unit` set and a summary such as `mysql.service is inactive (activating/auto-restart)`, so a second unit failing pages on its own. The alert resolves when the unit is active again.
 
 The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
+
+A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
+
+| State | Reason | Resource health | `vm-state` rule fires |
+|---|---|---|---|
+| `running`, `blocked` | any | healthy | no |
+| `crashed` | any | critical | yes |
+| `shut off` | `crashed` (QEMU died), `failed` (could not start), `daemon` (killed by libvirtd) | critical | yes |
+| `paused` | `ioerror` (its disk stopped answering, as when NFS hangs), `watchdog`, `crashed`, `postcopy_failed`, `api_error` | critical | yes |
+| `shut off` | `shutdown` (from inside the guest), `destroyed`, `saved`, `migrated`, `from_snapshot`, `unknown` | warning | no |
+| `paused` | `user`, `migration`, `save`, `dump`, `snapshot` and the rest | warning | no |
+| `shutting down`, `suspended` | any | warning | no |
+
+`unknown` does not fire. It is what an older agent sends, and what libvirt reports for a guest it has not run since libvirtd started, so after a host reboot every guest that was left off reads `shut off (unknown)`. The hypervisor's own offline alert covers the reboot. The summary reads `web-01 is shut off (crashed)`. The guests come from the hypervisor's latest inventory and their state from the VM metric path, which updates it every tick, so a crash is seen within a tick. A guest no longer in the inventory resolves its alert. As with service rules, the duration is rechecked on each heartbeat, and a hypervisor whose agent is offline is not evaluated:
+
+```json
+{"name": "Guest stopped by host", "kind": "vm-state", "duration": "10m", "severity": "critical", "enabled": true}
+```
 
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
