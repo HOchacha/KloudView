@@ -112,7 +112,7 @@ func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollment
 	server := &Server{store: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), devHeaderAuth: true}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
-			key := alert.RuleID + ":" + alert.ResourceID
+			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
 			server.activeAlerts[key] = alert.ID
 			server.breaches[key] = alert.StartedAt
 		}
@@ -304,6 +304,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	current.Status = "online"
 	current.LastSeenAt = time.Now().UTC()
 	updated := s.store.UpsertAgent(current)
+	s.evaluateServiceRules(updated.ID, current.LastSeenAt)
 	if resource, exists := s.store.Resource(current.NodeID); exists {
 		if resource.Attributes == nil {
 			resource.Attributes = map[string]string{}
@@ -430,7 +431,9 @@ func (s *Server) putInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	inventory := domain.AgentInventory{AgentID: agent.ID, NodeID: agent.NodeID, Data: data, ObservedAt: time.Now().UTC()}
 	s.reconcileInventory(inventory)
-	writeJSON(w, http.StatusOK, s.store.PutInventory(inventory))
+	stored := s.store.PutInventory(inventory)
+	s.evaluateServiceRules(agent.ID, inventory.ObservedAt)
+	writeJSON(w, http.StatusOK, stored)
 }
 
 func (s *Server) getInventory(w http.ResponseWriter, r *http.Request) {
@@ -1390,7 +1393,7 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 	defer s.alertMu.Unlock()
 	now := time.Now().UTC()
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled {
+		if !rule.Enabled || rule.IsService() {
 			continue
 		}
 		if !s.store.ResourceMatchesScope(sample.ResourceID, rule.ScopePath, rule.Selector) {
@@ -1403,40 +1406,54 @@ func (s *Server) evaluateRules(sample domain.MetricSample, network domain.Networ
 		if !ok {
 			continue
 		}
-		key := rule.ID + ":" + sample.ResourceID
-		breached := compareMetric(value, rule.Operator, rule.Threshold)
-		if !breached {
-			delete(s.breaches, key)
-			if alertID, exists := s.activeAlerts[key]; exists {
-				if alert, found := s.store.Alert(alertID); found {
-					alert.Status = "resolved"
-					alert = s.store.PutAlert(alert)
-					s.processAlertEvent(alert, "resolved")
-				}
-				delete(s.activeAlerts, key)
-			}
-			continue
-		}
-		started, exists := s.breaches[key]
-		if !exists {
-			s.breaches[key] = now
-			started = now
-		}
-		duration, err := time.ParseDuration(rule.Duration)
-		if err != nil {
-			continue
-		}
-		if now.Sub(started) < duration {
-			continue
-		}
-		if _, exists := s.activeAlerts[key]; exists {
-			continue
-		}
-		alert := domain.Alert{ID: fmt.Sprintf("alert-%d", time.Now().UnixNano()), RuleID: rule.ID, Name: rule.Name, Severity: rule.Severity, Status: "firing", ResourceID: sample.ResourceID, Summary: fmt.Sprintf("%s %s %.2f, observed %.2f", rule.Metric, rule.Operator, rule.Threshold, value), StartedAt: started}
-		alert = s.store.PutAlert(alert)
-		s.activeAlerts[key] = alert.ID
-		s.processAlertEvent(alert, "firing")
+		summary := fmt.Sprintf("%s %s %.2f, observed %.2f", rule.Metric, rule.Operator, rule.Threshold, value)
+		s.observeCondition(rule, sample.ResourceID, "", compareMetric(value, rule.Operator, rule.Threshold), summary, now)
 	}
+}
+
+// alertKey names one condition the server tracks: a rule on a resource, and
+// for a service rule one of the units it watches.
+func alertKey(ruleID, resourceID, unit string) string {
+	if unit == "" {
+		return ruleID + ":" + resourceID
+	}
+	return ruleID + ":" + resourceID + ":" + unit
+}
+
+// observeCondition is every rule kind's alert lifecycle. A condition that holds
+// starts a clock; once it has held for the rule's duration the alert fires.
+// A condition that no longer holds stops the clock and resolves the alert.
+// The caller holds alertMu.
+func (s *Server) observeCondition(rule domain.AlertRule, resourceID, unit string, breached bool, summary string, now time.Time) {
+	key := alertKey(rule.ID, resourceID, unit)
+	if !breached {
+		delete(s.breaches, key)
+		if alertID, exists := s.activeAlerts[key]; exists {
+			if alert, found := s.store.Alert(alertID); found {
+				alert.Status = "resolved"
+				alert = s.store.PutAlert(alert)
+				s.processAlertEvent(alert, "resolved")
+			}
+			delete(s.activeAlerts, key)
+		}
+		return
+	}
+	started, exists := s.breaches[key]
+	if !exists {
+		s.breaches[key] = now
+		started = now
+	}
+	duration, err := time.ParseDuration(rule.Duration)
+	if err != nil || now.Sub(started) < duration {
+		return
+	}
+	if _, exists := s.activeAlerts[key]; exists {
+		return
+	}
+	alert := domain.Alert{ID: fmt.Sprintf("alert-%d", time.Now().UnixNano()), RuleID: rule.ID, Name: rule.Name, Severity: rule.Severity, Status: "firing", ResourceID: resourceID, Unit: unit, Summary: summary, StartedAt: started}
+	alert = s.store.PutAlert(alert)
+	s.activeAlerts[key] = alert.ID
+	s.processAlertEvent(alert, "firing")
 }
 
 // metricValue resolves the name a rule is written against. The two network
@@ -2040,7 +2057,7 @@ func (s *Server) listAlertRules(w http.ResponseWriter, r *http.Request) {
 			items = append(items, rule)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "metrics": domain.MetricCatalog, "reportedMetrics": s.reportedFamilyReadings(r), "reportedServices": s.reportedServices(r)})
 }
 
 // reportedFamilyReadings are the per-mount, per-disk and per-NIC names the
@@ -2085,7 +2102,7 @@ func (s *Server) clearAlertTracking(alert domain.Alert) {
 	}
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
-	key := alert.RuleID + ":" + alert.ResourceID
+	key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
 	delete(s.activeAlerts, key)
 	delete(s.breaches, key)
 }
@@ -2268,7 +2285,7 @@ func (s *Server) applyAlertSilence(silence domain.AlertSilence) {
 		}
 		alert.Status = "silenced"
 		s.store.PutAlert(alert)
-		delete(s.activeAlerts, alert.RuleID+":"+alert.ResourceID)
+		delete(s.activeAlerts, alertKey(alert.RuleID, alert.ResourceID, alert.Unit))
 	}
 }
 

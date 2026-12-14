@@ -122,10 +122,11 @@ export const state = {
   liveOperations: [],
   liveBatches: [],
   liveAlertRules: [],
-  // What a rule may be written against, from the server, and the per-mount and
-  // per-NIC names nodes reported.
+  // What a rule may be written against, from the server, the per-mount and
+  // per-NIC names nodes reported, and the service units they run.
   metricCatalog: [],
   reportedMetrics: [],
+  reportedServices: [],
   liveAlertSilences: [],
   liveAlertInhibitions: [],
   liveNotificationChannels: [],
@@ -138,6 +139,8 @@ export const state = {
   auditTotal: 0,
   auditOffset: 0,
   auditPageSize: 200,
+  auditActor: "people",
+  auditAction: "",
   permissions: {},
   apiOnline: false,
   lastSyncAt: null,
