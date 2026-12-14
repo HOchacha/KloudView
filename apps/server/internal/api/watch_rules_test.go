@@ -58,7 +58,16 @@ func (f *serviceFixture) report(units ...string) {
 		active, sub, _ := strings.Cut(state, "/")
 		rows = append(rows, `{"name":"`+name+`","load":"loaded","active":"`+active+`","sub":"`+sub+`"}`)
 	}
-	if got := f.call(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory", `{"hostname":"node-01","services":[`+strings.Join(rows, ",")+`]}`); got.Code != http.StatusOK {
+	f.inventory(`"services":[` + strings.Join(rows, ",") + `]`)
+}
+
+// inventory posts an inventory carrying these JSON fields beside the hostname.
+func (f *serviceFixture) inventory(fields string) {
+	f.t.Helper()
+	if fields != "" {
+		fields = "," + fields
+	}
+	if got := f.call(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory", `{"hostname":"node-01"`+fields+`}`); got.Code != http.StatusOK {
 		f.t.Fatalf("inventory = %d %s", got.Code, got.Body.String())
 	}
 }
@@ -69,7 +78,7 @@ func (f *serviceFixture) heartbeatAt(at time.Time) {
 	agent, _ := f.memory.Agent(f.agent.Agent.ID)
 	agent.LastSeenAt = at
 	f.memory.UpsertAgent(agent)
-	f.server.evaluateServiceRules(agent.ID, at)
+	f.server.evaluateWatchRules(agent.ID, at)
 }
 
 // alerts maps each unit with an alert to that alert's status and summary.
@@ -242,7 +251,7 @@ func TestAServiceRuleNamesServiceUnitsOnly(t *testing.T) {
 	if validateAlertRule(metricWithUnits) == nil {
 		t.Error("a metric rule with units was accepted")
 	}
-	if validateAlertRule(domain.AlertRule{Name: "r", Kind: "process", Duration: "1m", Severity: "warning"}) == nil {
+	if validateAlertRule(domain.AlertRule{Name: "r", Kind: "file", Duration: "1m", Severity: "warning"}) == nil {
 		t.Error("an unknown kind was accepted")
 	}
 }

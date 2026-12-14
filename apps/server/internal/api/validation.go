@@ -5,6 +5,8 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/netip"
+	"path"
 	"regexp"
 	"slices"
 	"sort"
@@ -116,20 +118,45 @@ func validateAlertRule(rule domain.AlertRule) error {
 			return fmt.Errorf("selector keys and values are required")
 		}
 	}
+	// Each kind's condition is its own field; a rule carrying another kind's
+	// would save a condition nothing reads.
+	conditions := map[domain.AlertRuleKind]bool{
+		domain.RuleKindService: len(rule.Units) > 0,
+		domain.RuleKindProcess: len(rule.Processes) > 0,
+		domain.RuleKindPort:    len(rule.Ports) > 0,
+		domain.RuleKindMount:   len(rule.Mounts) > 0,
+	}
+	for kind, set := range conditions {
+		if set && kind != rule.Kind {
+			return fmt.Errorf("%s targets belong to a %s rule", kind, kind)
+		}
+	}
+	if !rule.IsMetric() && (rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0) {
+		return fmt.Errorf("a %s rule has no metric, operator or threshold", rule.Kind)
+	}
 	switch rule.Kind {
 	case "", domain.RuleKindMetric:
 		return validateMetricCondition(rule)
 	case domain.RuleKindService:
 		return validateServiceCondition(rule)
+	case domain.RuleKindProcess:
+		return validateProcessCondition(rule)
+	case domain.RuleKindPort:
+		return validatePortCondition(rule)
+	case domain.RuleKindMount:
+		return validateMountCondition(rule)
+	case domain.RuleKindVMState:
+		// The condition is fixed (domain.ObserveVM), so the rule carries none.
+		if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 || len(rule.Units) > 0 || len(rule.Processes) > 0 || len(rule.Ports) > 0 || len(rule.Mounts) > 0 {
+			return fmt.Errorf("a vm-state rule has no metric, operator, threshold or targets")
+		}
+		return nil
 	default:
-		return fmt.Errorf("kind must be metric or service")
+		return fmt.Errorf("kind must be metric, service, process, port, mount or vm-state")
 	}
 }
 
 func validateMetricCondition(rule domain.AlertRule) error {
-	if len(rule.Units) > 0 {
-		return fmt.Errorf("units belong to a service rule")
-	}
 	if rule.Metric == "" || rule.Operator == "" {
 		return fmt.Errorf("metric and operator are required")
 	}
@@ -160,9 +187,6 @@ var otherUnitTypes = []string{".socket", ".timer", ".target", ".mount", ".automo
 const maxRuleUnits = 32
 
 func validateServiceCondition(rule domain.AlertRule) error {
-	if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 {
-		return fmt.Errorf("a service rule has no metric, operator or threshold")
-	}
 	if len(rule.Units) == 0 || len(rule.Units) > maxRuleUnits {
 		return fmt.Errorf("a service rule watches 1 to %d units", maxRuleUnits)
 	}
@@ -176,6 +200,90 @@ func validateServiceCondition(rule domain.AlertRule) error {
 			return fmt.Errorf("service unit %q is listed twice", name)
 		}
 		seen[name] = true
+	}
+	return nil
+}
+
+// maxRuleTargets bounds a process, port or mount rule as maxRuleUnits bounds a
+// service rule: each target is its own alert on every node in scope.
+const maxRuleTargets = 32
+
+// maxCommandPattern keeps a process pattern to what an operator would type.
+const maxCommandPattern = 256
+
+func validateTargetCount(kind domain.AlertRuleKind, count int) error {
+	if count == 0 || count > maxRuleTargets {
+		return fmt.Errorf("a %s rule watches 1 to %d targets", kind, maxRuleTargets)
+	}
+	return nil
+}
+
+func validateProcessCondition(rule domain.AlertRule) error {
+	if err := validateTargetCount(rule.Kind, len(rule.Processes)); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, target := range rule.Processes {
+		switch {
+		case (target.Name == "") == (target.Command == ""):
+			return fmt.Errorf("a process target has a name or a command pattern, not both")
+		case target.Name != "" && (len(target.Name) > 255 || strings.ContainsAny(target.Name, "/\x00") || strings.TrimSpace(target.Name) != target.Name):
+			return fmt.Errorf("invalid process name %q", target.Name)
+		case target.Command != "":
+			if len(target.Command) > maxCommandPattern {
+				return fmt.Errorf("a command pattern is at most %d characters", maxCommandPattern)
+			}
+			if _, err := regexp.Compile(target.Command); err != nil {
+				return fmt.Errorf("invalid command pattern %q: %v", target.Command, err)
+			}
+		}
+		if seen[target.Label()] {
+			return fmt.Errorf("process %s is listed twice", target.Label())
+		}
+		seen[target.Label()] = true
+	}
+	return nil
+}
+
+func validatePortCondition(rule domain.AlertRule) error {
+	if err := validateTargetCount(rule.Kind, len(rule.Ports)); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, target := range rule.Ports {
+		if target.Protocol != "tcp" && target.Protocol != "udp" {
+			return fmt.Errorf("a port's protocol is tcp or udp")
+		}
+		if target.Port < 1 || target.Port > 65535 {
+			return fmt.Errorf("a port is 1 to 65535")
+		}
+		if target.Address != "" {
+			address, err := netip.ParseAddr(target.Address)
+			if err != nil || address.Zone() != "" || address.String() != target.Address {
+				return fmt.Errorf("invalid address %q", target.Address)
+			}
+		}
+		if seen[target.Label()] {
+			return fmt.Errorf("port %s is listed twice", target.Label())
+		}
+		seen[target.Label()] = true
+	}
+	return nil
+}
+
+func validateMountCondition(rule domain.AlertRule) error {
+	if err := validateTargetCount(rule.Kind, len(rule.Mounts)); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, mount := range rule.Mounts {
+		if !strings.HasPrefix(mount, "/") || path.Clean(mount) != mount || len(mount) > 4096 {
+			return fmt.Errorf("invalid mount path %q: give an absolute path such as /var/lib/mysql", mount)
+		}
+		if seen[mount] {
+			return fmt.Errorf("mount %s is listed twice", mount)
+		}
+		seen[mount] = true
 	}
 	return nil
 }
