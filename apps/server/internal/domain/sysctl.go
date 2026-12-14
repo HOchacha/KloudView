@@ -25,11 +25,12 @@ var sysctlKeyPattern = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)+$`)
 const MaxSysctlKey = 128
 
 // ValidSysctlKey says whether a key may be watched. kernel.random holds the
-// boot ID and entropy state, and a key naming a secret is one too: neither
-// is read, whatever a rule asks.
+// boot ID and entropy state, and a key naming a secret or ending in _key,
+// such as net.ipv4.tcp_fastopen_key, holds one: none is read, whatever a
+// rule asks.
 func ValidSysctlKey(key string) bool {
 	return len(key) <= MaxSysctlKey && sysctlKeyPattern.MatchString(key) &&
-		key != "kernel.random" && !strings.HasPrefix(key, "kernel.random.") && !strings.Contains(key, "secret")
+		key != "kernel.random" && !strings.HasPrefix(key, "kernel.random.") && !strings.Contains(key, "secret") && !strings.HasSuffix(key, "_key")
 }
 
 // SysctlMatches says whether a value the kernel reported is the one a rule

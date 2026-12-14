@@ -161,6 +161,7 @@ func TestSysctlRulesAreValidated(t *testing.T) {
 		"kernel.random":            key("kernel.random.boot_id"),
 		"kernel.random itself":     key("kernel.random"),
 		"a secret":                 key("net.ipv4.tcp_fastopen_secret"),
+		"a key ending in _key":     key("net.ipv4.tcp_fastopen_key"),
 		"no expected value":        rule(domain.SysctlTarget{Key: "vm.swappiness", Expected: " \t"}),
 		"a control character":      rule(domain.SysctlTarget{Key: "vm.swappiness", Expected: "1\x00"}),
 		"a long expected value":    rule(domain.SysctlTarget{Key: "vm.swappiness", Expected: string(make([]byte, 300))}),

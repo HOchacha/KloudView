@@ -2147,7 +2147,7 @@ const WATCH_TEXT = {
   sysctl: {
     option: "Kernel parameter",
     field: "KERNEL PARAMETERS",
-    hint: "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random and keys naming a secret are refused.",
+    hint: "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random, keys naming a secret and keys ending in _key are refused.",
     known: () => [],
     verb: "does not hold its expected value",
   },

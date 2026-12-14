@@ -322,7 +322,7 @@ func validateSysctlCondition(rule domain.AlertRule) error {
 	seen := map[string]bool{}
 	for _, target := range rule.Sysctls {
 		if !domain.ValidSysctlKey(target.Key) {
-			return fmt.Errorf("invalid sysctl key %q: give one dotted key such as vm.swappiness; wildcards, kernel.random and keys naming a secret are refused", target.Key)
+			return fmt.Errorf("invalid sysctl key %q: give one dotted key such as vm.swappiness; wildcards, kernel.random, keys naming a secret and keys ending in _key are refused", target.Key)
 		}
 		expected := domain.NormalizeSysctlValue(target.Expected)
 		if expected == "" || len(target.Expected) > maxSysctlExpected || strings.ContainsFunc(expected, unicode.IsControl) {
