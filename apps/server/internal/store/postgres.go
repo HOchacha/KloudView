@@ -719,14 +719,21 @@ const sampleKind = `coalesce(nullif(s.kind, ''), (SELECT r.payload->>'type' FROM
 // rollupSQL summarises raw samples from $3 up to $4 into buckets of $1
 // seconds, leaving out the kinds in $2, which are never rolled up. Both
 // bounds are bucket boundaries. Each rollup row records its kind.
+//
+// The samples are read once: each bucket keeps its samples' value documents
+// and takes the peak of every named reading from them, so a key present in
+// only some samples still keeps its highest value. A bucket whose summary
+// has not changed is left as it is; rewriting it anyway made the daily sweep
+// write every rollup in the raw window, unchanged or not.
 var rollupSQL = `
-WITH src AS NOT MATERIALIZED (
-  SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values,
-         ` + sampleKind + ` AS kind
-  FROM metric_samples s
-  WHERE s.sampled_at >= $3 AND s.sampled_at < $4
-), kept AS NOT MATERIALIZED (
-  SELECT * FROM src WHERE NOT (kind = ANY($2::text[]))
+WITH kept AS (
+  SELECT * FROM (
+    SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values,
+           ` + sampleKind + ` AS kind
+    FROM metric_samples s
+    WHERE s.sampled_at >= $3 AND s.sampled_at < $4
+  ) src
+  WHERE NOT (kind = ANY($2::text[]))
 ), buckets AS (
   SELECT resource_id,
          date_bin(make_interval(secs => $1), sampled_at, timestamptz '1970-01-01') AS bucket,
@@ -734,23 +741,9 @@ WITH src AS NOT MATERIALIZED (
          avg(cpu) AS cpu, avg(memory) AS memory, avg(disk) AS disk,
          max(cpu) AS cpu_max, max(memory) AS memory_max, max(disk) AS disk_max,
          max(network_rx) AS network_rx, max(network_tx) AS network_tx,
-         count(*) AS samples
+         count(*) AS samples, array_agg(values) AS documents
   FROM kept
   GROUP BY resource_id, 2
-), peaks AS (
-  -- The peak each named reading reached in the bucket. Expanded to rows and
-  -- folded back so a key present in only some samples still keeps its highest
-  -- value rather than being lost to the others.
-  SELECT resource_id, bucket, jsonb_object_agg(key, peak) AS values_max
-  FROM (
-    SELECT k.resource_id,
-           date_bin(make_interval(secs => $1), k.sampled_at, timestamptz '1970-01-01') AS bucket,
-           e.key AS key,
-           max((e.value)::numeric) AS peak
-    FROM kept k, LATERAL jsonb_each(k.values) AS e
-    GROUP BY 1, 2, 3
-  ) per_key
-  GROUP BY resource_id, bucket
 )
 INSERT INTO metric_rollup (resource_id, bucket_start, bucket_seconds, kind, cpu, memory, disk,
                            cpu_max, memory_max, disk_max, network_rx, network_tx, values_max, samples)
@@ -758,15 +751,23 @@ SELECT b.resource_id, b.bucket, $1, b.kind,
        b.cpu, b.memory, b.disk,
        b.cpu_max, b.memory_max, b.disk_max,
        b.network_rx, b.network_tx,
-       coalesce(p.values_max, '{}'::jsonb),
+       coalesce((SELECT jsonb_object_agg(per_key.key, per_key.peak)
+                 FROM (SELECT e.key, max((e.value)::numeric) AS peak
+                       FROM unnest(b.documents) AS d, jsonb_each(d) AS e
+                       GROUP BY e.key) per_key), '{}'::jsonb),
        b.samples
 FROM buckets b
-LEFT JOIN peaks p ON p.resource_id = b.resource_id AND p.bucket = b.bucket
 ON CONFLICT (resource_id, bucket_seconds, bucket_start) DO UPDATE
 SET kind = excluded.kind, cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk,
     cpu_max = excluded.cpu_max, memory_max = excluded.memory_max, disk_max = excluded.disk_max,
     network_rx = excluded.network_rx, network_tx = excluded.network_tx,
-    values_max = excluded.values_max, samples = excluded.samples`
+    values_max = excluded.values_max, samples = excluded.samples
+WHERE (metric_rollup.kind, metric_rollup.cpu, metric_rollup.memory, metric_rollup.disk,
+       metric_rollup.cpu_max, metric_rollup.memory_max, metric_rollup.disk_max,
+       metric_rollup.network_rx, metric_rollup.network_tx, metric_rollup.values_max, metric_rollup.samples)
+  IS DISTINCT FROM (excluded.kind, excluded.cpu, excluded.memory, excluded.disk,
+       excluded.cpu_max, excluded.memory_max, excluded.disk_max,
+       excluded.network_rx, excluded.network_tx, excluded.values_max, excluded.samples)`
 
 // metricChunk is how much time one maintenance statement covers. The sweep
 // and the pruning run beside the saves, not inside one; a save that touches
@@ -825,19 +826,47 @@ func (p *Postgres) SweepRollups(ctx context.Context) error {
 // never rolled up. A row takes its kind as the rollup does, and a kind with no
 // retention of its own takes the default. It works in time chunks from where
 // the last pass stopped, so a pass after the first covers only the hour or so
-// since; the first starts as far back as anything could have been kept.
+// since. The first pass in a process starts at each table's oldest row, which
+// bounds every kind in it: walking from the longest retention instead was
+// thousands of statements over ranges that hold nothing.
 func (p *Postgres) PruneMetrics(ctx context.Context) error {
 	now := time.Now().UTC()
 	_, longestRollup := p.retention.longest()
 	floor := now.AddDate(0, 0, -max(longestRollup, p.retention.Default.RawDays)-1)
 	listed := p.retention.Kinds()
 	var firstErr error
+	oldest := map[string]time.Time{}
+	start := func(table, column string) (time.Time, error) {
+		if at, ok := oldest[table]; ok {
+			return at, nil
+		}
+		// An empty table starts at now: there is nothing behind it to delete.
+		var at *time.Time
+		if err := p.pool.QueryRow(ctx, fmt.Sprintf(`SELECT min(%s) FROM %s`, column, table)).Scan(&at); err != nil {
+			return time.Time{}, err
+		}
+		from := now
+		if at != nil {
+			from = maxTime(floor, at.UTC())
+		}
+		oldest[table] = from
+		return from, nil
+	}
 	prune := func(table, column, kindExpr, key string, cutoff time.Time, kindCond string, kindArg any) {
 		from, ok := p.prunedTo[key]
 		if !ok {
-			from = floor
+			var err error
+			if from, err = start(table, column); err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("pruning %s for %s: finding its oldest row: %w", table, key, err)
+				}
+				return
+			}
 		}
 		if !cutoff.After(from) {
+			// Nothing this old; the next pass starts at this cutoff, as it
+			// would had there been rows to delete.
+			p.prunedTo[key] = cutoff
 			return
 		}
 		statement := fmt.Sprintf(`DELETE FROM %s s WHERE s.%s >= $1 AND s.%s < $2 AND %s`, table, column, column, strings.ReplaceAll(kindCond, "KIND", kindExpr))
@@ -872,6 +901,13 @@ func (p *Postgres) PruneMetrics(ctx context.Context) error {
 		prune("metric_rollup", "bucket_start", sampleKind, "rollup:"+name, rollupCutoff, cond, arg)
 	}
 	return firstErr
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
 }
 
 // latestPerKey keeps the last of the samples that share a resource and an

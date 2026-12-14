@@ -28,8 +28,10 @@ General state, RBAC state, and metric batches not yet persisted are stored in a 
 
 The server keeps the most recent 24 hours in memory for live views; anything older is
 read from these tables. On restart recovery, the most recent hour is read at original
-resolution and earlier ranges in 5-minute buckets to limit memory usage. A BRIN index
-is created for time-range deletion.
+resolution and earlier ranges in 5-minute buckets to limit memory usage. Pruning and the
+rollup sweep select by time alone, through a btree index on each table's time column
+(`metric_samples_sampled_at`, `metric_rollup_bucket_start`), built in the background after
+the server starts; see the next section.
 
 ## Configuration
 
@@ -40,6 +42,26 @@ KLOUDVIEW_DATABASE_URL=postgres://user:password@database:5432/kloudview?sslmode=
 Compose runs PostgreSQL 17 by default, and the server starts after the database health check. The `KLOUDVIEW_POSTGRES_PASSWORD` in `.env` must be changed before any external exposure.
 
 Schema migrations are applied sequentially at server startup after acquiring a PostgreSQL advisory transaction lock. Even if multiple servers start concurrently, only one instance performs the migration.
+
+The two time indexes are a background schema step, not a numbered migration. Migrations run
+in one transaction before the server serves, and building an index there would hold every
+save until it finished; `CREATE INDEX CONCURRENTLY` cannot run in a transaction at all. Once
+the server is serving it checks both indexes on a connection of its own:
+
+- A missing index is built with `CREATE INDEX CONCURRENTLY`, which lets saves continue. The
+  log shows `index build started` and `index build finished` with its duration. On a large
+  table this takes minutes; the build session sorts with `maintenance_work_mem` of 1 GB,
+  set on that connection only.
+- An index an interrupted build left invalid (`pg_index.indisvalid = false`) is dropped with
+  `DROP INDEX CONCURRENTLY` and built again.
+- A server that finds another holding the build's advisory lock logs `index build skipped`
+  and checks again five minutes later, so two servers overlapping during a deploy never
+  build side by side, and the build still finishes if the other server stops first.
+- A failed build logs `index build failed` and the server carries on. It is tried again at
+  the next start.
+
+Nothing depends on the indexes existing. Until the build finishes, pruning and the sweep run
+as they did without them: correct, only slower.
 
 ## Backup and recovery
 
@@ -93,10 +115,10 @@ back for longer than one chunk, starting 15 minutes after the server starts:
 
 - **Pruning** deletes what each kind no longer keeps. It runs hourly and logs `metric pruning
   finished`, or `metric pruning incomplete` with the first chunk that failed. Each pass starts
-  where the last one stopped. The first pass after a start covers everything back to the
-  longest retention, and on a large database it takes a while.
+  where the last one stopped. The first pass after a start begins at each table's oldest row.
 - **The rollup sweep** summarises the whole raw window again, which repairs buckets no save
-  would revisit, such as those left by an earlier bucket size. It runs daily and logs `metric
+  would revisit, such as those left by an earlier bucket size. A bucket whose summary has not
+  changed is left as it is, so a sweep over unchanged data writes nothing. It runs daily and logs `metric
   rollup sweep finished` or `metric rollup sweep incomplete`.
 
 Deleting rows does not return disk space to the operating system. PostgreSQL reuses it for new

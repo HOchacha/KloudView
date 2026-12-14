@@ -3,12 +3,16 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -506,6 +510,155 @@ func TestLoadSkipsSamplesOfResourcesNoLongerHeld(t *testing.T) {
 	}
 	if _, ok := latest["process-pruned"]; ok {
 		t.Fatal("a pruned process's samples were reloaded")
+	}
+}
+
+// statementLog records the SQL a pool sends.
+type statementLog struct {
+	mu         sync.Mutex
+	statements []string
+}
+
+func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	l.mu.Lock()
+	l.statements = append(l.statements, data.SQL)
+	l.mu.Unlock()
+	return ctx
+}
+
+func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (l *statementLog) count(prefix string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, statement := range l.statements {
+		if strings.HasPrefix(strings.TrimSpace(statement), prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// tracedCopy is the same database reached through a pool that logs each
+// statement, with an empty pruning memory, as a restarted server has.
+func tracedCopy(t *testing.T, database *Postgres) (*Postgres, *statementLog) {
+	t.Helper()
+	log := &statementLog{}
+	config := database.pool.Config()
+	config.ConnConfig.Tracer = log
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	copied := &Postgres{pool: pool, retention: database.retention, rollupSeconds: database.rollupSeconds, prunedTo: map[string]time.Time{}}
+	return copied, log
+}
+
+// The first pass after a start begins at each table's oldest row, not at the
+// longest retention: the old walk was ten thousand statements over ranges
+// that held nothing, an hour and a half on production.
+func TestPruningAfterARestartStartsAtTheOldestRow(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	day := 24 * time.Hour
+	insertSample(t, database, ctx, "node-1", "node", now.Add(-31*day), 1)
+	insertSample(t, database, ctx, "node-1", "node", now.Add(-day), 1)
+	insertRollup(t, database, ctx, "node-1", "node", now.Add(-31*day))
+	insertRollup(t, database, ctx, "vm-1", "vm", now.Add(-91*day))
+
+	restarted, log := tracedCopy(t, database)
+	if err := restarted.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// One six-hour statement per kind and table over the time that holds
+	// rows: the oldest is 91 days back, and only processes, whose rollups are
+	// kept for no time at all, walk all of it. Starting from the longest
+	// retention instead walks 401 days for each of the eight.
+	if n := log.count("DELETE"); n > 91*4+31*4+16 {
+		t.Errorf("the first pass after a start issued %d deletes; want it bounded by the oldest row", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_samples WHERE sampled_at < $1`, now.Add(-30*day)); n != 0 {
+		t.Errorf("%d raw samples past retention were kept", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_samples`); n != 1 {
+		t.Errorf("raw samples = %d, want the recent one", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup`); n != 1 {
+		t.Errorf("rollups = %d, want the node's; the vm's is past its 90 days", n)
+	}
+
+	// The next pass in the same process covers only the time since.
+	before := log.count("DELETE")
+	if err := restarted.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := log.count("DELETE") - before; n > 8 {
+		t.Errorf("the pass after issued %d deletes; want one per kind and table", n)
+	}
+}
+
+// The sweep leaves a bucket whose summary has not changed as it is, and still
+// repairs one that is wrong.
+func TestTheSweepRewritesOnlyBucketsThatChanged(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, cpu := range []float64{10, 30, 50, 70} {
+		at := bucketStart(now.Add(-time.Duration(i+2)*time.Hour), 60)
+		for j, value := range []string{`{"load":1,"oom":0}`, `{"load":3}`} {
+			if _, err := database.pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values) VALUES ('node-a', $1, $2, 0, 0, 0, 0, $3)`,
+				at.Add(time.Duration(j)*10*time.Second), cpu+float64(j), value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	versions := func() map[string]string {
+		rows, err := database.pool.Query(ctx, `SELECT bucket_start::text, xmin::text FROM metric_rollup`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+			var pair [2]string
+			return pair, row.Scan(&pair[0], &pair[1])
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byBucket := map[string]string{}
+		for _, pair := range got {
+			byBucket[pair[0]] = pair[1]
+		}
+		return byBucket
+	}
+	swept := versions()
+	if len(swept) != 4 {
+		t.Fatalf("buckets = %d, want 4", len(swept))
+	}
+	var peaks string
+	if err := database.pool.QueryRow(ctx, `SELECT values_max::text FROM metric_rollup WHERE bucket_start = $1`, bucketStart(now.Add(-2*time.Hour), 60)).Scan(&peaks); err != nil || peaks != `{"oom": 0, "load": 3}` {
+		t.Fatalf("peaks = %s %v", peaks, err)
+	}
+
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if again := versions(); !maps.Equal(again, swept) {
+		t.Fatalf("a sweep over unchanged samples rewrote rollups: %v then %v", swept, again)
+	}
+
+	wrong := bucketStart(now.Add(-3*time.Hour), 60)
+	if _, err := database.pool.Exec(ctx, `UPDATE metric_rollup SET cpu = 999 WHERE bucket_start = $1`, wrong); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cpu, ok := rollupCPU(t, database, ctx, "node-a", wrong); !ok || cpu != 30.5 {
+		t.Fatalf("the wrong bucket after the sweep = %v %v, want 30.5", cpu, ok)
 	}
 }
 
