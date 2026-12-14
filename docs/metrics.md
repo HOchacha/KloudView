@@ -13,6 +13,8 @@ Every agent sends one host sample per tick, every 10 seconds by default (`KLOUDV
 | `disk` | The root filesystem only: `statfs("/")`, `(blocks − available to users) / blocks`. Blocks reserved for root count as used. Other mounts are separate `fs_*` readings. | percent |
 | `networkRx`, `networkTx` | Cumulative bytes, summed over the uplink NICs. An uplink is an interface with hardware behind it. Bridges, bonds, VLANs, taps and veths are left out, so a forwarded byte counts once. A host with no physical NIC sums every interface except loopback. | bytes, a counter |
 
+The host sample can also carry `ping_loss_<target>` and `ping_rtt_<target>`, the loss and mean round trip of the last ICMP round to a target a ping rule names. The agent probes every 60 seconds on its own goroutine, and each sample carries the latest round, so the same values repeat until the next round. They exist only for alert rules: no console card draws them. See Ping rules in [API](api.md).
+
 Guests and processes get their own samples:
 
 | Resource | CPU | Memory | Disk | Network |
