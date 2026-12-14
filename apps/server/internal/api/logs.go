@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -84,8 +85,69 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 		lines = append(lines, domain.LogLine{At: item.At, Priority: item.Priority, Unit: item.Unit, Message: message, Repeat: item.Repeat})
 	}
 	counters := domain.LogCounters{From: request.From, To: request.To, Counts: request.Counters, Containers: request.Containers, Dropped: request.Dropped}
+	for _, line := range lines {
+		times := 1 + max(line.Repeat, 0)
+		if authFailure(line) {
+			counters.AuthFailures += times
+		}
+		if kernelIOError(line) {
+			counters.KernelIOErrors += times
+		}
+	}
 	s.store.AddLogBatch(request.NodeID, agentID, counters, lines)
+	s.evaluateLogRules(request.NodeID, now)
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// authFailure reports a line that records one failed login. Each attempt is
+// logged more than once -- sshd writes "Failed password" and PAM writes
+// "authentication failure" for the same try -- so each sender is read by one
+// phrase only: sshd by its own line, everything else by PAM's.
+func authFailure(line domain.LogLine) bool {
+	switch line.Unit {
+	case "sshd", "sshd-session":
+		return strings.HasPrefix(line.Message, "Failed password for ") || strings.HasPrefix(line.Message, "Failed keyboard-interactive/pam for ")
+	}
+	return strings.Contains(line.Message, "authentication failure;")
+}
+
+// kernelIOError reports a kernel line about a failed block I/O, whichever
+// layer wrote it: "blk_update_request: I/O error", "Buffer I/O error on dev".
+func kernelIOError(line domain.LogLine) bool {
+	return line.Unit == "kernel" && strings.Contains(line.Message, "I/O error")
+}
+
+// evaluateLogRules checks every rule on a log count against what the node
+// logged over the rule's duration. It runs as each report arrives, which is at
+// least once a minute, so a count that falls back under the threshold
+// resolves on the next report.
+func (s *Server) evaluateLogRules(nodeID string, now time.Time) {
+	s.alertMu.Lock()
+	defer s.alertMu.Unlock()
+	for _, rule := range s.store.ListAlertRules() {
+		if !rule.Enabled || rule.IsService() || !logCountRule(rule) {
+			continue
+		}
+		if !s.store.ResourceMatchesScope(nodeID, rule.ScopePath, rule.Selector) || s.alertSilenced(nodeID, now) {
+			continue
+		}
+		window, err := time.ParseDuration(rule.Duration)
+		if err != nil {
+			continue
+		}
+		value, ok := s.store.LogCount(nodeID, rule.Metric, now.Add(-window), now.Add(logClockSkew))
+		if !ok {
+			continue
+		}
+		summary := fmt.Sprintf("%s %s %.0f within %s, observed %.0f", rule.Metric, rule.Operator, rule.Threshold, rule.Duration, value)
+		s.observeCondition(rule, nodeID, "", compareMetric(value, rule.Operator, rule.Threshold), summary, now)
+	}
+}
+
+// logCountRule reports a rule on a reading counted from log reports.
+func logCountRule(rule domain.AlertRule) bool {
+	reading, ok := domain.LookupMetric(rule.Metric)
+	return ok && reading.Source == domain.ReadingFromLogs
 }
 
 func (s *Server) listLogLines(w http.ResponseWriter, r *http.Request) {

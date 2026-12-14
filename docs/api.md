@@ -230,6 +230,11 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `link_<nic>` | bool | 1 while the NIC has carrier |
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
 | `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+| `log_emerg`, `log_alert`, `log_crit`, `log_err`, `log_warning`, `log_notice`, `log_info`, `log_debug` | count | Entries the node's own journal logged at that priority within the rule's duration; container output is not counted |
+| `log_auth_failures` | count | Failed logins within the duration: sshd's `Failed password` lines, and PAM's `authentication failure` lines from every other sender (sudo, su, login), so one attempt counts once |
+| `log_kernel_io_errors` | count | Kernel lines containing `I/O error` within the duration |
+
+The `log_` readings come with `"source": "logs"` in the catalog. No sample carries them, so they do not count toward the agent's 64 values: the server sums them from each node's log reports (`POST /agents/{id}/logs`) over the rule's `duration`, which for these must be 1m to 24h, the day of reports memory holds. A rule on one fires as soon as the count over its duration crosses the threshold, rather than once the condition has also held for the duration, and is checked again on every report, at least once a minute, so it resolves on the first report after the count drops back. A restart starts the count over. `log_auth_failures` and `log_kernel_io_errors` are read from the streamed lines, so they stop rising once the agent's per-window line cap (500 warning-and-worse, 500 routine) is reached.
 
 A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 

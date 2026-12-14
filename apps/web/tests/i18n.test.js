@@ -137,3 +137,18 @@ test("the log page's history controls have Korean", () => {
   assert.match(ko[6], /14일 동안 보관합니다\.$/);
   for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
 });
+
+test("the log count readings and their rule preview have Korean", () => {
+  const strings = [
+    "Journal: error",
+    "Failed logins",
+    "Kernel I/O errors",
+    "Entries the node's own journal logged at this priority within the rule's duration. Container output is not counted.",
+    "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the access lines the node streams.",
+    "Kernel lines reporting an I/O error within the rule's duration.",
+    "Fires when Failed logins within 10m is >= 20",
+  ];
+  const ko = inLang("ko", () => strings.map(translateLive));
+  assert.equal(ko[6], "10m 동안 로그인 실패이(가) 20 이상이면 발동");
+  for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
+});

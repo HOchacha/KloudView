@@ -36,7 +36,19 @@ type MetricReading struct {
 	Unit   MetricUnit `json:"unit"`
 	Label  string     `json:"label"`
 	Hint   string     `json:"hint"`
+	// Source is ReadingFromLogs for a count the server sums from the node's
+	// log reports over the rule's duration, and empty for a reading a metric
+	// sample carries.
+	Source string `json:"source,omitempty"`
 }
+
+// ReadingFromLogs marks a reading counted from log reports. No sample carries
+// it, so it is outside the agent's 64-value cap, and a rule on it fires as
+// soon as the count over its duration crosses the threshold.
+const ReadingFromLogs = "logs"
+
+// LogCountHint is the hint of every per-priority log count.
+const LogCountHint = "Entries the node's own journal logged at this priority within the rule's duration. Container output is not counted."
 
 // MetricCatalog is every reading a rule may name. Validation, the rule form
 // and docs/api.md all read this table.
@@ -59,6 +71,17 @@ var MetricCatalog = []MetricReading{
 	{Name: "oom_kills", Unit: UnitCount, Label: "OOM kills", Hint: "Times the kernel killed something in this container. Over 0 means it has happened at all."},
 	{Name: "throttled_usec", Unit: UnitCount, Label: "CPU throttled (µs)", Hint: "Microseconds the kernel held this container off the CPU for exceeding its quota."},
 	{Name: "throttled_count", Unit: UnitCount, Label: "CPU throttled (periods)", Hint: "Periods in which this container was held off the CPU."},
+	// Counts from the node's log reports, summed over the rule's duration.
+	{Name: "log_emerg", Unit: UnitCount, Label: "Journal: emergency", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_alert", Unit: UnitCount, Label: "Journal: alert", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_crit", Unit: UnitCount, Label: "Journal: critical", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_err", Unit: UnitCount, Label: "Journal: error", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_warning", Unit: UnitCount, Label: "Journal: warning", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_notice", Unit: UnitCount, Label: "Journal: notice", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_info", Unit: UnitCount, Label: "Journal: info", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_debug", Unit: UnitCount, Label: "Journal: debug", Hint: LogCountHint, Source: ReadingFromLogs},
+	{Name: "log_auth_failures", Unit: UnitCount, Label: "Failed logins", Hint: "Failed SSH passwords and failed sudo, su and login authentications within the rule's duration, read from the access lines the node streams.", Source: ReadingFromLogs},
+	{Name: "log_kernel_io_errors", Unit: UnitCount, Label: "Kernel I/O errors", Hint: "Kernel lines reporting an I/O error within the rule's duration.", Source: ReadingFromLogs},
 	{Name: "fs_", Family: true, Unit: UnitPercent, Label: "Filesystem used, per mount", Hint: "Share of one mount in use. / is fs_root and /var/lib/mysql is fs_var_lib_mysql."},
 	{Name: "inode_", Family: true, Unit: UnitPercent, Label: "Inodes used, per mount", Hint: "Share of one mount's inodes in use, named like fs_."},
 	{Name: "nfs_", Family: true, Unit: UnitPercent, Label: "NFS used, per mount", Hint: "Share of one NFS mount in use, named like fs_."},

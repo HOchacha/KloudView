@@ -221,3 +221,23 @@ func (s *Memory) LogCounterWindows(allowed map[string]bool, from, to time.Time) 
 	sort.Slice(items, func(i, j int) bool { return items[i].To.Before(items[j].To) })
 	return items
 }
+
+// LogCount sums a log count reading over a node's windows that ended after
+// from and by to. Memory holds a day of windows, which bounds how long a
+// rule's duration may be.
+func (s *Memory) LogCount(nodeID, metric string, from, to time.Time) (float64, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	total, known := 0.0, false
+	for _, window := range s.logCounters[nodeID] {
+		if !window.To.After(from) || window.To.After(to) {
+			continue
+		}
+		value, ok := window.Value(metric)
+		if !ok {
+			return 0, false
+		}
+		total, known = total+value, true
+	}
+	return total, known
+}
