@@ -1,5 +1,5 @@
 import { api, apiCollection } from "./api.js";
-import { card, checkPicker, icon, kpi, pageHead, renderShell } from "./components.js";
+import { card, checkPicker, icon, kpi, pageHead, pager, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import { getLang, setLang, t, translateLive } from "./i18n.js";
@@ -29,6 +29,8 @@ import {
   statusClass,
   terminalDockView,
   uplinkRates,
+  PAGE_SIZE,
+  pageOf,
 } from "./ui.js";
 
 const $ = (s) => document.querySelector(s);
@@ -425,15 +427,15 @@ function liveResourceTable(data, pickable = false) {
     pickable
       ? `<td class="pick-col"><input type="checkbox" data-resource-pick="${escapeHTML(r.id)}" ${picked.has(r.id) ? "checked" : ""} aria-label="Select"></td>`
       : "";
-  return `<div class="table-wrap"><table class="table"><thead><tr>${pickHead}<th>Resource</th><th>Type</th><th>Address</th><th>Health</th><th>Group</th><th>Agent</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data
+  return `<div class="table-wrap"><table class="table table-cards"><thead><tr>${pickHead}<th>Resource</th><th>Type</th><th>Address</th><th>Health</th><th>Group</th><th>Agent</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data
     .map((r) => {
       let m = metrics.get(r.id) || {},
         membership = structuralGroup(r.id),
         health = m.health || r.health || "unknown";
       // A terminated resource is a record: its last health is history, not state.
       if (r.terminatedAt)
-        return `<tr class="row-terminated" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
-      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${new Date(r.updatedAt).toLocaleTimeString()}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
+        return `<tr class="row-terminated" data-live-resource="${r.id}">${pickCell(r)}<td class="row-head"><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r, true))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
+      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${r.id}">${pickCell(r)}<td class="row-head"><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r, true))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${new Date(r.updatedAt).toLocaleTimeString()}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
     })
     .join("") ||
     (!state.apiOnline
@@ -492,7 +494,7 @@ function infrastructure() {
       "Browse and manage every physical, virtual, and container resource",
       `<button class="btn" data-action="export">${icon("download")}Export</button>`,
     ) +
-    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, true)}<div class="pagination"><button class="btn btn-sm" data-resource-page="previous" ${state.resourceOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">Page ${Math.floor(state.resourceOffset / state.resourcePageSize) + 1} of ${Math.max(1, Math.ceil(state.liveResourceTotal / state.resourcePageSize))}</span><button class="btn btn-sm" data-resource-page="next" ${state.resourceOffset + state.resourcePageSize >= state.liveResourceTotal ? "disabled" : ""}>Next</button></div>`, "")}`
+    `<div class="filterbar"><input id="resource-filter" placeholder="Filter resources…" value="${escapeHTML(state.query)}"><button class="filter-chip ${!state.resourceType ? "active" : ""}" data-resource-filter="all">All</button><button class="filter-chip ${state.resourceType === "node" ? "active" : ""}" data-resource-filter="node">Node</button><button class="filter-chip ${state.resourceType === "hypervisor" ? "active" : ""}" data-resource-filter="hypervisor">Hypervisor</button><button class="filter-chip ${state.resourceType === "vm" ? "active" : ""}" data-resource-filter="vm">VM</button><button class="filter-chip ${state.resourceType === "container" ? "active" : ""}" data-resource-filter="container">Container</button><button class="filter-chip ${state.resourceType === "process" ? "active" : ""}" data-resource-filter="process">Process</button><span class="filter-divider"></span><button class="filter-chip ${state.resourceHealth === "critical" ? "active" : ""}" data-resource-filter="critical" title="Show only critical resources">Critical only</button><button class="filter-chip ${state.resourceLifecycle === "terminated" ? "active" : ""}" data-resource-filter="terminated" title="Show VMs, containers, and processes that stopped being reported">Terminated</button><span class="result-count">${pageStart}–${pageEnd} of ${state.liveResourceTotal} resources</span></div>${resourcePickBar()}${card("Resources", `${liveResourceTable(data, true)}${pager("resources", state.resourceOffset, state.liveResourceTotal)}`, "")}`
   );
 }
 
@@ -814,6 +816,11 @@ const ALERT_FILTERS = {
   resolved: (a) => a.status === "resolved",
 };
 
+// Severity drawn the same in every table: its colour and a glyph, so a
+// resolved critical still reads as critical beside its green status.
+const severityCell = (severity) =>
+  `<td class="${severity === "critical" ? "critical" : "warn"}"><i class="dot"></i>${escapeHTML(severity)}</td>`;
+
 // The alerts the current filter chip lets through, across every page.
 function alertsShown() {
   const filter = state.alertFilter || "all";
@@ -840,7 +847,7 @@ function alertsPage() {
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}">${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th class="col-actions">Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -1445,7 +1452,7 @@ function infraMapPage() {
             )
             .join("")}</div>`
         : "";
-    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-label="Toggle children">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${guestTags(kids)}${childChips}</div>`;
+    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-expanded="${open}" aria-label="${open ? "Hide guests" : "Show guests"}" title="${open ? "Hide guests" : "Show guests"}">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${guestTags(kids)}${childChips}</div>`;
   };
 
   // Name/group text filter combined with a load-state filter.
@@ -1946,7 +1953,7 @@ function incidentsPage() {
       "Coordinate response and document infrastructure incidents",
       `<button class="btn btn-primary" data-action="create-incident">+ Declare incident</button>`,
     ) +
-    `<div class="grid kpis">${itile("active", "ACTIVE", String(icount("active")), "Declared incidents", icount("active") ? "critical" : "calm")}${itile("investigating", "INVESTIGATING", String(icount("investigating")), "Under investigation", icount("investigating") ? "warn" : "calm")}${itile("mitigating", "MITIGATING", String(icount("mitigating")), "Actions in progress", "info")}${itile("resolved", "RESOLVED", String(icount("resolved")), "Closed incidents", "ok")}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Commander</th><th>Resources</th><th>Updated</th></tr></thead><tbody>${data.length ? data.map((i) => `<tr data-incident="${i.id}"><td><div class="resource"><span class="resource-icon">IN</span><div>${escapeHTML(i.title)}<div class="mono muted">${i.id}</div></div></div></td><td class="${i.severity === "critical" ? "critical" : "warn"}">${i.severity}</td><td><span class="status-pill ${i.status === "resolved" ? "ok" : "warn"}">${escapeHTML(i.status)}</span></td><td>${i.commander || "Unassigned"}</td><td>${(i.resourceIds || []).length}</td><td class="mono muted">${formatWhen(i.updatedAt)}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No incident matches this filter" : "No active incidents"}</div></td></tr>`}</tbody></table></div></div>`
+    `<div class="grid kpis">${itile("active", "ACTIVE", String(icount("active")), "Declared incidents", icount("active") ? "critical" : "calm")}${itile("investigating", "INVESTIGATING", String(icount("investigating")), "Under investigation", icount("investigating") ? "warn" : "calm")}${itile("mitigating", "MITIGATING", String(icount("mitigating")), "Actions in progress", "info")}${itile("resolved", "RESOLVED", String(icount("resolved")), "Closed incidents", "ok")}</div><div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Incident</th><th>Severity</th><th>Status</th><th>Commander</th><th>Resources</th><th>Updated</th></tr></thead><tbody>${data.length ? data.map((i) => `<tr data-incident="${i.id}"><td><div class="resource"><span class="resource-icon">IN</span><div>${escapeHTML(i.title)}<div class="mono muted">${i.id}</div></div></div></td>${severityCell(i.severity)}<td><span class="status-pill ${i.status === "resolved" ? "ok" : "warn"}">${escapeHTML(i.status)}</span></td><td>${i.commander || "Unassigned"}</td><td>${(i.resourceIds || []).length}</td><td class="mono muted">${formatWhen(i.updatedAt)}</td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">${all.length ? "No incident matches this filter" : "No active incidents"}</div></td></tr>`}</tbody></table></div></div>`
   );
 }
 
@@ -2004,7 +2011,7 @@ function alertRulesPage() {
       "Manage metric thresholds, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -2416,15 +2423,12 @@ function liveLogsSection(nodes, target, level, query, scope) {
           ? `<span class="tag-chip"><b class="mono">${containerTotal}</b> from containers</span>`
           : "");
 
-  // Paged to the viewport like every other list.
   const logPage = pagedList(shown, "logs");
   const body = shown.length
     ? `<div class="table-wrap"><table class="table compact"><thead><tr><th>Time</th><th>Node</th><th>Unit</th><th>Severity</th><th>Message</th></tr></thead><tbody data-i18n-skip>${logPage.slice
         .map(
           (line) =>
-            `<tr><td class="mono muted">${formatWhen(line.at)}</td><td class="mono">${escapeHTML(resourceName(line.nodeId))}</td><td class="mono">${escapeHTML(line.unit || "—")}</td><td class="${line.priority <= 3 ? "critical" : "warn"}"><i class="dot"></i>${escapeHTML(t(PRIORITY_LABELS[line.priority] || String(line.priority)))}</td>${/* Not .prose: wrapping nearly doubled row height, and scanning density is
-      what a log view is for. The message is the last column, so it keeps one
-      line and the wrap scrolls to the rest of it. */ ""}<td title="${escapeHTML(line.message)}">${escapeHTML(line.message)}${line.repeat ? ` <span class="tag-chip">×${line.repeat + 1}</span>` : ""}</td></tr>`,
+            `<tr><td class="mono muted">${formatWhen(line.at)}</td><td class="mono">${escapeHTML(resourceName(line.nodeId))}</td><td class="mono">${escapeHTML(line.unit || "—")}</td><td class="${line.priority <= 3 ? "critical" : "warn"}"><i class="dot"></i>${escapeHTML(t(PRIORITY_LABELS[line.priority] || String(line.priority)))}</td><td class="log-message">${escapeHTML(line.message)}${line.repeat ? ` <span class="tag-chip">×${line.repeat + 1}</span>` : ""}</td></tr>`,
         )
         .join("")}</tbody></table></div>${logPage.bar}`
     : `<div class="empty">${LOG_EMPTY[scope] || LOG_EMPTY.live}${waitingNote(totals, containerTotal)}</div>`;
@@ -2525,7 +2529,7 @@ function logsPage() {
           : `<div class="table-wrap"><table class="table compact"><thead><tr><th class="pick-col"></th><th>Time</th><th>Host</th><th>Unit</th><th>Severity</th><th>Message</th></tr></thead><tbody data-i18n-skip>${capturePage.slice
               .map(
                 (line) =>
-                  `<tr class="${state.logPicked.includes(line.raw) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-log-pick="${escapeHTML(line.raw)}" ${state.logPicked.includes(line.raw) ? "checked" : ""}></td><td class="mono muted">${escapeHTML(formatCaptureTime(line.at))}</td><td class="mono">${escapeHTML(line.host || "—")}</td><td class="mono">${escapeHTML(line.unit || "—")}${line.pid ? `<span class="muted">[${escapeHTML(line.pid)}]</span>` : ""}</td><td class="${line.severity === "error" ? "critical" : line.severity === "warn" ? "warn" : "muted"}"><i class="dot"></i>${escapeHTML(t(SEVERITY_LABELS[line.severity]))}</td><td class="log-message" title="${escapeHTML(line.message)}">${escapeHTML(line.message)}</td></tr>`,
+                  `<tr class="${state.logPicked.includes(line.raw) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-log-pick="${escapeHTML(line.raw)}" ${state.logPicked.includes(line.raw) ? "checked" : ""}></td><td class="mono muted">${escapeHTML(formatCaptureTime(line.at))}</td><td class="mono">${escapeHTML(line.host || "—")}</td><td class="mono">${escapeHTML(line.unit || "—")}${line.pid ? `<span class="muted">[${escapeHTML(line.pid)}]</span>` : ""}</td><td class="${line.severity === "error" ? "critical" : line.severity === "warn" ? "warn" : "muted"}"><i class="dot"></i>${escapeHTML(t(SEVERITY_LABELS[line.severity]))}</td><td class="log-message">${escapeHTML(line.message)}</td></tr>`,
               )
               .join("")}</tbody></table></div>${capturePage.bar}`;
 
@@ -2563,16 +2567,14 @@ function logsPage() {
 }
 
 function auditPage() {
-  let data = state.liveAudit,
-    pageStart = data.length ? state.auditOffset + 1 : 0,
-    pageEnd = state.auditOffset + data.length;
+  const data = state.liveAudit;
   return (
     pageHead(
       "Audit log",
       "Record of every change across the API, agents, approvals, and terminals",
       `<button class="btn" data-action="export">${icon("download")}Export page</button><button class="btn" data-action="refresh-data">Refresh</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Source</th></tr></thead><tbody>${data.map((e) => `<tr><td class="mono muted">${formatWhen(e.timestamp)}</td><td>${escapeHTML(e.actor)}</td><td class="mono">${escapeHTML(e.action)}</td><td class="mono">${escapeHTML(e.target)}</td><td class="${e.result === "succeeded" ? "ok" : "critical"}"><i class="dot"></i>${escapeHTML(e.result)}</td><td class="mono muted">${escapeHTML(e.sourceIp || "—")}</td></tr>`).join("")}</tbody></table></div><div class="pagination"><button class="btn btn-sm" data-audit-page="previous" ${state.auditOffset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">${pageStart}–${pageEnd} of ${state.auditTotal}</span><button class="btn btn-sm" data-audit-page="next" ${state.auditOffset + state.auditPageSize >= state.auditTotal ? "disabled" : ""}>Next</button></div></div>`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Target</th><th>Result</th><th>Source</th></tr></thead><tbody>${data.map((e) => `<tr><td class="mono muted">${formatWhen(e.timestamp)}</td><td>${escapeHTML(e.actor)}</td><td class="mono">${escapeHTML(e.action)}</td><td class="mono">${escapeHTML(e.target)}</td><td class="${e.result === "succeeded" ? "ok" : "critical"}"><i class="dot"></i>${escapeHTML(e.result)}</td><td class="mono muted">${escapeHTML(e.sourceIp || "—")}</td></tr>`).join("")}</tbody></table></div>${pager("audit", state.auditOffset, state.auditTotal)}</div>`
   );
 }
 
@@ -2979,7 +2981,6 @@ function render() {
   if (restored) restored.scrollTop = scrollTop;
   renderState.page = state.page;
   syncURL();
-  applyMeasuredPageSize();
   // Not `page === "terminal"` any more: the panel is on every page, so the
   // session has to be connected on every page too.
   if (state.auth?.authenticated) connectTerminalStream();
@@ -3970,24 +3971,28 @@ function addressOf(resource) {
 // The line under a resource name that tells two same-named rows apart. A fleet
 // runs one `bash` per session and one `(sd-pam)` per login, so the name alone
 // never identifies a row: a node is known by the address it answers on, and a
-// workload by the host and the pid or container id it holds there.
-function resourceIdentity(resource) {
+// workload by the host and the pid or container id it holds there. A table
+// with its own Address column passes `besideAddress`, and the line leaves the
+// address to that column.
+function resourceIdentity(resource, besideAddress = false) {
   if (!resource) return "";
   // Under an alias, the name the agent reports is what tells the row apart.
-  const identity = machineIdentity(resource);
+  const identity = machineIdentity(resource, besideAddress);
   return resource.reportedName ? `${resource.reportedName} · ${identity}` : identity;
 }
 
-function machineIdentity(resource) {
+function machineIdentity(resource, besideAddress = false) {
   const attributes = resource.attributes || {};
+  const address = besideAddress ? "" : attributes.address;
+  const hostname = attributes.hostname !== resource.name && attributes.hostname;
   if (["node", "hypervisor"].includes(resource.type))
-    return attributes.address || attributes.hostname || resource.id;
+    return address || hostname || resource.id;
   const parts = [];
   const host = hostOf(resource.id);
   if (host) parts.push(host);
   if (resource.type === "process" && attributes.pid)
     parts.push("pid " + attributes.pid);
-  else if (attributes.address) parts.push(attributes.address);
+  else if (address) parts.push(address);
   else if (attributes.id) parts.push(attributes.id);
   return parts.join(" · ") || resource.id;
 }
@@ -4981,18 +4986,7 @@ async function action(a, el) {
         await hydrate();
       },
     );
-  } else if (a === "delete-alert")
-    modal(
-      "Delete alert",
-      confirmTarget(el, "The alert record will be removed."),
-      "Delete",
-      true,
-      async () => {
-        await api("/api/v1/alerts/" + el.dataset.alertId, { method: "DELETE" });
-        await hydrate();
-      },
-    );
-  else if (a === "add-incident-note")
+  } else if (a === "add-incident-note")
     modal(
       "Add incident note",
       `<div class="form-row"><label>NOTE</label><textarea id="incident-note" placeholder="Investigation finding or mitigation update"></textarea></div>`,
@@ -6182,43 +6176,13 @@ function bind() {
         render();
       }),
   );
-  document.querySelectorAll("[data-resource-page]").forEach(
-    (button) =>
-      (button.onclick = () => {
-        state.resourceOffset = Math.max(
-          0,
-          state.resourceOffset +
-            (button.dataset.resourcePage === "next"
-              ? state.resourcePageSize
-              : -state.resourcePageSize),
-        );
-        loadResources(state.query);
-      }),
+  document.querySelectorAll("[data-pager]").forEach(
+    (button) => (button.onclick = () => goToPage(button.dataset.pager, Number(button.dataset.pageTo))),
   );
-  document.querySelectorAll("[data-list-page]").forEach(
-    (button) =>
-      (button.onclick = () => {
-        let [key, dir] = button.dataset.listPage.split(":"),
-          size = state.listPageSize || 20;
-        state.pager[key] = Math.max(
-          0,
-          (state.pager[key] || 0) + (dir === "next" ? size : -size),
-        );
-        render();
-      }),
-  );
-  document.querySelectorAll("[data-audit-page]").forEach(
-    (button) =>
-      (button.onclick = () => {
-        state.auditOffset = Math.max(
-          0,
-          state.auditOffset +
-            (button.dataset.auditPage === "next"
-              ? state.auditPageSize
-              : -state.auditPageSize),
-        );
-        loadAudit();
-      }),
+  document.querySelectorAll("[data-pager-input]").forEach(
+    (input) =>
+      (input.onchange = () =>
+        goToPage(input.dataset.pagerInput, pageOf(0, Number(input.dataset.total)).at(Number(input.value)))),
   );
   document.querySelectorAll("[data-tag-query]").forEach(
     (button) =>
@@ -7367,50 +7331,18 @@ async function connectTerminalStream() {
     terminalConnecting = false;
   }
 }
-// Server-side page size for the resource table, fitted to the viewport.
-// Starting estimates, used before a table exists to measure. measureTablePage()
-// corrects them from the rendered table.
-function fitResourcePageSize() {
-  let rows = Math.floor((window.innerHeight - 336) / 55);
-  state.resourcePageSize = Math.max(10, Math.min(200, rows));
-}
-
-function fitListPageSize() {
-  let rows = Math.floor((window.innerHeight - 380) / 55);
-  state.listPageSize = Math.max(6, Math.min(100, rows));
-}
-
-// Applies the measured page size once per change, then re-renders (or re-fetches
-// for the server-paged resource table).
-let pageSizeFitting = false;
-function applyMeasuredPageSize() {
-  if (pageSizeFitting) return;
-  const fitted = measureTablePage();
-  if (!fitted) return;
-  const detail = state.selectedResourceId || state.selectedAgentId || state.selectedIncidentId;
-  const resourcePaged = state.page === "infrastructure" && !detail;
-  const auditPaged = state.page === "audit" && !detail;
-  const current = resourcePaged
-    ? state.resourcePageSize
-    : auditPaged
-      ? state.auditPageSize
-      : state.listPageSize;
-  if (Math.abs(fitted - current) < 1) return;
-  pageSizeFitting = true;
-  if (resourcePaged) {
-    state.resourcePageSize = fitted;
-    loadResources(state.query).finally(() => (pageSizeFitting = false));
-    return;
+// Server-paged lists fetch the new page; the rest are sliced in place.
+function goToPage(kind, offset) {
+  if (kind === "resources") {
+    state.resourceOffset = offset;
+    loadResources(state.query);
+  } else if (kind === "audit") {
+    state.auditOffset = offset;
+    loadAudit();
+  } else {
+    state.pager[kind] = offset;
+    render();
   }
-  if (auditPaged) {
-    state.auditPageSize = fitted;
-    state.auditOffset = 0;
-    loadAudit().finally(() => (pageSizeFitting = false));
-    return;
-  }
-  state.listPageSize = fitted;
-  render();
-  pageSizeFitting = false;
 }
 
 // Attribute keys arrive as the agent named them. The spec grid uppercases its
@@ -7442,33 +7374,6 @@ function fitScrollLists() {
   }
 }
 
-// Rows that fit between the rendered table body and the bottom of the content
-// area. Row height varies with the locale and with two-line cells, so it is
-// measured rather than assumed.
-function measureTablePage() {
-  const content = $(".content");
-  if (!content) return null;
-  // A page can stack several tables -- Automations lists runbooks above their
-  // executions. The paged one is whichever carries the pagination bar, and
-  // failing that the last, since the bottom-most table sets the page height.
-  // Measuring the first budgeted rows from far too high up the page.
-  const bar = content.querySelector(".pagination");
-  const bodies = content.querySelectorAll("tbody");
-  const body =
-    bar?.closest(".card")?.querySelector("tbody") || bodies[bodies.length - 1];
-  const row = body?.querySelector("tr");
-  if (!row) return null;
-  const rowHeight = row.getBoundingClientRect().height;
-  if (rowHeight < 12) return null;
-  const available =
-    content.getBoundingClientRect().bottom -
-    body.getBoundingClientRect().top -
-    (bar?.getBoundingClientRect().height || 0) -
-    16;
-  return Math.max(5, Math.floor(available / rowHeight));
-}
-
-// Viewport-sized page of `items`, with a bar only when the list overflows.
 // A captured timestamp is journald's ISO form, or the bare "Sep 10 10:28:22" a
 // plain log file writes. Only the first can be localised; the second is already
 // human-readable and is shown as it was written.
@@ -7477,17 +7382,13 @@ function formatCaptureTime(value) {
   return value.includes("T") ? formatWhen(value) : value;
 }
 
+// One page of `items`, with a bar only when the list runs past a page.
 function pagedList(items, key) {
-  let size = state.listPageSize || 20,
-    total = items.length,
-    maxOffset = Math.max(0, Math.floor((total - 1) / size) * size),
-    offset = Math.min(Math.max(0, state.pager[key] || 0), maxOffset),
-    slice = items.slice(offset, offset + size),
-    bar =
-      total > size
-        ? `<div class="pagination"><button class="btn btn-sm" data-list-page="${key}:prev" ${offset === 0 ? "disabled" : ""}>Previous</button><span class="mono muted">${offset + 1}–${Math.min(offset + size, total)} of ${total}</span><button class="btn btn-sm" data-list-page="${key}:next" ${offset + size >= total ? "disabled" : ""}>Next</button></div>`
-        : "";
-  return { slice, bar };
+  const { offset } = pageOf(state.pager[key] || 0, items.length);
+  return {
+    slice: items.slice(offset, offset + PAGE_SIZE),
+    bar: items.length > PAGE_SIZE ? pager(key, offset, items.length) : "",
+  };
 }
 
 async function loadResources(query = "", silent = false) {
@@ -7497,7 +7398,7 @@ async function loadResources(query = "", silent = false) {
     if (state.resourceHealth) parameters.set("health", state.resourceHealth);
     if (state.resourceLifecycle)
       parameters.set("lifecycle", state.resourceLifecycle);
-    parameters.set("limit", state.resourcePageSize);
+    parameters.set("limit", PAGE_SIZE);
     parameters.set("offset", state.resourceOffset);
     let result = aliasedItems(await api("/api/v1/resources?" + parameters.toString()));
     state.liveFilteredResources = result.items || [];
@@ -7551,7 +7452,7 @@ async function loadOverview(groupType = "rack") {
 async function loadAudit() {
   try {
     let parameters = new URLSearchParams({
-      limit: state.auditPageSize,
+      limit: PAGE_SIZE,
       offset: state.auditOffset,
     });
     let result = await api("/api/v1/audit-events?" + parameters.toString());
@@ -7718,7 +7619,7 @@ async function refresh() {
 	      api("/api/v1/runbooks"),
       api("/api/v1/runbook-executions"),
       api("/api/v1/terminal-sessions"),
-      api(`/api/v1/audit-events?limit=${state.auditPageSize}&offset=${state.auditOffset}`),
+      api(`/api/v1/audit-events?limit=${PAGE_SIZE}&offset=${state.auditOffset}`),
       api("/api/v1/agents/rollout"),
       // Users and teams need their read permission; others see none.
       api("/api/v1/users").catch(() => ({})),
@@ -7836,8 +7737,6 @@ async function boot() {
     remembered = localStorage.getItem("kv-scope");
   } catch {}
   state.scopePath = held.includes(remembered) ? remembered : held[0] || "*";
-  fitResourcePageSize();
-  fitListPageSize();
   // Route from the address bar before the first paint.
   await applyLocation();
   render();
@@ -7848,22 +7747,8 @@ let resizeTimer;
 window.addEventListener("resize", () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
-    let previous = state.resourcePageSize,
-      previousList = state.listPageSize;
-    fitResourcePageSize();
-    fitListPageSize();
     // A narrower window is a narrower pty: the far side re-wraps its output.
     sendTerminalSize(terminalSocket);
-    if (
-      previous !== state.resourcePageSize &&
-      state.page === "infrastructure" &&
-      state.apiOnline
-    ) {
-      state.resourceOffset = 0;
-      loadResources(state.query);
-    } else if (previousList !== state.listPageSize) {
-      render();
-    }
   }, 300);
 });
 

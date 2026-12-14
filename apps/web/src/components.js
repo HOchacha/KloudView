@@ -1,6 +1,6 @@
 import { getLang } from "./i18n.js";
 import { getTheme } from "./theme.js";
-import { escapeHTML } from "./ui.js";
+import { escapeHTML, pageOf } from "./ui.js";
 
 // Feather-style inline SVG icon set (currentColor stroke, no external deps).
 const ICON_PATHS = {
@@ -65,7 +65,7 @@ export function renderShell(content, state, navigation) {
       ? `<div class="menu-backdrop" data-action="close-user-menu"></div><div class="user-menu"><button class="user-menu-item" data-action="edit-profile">Edit profile</button><button class="user-menu-item" data-action="settings">Console settings</button>${state.auth?.source === "session" ? `<button class="user-menu-item danger" data-action="logout">Logout</button>` : `<button class="user-menu-item" data-action="show-login">Login</button>`}</div>`
       : ""
   }<button class="user-trigger ${state.userMenuOpen ? "open" : ""}" data-action="user-menu" aria-haspopup="true" aria-expanded="${state.userMenuOpen ? "true" : "false"}"><div class="avatar">${escapeHTML((state.auth?.user?.displayName || state.auth?.subject || "KV").slice(0, 2).toUpperCase())}</div><div class="user-id"><span class="user-name">${escapeHTML(state.auth?.user?.displayName || state.auth?.subject || "Not signed in")}</span><small>${state.auth?.source === "session" ? "Signed in" : "Header identity"}</small></div><span class="user-caret">⌄</span></button></div></aside>
-  <main class="main"><header class="topbar"><button class="icon-btn sidebar-toggle" data-action="toggle-sidebar" title="${sidebarLabel} sidebar" aria-label="${sidebarLabel} sidebar">☰</button>${state.navStack && state.navStack.length ? `<button class="btn btn-sm topbar-back" data-action="nav-back" title="Back" aria-label="Back"><span data-i18n-skip>←</span> Back</button>` : ""}<div class="search"><input id="global-search" placeholder="Search nodes, VMs, IPs, containers…" value="${escapeHTML(state.searchDraft)}"><span class="key">⌘ K</span></div><div class="top-actions"><span class="live ${state.apiOnline ? "" : "stale"}" title="${state.lastSyncAt ? `Last update ${new Date(state.lastSyncAt).toLocaleTimeString()}` : "Waiting for the first update"}">${state.apiOnline ? "LIVE" : "OFFLINE"}</span><button class="icon-btn" data-action="toggle-theme" title="Theme" aria-label="Theme">${getTheme() === "light" ? "☾" : "☀"}</button><button class="icon-btn lang-toggle" data-action="toggle-lang" title="Language" aria-label="Language">${getLang() === "ko" ? "한" : "EN"}</button>${/* A bell with nothing on it gives no reason to press it; the count is the
+  <main class="main"><header class="topbar"><button class="icon-btn sidebar-toggle" data-action="toggle-sidebar" title="${sidebarLabel} sidebar" aria-label="${sidebarLabel} sidebar">☰</button>${state.navStack && state.navStack.length ? `<button class="btn btn-sm topbar-back" data-action="nav-back" title="Back" aria-label="Back"><span data-i18n-skip>←</span> Back</button>` : ""}<div class="search"><input id="global-search" placeholder="Search resources…" aria-label="Search resources" value="${escapeHTML(state.searchDraft)}"><span class="key">⌘ K</span></div><div class="top-actions"><span class="live ${state.apiOnline ? "" : "stale"}" title="${state.lastSyncAt ? `Last update ${new Date(state.lastSyncAt).toLocaleTimeString()}` : "Waiting for the first update"}">${state.apiOnline ? "LIVE" : "OFFLINE"}</span><button class="icon-btn" data-action="toggle-theme" title="Theme" aria-label="Theme">${getTheme() === "light" ? "☾" : "☀"}</button><button class="icon-btn lang-toggle" data-action="toggle-lang" title="Language" aria-label="Language">${getLang() === "ko" ? "한" : "EN"}</button>${/* A bell with nothing on it gives no reason to press it; the count is the
       whole point of the control. */ ""}<button class="icon-btn notif-btn" data-action="notifications" aria-label="Notifications">${icon("notifications")}${unread ? `<span class="notif-dot ${unreadCritical ? "critical" : ""}">${unread > 9 ? "9+" : unread}</span>` : ""}</button></div></header><section class="content">${content}</section></main></div>`;
 }
 
@@ -115,4 +115,14 @@ export function checkPicker(name, items, kinds = [], opts = {}) {
     )
     .join("");
   return `<div class="check-picker" data-picker="${escapeHTML(name)}"><div class="filterbar member-filter"><input data-picker-search placeholder="${escapeHTML(opts.placeholder || "Filter by name, type, or id…")}" autocomplete="off">${chips}<button type="button" class="filter-chip" data-picker-only>Selected</button><span class="result-count" data-picker-count></span></div><div class="member-list scroll-list">${rows}</div></div>`;
+}
+
+// The bar under a paged list. `kind` names the list to the click handler. The
+// page field jumps straight to a page, so a list thousands of pages long needs
+// no row of thousands of buttons, and the bar is the same width at any length.
+export function pager(kind, offset, total) {
+  const p = pageOf(offset, total);
+  const step = (to, glyph, label, off) =>
+    `<button class="btn btn-sm pager-step" data-pager="${escapeHTML(kind)}" data-page-to="${p.at(to)}" aria-label="${label}" title="${label}" ${off ? "disabled" : ""}>${glyph}</button>`;
+  return `<nav class="pagination" aria-label="Pages"><span class="mono muted pager-range">${p.first}–${p.last} of ${total}</span>${step(1, "«", "First page", p.page === 1)}${step(p.page - 1, "‹", "Previous page", p.page === 1)}<span class="pager-jump"><input type="number" class="mono" inputmode="numeric" min="1" max="${p.pages}" value="${p.page}" data-pager-input="${escapeHTML(kind)}" data-total="${total}" aria-label="Page number" title="Page number"><span class="mono muted">/ ${p.pages}</span></span>${step(p.page + 1, "›", "Next page", p.page === p.pages)}${step(p.pages, "»", "Last page", p.page === p.pages)}</nav>`;
 }

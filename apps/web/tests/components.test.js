@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { card, checkPicker, kpi, pageHead, renderShell } from "../src/components.js";
+import { card, checkPicker, kpi, pageHead, pager, renderShell } from "../src/components.js";
 
 const shellState = {
   mobileSidebarOpen: false,
@@ -95,4 +95,34 @@ test("checkPicker chip labels and count all have a Korean form", async () => {
   } finally {
     setLang("en");
   }
+});
+
+test("pager jumps to the first, previous, next, and last page of a long list", () => {
+  const html = pager("resources", 50, 7045);
+  const targets = Object.fromEntries(
+    [...html.matchAll(/data-page-to="(\d+)" aria-label="([^"]+)"[^>]*?( disabled)?>/g)].map(
+      (m) => [m[2], [Number(m[1]), !!m[3]]],
+    ),
+  );
+  assert.deepEqual(targets, {
+    "First page": [0, false],
+    "Previous page": [25, false],
+    "Next page": [75, false],
+    "Last page": [7025, false],
+  });
+  assert.match(html, /value="3" data-pager-input="resources" data-total="7045"/);
+  assert.match(html, /\/ 282</);
+  assert.match(html, />51–75 of 7045</);
+  // One field and four steps, however many pages there are.
+  assert.equal(html.match(/<button/g).length, 4);
+});
+
+test("pager disables the steps that would leave the list", () => {
+  const first = pager("alerts", 0, 30);
+  assert.match(first, /aria-label="First page" title="First page" disabled/);
+  assert.match(first, /aria-label="Previous page" title="Previous page" disabled/);
+  assert.doesNotMatch(first, /aria-label="Next page" title="Next page" disabled/);
+  const last = pager("alerts", 25, 30);
+  assert.match(last, /aria-label="Next page" title="Next page" disabled/);
+  assert.match(last, /aria-label="Last page" title="Last page" disabled/);
 });
