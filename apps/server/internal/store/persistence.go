@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/textclean"
 )
 
 // persistedAgent carries the credential hashes that domain.Agent hides from API
@@ -154,7 +155,10 @@ func (s *Memory) marshalState(includeMetrics, includeResources, includeInventori
 	}
 	data, err := json.Marshal(state)
 	s.mu.RUnlock()
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	return textclean.JSON(data), nil
 }
 
 func RestoreState(data []byte) (*Memory, error) {

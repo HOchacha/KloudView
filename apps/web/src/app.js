@@ -19,6 +19,8 @@ import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
+  BUSY_PERCENT,
+  tinySpark,
   alertPickNoun,
   familyChoices,
   metricReading,
@@ -1327,14 +1329,6 @@ function mapTrend(ids) {
 // A line small enough to sit beside a number. It is scaled to its own peak, so
 // it shows the shape of the last hour rather than its level; the number beside
 // it gives the level.
-function tinySpark(values, color) {
-  if (values.length < 2) return "";
-  const peak = Math.max(...values) * 1.15 || 1;
-  const step = 60 / (values.length - 1);
-  const points = values.map((v, i) => `${(i * step).toFixed(1)},${(17 - (v / peak) * 15).toFixed(1)}`).join(" ");
-  return `<svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true"><polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>`;
-}
-
 function infraMapPage() {
   const head = pageHead(
     "Infrastructure Map",
@@ -1391,7 +1385,7 @@ function infraMapPage() {
     if (u) {
       if (u.state === "saturated") return "saturated";
       if (u.state === "idle") return "idle";
-      if (u.cpu >= 60 || u.memory >= 60) return "busy";
+      if (u.cpu >= BUSY_PERCENT || u.memory >= BUSY_PERCENT) return "busy";
       return "normal";
     }
     const health = cells.get(n.id)?.health || n.health;
@@ -1469,8 +1463,11 @@ function infraMapPage() {
     const usage = hostUsage(figures);
     const rate = (key) => figures.reduce((sum, u) => sum + Number(u[key] || 0), 0);
     const trend = mapTrend(list.map((node) => node.id));
-    const spark = (key, color) => tinySpark(trend.map((point) => Number(point[key] || 0)), color);
-    const stat = `${list.length} hosts · CPU ${usage.cpu.toFixed(0)}%${spark("cpu", "#629cf6")} · MEM ${usage.memory.toFixed(0)}%${spark("memory", "#9d85f5")} · DSK ${usage.disk.toFixed(0)}%${spark("disk", "#f2b84b")} · NET↓ ${formatBytes(rate("networkRx"))}/s${spark("networkRxRate", "#45d49b")} · NET↑ ${formatBytes(rate("networkTx"))}/s${spark("networkTxRate", "#3fb8c9")}`;
+    const series = (key) => trend.map((point) => Number(point[key] || 0));
+    const pctSpark = (key, label, color) => tinySpark(series(key), color, { label, percent: true });
+    const rateSpark = (key, label, color) =>
+      tinySpark(series(key), color, { label, format: (v) => `${formatBytes(v)}/s` });
+    const stat = `${list.length} hosts · CPU ${usage.cpu.toFixed(0)}%${pctSpark("cpu", "CPU", "#629cf6")} · MEM ${usage.memory.toFixed(0)}%${pctSpark("memory", "MEM", "#9d85f5")} · DSK ${usage.disk.toFixed(0)}%${pctSpark("disk", "DSK", "#f2b84b")} · NET↓ ${formatBytes(rate("networkRx"))}/s${rateSpark("networkRxRate", "NET↓", "#45d49b")} · NET↑ ${formatBytes(rate("networkTx"))}/s${rateSpark("networkTxRate", "NET↑", "#3fb8c9")}`;
     return `<div class="map-group"><div class="map-group-head"><div class="map-group-title"><span class="map-group-name">${escapeHTML(name)}</span>${type ? `<span class="map-type">${escapeHTML(type)}</span>` : ""}</div><div class="map-group-stat muted" title="Lines show the last hour">${stat}</div></div><div class="map-nodes">${list.map(nodeTile).join("")}</div></div>`;
   };
   const boxes = [...buckets.entries()]
@@ -1990,7 +1987,7 @@ function alertRulesPage() {
       "Manage metric thresholds, watched services, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Reason</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="prose">${s.reason ? `<span data-i18n-skip>${escapeHTML(s.reason)}</span>` : '<span class="muted">—</span>'}${s.noticeId ? `<div class="muted"><span>Notice no.</span> <span class="mono" data-i18n-skip>${escapeHTML(s.noticeId)}</span></div>` : ""}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="silence-alerts" data-silence-id="${escapeHTML(s.id)}">Alerts</button> <button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="7"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -3723,6 +3720,7 @@ const FORM_HELP = {
     points: [
       "Matching alerts are suppressed for the window; the underlying condition is still evaluated.",
       "Existing matching alerts move to silenced when the window opens.",
+      "A reason is required, and the notice number ties the window to the announcement of the work. Alerts on a window lists every alert that was open during it.",
       "Scope and tag selector decide what matches. Leave the selector empty to cover the whole scope.",
     ],
   },
@@ -4156,7 +4154,17 @@ function alertSilenceFields(silence = {}) {
     selector = Object.entries(silence.selector || {})
       .map(([key, value]) => `${key}=${value}`)
       .join(", ");
-  return `<div class="form-row"><label>NAME</label><input id="silence-name" value="${escapeHTML(silence.name || "")}" placeholder="Planned rack maintenance"></div>${scopeField("silence-scope", silence.scopePath || state.scopePath)}${tagSelectorField("silence-selector", silence.selector)}<div class="form-row"><label>START</label><input id="silence-start" type="datetime-local" value="${localDateTime(startsAt)}"></div><div class="form-row"><label>END</label><input id="silence-end" type="datetime-local" value="${localDateTime(endsAt)}"></div><div class="warning-box">Matching active alerts become silenced. New matching alerts are suppressed during this window.</div>`;
+  return `<div class="form-row"><label>NAME</label><input id="silence-name" value="${escapeHTML(silence.name || "")}" placeholder="Planned rack maintenance"></div>${silenceReasonFields(silence)}${scopeField("silence-scope", silence.scopePath || state.scopePath)}${tagSelectorField("silence-selector", silence.selector)}<div class="form-row"><label>START</label><input id="silence-start" type="datetime-local" value="${localDateTime(startsAt)}"></div><div class="form-row"><label>END</label><input id="silence-end" type="datetime-local" value="${localDateTime(endsAt)}"></div><div class="warning-box">Matching active alerts become silenced. New matching alerts are suppressed during this window.</div>`;
+}
+// Why alerts are held and which notice announced the work. The API takes a
+// silence without a reason, for the scripts that open them; a person is asked.
+function silenceReasonFields(silence = {}) {
+  return `<div class="form-row"><label>REASON</label><input id="silence-reason" value="${escapeHTML(silence.reason || "")}" placeholder="BMC firmware update on rack 8" required></div><div class="form-row"><label>NOTICE NO.</label><input id="silence-notice" value="${escapeHTML(silence.noticeId || "")}" placeholder="NOTICE-2026-031"><div class="field-hint">The announcement of this work, if there is one.</div></div>`;
+}
+function silenceReason() {
+  const reason = $("#silence-reason").value.trim();
+  if (!reason) throw new Error("Enter why alerts are being silenced");
+  return { reason, noticeId: $("#silence-notice").value.trim() };
 }
 // "web-1", "web-1 + 3 more": what a silence names, short enough for a cell.
 function silenceTargetLabel(ids) {
@@ -4169,7 +4177,7 @@ function silenceTargetLabel(ids) {
 // are the same outage seen from inside.
 function maintenanceFields(resource) {
   const workloads = maintenanceWorkloads(resource.id);
-  return `<div class="form-row"><label>REASON</label><input id="maint-name" value="${escapeHTML(`Maintenance: ${resource.name || resource.id}`)}"></div><div class="form-row"><label>DURATION</label><select id="maint-hours">${[1, 4, 8, 24].map((h) => `<option value="${h}" ${h === 4 ? "selected" : ""}>${h === 1 ? "1 hour" : `${h} hours`}</option>`).join("")}</select></div>${workloads.length ? `<div class="form-row"><label class="check-row"><input type="checkbox" id="maint-workloads" checked> Include ${workloads.length} workloads on this host</label></div>` : ""}<div class="warning-box">Alerts on the covered resources are silenced and they show as in maintenance until the window ends.</div>`;
+  return `${silenceReasonFields()}<div class="form-row"><label>DURATION</label><select id="maint-hours">${[1, 4, 8, 24].map((h) => `<option value="${h}" ${h === 4 ? "selected" : ""}>${h === 1 ? "1 hour" : `${h} hours`}</option>`).join("")}</select></div>${workloads.length ? `<div class="form-row"><label class="check-row"><input type="checkbox" id="maint-workloads" checked> Include ${workloads.length} workloads on this host</label></div>` : ""}<div class="warning-box">Alerts on the covered resources are silenced and they show as in maintenance until the window ends.</div>`;
 }
 
 function maintenanceWorkloads(resourceId) {
@@ -4183,6 +4191,7 @@ function alertSilencePayload(silence = {}) {
   return {
     ...silence,
     name: $("#silence-name").value,
+    ...silenceReason(),
     scopePath: $("#silence-scope").value,
     selector: keyValues($("#silence-selector").value),
     startsAt: new Date($("#silence-start").value).toISOString(),
@@ -5300,7 +5309,8 @@ async function action(a, el) {
         await api("/api/v1/alert-silences", {
           method: "POST",
           body: JSON.stringify({
-            name: $("#maint-name").value,
+            name: `Maintenance: ${resource.name || resource.id}`,
+            ...silenceReason(),
             resourceIds: [...new Set(ids)].slice(0, 500),
             ...windowFrom(Date.now(), Number($("#maint-hours").value)),
           }),
@@ -5349,6 +5359,26 @@ async function action(a, el) {
         await hydrate();
       },
       { help: "silence" },
+    );
+  } else if (a === "silence-alerts") {
+    const silence = state.liveAlertSilences.find((item) => item.id === el.dataset.silenceId);
+    if (!silence) return;
+    const { items = [] } = await api(`/api/v1/alert-silences/${encodeURIComponent(silence.id)}/alerts`);
+    const rows = items.length
+      ? items
+          .map(
+            (alert) =>
+              `<tr><td><div>${escapeHTML(alert.name)}</div><div class="muted mono" data-i18n-skip>${escapeHTML(resourceName(alert.resourceId))}</div></td>${severityCell(alert.severity)}<td><span class="status-pill ${alert.status === "firing" ? "critical" : alert.status === "resolved" ? "ok" : "warn"}">${escapeHTML(alert.status)}</span></td><td class="prose">${escapeHTML(alertCondition(alert))}</td><td class="mono muted">${formatDateTime(alert.startedAt)}${alert.resolvedAt ? `<br>${formatDateTime(alert.resolvedAt)}` : ""}</td></tr>`,
+          )
+          .join("")
+      : '<tr><td colspan="5"><div class="empty">No alert was open during this window</div></td></tr>';
+    modal(
+      `Alerts during · ${escapeHTML(silence.name)}`,
+      `<div class="spec-grid"><div class="spec"><label>Window</label><span class="mono">${formatDateTime(silence.startsAt)} – ${formatDateTime(silence.endsAt)}</span></div><div class="spec"><label>Reason</label><span data-i18n-skip>${escapeHTML(silence.reason || "—")}</span></div><div class="spec"><label>Notice no.</label><span class="mono" data-i18n-skip>${escapeHTML(silence.noticeId || "—")}</span></div></div><div class="field-hint">Every alert on a covered resource that was open at some moment of the window. Silenced ones were held by it. A rule does not evaluate a silenced resource, so a condition that started and ended inside the window raised no alert.</div><div class="table-wrap"><table class="table"><thead><tr><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Started / resolved</th></tr></thead><tbody>${rows}</tbody></table></div>`,
+      "Close",
+      false,
+      null,
+      { wide: true, viewer: true },
     );
   } else if (a === "delete-alert-silence")
     modal(

@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  BUSY_PERCENT,
+  tinySpark,
   alertPickNoun,
   pickedForDelete,
   batchProgress,
@@ -504,4 +506,21 @@ test("fleetVerdict reads a reporting fleet", () => {
   const muted = fleetVerdict({ total: 3, healthy: 3 }, [{ status: "silenced" }], agents);
   assert.equal(muted.level, "warn");
   assert.equal(muted.title, "Alerts are silenced");
+});
+
+// A percentage sits on a 0–100% scale: a flat 9% is drawn near the floor, not
+// stretched to fill the box, and a dashed line marks the busy mark.
+test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () => {
+  const ys = (html) =>
+    html.match(/points="([^"]+)"/)[1].split(" ").map((p) => Number(p.split(",")[1]));
+  const calm = tinySpark([9, 9, 9], "#000", { label: "CPU", percent: true });
+  const pegged = tinySpark([95, 95, 95], "#000", { label: "CPU", percent: true });
+  assert.ok(ys(calm)[0] > 15, `9% at y=${ys(calm)[0]}, want near the floor (17)`);
+  assert.ok(ys(pegged)[0] < 4, `95% at y=${ys(pegged)[0]}, want near the top`);
+  assert.match(calm, /stroke-dasharray/);
+  assert.match(calm, new RegExp(`title="CPU last hour 9%–9% · scale 0–100% · dashed line ${BUSY_PERCENT}%"`));
+  const rate = tinySpark([1, 4, 2], "#000", { label: "NET↓", format: (v) => `${v} B/s` });
+  assert.doesNotMatch(rate, /stroke-dasharray/);
+  assert.match(rate, /title="NET↓ last hour 1 B\/s–4 B\/s · scale 0 to peak"/);
+  assert.equal(tinySpark([5], "#000", { percent: true }), "");
 });

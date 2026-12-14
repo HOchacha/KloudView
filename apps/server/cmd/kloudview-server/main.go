@@ -28,6 +28,11 @@ func main() {
 		slog.Error("invalid server secrets", "error", err)
 		os.Exit(1)
 	}
+	heartbeat, heartbeatErr := api.ParseHeartbeatConfig(os.Getenv("KLOUDVIEW_HEARTBEAT_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_FAIL_URL"), os.Getenv("KLOUDVIEW_HEARTBEAT_METHOD"), os.Getenv("KLOUDVIEW_HEARTBEAT_INTERVAL"), os.Getenv("KLOUDVIEW_HEARTBEAT_TIMEOUT"))
+	if heartbeatErr != nil {
+		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
+		os.Exit(1)
+	}
 	webRoot := os.Getenv("KLOUDVIEW_WEB_ROOT")
 	statePath := os.Getenv("KLOUDVIEW_STATE_PATH")
 	accessPath := os.Getenv("KLOUDVIEW_ACCESS_STATE_PATH")
@@ -37,9 +42,14 @@ func main() {
 	var memory *store.Memory
 	var err error
 	if databaseURL != "" {
+		connectStarted := time.Now()
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		database, err = connectPostgres(startupCtx, databaseURL)
 		cancel()
+		if err == nil {
+			// Connecting includes the migrations, which can lock tables.
+			slog.Info("startup load step", "step", "database connected and migrated", "duration", time.Since(connectStarted).Round(time.Millisecond))
+		}
 		if err == nil {
 			memory, databaseAccess, err = database.Load(context.Background())
 		}
@@ -123,12 +133,13 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	go apiServer.WatchConnectivity(ctx)
+	go apiServer.SendHeartbeats(ctx, heartbeat)
 	var persistDone chan struct{}
 	if statePath != "" || database != nil {
 		persistDone = make(chan struct{})
 		go func() {
 			defer close(persistDone)
-			persist(ctx, memory, accessEngine, database, statePath, accessPath)
+			persist(ctx, apiServer, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
 	var auditDone chan struct{}
@@ -219,7 +230,7 @@ func loadState(path string) (*store.Memory, error) {
 	return store.NewPersistent(path)
 }
 
-func persist(ctx context.Context, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
+func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 	reportedDrops := 0
@@ -228,9 +239,12 @@ func persist(ctx context.Context, memory *store.Memory, accessEngine *access.Eng
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if err := saveState(ctx, memory, accessEngine, database, path, accessPath); err != nil {
-				slog.Error("state save failed", "error", err)
+			err := saveState(ctx, memory, accessEngine, database, path, accessPath)
+			if ctx.Err() != nil {
+				// Stopping, not failing: the final save follows.
+				return
 			}
+			apiServer.RecordSave(err, time.Now().UTC())
 			// A save that keeps failing fills the write queue, and the queue
 			// drops its oldest rather than growing without end. Saying so is
 			// the difference between missing history and silently missing it.

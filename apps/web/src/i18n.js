@@ -1292,6 +1292,17 @@ export const ko = {
   Disabled: "비활성화",
   "No alert rules configured": "구성된 알림 규칙 없음",
   "Silence windows": "무음 창",
+  "Notice no.": "공지 번호",
+  "NOTICE NO.": "공지 번호",
+  "BMC firmware update on rack 8": "8번 랙 BMC 펌웨어 업데이트",
+  "The announcement of this work, if there is one.": "이 작업을 알린 공지가 있으면 그 번호입니다.",
+  "Enter why alerts are being silenced": "알림을 무음 처리하는 사유를 입력하세요",
+  "No alert was open during this window": "이 기간에 열려 있던 알림이 없습니다",
+  "Started / resolved": "시작 / 해결",
+  "Every alert on a covered resource that was open at some moment of the window. Silenced ones were held by it. A rule does not evaluate a silenced resource, so a condition that started and ended inside the window raised no alert.":
+    "이 기간 중 한때라도 열려 있던, 적용 대상 리소스의 모든 알림입니다. silenced 상태인 알림은 이 무음 창이 보류한 것입니다. 무음 처리된 리소스는 규칙이 평가하지 않으므로, 기간 안에서 시작하고 끝난 상태는 알림으로 남지 않습니다.",
+  "A reason is required, and the notice number ties the window to the announcement of the work. Alerts on a window lists every alert that was open during it.":
+    "사유는 필수이며, 공지 번호로 이 무음 창과 작업 공지를 연결합니다. 무음 창의 알림 버튼은 기간 중 열려 있던 모든 알림을 보여 줍니다.",
   Selector: "셀렉터",
   Window: "기간",
   "No silence windows": "무음 창 없음",
@@ -1788,6 +1799,8 @@ function translateAlertSummary(text) {
     : undefined;
 }
 
+// The map header's figure names, for its sparkline tooltips.
+const MAP_FIGURE_KO = { CPU: "CPU", MEM: "메모리", DSK: "디스크", "NET↓": "네트워크↓", "NET↑": "네트워크↑" };
 const patterns = [
   [/^(\d+) hosts will run this$/, (m) => `호스트 ${m[1]}대에서 실행됩니다`],
   [/^Every connected node \((\d+)\)$/, (m) => `연결된 모든 노드 (${m[1]})`],
@@ -1842,6 +1855,7 @@ const patterns = [
     /^(\S+\.service) is (active|failed|inactive|absent)( \(.+\))?$/,
     (m) => `${m[1]}: ${{ active: "활성", failed: "실패", inactive: "비활성", absent: "없음" }[m[2]]}${m[3] || ""}`,
   ],
+  [/^Alerts during · (.+)$/, (m) => `무음 기간의 알림 · ${m[1]}`],
   [/^Agent stopped reporting: (.+)$/, (m) => `에이전트 보고 중단: ${m[1]}`],
   [/^last seen .+/, (m) => translateAlertSummary(m.input)],
   [/^Maximum (.+)$/, (m) => `최대 ${m[1]}`],
@@ -1967,6 +1981,15 @@ const patterns = [
     /^(\d+) hosts · CPU (.+)% · MEM (.+)% · DSK (.+)% · NET↓ (.+) · NET↑ (.+)$/,
     (m) =>
       `호스트 ${m[1]} · CPU ${m[2]}% · 메모리 ${m[3]}% · 디스크 ${m[4]}% · 네트워크↓ ${m[5]} · 네트워크↑ ${m[6]}`,
+  ],
+  // A map sparkline's tooltip: its range over the hour and the scale it is drawn on.
+  [
+    /^(CPU|MEM|DSK|NET↓|NET↑) last hour (.+)–(.+) · scale 0–100% · dashed line (\d+)%$/,
+    (m) => `${MAP_FIGURE_KO[m[1]]} 최근 1시간 ${m[2]}–${m[3]} · 눈금 0–100% · 점선 ${m[4]}%`,
+  ],
+  [
+    /^(CPU|MEM|DSK|NET↓|NET↑) last hour (.+)–(.+) · scale 0 to peak$/,
+    (m) => `${MAP_FIGURE_KO[m[1]]} 최근 1시간 ${m[2]}–${m[3]} · 눈금 0부터 최고값까지`,
   ],
   [/^(\d+) visible groups$/, (m) => `그룹 ${m[1]}개`],
   [/^(\d+) unknown$/, (m) => `${m[1]} 알 수 없음`],
