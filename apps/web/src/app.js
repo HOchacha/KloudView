@@ -2170,7 +2170,8 @@ function alertRulesPage() {
     now = Date.now();
   const table = sortedTable("alertRules", data, [
     { key: "name", label: "Rule", value: (r) => r.name },
-    { key: "condition", label: "Condition", value: (r) => (r.kind === "service" ? (r.units || []).join(", ") : metricLabel(r.metric)) },
+    // Sorted by the text the cell shows, so every kind of rule sorts by what it reads as.
+    { key: "condition", label: "Condition", value: (r) => ruleCondition(r).replace(/<[^>]*>/g, "") },
     { key: "duration", label: "Duration", value: (r) => durationSeconds(r.duration) },
     { key: "severity", label: "Severity", value: (r) => severityRank(r.severity) },
     { key: "scope", label: "Scope", value: (r) => r.scopePath || "*" },

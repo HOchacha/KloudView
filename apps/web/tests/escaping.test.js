@@ -93,3 +93,13 @@ test("the rule name example fits the rule kind and reads in Korean", async () =>
   const { ko } = await import("../src/i18n.js");
   for (const example of Object.values(byKind)) assert.ok(ko[example], `no Korean for ${example}`);
 });
+
+// A rule's Condition cell reads differently per kind (a metric, a service, a
+// process, a port, a mount, a VM's state), so the column sorts by that text
+// rather than by one kind's field.
+test("the alert rules' Condition column sorts by what each cell shows", () => {
+  const rules = source.slice(source.indexOf("function alertRulesPage()"));
+  const column = rules.match(/\{ key: "condition", label: "Condition", value: ([^\n]*) \},/);
+  assert.ok(column, "the alert rules table names a Condition column");
+  assert.match(column[1], /ruleCondition\(r\)/);
+});
