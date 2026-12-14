@@ -240,6 +240,24 @@ release_compose() {
 		docker compose -p "$project" -f "$KV_DIR/releases/$version/compose.yml" --env-file "$ENV_FILE" "$@"
 }
 
+# Whether this release replaces the postgres container. Compose recreates a
+# container whose definition differs from the one it was created with, and
+# for postgres that is a restart of the database: a shutdown checkpoint, a
+# start, and no ingest until it is back. Compared the way compose compares:
+# the config hash it labels the container with, against the release's.
+postgres_change() {
+	local project="$1" version="$2" postgres="$3" running wanted
+	running=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$postgres" 2>/dev/null) || true
+	wanted=$(release_compose "$project" "$version" config --hash postgres 2>/dev/null | awk '$1 == "postgres" {print $2}') || true
+	if [[ -z $running || -z $wanted ]]; then
+		printf 'unknown: compose cannot say whether postgres will be recreated'
+	elif [[ $running == "$wanted" ]]; then
+		printf 'kept running'
+	else
+		printf 'WILL BE RECREATED: its definition changed (command or settings), so the database restarts'
+	fi
+}
+
 backup() {
 	local project="$1" server="$2" postgres="$3" dir="$4" data_volume="${1}_kloudview-data" image
 	mkdir -p "$dir"
@@ -411,7 +429,7 @@ cmd_deploy() {
 	docker compose version >/dev/null 2>&1 || die "docker compose v2 is required"
 	check_env_file
 
-	local project server postgres previous stamp backup_dir started
+	local project server postgres previous stamp backup_dir started database
 	project=$(find_project)
 	server=$(service_container "$project" server)
 	postgres=$(service_container "$project" postgres)
@@ -426,12 +444,17 @@ cmd_deploy() {
 
 	stamp=$(date -u +%Y%m%dT%H%M%SZ)
 	backup_dir="$KV_DIR/backups/$stamp-$previous"
+	database=$(postgres_change "$project" "$version" "$postgres")
+	if [[ $database == WILL* ]]; then
+		warn "postgres will be recreated: the database restarts with the server, which stays down longer, and agents drop the samples they send meanwhile (see docs/deployment.md)"
+	fi
 	cat <<EOF
 
   project   $project
   from      $previous ($(docker inspect --format '{{.Config.Image}}' "$server"))
   to        $version ($(cat "$KV_DIR/releases/$version/image"))
   backup    $backup_dir
+  postgres  $database
   agents    $(agent_rollout_note "$version")
 
 EOF

@@ -135,6 +135,61 @@ The Server and agent must specify the same `KLOUDVIEW_ENROLLMENT_TOKEN`, which m
 `KLOUDVIEW_AGENT_CREDENTIAL_KEY` is a separate random value of at least 32 characters provided only to the Server. If you use the same value as the enrollment token, the Server refuses to start. Do not distribute this value to agent containers or hosts.
 
 
+### PostgreSQL memory
+
+Both compose files start postgres with these settings, each read from `.env`. The
+defaults suit a server with tens of gigabytes of RAM whose page cache already holds
+most of the database, shared with other workloads such as VMs.
+
+| Environment variable | Default | Description |
+|---|---|---|
+| `KLOUDVIEW_PG_SHARED_BUFFERS` | `8GB` | PostgreSQL's own cache. Postgres will not start with more than the machine has: on a host or Docker VM with under 16 GB, set `512MB` |
+| `KLOUDVIEW_PG_EFFECTIVE_CACHE_SIZE` | `64GB` | How much of the database the planner may assume is cached, by postgres or the OS. A planning hint; nothing is allocated |
+| `KLOUDVIEW_PG_WORK_MEM` | `32MB` | Memory one sort or hash may use before it spills to temporary files. A query may use several, and each parallel worker its own |
+| `KLOUDVIEW_PG_MAINTENANCE_WORK_MEM` | `1GB` | Memory for `VACUUM` and index builds. Autovacuum's three workers may each take this much |
+| `KLOUDVIEW_PG_MAX_WAL_SIZE` | `4GB` | WAL kept between checkpoints, so a rollup sweep does not force one every few seconds. Disk in the database volume |
+| `KLOUDVIEW_PG_SHM_SIZE` | `1g` | Size of the container's `/dev/shm`, where parallel queries exchange data. Docker's 64 MB is too little for parallel hashes at this `work_mem`. A cap, not a reservation |
+
+`random_page_cost` stays at PostgreSQL's default until the storage under the volume
+is known.
+
+**Changing any of them restarts the database.** They are part of the postgres
+service's definition, so the next `docker compose up -d`, or a `kv-reload.sh deploy`
+of a release carrying a new compose file, recreates the postgres container.
+`kv-reload.sh` says so in its summary before asking for confirmation (`postgres  WILL
+BE RECREATED`). While postgres is down:
+
+- The postgres container stops with a shutdown checkpoint, which writes every buffer
+  changed since the last checkpoint: with 8 GB of buffers, up to 8 GB after a rollup
+  sweep. `stop_grace_period` gives it 2 minutes. Running
+  `docker exec <postgres container> psql -U kloudview -c CHECKPOINT` just before
+  writes them while everything still runs, and leaves the shutdown little to do.
+- The server starts listening only after it has loaded state and the last day of
+  metrics from the database (the `startup load step` log lines), so that load time is
+  part of the outage, as it is in every deploy.
+- In a deploy the server is replaced in the same step. Agents send each reading once
+  and do not keep one the server did not accept (`apps/agent/cmd/kloudview-agent/main.go`
+  logs `metric failed` and moves on), so readings from the time the server is down are
+  lost. Streamed logs are not: the agent resends from its journal cursor.
+- When only postgres restarts, the running server keeps accepting readings and holds
+  up to 100,000 unsaved samples in memory (`pendingMetricLimit`), saving them once
+  the database is back; beyond that it drops the oldest and logs it.
+
+To go back, set the `KLOUDVIEW_PG_*` values in `.env` to what ran before, PostgreSQL's
+own defaults (`128MB`, `4GB`, `4MB`, `64MB`, `1GB`, and `64m` for
+shared memory), and run `docker compose up -d` again: one more restart, and no data
+is touched. On a host deployed with `kv-reload.sh`, recreate only postgres with the
+release that runs:
+
+```bash
+KLOUDVIEW_VERSION=<running tag> docker compose -p kloudview \
+  -f /opt/kloudview/releases/<running tag>/compose.yml --env-file /opt/kloudview/.env up -d postgres
+```
+
+`kv-reload.sh rollback` to a release from before these settings also brings back
+the defaults, but it restores that release's database backup too: for the settings
+alone, change `.env`.
+
 ## 3. Start
 
 ```bash

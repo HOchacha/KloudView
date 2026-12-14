@@ -43,6 +43,20 @@ rc=$(play -e kloudview_server_confirm=yes -e '{"kloudview_server_env_extra": {"K
 c=0; grep -qx 'KLOUDVIEW_METRIC_RETENTION=process=7/0' "$M/kv/.env" || c=1
 check "deploy: the setting kept through kloudview_server_env_extra" 0 "$rc" $c
 
+# PostgreSQL memory goes to .env with the compose defaults; an extra setting
+# of the same name takes its place rather than adding a second line, and a
+# .env the role wrote is deployed over again without complaint.
+setup; rc=$(play -e kloudview_server_confirm=yes -e '{"kloudview_server_env_extra": {"KLOUDVIEW_PG_WORK_MEM": "64MB"}}')
+c=0; grep -qx 'KLOUDVIEW_PG_SHARED_BUFFERS=8GB' "$M/kv/.env" || c=1
+[[ $(grep -c '^KLOUDVIEW_PG_WORK_MEM=' "$M/kv/.env") == 1 ]] && grep -qx 'KLOUDVIEW_PG_WORK_MEM=64MB' "$M/kv/.env" || c=1
+check "deploy: PostgreSQL settings written, one replaced by an extra setting" 0 "$rc" $c
+rc=$(play -e kloudview_server_confirm=yes)
+c=0; grep -qx 'KLOUDVIEW_PG_WORK_MEM=32MB' "$M/kv/.env" || c=1
+check "deploy: a .env holding the PostgreSQL settings is deployed over again" 0 "$rc" $c
+setup; rc=$(play -e kloudview_server_confirm=yes -e '{"kloudview_server_postgres_settings": {"KLOUDVIEW_PG_WORK_MEM": "1MB\nKLOUDVIEW_POSTGRES_PASSWORD=x"}}')
+c=0; untouched || c=1; grep -q 'break in the value of KLOUDVIEW_PG_WORK_MEM' "$M/out" || c=1
+check "deploy: a PostgreSQL setting may not carry a second line" 2 "$rc" $c
+
 setup; rc=$(play -e kloudview_server_confirm=yes -e kloudview_agent_credential_key=another-key)
 c=0; untouched || c=1; grep -q "The vault's KLOUDVIEW_AGENT_CREDENTIAL_KEY differ" "$M/out" || c=1
 grep -q 'another-key' "$M/out" && c=1

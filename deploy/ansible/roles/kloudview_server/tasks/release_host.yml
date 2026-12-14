@@ -62,7 +62,7 @@
   ansible.builtin.set_fact:
     kloudview_server_env_dropped: >-
       {{ kloudview_server_env_host.keys() | list
-         | difference(kloudview_server_env_managed + (kloudview_server_env_extra | list)) }}
+         | difference(kloudview_server_env_managed + (kloudview_server_env_written | list)) }}
     # What compose publishes: KLOUDVIEW_PORT, or before it the older
     # KLOUDVIEW_HTTP_PORT, or its default.
     kloudview_server_env_port: >-
