@@ -6,10 +6,23 @@ kloudview_agent_server_url: "{{ kloudview_public_url }}"
 kloudview_agent_validate_certs: true
 
 # Installer options, each turning one collection off:
-# --no-logs, --no-containers, --no-vms, --no-terminal, --no-auto-update.
-# With --no-auto-update Ansible owns the version: rerun with
-# kloudview_agent_reinstall=true to move hosts to a new build.
+# --no-logs, --no-containers, --no-vms.
 kloudview_agent_options: []
+
+# Approval-gated shell sessions, and letting the server replace the agent
+# binary. Both let whoever controls the agent's connection run code on the
+# host, so both are off, and the installer refuses them unless
+# kloudview_agent_server_url is https. Rerunning the installer applies these,
+# so a host that had either on loses it unless it is true here.
+# With auto-update off Ansible owns the version: rerun with
+# kloudview_agent_reinstall=true to move hosts to a new build.
+kloudview_agent_terminal: false
+kloudview_agent_auto_update: false
+
+# The installer keeps the journal across reboots, so the logs that say why a
+# host went down survive it: it creates /var/log/journal where it is missing,
+# and leaves a Storage= the host already sets alone. false passes --no-persistent-journal and leaves journald as it is.
+kloudview_agent_persistent_journal: true
 
 # The installer is safe to rerun and keeps the host's identity. Off, a host
 # that has already enrolled is left alone.
