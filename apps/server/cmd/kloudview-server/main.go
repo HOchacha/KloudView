@@ -79,11 +79,16 @@ func main() {
 		}
 		accessEngine = loaded
 	}
-	memory.SetAuditRetention(store.AuditRetention{
+	auditRetention := store.AuditRetention{
 		MaxAge:     store.AuditRetentionDays(getenvInt("KLOUDVIEW_AUDIT_RETENTION_DAYS", int(store.DefaultAuditRetention.MaxAge.Hours()/24))),
 		MaxPeople:  getenvInt("KLOUDVIEW_AUDIT_MAX_EVENTS", store.DefaultAuditRetention.MaxPeople),
 		MaxMachine: getenvInt("KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS", store.DefaultAuditRetention.MaxMachine),
-	})
+	}
+	memory.SetAuditRetention(auditRetention)
+	var audit *store.PostgresAudit
+	if database != nil {
+		audit = database.Audit(auditRetention)
+	}
 	type seedUser struct{ username, display, password string }
 	seedUsers := []seedUser{{"admin", "Administrator", getenv("KLOUDVIEW_ADMIN_PASSWORD", "admin")}}
 	for _, seed := range seedUsers {
@@ -122,7 +127,7 @@ func main() {
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit)
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -137,8 +142,14 @@ func main() {
 			persist(ctx, apiServer, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
+	var auditDone chan struct{}
 	if database != nil {
 		go maintainMetrics(ctx, database)
+		auditDone = make(chan struct{})
+		go func() {
+			defer close(auditDone)
+			maintainAudit(ctx, audit)
+		}()
 	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
@@ -165,6 +176,12 @@ func main() {
 	defer cancelFinalSave()
 	if err := saveState(finalSaveCtx, memory, accessEngine, database, statePath, accessPath); err != nil {
 		slog.Error("state save failed", "error", err)
+	}
+	if audit != nil {
+		<-auditDone
+		if err := audit.Flush(finalSaveCtx); err != nil {
+			slog.Error("audit flush failed", "error", err)
+		}
 	}
 	if serverErr != nil {
 		os.Exit(1)
@@ -276,6 +293,48 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 			lastSweep = time.Now()
 		}
 		timer.Reset(metricPruneInterval)
+	}
+}
+
+// Audit events wait in memory at most auditFlushInterval before they are
+// written, and that is what a crash loses. Pruning by age is cheap on the
+// timestamp index and runs hourly, first at start.
+const (
+	auditFlushInterval = time.Second
+	auditPruneInterval = time.Hour
+)
+
+func maintainAudit(ctx context.Context, audit *store.PostgresAudit) {
+	flush := time.NewTicker(auditFlushInterval)
+	defer flush.Stop()
+	prune := time.NewTicker(auditPruneInterval)
+	defer prune.Stop()
+	pruneAudit := func() {
+		if deleted, err := audit.Prune(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("audit pruning failed", "error", err)
+		} else if deleted > 0 {
+			slog.Info("audit events past retention deleted", "count", deleted)
+		}
+	}
+	pruneAudit()
+	failing := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-prune.C:
+			pruneAudit()
+		case <-flush.C:
+			// Logged when writes start failing and when they recover, not
+			// every second in between.
+			err := audit.Flush(ctx)
+			if err != nil && !failing && ctx.Err() == nil {
+				slog.Error("audit write failed; events are held in memory until it recovers", "error", err)
+			} else if err == nil && failing {
+				slog.Info("audit writes recovered")
+			}
+			failing = err != nil
+		}
 	}
 }
 

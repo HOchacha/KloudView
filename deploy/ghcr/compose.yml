@@ -74,7 +74,7 @@ services:
       # Per-kind metric retention; empty keeps the built-in table.
       KLOUDVIEW_METRIC_RETENTION: ${KLOUDVIEW_METRIC_RETENTION:-}
       # Audit log: days kept, then the most kept of people's events and of
-      # agents' and unauthenticated callers'. Empty keeps 90 / 25000 / 5000.
+      # agents' and unauthenticated callers'. Empty keeps 365 / 25000 / 5000.
       KLOUDVIEW_AUDIT_RETENTION_DAYS: ${KLOUDVIEW_AUDIT_RETENTION_DAYS:-}
       KLOUDVIEW_AUDIT_MAX_EVENTS: ${KLOUDVIEW_AUDIT_MAX_EVENTS:-}
       KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS: ${KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS:-}

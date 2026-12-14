@@ -292,7 +292,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			if writer.status >= 400 {
 				result = "failed"
 			}
-			s.store.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: time.Now().UTC(), Actor: actor, Action: r.Method, Target: r.URL.Path, Result: result, SourceIP: r.RemoteAddr, Metadata: metadata})
+			s.audit.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: time.Now().UTC(), Actor: actor, Action: r.Method, Target: r.URL.Path, Result: result, SourceIP: r.RemoteAddr, Metadata: metadata})
 		}
 		slog.Info("request", "method", r.Method, "path", r.URL.Path, "duration", time.Since(started))
 	})
