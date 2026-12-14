@@ -30,9 +30,10 @@ tools/gen-env.sh --url https://kloudview.example.com
 docker compose up --build -d
 ```
 
-PostgreSQL is given 8 GB of shared buffers, sized for a server. On a laptop or a Docker
-VM with under 16 GB, add `KLOUDVIEW_PG_SHARED_BUFFERS=512MB` to `.env` first, or
-postgres will not start.
+This compose file gives PostgreSQL small development memory settings. On a server,
+uncomment the `KLOUDVIEW_PG_*` lines in `.env` (see `.env.example` and
+`docs/deployment.md`); `deploy/ghcr/compose.yml` and the Ansible role already use the
+server values.
 
 - **Web Console**: `http://localhost:8080` — log in as `admin` with the password `tools/gen-env.sh` printed
 - **Health**: `http://localhost:8080/healthz`

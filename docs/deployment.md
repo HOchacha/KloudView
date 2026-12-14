@@ -153,6 +153,8 @@ Both compose files start postgres with these settings, each read from `.env`. Th
 defaults suit a server with tens of gigabytes of RAM whose page cache already holds
 most of the database, shared with other workloads such as VMs.
 
+These are the server defaults, used by `deploy/ghcr/compose.yml` and the Ansible role. The development `docker-compose.yml` defaults to `512MB` shared buffers, `2GB` effective cache size, `256MB` maintenance memory and a `256m` `/dev/shm`, so it starts on a laptop; set the values below in `.env` to run it on a server.
+
 | Environment variable | Default | Description |
 |---|---|---|
 | `KLOUDVIEW_PG_SHARED_BUFFERS` | `8GB` | PostgreSQL's own cache. Postgres will not start with more than the machine has: on a host or Docker VM with under 16 GB, set `512MB` |

@@ -16,27 +16,26 @@ services:
       POSTGRES_DB: kloudview
       POSTGRES_USER: kloudview
       POSTGRES_PASSWORD: ${KLOUDVIEW_POSTGRES_PASSWORD:-local-development-postgres-password}
-    # Memory for a host that keeps the database in its page cache. Each value
-    # is overridable from .env and is part of this service's definition, so
-    # changing one recreates the postgres container on the next `up`: a
-    # restart of the database. docs/deployment.md sizes them; lower
-    # KLOUDVIEW_PG_SHARED_BUFFERS on a host or Docker VM with under 16 GB,
-    # where postgres refuses to start with more than the memory there is.
+    # Development defaults, small enough for a laptop or Docker VM: postgres
+    # refuses to start with more shared memory than the machine has. A server
+    # sets the production values in .env (docs/deployment.md, and the commented
+    # lines in .env.example). Each value is part of this service's definition,
+    # so changing one recreates the postgres container on the next `up`.
     command:
       - postgres
       - -c
-      - shared_buffers=${KLOUDVIEW_PG_SHARED_BUFFERS:-8GB}
+      - shared_buffers=${KLOUDVIEW_PG_SHARED_BUFFERS:-512MB}
       - -c
-      - effective_cache_size=${KLOUDVIEW_PG_EFFECTIVE_CACHE_SIZE:-64GB}
+      - effective_cache_size=${KLOUDVIEW_PG_EFFECTIVE_CACHE_SIZE:-2GB}
       - -c
       - work_mem=${KLOUDVIEW_PG_WORK_MEM:-32MB}
       - -c
-      - maintenance_work_mem=${KLOUDVIEW_PG_MAINTENANCE_WORK_MEM:-1GB}
+      - maintenance_work_mem=${KLOUDVIEW_PG_MAINTENANCE_WORK_MEM:-256MB}
       - -c
       - max_wal_size=${KLOUDVIEW_PG_MAX_WAL_SIZE:-4GB}
     # Parallel queries share memory through /dev/shm, which Docker caps at
     # 64 MB. A cap, not a reservation.
-    shm_size: ${KLOUDVIEW_PG_SHM_SIZE:-1g}
+    shm_size: ${KLOUDVIEW_PG_SHM_SIZE:-256m}
     # Stopping writes a shutdown checkpoint, and with a large database that
     # takes longer than Docker's default 10s. A postgres killed before it
     # finishes runs crash recovery on its next start.
