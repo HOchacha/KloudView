@@ -76,9 +76,9 @@ export const state = {
   netGroup: "",
   netFocus: "",
   utilTab: "nodes",
-  // Which number the workload ranking answers. A memory incident is not
-  // served by a list sorted by CPU.
-  workloadSort: "cpu",
+  // Each table's header sort, by table: { key, dir }. A table not here is in
+  // its own order.
+  sorts: {},
   alertFilter: "all",
   // Alerts picked to become one incident, held by id so the choice survives
   // filtering, paging and the periodic refresh.

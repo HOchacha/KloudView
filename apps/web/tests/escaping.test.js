@@ -43,6 +43,16 @@ test("free text inside an attribute is escaped, or it closes the attribute", () 
   assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
 });
 
+// Agent, alert and silence ids come from the API like any other field, and the
+// sortable rows that carry them escape them.
+test("agent, alert and silence ids are escaped where the rows carry them", () => {
+  const raw = [
+    ...source.matchAll(/data-(?:agent-id|alert-id|live-agent|silence-id)="\$\{(?!escapeHTML\()[^}]*\}"/g),
+    ...source.matchAll(/>\$\{a\.(?:resourceId|status)\}</g),
+  ].map((m) => m[0]);
+  assert.deepEqual(raw, []);
+});
+
 test("what an agent reports about itself is escaped in the agents table", () => {
   // An agent sends its version, capabilities, OS label and id, so a host
   // that is compromised writes these strings.
@@ -82,4 +92,14 @@ test("the rule name example fits the rule kind and reads in Korean", async () =>
   assert.doesNotMatch(source, /id="rule-name"[^>]*placeholder="[A-Z]/, "the placeholder comes from the table");
   const { ko } = await import("../src/i18n.js");
   for (const example of Object.values(byKind)) assert.ok(ko[example], `no Korean for ${example}`);
+});
+
+// A rule's Condition cell reads differently per kind (a metric, a service, a
+// process, a port, a mount, a VM's state), so the column sorts by that text
+// rather than by one kind's field.
+test("the alert rules' Condition column sorts by what each cell shows", () => {
+  const rules = source.slice(source.indexOf("function alertRulesPage()"));
+  const column = rules.match(/\{ key: "condition", label: "Condition", value: ([^\n]*) \},/);
+  assert.ok(column, "the alert rules table names a Condition column");
+  assert.match(column[1], /ruleCondition\(r\)/);
 });
