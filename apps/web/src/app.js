@@ -817,7 +817,7 @@ function alertsPage() {
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}">${escapeHTML(summaryLabel(a.summary) || "Metric rule condition")}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickAll}</th><th>Alert</th><th>Severity</th><th>Status</th><th>Condition</th><th>Updated</th><th>Actions</th></tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${a.resourceId}</div></div></div></td><td class="${a.status === "resolved" ? "muted" : a.severity === "warning" ? "warn" : "critical"}">${a.severity}</td><td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${a.status}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div class="clamp" title="${escapeHTML(alertCondition(a))}">${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${a.id}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${a.id}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button> ` : ""}<button class="btn btn-sm btn-danger" data-action="delete-alert" data-target-name="${escapeHTML(a.name || a.resourceId || "")}" data-alert-id="${a.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -1961,6 +1961,15 @@ function incidentDetailPage() {
   }</div>`, linkedAlerts.length ? `<span class="count-badge">${linkedAlerts.length}</span>` : "")}</div></div>`;
 }
 
+// What a rule watches, as the rules table reads it.
+function ruleCondition(rule) {
+  if (rule.kind === "service") {
+    const units = (rule.units || []).join(", ");
+    return `<span title="${escapeHTML(`Fires when any of ${units} is not active for ${rule.duration}`)}"><span>Service</span> <span class="mono" data-i18n-skip>${escapeHTML(units)}</span></span>`;
+  }
+  return `<span title="${escapeHTML(`Fires when ${metricLabel(rule.metric)} stays ${rule.operator} ${thresholdLabel(rule)} for ${rule.duration}`)}"><span>${escapeHTML(metricLabel(rule.metric))}</span> <span class="mono">${escapeHTML(rule.operator)} ${escapeHTML(thresholdLabel(rule))}</span></span>`;
+}
+
 function alertRulesPage() {
   let data = state.liveAlertRules,
     silences = state.liveAlertSilences,
@@ -1968,10 +1977,10 @@ function alertRulesPage() {
   return (
     pageHead(
       "Alert rules",
-      "Manage metric thresholds, duration, severity, and hierarchy scope",
+      "Manage metric thresholds, watched services, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${escapeHTML(metricLabel(r.metric))}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -3102,6 +3111,17 @@ function modal(
     // The whole condition read back as one sentence, so the operator, the
     // number, its unit, and the duration are seen together.
     const preview = () => {
+      const duration = $("#rule-duration")?.value.trim() || "0s";
+      if ($("#rule-kind").value === "service") {
+        const units = $("#rule-units").value;
+        setHTML(
+          $("#rule-preview"),
+          units
+            ? escapeHTML(`Fires when any of ${units} is not active for ${duration}`)
+            : "Add a unit to see when this rule fires.",
+        );
+        return;
+      }
       const metric = $("#rule-metric").value;
       const spec = readingOf(metric);
       const raw = $("#rule-threshold").value.trim();
@@ -3109,7 +3129,6 @@ function modal(
         spec.unit === "rate"
           ? " " + $("#rule-threshold-unit").selectedOptions[0]?.textContent
           : UNIT_SUFFIX[spec.unit] || "";
-      const duration = $("#rule-duration")?.value.trim() || "0s";
       setHTML(
         $("#rule-preview"),
         raw === ""
@@ -3138,6 +3157,14 @@ function modal(
       changed();
     };
     ["#rule-operator", "#rule-threshold-unit"].forEach((s) => ($(s).onchange = preview));
+    $("#rule-kind").onchange = () => {
+      const service = $("#rule-kind").value === "service";
+      $("#rule-service-fields").hidden = !service;
+      $("#rule-metric-fields").hidden = service;
+      preview();
+    };
+    // The chips write the hidden field without an input event; watch the list.
+    new MutationObserver(preview).observe($("#rule-service-fields [data-tag-chips]"), { childList: true });
     ["#rule-threshold", "#rule-duration"].forEach((s) => $(s) && ($(s).oninput = preview));
     changed();
   }
@@ -3682,6 +3709,7 @@ const FORM_HELP = {
     points: [
       "An alert is raised only after the condition holds continuously for the duration.",
       "CPU, memory, and disk are percentages of capacity. The network metrics are a byte rate; pick the unit beside the threshold.",
+      "A service rule watches systemd units on nodes. Active and reloading are healthy; failed, stopped, restarting, and missing units are not. Nodes whose agent is offline are not evaluated.",
       "Scope limits the rule to a hierarchy path; the tag selector narrows it further to resources carrying every tag.",
       "Editing, disabling, or deleting a rule resolves the alerts it raised and restarts its duration.",
     ],
@@ -3987,6 +4015,10 @@ const summaryLabel = (summary) => {
   return metric ? metricLabel(metric) + text.slice(metric.length) : text;
 };
 
+// A service alert's summary leads with a unit name, which is not a reading.
+const alertCondition = (alert) =>
+  (alert.unit ? alert.summary : summaryLabel(alert.summary)) || "Metric rule condition";
+
 // Identities that can be assigned: local accounts and teams.
 function knownSubjects(includeTeams = false) {
   const subjects = state.liveUsers.map((user) => user.username);
@@ -4043,10 +4075,10 @@ function tagSelectorField(id, selector = {}, label = "TAG SELECTOR", hint = "") 
   return `<div class="form-row"><label>${label}</label><div class="tag-picker" data-tag-picker="${id}"><div class="tag-chips" data-tag-chips data-i18n-skip>${pairs.map((pair) => tagChip(pair)).join("")}</div><div class="tag-controls"><select data-tag-key data-i18n-skip>${keys.map((key) => `<option value="${escapeHTML(key)}">${escapeHTML(key)}</option>`).join("")}<option value="__custom__">Custom…</option></select><select data-tag-value data-i18n-skip>${[...(tags.get(first) || [])].sort().map((value) => `<option value="${escapeHTML(value)}">${escapeHTML(value)}</option>`).join("")}<option value="__custom__">Custom…</option></select><button type="button" class="btn btn-sm" data-tag-add>Add</button></div><input type="hidden" id="${id}" value="${escapeHTML(pairs.join(", "))}"></div>${hint ? `<div class="field-hint">${hint}</div>` : ""}</div>`;
 }
 
-// Path list built from the same known paths, for fields that accept several.
-function pathPickerField(id, paths = [], label = "HIERARCHY PATHS", disabled = "") {
-  const known = knownScopePaths();
-  return `<div class="form-row"><label>${label}</label><div class="tag-picker" data-tag-picker="${id}"><div class="tag-chips" data-tag-chips data-i18n-skip>${paths.map((path) => tagChip(path)).join("")}</div><div class="tag-controls"><select data-tag-value data-i18n-skip ${disabled}>${known.map((path) => `<option value="${escapeHTML(path)}">${escapeHTML(path)}</option>`).join("")}<option value="__custom__">Custom…</option></select><button type="button" class="btn btn-sm" data-tag-add ${disabled}>Add</button></div><input type="hidden" id="${id}" value="${escapeHTML(paths.join(", "))}"></div></div>`;
+// A list of values picked from known ones, or typed: hierarchy paths, or the
+// service units a rule watches.
+function listPickerField(id, values = [], label = "HIERARCHY PATHS", disabled = "", known = knownScopePaths(), hint = "") {
+  return `<div class="form-row"><label>${label}</label><div class="tag-picker" data-tag-picker="${id}"><div class="tag-chips" data-tag-chips data-i18n-skip>${values.map((value) => tagChip(value)).join("")}</div><div class="tag-controls"><select data-tag-value data-i18n-skip ${disabled}>${known.map((value) => `<option value="${escapeHTML(value)}">${escapeHTML(value)}</option>`).join("")}<option value="__custom__">Custom…</option></select><button type="button" class="btn btn-sm" data-tag-add ${disabled}>Add</button></div><input type="hidden" id="${id}" value="${escapeHTML(values.join(", "))}"></div>${hint ? `<div class="field-hint">${hint}</div>` : ""}</div>`;
 }
 
 function tagChip(pair) {
@@ -4068,7 +4100,8 @@ function alertRuleFields(rule = {}) {
     ["<", "< below"],
     ["<=", "≤ at or below"],
   ];
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  const service = rule.kind === "service";
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${service ? "" : "selected"}>A metric reading</option><option value="service" ${service ? "selected" : ""}>Service state</option></select></div><div id="rule-service-fields" ${service ? "" : "hidden"}>${listPickerField("rule-units", rule.units || [], "SERVICE UNITS", "", state.reportedServices, "Fires when any of these systemd units is failed, stopped, restarting, or missing on a node. Each unit raises its own alert.")}</div><div id="rule-metric-fields" ${service ? "hidden" : ""}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Fixed readings by label, then each mount, disk and NIC a node reported under
 // its family, then a way to type a name no node has sent yet.
@@ -4080,9 +4113,26 @@ function metricSelect(selected) {
   return `<select id="rule-metric">${fixed.map((reading) => option(reading.name, reading.label)).join("")}${groups.map(({ reading, names }) => `<optgroup label="${escapeHTML(t(reading.label))}" data-i18n-skip>${names.map((name) => option(name, name)).join("")}</optgroup>`).join("")}<option value="__custom__">Another reading…</option></select>`;
 }
 function alertRulePayload(rule = {}) {
-  return {
+  const common = {
     ...rule,
     name: $("#rule-name").value,
+    duration: $("#rule-duration").value,
+    severity: $("#rule-severity").value,
+    scopePath: $("#rule-scope").value,
+    selector: keyValues($("#rule-selector").value),
+    enabled: $("#rule-enabled").value === "true",
+  };
+  if ($("#rule-kind").value === "service") {
+    // A unit typed into the box counts without pressing Add.
+    const typed = $("#rule-service-fields .tag-custom")?.value.trim();
+    const units = $("#rule-units").value.split(",").map((unit) => unit.trim()).filter(Boolean);
+    if (typed && !units.includes(typed)) units.push(typed);
+    return { ...common, kind: "service", units, metric: "", operator: "", threshold: 0 };
+  }
+  return {
+    ...common,
+    kind: "metric",
+    units: undefined,
     metric: $("#rule-metric").value,
     operator: $("#rule-operator").value,
     threshold:
@@ -4090,11 +4140,6 @@ function alertRulePayload(rule = {}) {
       (readingOf($("#rule-metric").value).unit === "rate"
         ? Number($("#rule-threshold-unit").value) || 1
         : 1),
-    duration: $("#rule-duration").value,
-    severity: $("#rule-severity").value,
-    scopePath: $("#rule-scope").value,
-    selector: keyValues($("#rule-selector").value),
-    enabled: $("#rule-enabled").value === "true",
   };
 }
 function alertSilenceFields(silence = {}) {
@@ -4758,7 +4803,7 @@ async function action(a, el) {
   else if (a === "create-scope")
     modal(
       "Create access scope",
-      `<div class="form-row"><label>SCOPE NAME</label><input id="scope-name" placeholder="e.g. DC-1 Production"></div>${pathPickerField("scope-path", [], "HIERARCHY PATHS")}${tagSelectorField("scope-tag", {})}`,
+      `<div class="form-row"><label>SCOPE NAME</label><input id="scope-name" placeholder="e.g. DC-1 Production"></div>${listPickerField("scope-path", [], "HIERARCHY PATHS")}${tagSelectorField("scope-tag", {})}`,
       "Create scope",
       false,
       async () => {
@@ -4786,7 +4831,7 @@ async function action(a, el) {
       disabled = scope.system ? "disabled" : "";
     modal(
       scope.system ? "System scope" : "Edit access scope",
-      `<div class="form-row"><label>SCOPE NAME</label><input id="scope-name" value="${escapeHTML(scope.name)}" ${disabled}></div>${pathPickerField("scope-path", scope.paths || [], "HIERARCHY PATHS", disabled)}${tagSelectorField("scope-tag", scope.tags || {})}${scope.system ? '<div class="warning-box">System scopes are immutable.</div>' : ""}`,
+      `<div class="form-row"><label>SCOPE NAME</label><input id="scope-name" value="${escapeHTML(scope.name)}" ${disabled}></div>${listPickerField("scope-path", scope.paths || [], "HIERARCHY PATHS", disabled)}${tagSelectorField("scope-tag", scope.tags || {})}${scope.system ? '<div class="warning-box">System scopes are immutable.</div>' : ""}`,
       scope.system ? "Close" : "Save",
       false,
       scope.system
@@ -7733,6 +7778,7 @@ async function refresh() {
     state.liveAlertRules = rules.items || [];
     state.metricCatalog = rules.metrics || [];
     state.reportedMetrics = rules.reportedMetrics || [];
+    state.reportedServices = rules.reportedServices || [];
 	    state.liveAlertSilences = silences.items || [];
 	    state.liveAlertInhibitions = inhibitions.items || [];
 	    state.liveNotificationChannels = notificationChannels.items || [];

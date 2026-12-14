@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -100,15 +101,8 @@ func validateAlertRule(rule domain.AlertRule) error {
 	if err := validateName(rule.Name); err != nil {
 		return err
 	}
-	if rule.Metric == "" || rule.Operator == "" || rule.Duration == "" {
-		return fmt.Errorf("metric, operator and duration are required")
-	}
-	reading, known := domain.LookupMetric(rule.Metric)
-	if !known {
-		return fmt.Errorf("unsupported metric")
-	}
-	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" {
-		return fmt.Errorf("unsupported operator")
+	if rule.Duration == "" {
+		return fmt.Errorf("duration is required")
 	}
 	duration, err := time.ParseDuration(rule.Duration)
 	if err != nil || duration < 0 || duration > 30*24*time.Hour {
@@ -117,6 +111,35 @@ func validateAlertRule(rule domain.AlertRule) error {
 	if rule.Severity != "warning" && rule.Severity != "critical" {
 		return fmt.Errorf("severity must be warning or critical")
 	}
+	for key, value := range rule.Selector {
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+			return fmt.Errorf("selector keys and values are required")
+		}
+	}
+	switch rule.Kind {
+	case "", domain.RuleKindMetric:
+		return validateMetricCondition(rule)
+	case domain.RuleKindService:
+		return validateServiceCondition(rule)
+	default:
+		return fmt.Errorf("kind must be metric or service")
+	}
+}
+
+func validateMetricCondition(rule domain.AlertRule) error {
+	if len(rule.Units) > 0 {
+		return fmt.Errorf("units belong to a service rule")
+	}
+	if rule.Metric == "" || rule.Operator == "" {
+		return fmt.Errorf("metric and operator are required")
+	}
+	reading, known := domain.LookupMetric(rule.Metric)
+	if !known {
+		return fmt.Errorf("unsupported metric")
+	}
+	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" {
+		return fmt.Errorf("unsupported operator")
+	}
 	// A share cannot exceed 100, nor a link state 1. A rate or a counter has no
 	// such ceiling: "the kernel has killed something twice" and "held off the
 	// CPU for 4,000,000 microseconds" are both ordinary numbers.
@@ -124,10 +147,35 @@ func validateAlertRule(rule domain.AlertRule) error {
 	if rule.Threshold < 0 || (capped && rule.Threshold > ceiling) {
 		return fmt.Errorf("threshold is outside the metric range")
 	}
-	for key, value := range rule.Selector {
-		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
-			return fmt.Errorf("selector keys and values are required")
+	return nil
+}
+
+// serviceUnitPattern is the character set systemd allows in a unit name.
+var serviceUnitPattern = regexp.MustCompile(`^[A-Za-z0-9:_.@\\-]{1,248}$`)
+
+// otherUnitTypes are suffixes of units the agent does not list: it reads
+// services only, so a rule on a timer or socket would report it absent forever.
+var otherUnitTypes = []string{".socket", ".timer", ".target", ".mount", ".automount", ".path", ".slice", ".scope", ".device", ".swap"}
+
+const maxRuleUnits = 32
+
+func validateServiceCondition(rule domain.AlertRule) error {
+	if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 {
+		return fmt.Errorf("a service rule has no metric, operator or threshold")
+	}
+	if len(rule.Units) == 0 || len(rule.Units) > maxRuleUnits {
+		return fmt.Errorf("a service rule watches 1 to %d units", maxRuleUnits)
+	}
+	seen := map[string]bool{}
+	for _, unit := range rule.Units {
+		if !serviceUnitPattern.MatchString(unit) || slices.ContainsFunc(otherUnitTypes, func(suffix string) bool { return strings.HasSuffix(unit, suffix) }) {
+			return fmt.Errorf("invalid service unit %q", unit)
 		}
+		name := domain.ServiceUnitName(unit)
+		if seen[name] {
+			return fmt.Errorf("service unit %q is listed twice", name)
+		}
+		seen[name] = true
 	}
 	return nil
 }
