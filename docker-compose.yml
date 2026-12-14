@@ -85,6 +85,8 @@ services:
       # invisible from inside the process, so TLS has to be declared: the
       # startup hardening check warns while this is unset or http://.
       KLOUDVIEW_PUBLIC_URL: ${KLOUDVIEW_PUBLIC_URL:-}
+      # Proxies whose X-Forwarded-* the agent installer reads; see docs/deployment.md.
+      KLOUDVIEW_TRUSTED_PROXIES: ${KLOUDVIEW_TRUSTED_PROXIES:-}
     ports:
       - "8080:8080"
     healthcheck:

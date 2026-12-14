@@ -465,17 +465,67 @@ func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
 	}
 	loadStep("inventories", started)
 	started = time.Now()
-	// Only the samples of resources the store holds. A pruned process keeps its
-	// rows until retention takes them, and reloading them would put a day of
-	// series for resources that no longer exist back into memory: about 14k
-	// in production, each one startup time and memory for nothing.
-	memory.mu.RLock()
-	known := make([]string, 0, len(memory.resources))
-	for id := range memory.resources {
-		known = append(known, id)
+	// Each resource's newest sample before serving: a VM's network counter
+	// and every rate and "increased" rule build on the previous sample, and
+	// without it a counter would start again from 0. The rest of the day is
+	// read by LoadRecentMetrics once the server is serving.
+	latest, err := p.latestMetrics(ctx, memory.resourceIDs())
+	if err != nil {
+		return nil, nil, err
 	}
-	memory.mu.RUnlock()
-	rows, err := p.pool.Query(ctx, `
+	loadStep("latest metrics", started, "resources", len(latest))
+	memory.mu.Lock()
+	memory.metrics = latest
+	memory.recentMetricsLoading = true
+	memory.mu.Unlock()
+	var accessData []byte
+	err = p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'access'`).Scan(&accessData)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, err
+	}
+	return memory, accessData, nil
+}
+
+// LoadRecentMetrics reads the last day of samples back into a store Load
+// returned, merging them under the samples that arrived since. It is the slow
+// part of a restart, two scans of the raw table, so it runs while the server
+// serves. It returns how many resources it read samples for.
+func (p *Postgres) LoadRecentMetrics(ctx context.Context, memory *Memory) (int, error) {
+	if !memory.RecentMetricsLoading() {
+		return 0, nil
+	}
+	loaded, err := p.recentMetrics(ctx, memory.resourceIDs())
+	if err != nil {
+		return 0, err
+	}
+	memory.mergeRecentMetrics(loaded)
+	return len(loaded), nil
+}
+
+// RecentMetrics is one resource's last day as LoadRecentMetrics reads it,
+// for answering from the database while that load runs.
+func (p *Postgres) RecentMetrics(ctx context.Context, resourceID string) ([]domain.MetricSample, error) {
+	loaded, err := p.recentMetrics(ctx, []string{resourceID})
+	return loaded[resourceID], err
+}
+
+// latestMetrics is each resource's newest sample of the last day.
+func (p *Postgres) latestMetrics(ctx context.Context, ids []string) (map[string][]domain.MetricSample, error) {
+	return p.queryMetrics(ctx, `
+SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values
+FROM unnest($1::text[]) AS r(id)
+CROSS JOIN LATERAL (
+    SELECT * FROM metric_samples
+    WHERE resource_id = r.id AND sampled_at >= now() - interval '24 hours'
+    ORDER BY sampled_at DESC
+    LIMIT 1
+) s`, ids)
+}
+
+// recentMetrics is the last day of the resources' samples: the last hour
+// raw and the 23 before it in 5-minute buckets.
+func (p *Postgres) recentMetrics(ctx context.Context, ids []string) (map[string][]domain.MetricSample, error) {
+	return p.queryMetrics(ctx, `
 WITH binned AS (
     SELECT resource_id,
            date_bin(interval '5 minutes', sampled_at, timestamptz '1970-01-01') AS sampled_at,
@@ -515,35 +565,27 @@ WITH binned AS (
 )
 SELECT resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values
 FROM retained
-ORDER BY resource_id, sampled_at`, known)
+ORDER BY resource_id, sampled_at`, ids)
+}
+
+func (p *Postgres) queryMetrics(ctx context.Context, query string, ids []string) (map[string][]domain.MetricSample, error) {
+	rows, err := p.pool.Query(ctx, query, ids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	metrics := map[string][]domain.MetricSample{}
 	for rows.Next() {
 		var sample domain.MetricSample
 		if err := rows.Scan(&sample.ResourceID, &sample.Timestamp, &sample.CPU, &sample.Memory, &sample.Disk, &sample.NetworkRx, &sample.NetworkTx, &sample.Values); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if len(sample.Values) == 0 {
 			sample.Values = nil
 		}
 		metrics[sample.ResourceID] = append(metrics[sample.ResourceID], sample)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	loadStep("recent metrics", started, "resources", len(metrics))
-	memory.mu.Lock()
-	memory.metrics = metrics
-	memory.mu.Unlock()
-	var accessData []byte
-	err = p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'access'`).Scan(&accessData)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, err
-	}
-	return memory, accessData, nil
+	return metrics, rows.Err()
 }
 
 func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) error {

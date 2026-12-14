@@ -53,7 +53,11 @@ type Memory struct {
 	// stream of every sample added.
 	pendingMetricsBase int
 	droppedMetrics     int
-	logLines           map[string][]domain.LogLine
+	// recentMetricsLoading is set while a restart is still reading the last
+	// day of samples back. Until then metrics holds each resource's newest
+	// sample and what arrived since.
+	recentMetricsLoading bool
+	logLines             map[string][]domain.LogLine
 	// logMinutes holds each node's counts by minute, oldest first.
 	logMinutes map[string][]nodeMinute
 	// logHeldSince is, per node, the start of the earliest report this
@@ -935,6 +939,55 @@ func compactMetrics(items []domain.MetricSample) []domain.MetricSample {
 		recent = recent[len(recent)-maxRawSamples:]
 	}
 	return append(archived, recent...)
+}
+
+// RecentMetricsLoading reports whether a restart is still reading the last
+// day of samples back. Until it has, a resource's series in memory is its
+// newest stored sample and what arrived since, and figures taken over the
+// day would be taken over minutes.
+func (s *Memory) RecentMetricsLoading() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.recentMetricsLoading
+}
+
+// resourceIDs are the resources the store holds, the ones a restart reads
+// samples back for. A pruned process keeps its rows until retention takes
+// them, and reloading them would put a day of series for resources that no
+// longer exist back into memory: about 14k in production, each one startup
+// time and memory for nothing.
+func (s *Memory) resourceIDs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ids := make([]string, 0, len(s.resources))
+	for id := range s.resources {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// mergeRecentMetrics puts the day read back from the database under what
+// arrived while it was read, and ends the loading. A sample at the same
+// instant as a live one gives way to it. A resource removed meanwhile stays
+// removed.
+func (s *Memory) mergeRecentMetrics(loaded map[string][]domain.MetricSample) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for resourceID, samples := range loaded {
+		if _, held := s.resources[resourceID]; !held {
+			continue
+		}
+		s.metrics[resourceID] = compactMetrics(append(samples, s.metrics[resourceID]...))
+	}
+	s.recentMetricsLoading = false
+}
+
+// MetricsWith is a resource's series with samples read from the database
+// merged under it, as mergeRecentMetrics would, without keeping them.
+func (s *Memory) MetricsWith(resourceID string, loaded []domain.MetricSample) []domain.MetricSample {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return compactMetrics(append(append([]domain.MetricSample(nil), loaded...), s.metrics[resourceID]...))
 }
 
 func (s *Memory) Metrics(resourceID string) []domain.MetricSample {

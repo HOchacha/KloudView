@@ -144,6 +144,14 @@ Group health includes direct members, the members of all descendant groups, and 
 
 `GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the fleet's CPU, Memory, and Disk per bucket for the specified interval. `resourceIds=a,b,…` (at most 1000) narrows the series to those hosts, such as one group's nodes; ids the caller may not read are left out rather than refused. The network summary provides the counter delta of the last two samples as bytes/sec.
 
+After a restart the server answers before it has read the last day of samples back from the database. It first reads each resource's newest sample, so counters, rates and `increased` rules carry on from it, then reads the rest of the day while it serves; the log says `recent metrics loaded in background` with how long it took. Until then:
+
+- `/metrics/timeseries` and `/utilization` carry `"loading": true`. A series covers only the minutes since the restart, and the console says the day is still loading.
+- `/utilization` judges no node on its day's average: each node's `recommendation` is `pending` instead of `ok`, `reclaim` or `scale`, and `series` and `forecast` are empty.
+- `GET /api/v1/resources/{id}/metrics` without `from`/`to` reads the day from the database and merges what arrived since over it. If that read fails, it answers with what memory holds and `"loading": true`.
+
+A failed read of the day is logged as a warning and retried every 30 s; the server keeps serving the samples that arrive.
+
 The fleet's figures are the same computation everywhere: `/metrics/summary` with no resource (also `metrics` in the overview), each `/metrics/timeseries` bucket, and the `fleet` and `groups` rollups of `/utilization`.
 
 - Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures. A sample whose resource the server no longer holds, such as a pruned process's reloaded after a restart, counts nowhere.
@@ -166,7 +174,7 @@ The fleet's figures are the same computation everywhere: `/metrics/summary` with
 
 A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs only, the interfaces sysfs does not list under `/sys/devices/virtual/net`. Bridges, bonds, VLANs, taps and veths are left out, because traffic crossing them is counted again on the NIC it leaves by. An agent that sees no physical NIC reports every non-loopback interface instead. The agent also sends each physical NIC's current rate in bytes/s as the named readings `net_rx_<nic>` and `net_tx_<nic>`, for up to 8 NICs. The NIC name is lowercased, and anything other than a letter or digit becomes `_`.
 
-`GET /api/v1/resources/{id}/metrics` returns the live in-memory series. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
+`GET /api/v1/resources/{id}/metrics` returns the live in-memory series: the last hour raw and the 23 before it in 5-minute buckets. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 
 `POST /api/v1/resources/bulk` changes tags and static group membership on up to 1000 resources: `{"resourceIds": [...], "setTags": {"k": "v"}, "removeTags": ["k"], "addToGroupId": "grp-..."}`. Only tags are patched -- name, type, health, and attributes are left as the server holds them. Each resource is authorized on its own (`resources:update` for tags, plus what a tag that decides access needs, see [Scope enforcement](#scope-enforcement), `groups:update` on the group and the resource for membership), and one refused or missing resource does not stop the rest: the response lists `updated` IDs and `failed` `{id, error}`. At most 32 tag changes; keys and values are non-blank and at most 128 characters; a key cannot be both set and removed; dynamic groups are refused with 409.
 
@@ -271,6 +279,11 @@ is on, so the count is what says whether anything took it.
 that put an agent on a host and take it off again. Neither needs authentication: the
 installer takes the enrollment token as an argument, so the URL carries no secret, and
 the uninstaller touches only the host it runs on.
+
+The installer names the server's address, taken from `KLOUDVIEW_PUBLIC_URL` or else
+from the request ([deployment.md](deployment.md#behind-a-tls-ingress)). An address that
+is not a plain `http`/`https` origin is answered `400 origin_unverified`, or `500` when
+it is `KLOUDVIEW_PUBLIC_URL` that does not fit, and never with a script.
 
 An agent's ID and node ID are derived from its hostname, so hostnames must be unique
 across the fleet. Enrollment carries the host's own machine ID, and a second machine
@@ -379,6 +392,12 @@ The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which la
 ```
 
 A metric rule on one of those readings neither fires nor resolves on that node, because the reading never arrives. An alert already firing from before stays firing. The node's watch list shows the rule as `unreadable`.
+
+`journalStorage` says whether the node keeps its journal across a reboot: `persistent` when journald writes this machine's journal under `/var/log/journal`, `volatile` when it writes it under `/run/log/journal`, which a reboot empties. It is absent when the agent finds neither, and agents older than the field do not send it; the console shows both as unknown.
+
+```json
+"journalStorage": "persistent"
+```
 
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
 

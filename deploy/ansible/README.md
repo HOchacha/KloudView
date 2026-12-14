@@ -21,6 +21,12 @@ ansible-playbook agents.yml
 anything. Building a local commit on the server instead is
 `-e kloudview_server_mode=source`, for development and the very first start.
 
+`agents.yml` also keeps each host's journal across reboots, so the logs that
+say why it went down survive it: the installer creates `/var/log/journal` when
+it is missing, leaving any `Storage=` the host already sets. Set
+`kloudview_agent_persistent_journal: false` to leave journald alone. See
+[Reboot logs](../../docs/agent-installation.md#reboot-logs).
+
 `test/run-tests.sh` runs the release mode and `rollback.yml` against fake
 docker and curl; it needs `ansible-playbook` and touches no host.
 

@@ -661,3 +661,53 @@ func TestTheSweepRewritesOnlyBucketsThatChanged(t *testing.T) {
 		t.Fatalf("the wrong bucket after the sweep = %v %v, want 30.5", cpu, ok)
 	}
 }
+
+// The day read back after a restart does not bring back a resource removed
+// while it was read, and a read that fails leaves the store saying it is
+// still loading, so readers keep answering from the database.
+func TestTheDayReadBackKeepsRemovalsAndSurvivesAFailedRead(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	at := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	for _, id := range []string{"node-kept", "node-removed"} {
+		memory.UpsertResource(domain.Resource{ID: id, Name: id, Type: domain.ResourceNode})
+		for minute := range 3 {
+			memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: at.Add(time.Duration(minute) * time.Minute), CPU: 10})
+		}
+	}
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := database.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(restored.Metrics("node-kept")); got != 1 {
+		t.Fatalf("samples before the day is read = %d, want the newest only", got)
+	}
+
+	closed, err := OpenPostgres(ctx, os.Getenv("KLOUDVIEW_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	if _, err := closed.LoadRecentMetrics(ctx, restored); err == nil || !restored.RecentMetricsLoading() {
+		t.Fatalf("a failed read = %v, loading %v; want an error and still loading", err, restored.RecentMetricsLoading())
+	}
+
+	// Removed after the read started and before it landed.
+	loaded, err := database.recentMetrics(ctx, restored.resourceIDs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.DeleteResource("node-removed"); err != nil {
+		t.Fatal(err)
+	}
+	restored.mergeRecentMetrics(loaded)
+	if got := len(restored.Metrics("node-kept")); got != 3 {
+		t.Fatalf("samples after the day is read = %d, want 3", got)
+	}
+	if got := restored.Metrics("node-removed"); len(got) != 0 {
+		t.Fatalf("a resource removed during the read came back with %d samples", len(got))
+	}
+}

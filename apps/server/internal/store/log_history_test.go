@@ -286,6 +286,11 @@ func TestAScopedLogReadDoesNotWalkOtherNodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Autovacuum would vacuum the busy node's day as it finds it, which can
+	// be while the reads are counted.
+	if _, err := seeded.pool.Exec(ctx, `ALTER TABLE log_lines SET (autovacuum_enabled = false)`); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	// A busy node's day, and a quiet node's one line from last week.
 	if _, err := seeded.pool.Exec(ctx, `
@@ -301,8 +306,10 @@ FROM generate_series(1, 86400) AS s`, now); err != nil {
 		t.Fatal(err)
 	}
 	seeded.Close()
+	// The log's own blocks, so neither a session starting up nor an
+	// autovacuum worker visiting the catalog counts.
 	blocks := func() int64 {
-		return settledStat(t, databaseURL, `SELECT blks_hit + blks_read FROM pg_stat_database WHERE datname = current_database()`)
+		return settledStat(t, databaseURL, `SELECT heap_blks_hit + heap_blks_read + idx_blks_hit + idx_blks_read FROM pg_statio_all_tables WHERE relname = 'log_lines'`)
 	}
 	before := blocks()
 
@@ -317,10 +324,9 @@ FROM generate_series(1, 86400) AS s`, now); err != nil {
 		}
 	}
 	database.Close()
-	// A session starting up touches about 1,000 blocks, and reading the
-	// quiet node's index a few more each time. Walking the busy node's day
-	// to find it is about 2,000 a read.
-	if touched := blocks() - before; touched > 2500 {
+	// Reading the quiet node's index is a few blocks a read. Walking the
+	// busy node's day to find it is about 2,000 a read.
+	if touched := blocks() - before; touched > 20*reads {
 		t.Fatalf("%d reads of one quiet node touched %d blocks", reads, touched)
 	}
 }
