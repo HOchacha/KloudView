@@ -1216,13 +1216,14 @@ func (s *Memory) ListAlerts() []domain.Alert {
 }
 
 // AlertHistory is every alert, deleted ones included, that was open at some
-// moment in [from, to), oldest first.
+// moment in [from, to), oldest first. An alert deleted while open counts as
+// open until its delete.
 func (s *Memory) AlertHistory(from, to time.Time) []domain.Alert {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	items := []domain.Alert{}
 	for _, item := range s.alerts {
-		if item.StartedAt.Before(to) && (item.ResolvedAt == nil || !item.ResolvedAt.Before(from)) {
+		if ended := item.EndedAt(); item.StartedAt.Before(to) && (ended == nil || !ended.Before(from)) {
 			items = append(items, item)
 		}
 	}

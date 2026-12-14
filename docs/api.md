@@ -250,11 +250,11 @@ Four exports hand an inspection its evidence. Each is a GET that answers JSON by
 | Endpoint | Permission | Rows |
 | --- | --- | --- |
 | `GET /api/v1/alerts/export` | `alerts:read`, filtered per target | Every alert open at some moment in the period, deleted ones included: `id`, `alert`, `ruleId`, `severity`, `target`, `targetId`, `unit`, `firedAt`, `resolvedAt`, `durationMinutes`, `status`, `silenced`, `silencedAt`, `deletedAt`. |
-| `GET /api/v1/agents/outages` | `alerts:read`, filtered per node | Each time an agent stopped reporting in the period: `hostname`, `agentId`, `disconnectedAt` (its last report), `recoveredAt` (the sweep that saw it report again, within 15 seconds), `durationMinutes`, `ongoing`. |
+| `GET /api/v1/agents/outages` | `alerts:read`, filtered per node | Each time an agent stopped reporting in the period: `hostname`, `agentId`, `disconnectedAt` (its last report), `recoveredAt` (the sweep that saw it report again, within 15 seconds), `durationMinutes`, `ongoing`, `deletedAt`. An outage whose alert was deleted before the agent returned has no recovery on record, so `recoveredAt` and `durationMinutes` are empty. |
 | `GET /api/v1/agents/coverage` | `resources:read`, filtered per node | Every agent: `hostname`, `agentId`, `status` (`online`, `offline`, `missing`), `version`, `lastSeenAt`, `capabilities`, `expected`. |
 | `GET /api/v1/alert-config/export` | `alert-rules:read`, filtered per scope | JSON only: rules, silences, inhibitions, notification channels and routes. |
 
-An ongoing alert or outage has no end time, and its duration runs to the moment of the export.
+An alert ends when it resolves, or when it is deleted while still open. An open alert or ongoing outage has no end time, and its duration runs to the moment of the export.
 
 `expected` on the coverage export is a list of hostnames separated by commas, spaces or newlines. A host matches an agent case-insensitively and by its short name, so `hv-01` finds `hv-01.example.local`. Each agent then says whether it was expected, and each expected host with no agent is a `missing` row. An agent outside the caller's scope is not listed, so an expected host it covers reads as missing; take the export from the Global scope.
 

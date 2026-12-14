@@ -121,3 +121,33 @@ test("attributes translate through patterns, not only exact entries", () => {
   }
   assert.deepEqual(attrs, { title: "최종 갱신 14:17:29", "aria-label": "테마" });
 });
+
+test("the inspection export dialogs have Korean", () => {
+  const strings = [
+    "Export history",
+    "Export config",
+    "Import config",
+    "Export coverage",
+    "Export outages",
+    "Export alert history",
+    "Export agent outages",
+    "Export agent coverage",
+    "Export alert config",
+    "Import alert config",
+    "EXPECTED HOSTS",
+    "Include channel secrets",
+    "Only an administrator can include them.",
+    "ALERT CONFIG FILE",
+    "Check file",
+    "Import",
+    "Replace",
+    "Skip",
+    "FROM",
+    "TO",
+    "FORMAT",
+    "Download",
+    "Import complete",
+  ];
+  const ko = inLang("ko", () => strings.map(translateLive));
+  for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
+});

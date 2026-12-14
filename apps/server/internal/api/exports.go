@@ -165,8 +165,8 @@ func (s *Server) exportAlerts(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		end := now
-		if alert.ResolvedAt != nil {
-			end = *alert.ResolvedAt
+		if ended := alert.EndedAt(); ended != nil {
+			end = *ended
 		}
 		items = append(items, alertRecord{
 			ID: alert.ID, Alert: alert.Name, RuleID: alert.RuleID, Severity: alert.Severity,
@@ -196,12 +196,13 @@ type outageRecord struct {
 	RecoveredAt     string `json:"recoveredAt"`
 	DurationMinutes string `json:"durationMinutes"`
 	Ongoing         bool   `json:"ongoing"`
+	DeletedAt       string `json:"deletedAt"`
 }
 
-var outageRecordColumns = []string{"hostname", "agentId", "disconnectedAt", "recoveredAt", "durationMinutes", "ongoing"}
+var outageRecordColumns = []string{"hostname", "agentId", "disconnectedAt", "recoveredAt", "durationMinutes", "ongoing", "deletedAt"}
 
 func (o outageRecord) cells() []string {
-	return []string{o.Hostname, o.AgentID, o.DisconnectedAt, o.RecoveredAt, o.DurationMinutes, yesNo(o.Ongoing)}
+	return []string{o.Hostname, o.AgentID, o.DisconnectedAt, o.RecoveredAt, o.DurationMinutes, yesNo(o.Ongoing), o.DeletedAt}
 }
 
 // exportOutages reads disconnections from the "Agent stopped reporting"
@@ -225,15 +226,17 @@ func (s *Server) exportOutages(w http.ResponseWriter, r *http.Request) {
 		if agent, known := s.store.Agent(agentID); known {
 			hostname = agent.Hostname
 		}
-		end := now
-		if alert.ResolvedAt != nil {
-			end = *alert.ResolvedAt
+		record := outageRecord{Hostname: hostname, AgentID: agentID, DisconnectedAt: query.at(&alert.StartedAt), RecoveredAt: query.at(alert.ResolvedAt), DeletedAt: query.at(alert.DeletedAt)}
+		switch {
+		case alert.ResolvedAt != nil:
+			record.DurationMinutes = minutes(alert.ResolvedAt.Sub(alert.StartedAt))
+		case alert.DeletedAt == nil:
+			record.Ongoing = true
+			record.DurationMinutes = minutes(now.Sub(alert.StartedAt))
 		}
-		items = append(items, outageRecord{
-			Hostname: hostname, AgentID: agentID,
-			DisconnectedAt: query.at(&alert.StartedAt), RecoveredAt: query.at(alert.ResolvedAt),
-			DurationMinutes: minutes(end.Sub(alert.StartedAt)), Ongoing: alert.ResolvedAt == nil,
-		})
+		// Deleted before the agent returned: the recovery was never recorded,
+		// and the row says so by leaving it and the duration empty.
+		items = append(items, record)
 	}
 	writeExport(w, "agent-outages", query, true, outageRecordColumns, items, outageRecord.cells)
 }

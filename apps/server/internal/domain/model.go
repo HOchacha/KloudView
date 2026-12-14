@@ -199,6 +199,15 @@ type Alert struct {
 	DeletedAt *time.Time `json:"deletedAt,omitempty"`
 }
 
+// EndedAt is when the alert stopped being open: resolved, or deleted while it
+// was still open. Nil while it is open.
+func (a Alert) EndedAt() *time.Time {
+	if a.ResolvedAt != nil {
+		return a.ResolvedAt
+	}
+	return a.DeletedAt
+}
+
 // AlertHistoryRetention is how long a deleted alert stays in the history.
 // An inspection asks about the past year, so this covers a year and a margin.
 const AlertHistoryRetention = 400 * 24 * time.Hour

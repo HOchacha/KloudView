@@ -17,6 +17,11 @@ func TestADeletedAlertSurvivesARestartAndExpiresAfterRetention(t *testing.T) {
 	if err := memory.DeleteAlert("alert-a"); err != ErrNotFound {
 		t.Fatalf("second delete = %v, want ErrNotFound", err)
 	}
+	// Deleted while open, it ended at the delete: a later period does not
+	// see it as still open.
+	if later := memory.AlertHistory(time.Now().UTC().Add(time.Minute), time.Now().UTC().Add(time.Hour)); len(later) != 0 {
+		t.Fatalf("history after the delete = %+v, want none", later)
+	}
 	data, err := memory.MarshalState(false)
 	if err != nil {
 		t.Fatal(err)

@@ -74,6 +74,11 @@ export const actionPermissions = {
   "create-route": ["alert-rules", "create"],
   "edit-route": ["alert-rules", "update"],
   "delete-route": ["alert-rules", "delete"],
+  "export-alerts": ["alerts", "read"],
+  "export-outages": ["alerts", "read"],
+  "export-coverage": ["resources", "read"],
+  "export-alert-config": ["alert-rules", "read"],
+  "import-alert-config": ["alert-rules", "update"],
 };
 
 // Permissions can() asks about directly rather than through a [data-action]
@@ -81,6 +86,7 @@ export const actionPermissions = {
 export const directPermissions = [
   ["relations", "create"],
   ["relations", "delete"],
+  ["alert-rules", "read-secrets"],
 ];
 
 // Every permission the console needs a decision for, deduplicated.
