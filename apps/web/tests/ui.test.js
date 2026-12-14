@@ -13,7 +13,9 @@ import {
   chartMarks,
   escapeHTML,
   failureCard,
+  fleetVerdict,
   formatBytes,
+  guestTags,
   networkShares,
   uplinkRates,
   heatmapTier,
@@ -327,4 +329,67 @@ test("familyChoices offers reported per-mount and per-NIC names under their fami
     ],
   );
   assert.deepEqual(familyChoices(catalog, [], "cpu"), []);
+});
+
+test("guestTags counts a node's guests as separate tags", () => {
+  const html = guestTags([
+    { type: "vm" },
+    { type: "container" },
+    { type: "vm" },
+    { type: "process" },
+  ]);
+  assert.match(html, /^<div class="map-node-kids">/);
+  // One tag per kind, each its own text node so translation sees it whole.
+  assert.deepEqual(
+    [...html.matchAll(/<span class="map-kid-tag">([^<]*)<\/span>/g)].map((m) => m[1]),
+    ["2 VM", "1 CT"],
+  );
+  assert.equal(guestTags([{ type: "container" }]).match(/map-kid-tag/g).length, 1);
+  assert.equal(guestTags([]), "");
+  assert.equal(guestTags(undefined), "");
+});
+
+test("fleetVerdict says nothing is healthy before the first load lands", () => {
+  const verdict = fleetVerdict(null, [], []);
+  assert.equal(verdict.level, "pending");
+  assert.equal(verdict.title, "Loading fleet status");
+  assert.equal(verdict.target, null);
+  // Every figure waits; none reads as a count of zero or a clean 100%.
+  assert.deepEqual(
+    verdict.stats.map((stat) => stat.value),
+    ["—", "—", "—", "—", "—"],
+  );
+});
+
+test("fleetVerdict tells a loaded empty fleet apart from loading and from healthy", () => {
+  const verdict = fleetVerdict({ total: 0 }, [], []);
+  assert.equal(verdict.level, "pending");
+  assert.equal(verdict.title, "No resources reporting");
+  assert.equal(verdict.stats[0].value, "—");
+  assert.equal(verdict.stats[3].value, "0/0");
+});
+
+test("fleetVerdict reads a reporting fleet", () => {
+  const agents = [{ status: "online" }, { status: "offline" }];
+  const healthy = fleetVerdict({ total: 4, healthy: 4 }, [], agents);
+  assert.equal(healthy.level, "ok");
+  assert.equal(healthy.title, "All systems operational");
+  assert.equal(healthy.sub, "4 resources reporting");
+  assert.equal(healthy.stats[0].value, "100%");
+  assert.equal(healthy.stats[3].value, "1/2");
+
+  const failing = fleetVerdict(
+    { total: 200, healthy: 199, critical: 1, activeIncidents: 1 },
+    [{ status: "silenced" }],
+    agents,
+  );
+  assert.equal(failing.level, "critical");
+  assert.equal(failing.target, "incidents");
+  assert.equal(failing.sub, "1 critical · 1 active incident · 1 alert silenced");
+  // One bad resource in two hundred is not rounded up to a clean bill.
+  assert.equal(failing.stats[0].value, "99%");
+
+  const muted = fleetVerdict({ total: 3, healthy: 3 }, [{ status: "silenced" }], agents);
+  assert.equal(muted.level, "warn");
+  assert.equal(muted.title, "Alerts are silenced");
 });

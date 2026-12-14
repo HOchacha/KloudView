@@ -1,5 +1,5 @@
 import { api, apiCollection } from "./api.js";
-import { card, icon, kpi, pageHead, renderShell } from "./components.js";
+import { card, checkPicker, icon, kpi, pageHead, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import { getLang, setLang, t, translateLive } from "./i18n.js";
@@ -18,11 +18,13 @@ import {
   chunked,
   settleEach,
   failureCard,
+  fleetVerdict,
   maintenanceWindows,
   windowFrom,
   heatmapTier,
   incidentTitleFor,
   formatBytes,
+  guestTags,
   keyValues,
   localDateTime,
   networkShares,
@@ -92,6 +94,8 @@ function overviewGroups() {
     : [];
 }
 function groupCards() {
+  if (!state.liveOverview)
+    return `<div class="card-body"><span class="sk sk-chart"></span></div>`;
   let cards = overviewGroups();
   if (!cards.length)
     return `<div class="card-body"><div class="empty">No groups configured</div></div>`;
@@ -104,6 +108,8 @@ function groupCards() {
 }
 
 function attention() {
+  if (!state.liveOverview)
+    return `<div class="attention-list"><span class="sk sk-line"></span></div>`;
   // Action list: active alerts plus unhealthy resources that have no alert.
   let alerts = state.apiOnline
     ? state.liveAlerts.filter(
@@ -289,7 +295,9 @@ function networkChart() {
 
 function liveResourceKpis() {
   let m = state.liveMetrics;
-  if (!m || !m.count) return "";
+  if (!m)
+    return `<div class="section-label">Live telemetry</div><div class="grid kpis">${["LIVE CPU", "LIVE MEMORY", "LIVE DISK", "NETWORK RX", "NETWORK TX"].map((label) => kpi(label, '<span class="sk sk-line"></span>', "Waiting for data")).join("")}</div>`;
+  if (!m.count) return "";
   let fmt = (v) => Number(v || 0).toFixed(1) + "%";
   return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${m.count} reporting resources · ${m.observedAt ? new Date(m.observedAt).toLocaleTimeString() : "waiting"}</div><div class="grid kpis">${/* These are the mean across reporting resources, which is a different number
       from the core-weighted figure in Capacity & usage further down the page.
@@ -297,53 +305,17 @@ function liveResourceKpis() {
 }
 // Verdict banner: current overall state.
 function statusHero() {
-  let o = state.liveOverview || {};
-  // Resource health leaves silenced alerts out, so the verdict counts them
-  // separately rather than reading all-clear.
-  const muted = (state.liveAlerts || []).filter((a) => a.status === "silenced").length;
-  const mutedLabel = muted ? `${muted} alert${muted === 1 ? "" : "s"} silenced` : "";
-  let crit = o.critical || 0,
-    warn = o.warning || 0,
-    inc = o.activeIncidents || 0,
-    unknown = o.unknown || 0,
-    total = o.total || 0,
-    healthy = o.healthy ?? Math.max(0, total - crit - warn - unknown),
-    online = state.liveAgents.filter((a) => a.status === "online").length,
-    agents = state.liveAgents.length,
-    level = crit || inc ? "critical" : warn || muted ? "warn" : "ok",
-    glyph = level === "critical" ? "✕" : level === "warn" ? "!" : "✓",
-    verdict =
-      level === "critical"
-        ? "Action required"
-        : level === "warn"
-          ? warn
-            ? "Warnings to review"
-            : "Alerts are silenced"
-          : "All systems operational",
-    sub =
-      level === "critical"
-        ? `${crit} critical · ${inc} active incident${inc === 1 ? "" : "s"}${mutedLabel ? ` · ${mutedLabel}` : ""}`
-        : level === "warn"
-          ? warn
-            ? // Any resource type can carry a warning -- today's are zombie
-              // processes, not nodes, so the banner does not say "nodes".
-              `${warn} warning${warn === 1 ? "" : "s"} across the fleet${mutedLabel ? ` · ${mutedLabel}` : ""}`
-            : `${mutedLabel} · the condition is still there`
-          : `${total} resources reporting`,
-    // 100% is reserved for nothing unhealthy and 0% for nothing healthy; every
-    // mixed state clamps to 1-99 rather than rounding into either.
-    healthPct = !total
-      ? 100
-      : healthy === total
-        ? 100
-        : healthy === 0
-          ? 0
-          : Math.min(99, Math.max(1, Math.round((healthy / total) * 100))),
-    // Banner target: incidents when open, else alerts.
-    target = inc ? "incidents" : crit || warn ? "alerts" : null,
-    stat = (value, label, cls = "") =>
-      `<div class="hero-stat"><div class="hs-value ${cls}">${value}</div><div class="hs-label">${label}</div></div>`;
-  return `<div class="status-hero ${level}${target ? " clickable" : ""}"${target ? ` data-page="${target}"` : ""}><div class="hero-verdict"><span class="hero-glyph">${glyph}</span><div><div class="hero-title">${verdict}${target ? ' <span class="hero-cta">→</span>' : ""}</div><div class="hero-sub">${sub}</div></div></div><div class="hero-stats">${stat(healthPct + "%", "Healthy")}${stat(warn, "Warning", warn ? "warn" : "")}${stat(crit, "Critical", crit ? "critical" : "")}${stat(`${online}/${agents}`, "Agents online")}${stat(inc, "Incidents", inc ? "critical" : "")}</div></div>`;
+  const { level, glyph, title, sub, target, stats } = fleetVerdict(
+    state.liveOverview,
+    state.liveAlerts,
+    state.liveAgents,
+  );
+  return `<div class="status-hero ${level}${target ? " clickable" : ""}"${target ? ` data-page="${target}"` : ""}><div class="hero-verdict"><span class="hero-glyph">${glyph}</span><div><div class="hero-title">${title}${target ? ' <span class="hero-cta">→</span>' : ""}</div><div class="hero-sub">${sub}</div></div></div><div class="hero-stats">${stats
+    .map(
+      (stat) =>
+        `<div class="hero-stat"><div class="hs-value ${stat.tone}">${stat.value}</div><div class="hs-label">${escapeHTML(stat.label)}</div></div>`,
+    )
+    .join("")}</div></div>`;
 }
 
 function capacitySummary() {
@@ -1436,8 +1408,6 @@ function infraMapPage() {
     const kids = (outgoing.get(n.id) || [])
       .map((id) => resources.get(id))
       .filter((k) => k && ["vm", "container"].includes(k.type));
-    const vmN = kids.filter((k) => k.type === "vm").length;
-    const ctrN = kids.filter((k) => k.type === "container").length;
     const open = state.mapExpanded.has(n.id);
     const childChips =
       open && kids.length
@@ -1448,10 +1418,7 @@ function infraMapPage() {
             )
             .join("")}</div>`
         : "";
-    const summary = [vmN ? `${vmN} VM` : "", ctrN ? `${ctrN} CT` : ""]
-      .filter(Boolean)
-      .join(" · ");
-    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-label="Toggle children">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${summary ? `<div class="map-node-kids muted">${summary}</div>` : ""}${childChips}</div>`;
+    return `<div class="map-node ${tileState(n)}"><div class="map-node-head"><span class="map-node-name" data-live-resource="${n.id}">${escapeHTML(n.name)}</span>${kids.length ? `<button class="map-expand" data-map-expand="${n.id}" aria-label="Toggle children">${open ? "−" : "+"}</button>` : ""}</div><div class="map-node-meta"><div class="map-meta-row three"><span class="mono">CPU ${cpu.toFixed(0)}%</span><span class="mono">MEM ${mem.toFixed(0)}%</span><span class="mono">DSK ${disk.toFixed(0)}%</span></div><div class="map-meta-row two"><span class="mono">NET↓ ${formatBytes(rx)}/s</span><span class="mono">NET↑ ${formatBytes(tx)}/s</span></div></div>${guestTags(kids)}${childChips}</div>`;
   };
 
   // Name/group text filter combined with a load-state filter.
@@ -3206,72 +3173,48 @@ function modal(
     ["#rule-threshold", "#rule-duration"].forEach((s) => $(s) && ($(s).oninput = preview));
     changed();
   }
-  // Option filters: rebuild the list from the full set, always keeping the
-  // options already chosen so a filtered-out selection is never dropped.
-  document.querySelectorAll("[data-option-filter]").forEach((input) => {
-    const select = $(`#${input.dataset.optionFilter}`);
-    if (!select) return;
-    const all = [...select.options].map((option) => ({
-      value: option.value,
-      text: option.textContent,
-    }));
-    input.oninput = () => {
-      const query = input.value.trim().toLowerCase();
-      const chosen = new Set(
-        [...select.selectedOptions].map((option) => option.value),
-      );
-      select.innerHTML = all
-        .filter(
-          (option) =>
-            chosen.has(option.value) ||
-            !query ||
-            option.text.toLowerCase().includes(query),
-        )
-        .map(
-          (option) =>
-            `<option value="${escapeHTML(option.value)}" ${chosen.has(option.value) ? "selected" : ""}>${escapeHTML(option.text)}</option>`,
-        )
-        .join("");
-    };
-  });
-  // Member picker: filter by text and type without rebuilding the list, so a
-  // resource stays selected while the filter moves around it.
-  const memberSearch = $("#member-search");
-  if (memberSearch) {
-    const options = [...document.querySelectorAll(".member-option")];
-    const count = $("#member-count");
-    let type = "";
+  // Checkbox pickers: filter by text, kind, and "selected" without
+  // rebuilding the list, so a tick stays while the filter moves around it.
+  document.querySelectorAll("#modal-root [data-picker]").forEach((picker) => {
+    const rows = [...picker.querySelectorAll("[data-picker-row]")];
+    const search = picker.querySelector("[data-picker-search]");
+    const only = picker.querySelector("[data-picker-only]");
+    const count = picker.querySelector("[data-picker-count]");
+    const kindChips = [...picker.querySelectorAll("[data-picker-kind]")];
+    let kind = "";
     const apply = () => {
-      const query = memberSearch.value.trim().toLowerCase();
+      const query = search.value.trim().toLowerCase();
+      const onlyPicked = only.classList.contains("active");
       let shown = 0;
-      for (const option of options) {
+      for (const row of rows) {
         const visible =
-          (!type || option.dataset.memberType === type) &&
-          (!query || option.dataset.memberText.includes(query));
-        option.hidden = !visible;
+          (!kind || row.dataset.kind === kind) &&
+          (!onlyPicked || row.querySelector("input").checked) &&
+          (!query || row.dataset.text.includes(query));
+        row.hidden = !visible;
         if (visible) shown += 1;
       }
-      const selected = options.filter((o) => o.querySelector("input").checked).length;
+      const selected = rows.filter((row) => row.querySelector("input").checked).length;
       count.textContent = translateLive(
         `${shown} shown${selected ? ` · ${selected} selected` : ""}`,
       );
     };
-    memberSearch.oninput = apply;
-    document.querySelectorAll("[data-member-filter]").forEach((chip) => {
+    search.oninput = apply;
+    kindChips.forEach((chip) => {
       chip.onclick = () => {
-        type = chip.dataset.memberFilter;
-        document
-          .querySelectorAll("[data-member-filter]")
-          .forEach((other) => other.classList.toggle("active", other === chip));
+        kind = chip.dataset.pickerKind;
+        kindChips.forEach((other) => other.classList.toggle("active", other === chip));
         apply();
       };
     });
+    only.onclick = () => {
+      only.classList.toggle("active");
+      apply();
+    };
     // A selection made under one filter has to stay visible in the count.
-    document
-      .querySelectorAll("[data-member-resource]")
-      .forEach((box) => box.addEventListener("change", apply));
+    rows.forEach((row) => row.querySelector("input").addEventListener("change", apply));
     apply();
-  }
+  });
 
   // "Custom…" on a plain select swaps it for a text box carrying the same id,
   // so payload builders keep reading one field.
@@ -3507,10 +3450,51 @@ function bindingPayload() {
     expiresAt: expires ? new Date(expires).toISOString() : null,
   };
 }
-// Search box for a long option list. The select keeps its id, so payload
-// builders are unchanged.
-function optionFilter(id, placeholder = "Filter…") {
-  return `<input class="option-filter" data-option-filter="${id}" placeholder="${placeholder}" autocomplete="off">`;
+// Values ticked in one checkPicker.
+function pickerValues(name) {
+  return [
+    ...document.querySelectorAll(`[data-picker="${name}"] [data-picker-row] input:checked`),
+  ].map((input) => input.value);
+}
+// Resource rows for checkPicker; the id disambiguates the repeats a fleet is
+// full of -- several processes share a name, and only the id says which.
+const RESOURCE_KINDS = [
+  ["node", "Node"],
+  ["hypervisor", "Hypervisor"],
+  ["vm", "VM"],
+  ["container", "Container"],
+  ["process", "Process"],
+  ["gone", "Gone"],
+];
+function resourcePickItems(resources, checked = new Set()) {
+  return resources.map((r) => ({
+    value: r.id,
+    title: r.name,
+    sub: `${t(TYPE_LABELS[r.type] || r.type)} · ${resourceIdentity(r)}`,
+    kind: r.type,
+    text: [r.name, r.type, r.id, resourceIdentity(r)].join(" "),
+    checked: checked.has(r.id),
+  }));
+}
+
+const ALERT_KINDS = [
+  ["firing", "Firing"],
+  ["acknowledged", "Acknowledged"],
+  ["silenced", "Silenced"],
+  ["resolved", "Resolved"],
+];
+// An incident's resources may name one that has since gone -- a container the
+// kernel killed is exactly the case, and it is the one the incident is about.
+// It stays listed and ticked: the timeline pulls activity by resource, so
+// dropping it would lose sight of the thing that failed.
+function incidentResourceItems(checked) {
+  const listed = new Set(state.liveResources.map((resource) => resource.id));
+  return [
+    ...resourcePickItems(state.liveResources, checked),
+    ...[...checked]
+      .filter((id) => !listed.has(id))
+      .map((id) => ({ value: id, title: id, sub: t("no longer running"), kind: "gone", text: id, checked: true })),
+  ];
 }
 
 // How a threshold reads in each unit of the server's metric catalog.
@@ -5178,15 +5162,9 @@ async function action(a, el) {
     );
     if (!incident) return;
     const selected = new Set(incident.resourceIds || []);
-    const resourceOptions = state.liveResources
-      .map(
-        (resource) =>
-          `<option value="${escapeHTML(resource.id)}" ${selected.has(resource.id) ? "selected" : ""}>${escapeHTML(resource.name)} · ${escapeHTML(resource.type)}</option>`,
-      )
-      .join("");
     modal(
       "Edit incident",
-      `<div class="form-row"><label>TITLE</label><input id="incident-title" value="${escapeHTML(incident.title || "")}"></div><div class="form-row"><label>SEVERITY</label><select id="incident-severity"><option value="critical" ${incident.severity === "critical" ? "selected" : ""}>Critical</option><option value="warning" ${incident.severity === "warning" ? "selected" : ""}>Warning</option></select></div>${selectField("incident-commander", "COMMANDER", knownSubjects(), incident.commander || "", { custom: true, skipI18n: true })}<div class="form-row"><label>AFFECTED RESOURCES</label>${optionFilter("incident-resources", "Filter resources…")}<select id="incident-resources" multiple size="6" data-i18n-skip>${resourceOptions}</select><div class="field-hint">Hold Ctrl or Cmd to select more than one.</div></div><div class="form-row"><label>DESCRIPTION</label><textarea id="incident-description">${escapeHTML(incident.description || "")}</textarea></div>`,
+      `<div class="form-row"><label>TITLE</label><input id="incident-title" value="${escapeHTML(incident.title || "")}"></div><div class="form-row"><label>SEVERITY</label><select id="incident-severity"><option value="critical" ${incident.severity === "critical" ? "selected" : ""}>Critical</option><option value="warning" ${incident.severity === "warning" ? "selected" : ""}>Warning</option></select></div>${selectField("incident-commander", "COMMANDER", knownSubjects(), incident.commander || "", { custom: true, skipI18n: true })}<div class="form-row"><label>AFFECTED RESOURCES</label>${checkPicker("incident-resources", incidentResourceItems(selected), RESOURCE_KINDS)}</div><div class="form-row"><label>DESCRIPTION</label><textarea id="incident-description">${escapeHTML(incident.description || "")}</textarea></div>`,
       "Save incident",
       false,
       async () => {
@@ -5198,9 +5176,7 @@ async function action(a, el) {
             severity: $("#incident-severity").value,
             commander: $("#incident-commander").value,
             description: $("#incident-description").value,
-            resourceIds: [...$("#incident-resources").selectedOptions].map(
-              (option) => option.value,
-            ),
+            resourceIds: pickerValues("incident-resources"),
           }),
         });
         await hydrate();
@@ -5246,35 +5222,19 @@ async function action(a, el) {
       : fromAlerts.length
         ? "warning"
         : "critical";
-    const listed = new Set(state.liveResources.map((resource) => resource.id));
-    let resourceOptions = state.liveResources
-        .map(
-          (resource) =>
-            `<option value="${escapeHTML(resource.id)}" ${seededResources.has(resource.id) ? "selected" : ""}>${escapeHTML(resource.name)} · ${escapeHTML(resource.type)}</option>`,
-        )
-        .join("") +
-        // An alert can name a resource that has since gone — a container the
-        // kernel killed is exactly the case, and it is the one the incident
-        // is about. Dropping it from the list would take it out of the
-        // incident's resources, and the timeline pulls activity by resource,
-        // so the response would lose sight of the thing that failed.
-        [...seededResources]
-          .filter((id) => !listed.has(id))
-          .map(
-            (id) =>
-              `<option value="${escapeHTML(id)}" selected>${escapeHTML(id)} · no longer running</option>`,
-          )
-          .join(""),
-      alertOptions = state.liveAlerts
-        .filter((alert) => alert.status !== "resolved" || seededAlerts.has(alert.id))
-        .map(
-          (alert) =>
-            `<option value="${escapeHTML(alert.id)}" ${seededAlerts.has(alert.id) ? "selected" : ""}>${escapeHTML(alert.name)} · ${escapeHTML(alert.resourceId)}</option>`,
-        )
-        .join("");
+    const alertItems = state.liveAlerts
+      .filter((alert) => alert.status !== "resolved" || seededAlerts.has(alert.id))
+      .map((alert) => ({
+        value: alert.id,
+        title: alert.name,
+        sub: `${t(alert.severity)} · ${t(alert.status)} · ${alert.resourceId}`,
+        kind: alert.status,
+        text: [alert.name, alert.resourceId, alert.severity, alert.status].join(" "),
+        checked: seededAlerts.has(alert.id),
+      }));
     modal(
       "Declare incident",
-      `<div class="form-row"><label>TITLE</label><input id="incident-title" value="${escapeHTML(incidentTitleFor(fromAlerts))}" placeholder="Customer-facing impact"></div><div class="form-row"><label>SEVERITY</label><select id="incident-severity"><option value="critical" ${seededSeverity === "critical" ? "selected" : ""}>Critical</option><option value="warning" ${seededSeverity === "warning" ? "selected" : ""}>Warning</option></select></div><div class="form-row"><label>AFFECTED RESOURCES</label>${optionFilter("incident-resource", "Filter resources…")}<select id="incident-resource" multiple size="5" data-i18n-skip>${resourceOptions}</select><div class="field-hint">Hold Ctrl or Cmd to select more than one.</div></div><div class="form-row"><label>RELATED ALERTS</label>${optionFilter("incident-alert", "Filter alerts…")}<select id="incident-alert" multiple size="4" data-i18n-skip>${alertOptions || '<option value="" disabled>No open alerts</option>'}</select></div>${selectField("incident-commander", "COMMANDER", knownSubjects(), state.subject, { custom: true, skipI18n: true })}<div class="form-row"><label>DESCRIPTION</label><textarea id="incident-description"></textarea></div>`,
+      `<div class="form-row"><label>TITLE</label><input id="incident-title" value="${escapeHTML(incidentTitleFor(fromAlerts))}" placeholder="Customer-facing impact"></div><div class="form-row"><label>SEVERITY</label><select id="incident-severity"><option value="critical" ${seededSeverity === "critical" ? "selected" : ""}>Critical</option><option value="warning" ${seededSeverity === "warning" ? "selected" : ""}>Warning</option></select></div><div class="form-row"><label>AFFECTED RESOURCES</label>${checkPicker("incident-resources", incidentResourceItems(seededResources), RESOURCE_KINDS)}</div><div class="form-row"><label>RELATED ALERTS</label>${checkPicker("incident-alerts", alertItems, ALERT_KINDS, { placeholder: "Filter alerts…", empty: "No open alerts" })}</div>${selectField("incident-commander", "COMMANDER", knownSubjects(), state.subject, { custom: true, skipI18n: true })}<div class="form-row"><label>DESCRIPTION</label><textarea id="incident-description"></textarea></div>`,
       "Declare incident",
       false,
       async () => {
@@ -5286,12 +5246,8 @@ async function action(a, el) {
             status: "declared",
             commander: $("#incident-commander").value,
             description: $("#incident-description").value,
-            resourceIds: [...$("#incident-resource").selectedOptions].map(
-              (option) => option.value,
-            ),
-            alertIds: [...$("#incident-alert").selectedOptions]
-              .map((option) => option.value)
-              .filter(Boolean),
+            resourceIds: pickerValues("incident-resources"),
+            alertIds: pickerValues("incident-alerts"),
           }),
         });
         state.alertsPicked = [];
@@ -5864,24 +5820,6 @@ async function action(a, el) {
       })
       .join("");
     let pool = state.liveResources.filter((r) => !existingIDs.has(r.id));
-    // Chips only for the types actually present, in the hierarchy's own order.
-    let types = ["node", "hypervisor", "vm", "container", "process"].filter((t) =>
-      pool.some((r) => r.type === t),
-    );
-    let memberFilter = `<div class="filterbar member-filter"><input id="member-search" placeholder="Filter by name, type, or id…" autocomplete="off"><button type="button" class="filter-chip active" data-member-filter="">All ${pool.length}</button>${types
-      .map(
-        (t) =>
-          `<button type="button" class="filter-chip" data-member-filter="${t}">${TYPE_LABELS[t] || t} ${pool.filter((r) => r.type === t).length}</button>`,
-      )
-      .join("")}<span class="result-count" id="member-count"></span></div>`;
-    // The id disambiguates the repeats a fleet is full of -- several processes
-    // share a name, and only the id says which host and pid.
-    let candidates = pool
-      .map(
-        (r) =>
-          `<label class="relation-node member-option" data-member-type="${escapeHTML(r.type)}" data-member-text="${escapeHTML(`${escapeHTML(r.name)} ${r.type} ${r.id} ${resourceIdentity(r)}`.toLowerCase())}"><input type="checkbox" data-member-resource value="${escapeHTML(r.id)}"><div><b>${escapeHTML(r.name)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(t(TYPE_LABELS[r.type] || r.type))} · ${escapeHTML(resourceIdentity(r))}</div></div></label>`,
-      )
-      .join("");
     modal(
       `Manage members · ${escapeHTML(group.name)}`,
       `${
@@ -5892,19 +5830,14 @@ async function action(a, el) {
               .map(([k, v]) => `${k}=${v}`)
               .join(", ")}</div>`
           : ""
-      }<div class="form-row"><label>CURRENT MEMBERS</label>${current || '<div class="muted">No members</div>'}</div>${group.mode !== "dynamic" ? `<div class="form-row"><label>ADD RESOURCES</label>${candidates ? `${memberFilter}<div class="member-list scroll-list">${candidates}</div>` : '<div class="muted">All resources assigned</div>'}</div>` : ""}`,
+      }<div class="form-row"><label>CURRENT MEMBERS</label>${current || '<div class="muted">No members</div>'}</div>${group.mode !== "dynamic" ? `<div class="form-row"><label>ADD RESOURCES</label>${checkPicker("members", resourcePickItems(pool), RESOURCE_KINDS, { empty: "All resources assigned" })}</div>` : ""}`,
       "Save",
       false,
       async () => {
-        for (let input of document.querySelectorAll(
-          "[data-member-resource]:checked",
-        ))
+        for (let resourceId of pickerValues("members"))
           await api("/api/v1/memberships", {
             method: "POST",
-            body: JSON.stringify({
-              groupId: group.id,
-              resourceId: input.value,
-            }),
+            body: JSON.stringify({ groupId: group.id, resourceId }),
           });
         await hydrate();
       },

@@ -2,6 +2,8 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -117,6 +119,11 @@ func TestARuleOnOneMountFiresAndResolves(t *testing.T) {
 // reading operators cannot find.
 func TestTheAPIDocListsEveryCatalogReading(t *testing.T) {
 	doc, err := os.ReadFile("../../../../docs/api.md")
+	// The image build runs these tests without docs/ in its context. CI's own
+	// test job has the whole checkout, so there a missing file still fails.
+	if errors.Is(err, fs.ErrNotExist) && os.Getenv("CI") == "" {
+		t.Skip("docs/api.md is not in this build context")
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
