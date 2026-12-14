@@ -242,10 +242,17 @@ ansible-galaxy collection install community.docker community.general ansible.pos
 | `kloudview_server_agent_canary_soak` | `10m` | 나머지가 따라오기 전에 canary가 빌드를 유지해야 하는 시간 |
 | `kloudview_server_install_dir` | `/opt/kloudview` | 서버의 설치 위치 |
 | `kloudview_server_http_port` | `8080` | 서버를 공개할 호스트 포트. 같은 호스트의 프록시만 접근하게 하려면 `127.0.0.1:8080` |
-| `kloudview_agent_options` | `[]` | 설치 스크립트 옵션: `--no-logs`, `--no-containers`, `--no-vms`, `--no-terminal`, `--no-auto-update` |
+| `kloudview_agent_options` | `[]` | 설치 스크립트 옵션: `--no-logs`, `--no-containers`, `--no-vms` |
 | `kloudview_agent_persistent_journal` | `true` | 재부팅 후에도 저널을 보존합니다. `false`면 `--no-persistent-journal`을 넘깁니다 |
+| `kloudview_agent_terminal` | `false` | 승인 기반 원격 셸을 제공합니다. `true`면 `--terminal`을 넘깁니다 |
+| `kloudview_agent_auto_update` | `false` | 서버가 에이전트 바이너리를 교체하게 합니다. `true`면 `--auto-update`를 넘깁니다 |
 
-설치 스크립트는 `--no-terminal`을 주지 않으면 승인 기반 원격 셸을 켭니다.
+원격 셸과 자동 업데이트는 에이전트 연결을 장악한 쪽이 호스트에서 코드를 실행할 수
+있게 하므로 둘 다 요청할 때만 켜집니다. `kloudview_agent_server_url`이 암호화되지 않은
+http이면 설치 스크립트가 이를 거부합니다. 설치는 둘 다 끈 채로 진행되고, 작업 출력에
+그 이유가 나옵니다. 재설치에도 이 변수가 적용되므로, 둘 중 하나가 켜져 있던 호스트도
+여기서 `true`가 아니면 꺼집니다.
+[원격 셸과 자동 업데이트](agent-installation.md#terminal-and-automatic-updates)를 참고하세요.
 
 ### 4.3 배포
 
@@ -345,8 +352,8 @@ make verify-agent-binaries VERSION=0.2.0
 
 호스트에 반영하는 방법은 설치 방식에 따라 다릅니다.
 
-**자동 업데이트(설치 스크립트 기본값).** 서버가 빌드를 배포하고, 에이전트가 직접
-설치합니다.
+**자동 업데이트(`kloudview_agent_auto_update: true`, https 전용).** 서버가 빌드를
+배포하고, 에이전트가 직접 설치합니다.
 
 ```bash
 ansible-playbook server.yml \
@@ -360,7 +367,7 @@ ansible-playbook server.yml \
 사전 점검에서 실행이 중단됩니다. 버전이 어긋난 빌드는 서버가 어떤 에이전트에도
 제공하지 않기 때문입니다.
 
-**버전 고정(`--no-auto-update`).** Ansible이 버전을 관리합니다.
+**버전 고정(기본값).** Ansible이 버전을 관리합니다.
 
 ```bash
 ansible-playbook server.yml                                 # 새 빌드를 서버에 게시
@@ -370,8 +377,9 @@ ansible-playbook agents.yml -e kloudview_agent_reinstall=true
 
 재설치해도 호스트의 identity와 이력은 유지됩니다.
 
-이미 등록된 호스트의 `kloudview_agent_options`를 바꿀 때도
-`kloudview_agent_reinstall=true`가 필요합니다.
+이미 등록된 호스트의 `kloudview_agent_options`, `kloudview_agent_terminal`,
+`kloudview_agent_auto_update`를 바꿀 때도 `kloudview_agent_reinstall=true`가
+필요합니다.
 
 ### 5.5 롤백
 

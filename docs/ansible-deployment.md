@@ -243,11 +243,17 @@ Also needed: `git`, `rsync`, and Docker to build the agent binaries.
 | `kloudview_server_agent_canary_soak` | `10m` | How long the canary holds a build before the rest follow |
 | `kloudview_server_install_dir` | `/opt/kloudview` | Install location on the server |
 | `kloudview_server_http_port` | `8080` | Host port the server is published on, or `127.0.0.1:8080` to keep it to the host for a proxy there |
-| `kloudview_agent_options` | `[]` | Installer options: `--no-logs`, `--no-containers`, `--no-vms`, `--no-terminal`, `--no-auto-update` |
+| `kloudview_agent_options` | `[]` | Installer options: `--no-logs`, `--no-containers`, `--no-vms` |
 | `kloudview_agent_persistent_journal` | `true` | Keep the journal across reboots; `false` passes `--no-persistent-journal` |
+| `kloudview_agent_terminal` | `false` | Offer approval-gated shell sessions; `true` passes `--terminal` |
+| `kloudview_agent_auto_update` | `false` | Let the server replace the agent binary; `true` passes `--auto-update` |
 
-The installer turns on approval-gated shell sessions unless `--no-terminal` is
-given.
+The shell and automatic updates let whoever controls the agent's connection
+run code on the host, so both are off unless asked for, and the installer
+refuses them when `kloudview_agent_server_url` is plain http: the install goes
+ahead with both off and the task output says why. A reinstall applies these
+variables too, so a host that had either on loses it unless it is `true` here.
+See [Terminal and automatic updates](agent-installation.md#terminal-and-automatic-updates).
 
 ### 4.3 Deploy
 
@@ -347,8 +353,8 @@ make verify-agent-binaries VERSION=0.2.0
 
 How it reaches the hosts depends on how they were installed.
 
-**Auto-update (the installer's default).** The server hands the build out, and
-the agents install it themselves:
+**Auto-update (`kloudview_agent_auto_update: true`, https only).** The server
+hands the build out, and the agents install it themselves:
 
 ```bash
 ansible-playbook server.yml \
@@ -362,7 +368,7 @@ minutes. Follow it on the console's **Agents** page or at
 `GET /api/v1/agents/rollout`. If the target does not match `dist/VERSION`, the
 preflight stops the run, because a mismatched pair is offered to nobody.
 
-**Pinned (`--no-auto-update`).** Ansible owns the version:
+**Pinned (the default).** Ansible owns the version:
 
 ```bash
 ansible-playbook server.yml                                 # publish the new build
@@ -372,7 +378,8 @@ ansible-playbook agents.yml -e kloudview_agent_reinstall=true
 
 Reinstalling keeps each host's identity and history.
 
-Changing `kloudview_agent_options` on hosts already enrolled also needs
+Changing `kloudview_agent_options`, `kloudview_agent_terminal` or
+`kloudview_agent_auto_update` on hosts already enrolled also needs
 `kloudview_agent_reinstall=true`.
 
 ### 5.5 Roll back

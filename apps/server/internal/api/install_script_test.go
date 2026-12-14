@@ -136,28 +136,127 @@ func TestAgentInstallScriptIsRerunnable(t *testing.T) {
 	}
 }
 
-// Self-update lets the server replace the binary on a host, so the installer
-// grants it only when asked. The generated unit file must reflect the flag.
-// A host that does not take the build it is offered leaves the rollout
-// reporting released while the fleet stays where it was, and nothing about a
-// released rollout says so. The installer turns updates on; pinning a host is
-// the deliberate choice.
-func TestInstallScriptTurnsAutoUpdateOn(t *testing.T) {
+// remoteControl runs the installer's option parsing and its terminal and
+// auto-update decision as they run on a host under root, for a server reached
+// at url. It returns what the host gets and what the operator is told.
+func remoteControl(t *testing.T, root, url string, args ...string) (terminal, autoUpdate bool, told string) {
+	t.Helper()
+	script := installOptionsScript + remoteControlScript + `
+parse_options "$@"
+remote_control "$ROOT" "$URL"
+echo "$want_terminal $want_auto_update"
+printf '%s' "$remote_notes"
+`
+	cmd := exec.Command("sh", append([]string{"-eu", "-c", script, "install"}, args...)...)
+	cmd.Env = append(os.Environ(), "ROOT="+root, "URL="+url)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("installer options %v failed: %v\n%s", args, err, out)
+	}
+	settings, told, _ := strings.Cut(string(out), "\n")
+	return settings[0] == '1', settings[2] == '1', told
+}
+
+// A host that already runs the agent, with the given agent.env.
+func installedHost(t *testing.T, env string) string {
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, "etc/kloudview/agent.env"), env)
+	return root
+}
+
+// The shell and self-update let the server run code on the host, so a new
+// install has neither unless the operator asks.
+func TestInstallScriptLeavesTerminalAndAutoUpdateOff(t *testing.T) {
+	terminal, autoUpdate, told := remoteControl(t, t.TempDir(), "https://kv.example.com", "tok")
+	if terminal || autoUpdate || told != "" {
+		t.Errorf("default install: terminal=%v auto-update=%v, told %q", terminal, autoUpdate, told)
+	}
+	// The old opt-out flags still work, and keep both off.
+	terminal, autoUpdate, _ = remoteControl(t, t.TempDir(), "https://kv.example.com", "tok", "--no-terminal", "--no-auto-update")
+	if terminal || autoUpdate {
+		t.Errorf("--no-terminal --no-auto-update: terminal=%v auto-update=%v", terminal, autoUpdate)
+	}
+}
+
+func TestInstallScriptTurnsTerminalAndAutoUpdateOnOverHTTPS(t *testing.T) {
+	terminal, autoUpdate, told := remoteControl(t, t.TempDir(), "https://kv.example.com", "tok", "--terminal", "--auto-update")
+	if !terminal || !autoUpdate || told != "" {
+		t.Errorf("opt-in over https: terminal=%v auto-update=%v, told %q", terminal, autoUpdate, told)
+	}
+	terminal, autoUpdate, _ = remoteControl(t, t.TempDir(), "https://kv.example.com", "tok", "--terminal")
+	if !terminal || autoUpdate {
+		t.Errorf("--terminal alone: terminal=%v auto-update=%v", terminal, autoUpdate)
+	}
+}
+
+// Over plain http anyone on the path could send the host commands or a build,
+// so the install goes ahead with both off and says why.
+func TestInstallScriptRefusesTerminalAndAutoUpdateOverHTTP(t *testing.T) {
+	for _, url := range []string{"http://10.0.0.10:9080", "http://kv.example.com", "http://127.0.0.1.example.com:9080", "http://localhost.example.com"} {
+		terminal, autoUpdate, told := remoteControl(t, t.TempDir(), url, "tok", "--terminal", "--auto-update")
+		if terminal || autoUpdate {
+			t.Errorf("%s: terminal=%v auto-update=%v, want both refused", url, terminal, autoUpdate)
+		}
+		for _, want := range []string{
+			"WARNING: --terminal refused: the server is " + url + ", plain http",
+			"WARNING: --auto-update refused",
+			"https",
+			"docs/agent-installation.md",
+		} {
+			if !strings.Contains(told, want) {
+				t.Errorf("%s: the operator is not told %q: %q", url, want, told)
+			}
+		}
+	}
+}
+
+// http to the host itself crosses no network, so a server on the same host
+// (a development setup, or a local TLS tunnel) may still offer both.
+func TestInstallScriptAllowsTerminalOverLoopback(t *testing.T) {
+	for _, url := range []string{"http://127.0.0.1:9080", "http://localhost", "http://localhost:8080/", "http://[::1]:8080"} {
+		terminal, autoUpdate, told := remoteControl(t, t.TempDir(), url, "tok", "--terminal", "--auto-update")
+		if !terminal || !autoUpdate || told != "" {
+			t.Errorf("%s: terminal=%v auto-update=%v, told %q", url, terminal, autoUpdate, told)
+		}
+	}
+}
+
+// A rerun rewrites agent.env with the new defaults, so a host that had both on
+// loses what is not asked for again, and the installer says so.
+func TestInstallScriptRerunSaysWhatItTurnedOff(t *testing.T) {
+	const both = "KLOUDVIEW_SERVER_URL=http://10.0.0.10:9080\nKLOUDVIEW_AUTO_UPDATE=true\nKLOUDVIEW_TERMINAL_ENABLED=true\n"
+	terminal, autoUpdate, told := remoteControl(t, installedHost(t, both), "http://10.0.0.10:9080", "tok")
+	if terminal || autoUpdate {
+		t.Errorf("rerun: terminal=%v auto-update=%v", terminal, autoUpdate)
+	}
+	for _, want := range []string{"NOTE: terminal was on for this host and is now off", "NOTE: auto-update was on for this host and is now off"} {
+		if !strings.Contains(told, want) {
+			t.Errorf("rerun does not say %q: %q", want, told)
+		}
+	}
+
+	terminal, _, told = remoteControl(t, installedHost(t, both), "https://kv.example.com", "tok", "--terminal")
+	if !terminal || strings.Contains(told, "terminal was on") || !strings.Contains(told, "auto-update was on") {
+		t.Errorf("rerun with --terminal over https: terminal=%v, told %q", terminal, told)
+	}
+
+	off := "KLOUDVIEW_AUTO_UPDATE=false\nKLOUDVIEW_TERMINAL_ENABLED=false\n"
+	if _, _, told := remoteControl(t, installedHost(t, off), "http://10.0.0.10:9080", "tok"); told != "" {
+		t.Errorf("rerun on a host that had both off says %q", told)
+	}
+}
+
+// The served installer runs the steps above, and decides before it rewrites
+// agent.env, which is what the rerun note reads.
+func TestInstallScriptDecidesRemoteControlBeforeWritingTheEnv(t *testing.T) {
 	script := installScriptBody(t)
-	if !strings.Contains(script, "want_auto_update=1") {
-		t.Error("auto-update does not default to on")
+	decide := strings.Index(script, `remote_control "" "http://example.com"`)
+	write := strings.Index(script, "cat > /etc/kloudview/agent.env")
+	if !strings.Contains(script, `parse_options "$@"`) || decide < 0 || decide > write {
+		t.Error("the installer does not settle terminal and auto-update before writing agent.env")
 	}
-	if !strings.Contains(script, `--no-auto-update) want_auto_update=0`) {
-		t.Error("no --no-auto-update flag to pin a host")
-	}
-	if strings.Contains(script, "KLOUDVIEW_AUTO_UPDATE=true\n") {
-		t.Error("auto-update is written unconditionally")
-	}
-	if !strings.Contains(script, `KLOUDVIEW_AUTO_UPDATE=$([ "$want_auto_update" = 1 ]`) {
-		t.Error("auto-update is not driven by the flag")
-	}
-	if !strings.Contains(script, "[--no-auto-update]") {
-		t.Error("usage does not mention the flag")
+	if !strings.Contains(script, `printf '%s' "$remote_notes" >&2`) {
+		t.Error("the installer does not print what it refused or turned off")
 	}
 }
 

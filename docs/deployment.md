@@ -172,7 +172,9 @@ The script picks the build for the host's architecture, verifies its SHA-256 aga
 digest the server published, creates the unprivileged `kloudview` account, grants it the
 groups its collections need, writes `/etc/kloudview/agent.env` and the systemd unit, and
 enrols. Collections are on by default and declined with `--no-logs`, `--no-containers`,
-`--no-vms`, `--no-terminal`; updates with `--no-auto-update`.
+`--no-vms`. The remote shell (`--terminal`) and automatic updates (`--auto-update`) are
+off unless asked for, and refused over plain http; see
+[Terminal and automatic updates](agent-installation.md#terminal-and-automatic-updates).
 
 Hostnames identify agents and must be unique across the fleet. Re-running the command on
 a host keeps its identity, which is how a host takes a new build after being pinned, or
