@@ -75,11 +75,14 @@ type heartbeatBody struct {
 	LastSaveOK   *bool     `json:"lastSaveOk"`
 }
 
-// lastSaveSucceeded is the seam for the state-save record: whether the last
-// save succeeded, and whether that is known. Nothing records saves on the
-// server yet, so it is unknown. fix/state-save-guard adds that record
-// (RecordSave); with it this becomes s.saveHealth.failures == 0, true.
-func (s *Server) lastSaveSucceeded() (ok, known bool) { return false, false }
+// lastSaveSucceeded reads RecordSave's record: whether the last periodic save
+// succeeded, and whether any save has been recorded yet. Before the first one,
+// and on a server with no persistence loop, it is unknown.
+func (s *Server) lastSaveSucceeded() (ok, known bool) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	return s.saveHealth.failures == 0, s.saveHealth.reconciled || s.saveHealth.failures > 0
+}
 
 func (s *Server) heartbeatBody(now time.Time) heartbeatBody {
 	body := heartbeatBody{Version: s.version, Time: now, AgentsTotal: len(s.store.ListAgents()), AgentsOnline: len(s.onlineAgentIDs(now))}

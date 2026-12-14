@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -191,5 +192,33 @@ func TestHeartbeatSettingsAreCheckedAtStart(t *testing.T) {
 		if _, err := ParseHeartbeatConfig(bad[0], bad[1], bad[2], bad[3]); err == nil {
 			t.Errorf("%v accepted", bad)
 		}
+	}
+}
+
+// lastSaveOk is unknown until a save is recorded, then follows the last one.
+func TestAHeartbeatReportsWhetherTheLastSaveWorked(t *testing.T) {
+	server := heartbeatServer()
+	now := time.Now().UTC()
+	read := func() any {
+		encoded, err := json.Marshal(server.heartbeatBody(now))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(encoded, &body); err != nil {
+			t.Fatal(err)
+		}
+		return body["lastSaveOk"]
+	}
+	if got := read(); got != nil {
+		t.Fatalf("before any save: lastSaveOk = %v, want null", got)
+	}
+	server.RecordSave(errors.New("connection refused"), now)
+	if got := read(); got != false {
+		t.Fatalf("after a failed save: lastSaveOk = %v, want false", got)
+	}
+	server.RecordSave(nil, now.Add(5*time.Second))
+	if got := read(); got != true {
+		t.Fatalf("after a good save: lastSaveOk = %v, want true", got)
 	}
 }
