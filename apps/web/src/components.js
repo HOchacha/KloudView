@@ -92,6 +92,27 @@ export function card(title, body, tools = "", className = "") {
   return `<div class="card ${className}"><div class="card-head"><div class="card-title">${title}</div>${tools ? `<div class="card-tools">${tools}</div>` : ""}</div>${body}</div>`;
 }
 
+// The audit log's filters, applied by the server. People is the default:
+// agents' and unauthenticated callers' events are there when asked for.
+const AUDIT_ACTORS = [
+  ["people", "People"],
+  ["agent", "Agents"],
+  ["anonymous", "Unauthenticated"],
+  ["", "Everyone"],
+];
+const AUDIT_ACTIONS = [
+  ["", "Any action"],
+  ["POST", "POST"],
+  ["PUT", "PUT"],
+  ["DELETE", "DELETE"],
+];
+
+export function auditFilterBar(actor, action) {
+  const chip = (attribute, current) => ([value, label]) =>
+    `<button class="filter-chip ${value === current ? "active" : ""}" data-${attribute}="${value}">${label}</button>`;
+  return `<div class="filterbar">${AUDIT_ACTORS.map(chip("audit-actor", actor)).join("")}<span class="filter-divider"></span>${AUDIT_ACTIONS.map(chip("audit-action", action)).join("")}</div>`;
+}
+
 // A checkbox list with a text filter, one chip per kind present, and a
 // "Selected" chip to review what is ticked. Rows are hidden rather than
 // rebuilt, so a tick survives any filter. Ticked rows lead the list.
