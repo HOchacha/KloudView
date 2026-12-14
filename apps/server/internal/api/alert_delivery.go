@@ -318,8 +318,10 @@ func (s *Server) putNotificationChannel(w http.ResponseWriter, r *http.Request) 
 		writeError(w, 404, "not_found", "channel not found")
 		return
 	}
-	if existed && len(item.Headers) == 0 {
-		item.Headers = previous.Headers
+	// Leaving the headers out keeps the stored ones, which is the same as
+	// sending them back masked, and so the same URL rule applies.
+	if existed && item.Headers == nil && len(previous.Headers) > 0 {
+		item.Headers = maskChannel(previous).Headers
 	}
 	// The list masks secrets, so an edit sends them back masked.
 	item, err := unmaskChannel(item, previous, existed)
@@ -337,7 +339,9 @@ func (s *Server) putNotificationChannel(w http.ResponseWriter, r *http.Request) 
 	} else {
 		item.ID = fmt.Sprintf("channel-%d", time.Now().UnixNano())
 	}
-	writeJSON(w, status, s.store.PutNotificationChannel(item))
+	// Masked like the list: the caller may have sent them masked and must not
+	// read the stored secrets back from the answer.
+	writeJSON(w, status, maskChannel(s.store.PutNotificationChannel(item)))
 }
 func (s *Server) deleteNotificationChannel(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteNotificationChannel(r.PathValue("id")); err != nil {

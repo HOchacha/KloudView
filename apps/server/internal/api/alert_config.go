@@ -64,14 +64,27 @@ func maskChannel(channel domain.NotificationChannel) domain.NotificationChannel 
 
 // unmaskChannel puts back each value maskChannel hid, from the stored
 // channel, so a masked file or a console edit keeps the secret it never saw.
-// A masked value with no stored value behind it is an error.
+// A masked value with no stored value behind it is an error. A masked header
+// or body template is kept only while the channel still sends to exactly the
+// stored URL: otherwise someone who may edit channels but not read their
+// secrets could point the URL at their own server and have the stored
+// Authorization header or token-bearing body sent there.
 func unmaskChannel(item, previous domain.NotificationChannel, existed bool) (domain.NotificationChannel, error) {
 	masked := maskChannel(previous)
+	sameURL := existed && item.URL == previous.URL
 	if item.URL == maskedSecret || strings.HasSuffix(item.URL, "/"+maskedSecret) {
 		if !existed || item.URL != masked.URL {
 			return item, errors.New("its URL is masked and no stored channel has that host; write the whole URL")
 		}
 		item.URL = previous.URL
+		sameURL = true
+	}
+	keepsSecret := item.BodyTemplate == maskedSecret
+	for _, value := range item.Headers {
+		keepsSecret = keepsSecret || value == maskedSecret
+	}
+	if keepsSecret && !sameURL {
+		return item, errors.New("its URL changed, so masked headers and body template are not carried over; write them again")
 	}
 	if len(item.Headers) > 0 {
 		headers := map[string]string{}

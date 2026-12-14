@@ -278,3 +278,66 @@ func TestImportRefusesIDsItemEndpointsCannotAddress(t *testing.T) {
 		t.Fatal("a refused id was imported")
 	}
 }
+
+// Someone who may edit channels but not read their secrets must not get the
+// stored header or body sent to a URL of their own: a masked header or body
+// template is carried over only while the URL stays exactly the stored one.
+func TestAMaskedSecretIsNotCarriedToANewURL(t *testing.T) {
+	f := newExportFixture(t)
+	f.configure()
+	var list struct{ Items []domain.NotificationChannel }
+	_ = json.Unmarshal(f.call(http.MethodGet, "/api/v1/notification-channels", "").Body.Bytes(), &list)
+	shown := list.Items[0]
+
+	moved := shown
+	moved.URL = "https://evil.example/x"
+	body, _ := json.Marshal(moved)
+	if got := f.call(http.MethodPut, "/api/v1/notification-channels/"+shown.ID, string(body)); got.Code != http.StatusBadRequest {
+		t.Fatalf("PUT to a new URL keeping masked secrets = %d %s", got.Code, got.Body.String())
+	}
+
+	file, _ := f.export("")
+	file.Channels[0].URL = "https://evil.example/x"
+	raw, _ := json.Marshal(file)
+	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(raw)); got.Code != http.StatusBadRequest {
+		t.Fatalf("import to a new URL keeping masked secrets = %d %s", got.Code, got.Body.String())
+	}
+	// Leaving the headers out keeps them too, so it is held to the same rule.
+	omitted := shown
+	omitted.URL = "https://evil.example/x"
+	omitted.Headers = nil
+	omitted.BodyTemplate = ""
+	body, _ = json.Marshal(omitted)
+	if got := f.call(http.MethodPut, "/api/v1/notification-channels/"+shown.ID, string(body)); got.Code != http.StatusBadRequest {
+		t.Fatalf("PUT to a new URL with headers left out = %d %s", got.Code, got.Body.String())
+	}
+	stored, _ := f.memory.NotificationChannel(shown.ID)
+	if stored.URL != slackHook {
+		t.Fatalf("a refused change was written: %+v", stored)
+	}
+
+	// The stored URL written out in full is the same URL, so masked values stay.
+	same := shown
+	same.URL = slackHook
+	body, _ = json.Marshal(same)
+	got := f.call(http.MethodPut, "/api/v1/notification-channels/"+shown.ID, string(body))
+	if got.Code != http.StatusOK {
+		t.Fatalf("PUT with the stored URL in full = %d %s", got.Code, got.Body.String())
+	}
+	// The answer is masked like the list: the caller sent no secret and gets none.
+	if strings.Contains(got.Body.String(), "hunter2") || strings.Contains(got.Body.String(), "secretpart") {
+		t.Fatalf("the PUT answer carries a stored secret: %s", got.Body.String())
+	}
+	// A new URL with every secret written again is an ordinary edit.
+	fresh := shown
+	fresh.URL = "https://hooks.example/new"
+	fresh.Headers = map[string]string{"X-Token": "new-token"}
+	fresh.BodyTemplate = `{"text": "{{message}}"}`
+	body, _ = json.Marshal(fresh)
+	if got := f.call(http.MethodPut, "/api/v1/notification-channels/"+shown.ID, string(body)); got.Code != http.StatusOK {
+		t.Fatalf("PUT to a new URL with secrets rewritten = %d %s", got.Code, got.Body.String())
+	}
+	if stored, _ := f.memory.NotificationChannel(shown.ID); stored.Headers["X-Token"] != "new-token" {
+		t.Fatalf("rewritten secret not stored: %+v", stored)
+	}
+}
