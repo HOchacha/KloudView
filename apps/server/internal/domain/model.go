@@ -212,6 +212,12 @@ func (a Alert) EndedAt() *time.Time {
 	return a.DeletedAt
 }
 
+// MetricSampleMaxAge is the oldest a metric sample may be when it arrives;
+// anything older is refused. The rollup sweep relies on it: a save rolls up
+// its own samples, so only this window can hold a bucket a save has not
+// summarised since.
+const MetricSampleMaxAge = 24 * time.Hour
+
 // AlertHistoryRetention is how long a deleted alert stays in the history.
 // An inspection asks about the past year, so this covers a year and a margin.
 const AlertHistoryRetention = 400 * 24 * time.Hour

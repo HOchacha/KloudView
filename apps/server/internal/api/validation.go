@@ -711,7 +711,7 @@ func validateMetricSample(sample domain.MetricSample, now time.Time) error {
 			return fmt.Errorf("metric %q is not a finite number", name)
 		}
 	}
-	if !sample.Timestamp.IsZero() && (sample.Timestamp.After(now.Add(5*time.Minute)) || sample.Timestamp.Before(now.Add(-24*time.Hour))) {
+	if !sample.Timestamp.IsZero() && (sample.Timestamp.After(now.Add(5*time.Minute)) || sample.Timestamp.Before(now.Add(-domain.MetricSampleMaxAge))) {
 		return fmt.Errorf("timestamp is outside the accepted clock window")
 	}
 	return nil
