@@ -2,6 +2,20 @@ import { state } from "./state.js";
 
 const baseURL = "";
 
+// A file the server hands over as an attachment: the body, and the name the
+// server gave it.
+export async function apiDownload(path) {
+  const response = await fetch(baseURL + path, {
+    headers: { "X-KloudView-Subject": state.subject, "X-KloudView-Scope": state.scopePath },
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(payload?.error?.message || `API ${response.status}`);
+  }
+  const named = /filename="([^"]+)"/.exec(response.headers.get("Content-Disposition") || "");
+  return { blob: await response.blob(), filename: named ? named[1] : "kloudview-export" };
+}
+
 export async function api(path, options = {}) {
   let response;
   try {
@@ -30,6 +44,8 @@ export async function api(path, options = {}) {
     const payload = await response.json().catch(() => null);
     const error = new Error(payload?.error?.message || `API ${response.status}`);
     error.status = response.status;
+    // An import refused in full lists every reason.
+    error.problems = payload?.problems || [];
     throw error;
   }
   return response.status === 204 ? null : response.json();

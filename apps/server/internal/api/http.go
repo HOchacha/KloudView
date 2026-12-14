@@ -236,6 +236,27 @@ func readOnly(next http.HandlerFunc) http.Handler {
 	})
 }
 
+// egressKey marks a request whose route hands data out of KloudView, set by
+// egress and read by requestLog after the handler has run.
+type egressKey struct{}
+
+// egress registers a GET that exports data. Reads are not audited, but an
+// export is data leaving the system, so who took what, and for which period,
+// is recorded like a change. The query is kept because it says what was taken.
+func egress(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if marked, ok := r.Context().Value(egressKey{}).(*bool); ok {
+			*marked = true
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func exported(r *http.Request) bool {
+	marked, ok := r.Context().Value(egressKey{}).(*bool)
+	return ok && *marked
+}
+
 // auditNameKey carries who an event is about when the request itself names no
 // one: sign-in and sign-out run without a session, so the handler that checked
 // the credential says whose they were. requestLog reads it after the handler.
@@ -268,6 +289,7 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		started := time.Now()
 		writer := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		ctx := context.WithValue(r.Context(), agentAuthKey{}, &agentAuth{})
+		ctx = context.WithValue(ctx, egressKey{}, new(bool))
 		ctx = context.WithValue(ctx, readOnlyKey{}, new(bool))
 		named := new(auditName)
 		r = r.WithContext(context.WithValue(ctx, auditNameKey{}, named))
@@ -275,6 +297,9 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 		if !named.unrecorded && shouldAudit(r, writer.status) {
 			actor := cmp.Or(named.actor, s.subjectFromRequest(r))
 			metadata := map[string]string{"status": fmt.Sprintf("%d", writer.status)}
+			if exported(r) {
+				metadata["query"] = r.URL.RawQuery
+			}
 			if named.attempted != "" {
 				metadata[domain.AuditAttemptedUser] = named.attempted
 			}
@@ -301,6 +326,9 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 }
 
 func shouldAudit(r *http.Request, status int) bool {
+	if exported(r) {
+		return true
+	}
 	if r.Method == http.MethodGet || r.Method == http.MethodOptions || !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		return false
 	}

@@ -16,6 +16,9 @@ const (
 	// one event: a rack losing power looks different from one node dying.
 	silenceCorrelationWindow = 90 * time.Second
 	connectivitySweepEvery   = 15 * time.Second
+	// connectivityAlertName starts the name of every offline alert; the
+	// hostname follows.
+	connectivityAlertName = "Agent stopped reporting: "
 )
 
 // WatchConnectivity records an alert when an agent stops reporting and resolves
@@ -57,7 +60,7 @@ func (s *Server) sweepConnectivity(now time.Time) {
 			continue
 		}
 		delete(s.silentAgents, agentID)
-		s.resolveConnectivityAlert(agentID, now.Sub(since))
+		s.resolveConnectivityAlert(agentID, now.Sub(since), now)
 	}
 
 	// silentAgents is in-process state, so reconciliation against stored alerts
@@ -74,7 +77,7 @@ func (s *Server) sweepConnectivity(now time.Time) {
 		if _, tracked := s.silentAgents[agentID]; tracked {
 			continue
 		}
-		s.resolveConnectivityAlert(agentID, now.Sub(alert.StartedAt))
+		s.resolveConnectivityAlert(agentID, now.Sub(alert.StartedAt), now)
 	}
 
 	for agentID, agent := range silent {
@@ -127,7 +130,7 @@ func (s *Server) raiseConnectivityAlert(agent domain.Agent, silent map[string]do
 	}
 	s.store.PutAlert(domain.Alert{
 		ID:         fmt.Sprintf("alert-offline-%s-%d", agent.ID, agent.LastSeenAt.UnixNano()),
-		Name:       "Agent stopped reporting: " + agent.Hostname,
+		Name:       connectivityAlertName + agent.Hostname,
 		Severity:   "critical",
 		Status:     "firing",
 		ResourceID: agent.NodeID,
@@ -137,9 +140,10 @@ func (s *Server) raiseConnectivityAlert(agent domain.Agent, silent map[string]do
 	})
 }
 
-func (s *Server) resolveConnectivityAlert(agentID string, silentFor time.Duration) {
+// resolveConnectivityAlert closes the agent's offline alert at now, the sweep
+// that saw it report again: that is its recovery time.
+func (s *Server) resolveConnectivityAlert(agentID string, silentFor time.Duration, now time.Time) {
 	prefix := fmt.Sprintf("alert-offline-%s-", agentID)
-	now := time.Now().UTC()
 	for _, alert := range s.store.ListAlerts() {
 		if !strings.HasPrefix(alert.ID, prefix) || alert.Status == "resolved" {
 			continue
