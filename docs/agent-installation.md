@@ -231,6 +231,11 @@ an 8-character hash of the full path.
   `fs_<mount>`, `inode_<mount>` or `nfs_<mount>` reading, and a rule on it never fires.
   It never sends the usage of the empty mount laid over it. Neither does a mount made
   on the host after the agent started that never reached the agent's namespace.
+- The agent lists each such mount in its inventory's `unreadable`, with the readings it
+  will never send. The node's Watched tab shows a metric rule on one of those readings
+  as Unreadable (읽을 수 없음) instead of leaving it silent. To read the mount, run the
+  agent with `CAP_SYS_PTRACE` or drop `ProtectHome`/`PrivateTmp` from the unit. Agents
+  older than this list send no `unreadable`, and their rules are judged as before.
 - An NFS mount whose `statfs` has not returned is not asked again until that call
   returns. Until then it has no `nfs_<mount>` reading and counts in `nfs_stalled`.
 - Physical disks are whole disks with hardware behind them. Partitions, loop, ram,

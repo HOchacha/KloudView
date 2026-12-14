@@ -335,6 +335,25 @@ func observeMounts(targets []string, data map[string]any) ([]watchObservation, b
 	return out, true
 }
 
+// reportedUnreadable maps each reading the agent says can never arrive to the
+// mount it would be read at: the agent's namespace hides that mount and
+// init's root is refused to it. An inventory without the list, from an agent
+// older than it, lists none, and its metric rules are judged as before.
+func reportedUnreadable(data map[string]any) map[string]string {
+	rows, _ := reportedRows(data, "unreadable")
+	out := map[string]string{}
+	for _, row := range rows {
+		mount, _ := row["path"].(string)
+		readings, _ := row["readings"].([]any)
+		for _, item := range readings {
+			if name, ok := item.(string); ok && mount != "" {
+				out[name] = mount
+			}
+		}
+	}
+	return out
+}
+
 // inventoryStaleAfter is twice the agent's five-minute inventory cadence. An
 // older inventory means the agent's reports stopped arriving, or are refused
 // while its heartbeats still are not, and its lists say nothing of now.
@@ -389,12 +408,15 @@ func (s *Server) evaluateWatchRules(agentID string, now time.Time) {
 
 // watchedTarget is one row of a node's watch list: a target, the rule that
 // watches it, and whether that rule's alert is firing or its clock running.
+// A metric rule has a row only when its reading is for a mount the agent
+// cannot read; Metric names that reading.
 type watchedTarget struct {
 	RuleID   string               `json:"ruleId"`
 	RuleName string               `json:"ruleName"`
 	Kind     domain.AlertRuleKind `json:"kind"`
 	Severity string               `json:"severity"`
 	Duration string               `json:"duration"`
+	Metric   string               `json:"metric,omitempty"`
 	watchObservation
 	Firing bool       `json:"firing"`
 	Since  *time.Time `json:"since,omitempty"`
@@ -403,7 +425,9 @@ type watchedTarget struct {
 // listResourceWatches is what the node's enabled rules watch on it and what
 // its latest inventory shows of each. A rule whose list the inventory lacks
 // is one row in state unknown, as is every rule when the inventory is stale.
-// Only rules the caller may read are listed.
+// A metric rule on a reading the agent lists as unreadable is one row in
+// state unreadable: it can neither fire nor resolve on this node. Only rules
+// the caller may read are listed.
 func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 	resource, ok := s.store.Resource(r.PathValue("id"))
 	if !ok {
@@ -419,14 +443,32 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 	if inventoryStale(inventory, time.Now().UTC()) {
 		data = nil
 	}
+	unreadable := reportedUnreadable(data)
 	items := []watchedTarget{}
 	s.alertMu.Lock()
 	defer s.alertMu.Unlock()
+	progress := func(row watchedTarget, key string) watchedTarget {
+		_, row.Firing = s.activeAlerts[key]
+		row.Since = nil
+		if started, running := s.breaches[key]; running {
+			row.Since = &started
+		}
+		return row
+	}
 	for _, rule := range s.store.ListAlertRules() {
-		if !rule.Enabled || !rule.WatchesInventory() || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) || !s.mayReadAlertRule(r, rule) {
+		if !rule.Enabled || !s.store.ResourceMatchesScope(resource.ID, rule.ScopePath, rule.Selector) || !s.mayReadAlertRule(r, rule) {
 			continue
 		}
 		row := watchedTarget{RuleID: rule.ID, RuleName: rule.Name, Kind: rule.Kind, Severity: rule.Severity, Duration: rule.Duration}
+		if mount, found := unreadable[rule.Metric]; found && rule.IsMetric() {
+			row.Kind, row.Metric = domain.RuleKindMetric, rule.Metric
+			row.watchObservation = watchObservation{Target: mount, State: "unreadable", Summary: fmt.Sprintf("%s has no reading: the agent cannot read %s", rule.Metric, mount)}
+			items = append(items, progress(row, alertKey(rule.ID, resource.ID, "")))
+			continue
+		}
+		if !rule.WatchesInventory() {
+			continue
+		}
 		observations, ok := observeWatches(rule, data)
 		if !ok {
 			row.State = "unknown"
@@ -435,13 +477,7 @@ func (s *Server) listResourceWatches(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, seen := range observations {
 			row.watchObservation = seen
-			key := alertKey(rule.ID, resource.ID, seen.Target)
-			_, row.Firing = s.activeAlerts[key]
-			row.Since = nil
-			if started, running := s.breaches[key]; running {
-				row.Since = &started
-			}
-			items = append(items, row)
+			items = append(items, progress(row, alertKey(rule.ID, resource.ID, seen.Target)))
 		}
 	}
 	var observedAt *time.Time

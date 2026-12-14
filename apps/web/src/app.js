@@ -700,24 +700,7 @@ function liveResourceDetailPage() {
   // What the rules watch on this node, from its latest inventory.
   const watches =
     state.resourceWatches.resourceId === resource.id ? state.resourceWatches : { items: [], observedAt: null };
-  const watchState = (w) =>
-    w.state === "unknown"
-      ? ["unknown", "Not reported by this agent"]
-      : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
-  const watchesTab = card(
-    "Watched targets",
-    `<div class="table-wrap"><table class="table"><thead><tr><th>Target</th><th>Rule</th><th>State</th><th>Since</th></tr></thead><tbody>${
-      watches.items.length
-        ? watches.items
-            .map((w) => {
-              const [tone, label] = watchState(w);
-              return `<tr><td class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${WATCH_TEXT[w.kind]?.option || escapeHTML(w.kind)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
-            })
-            .join("")
-        : `<tr><td colspan="4"><div class="empty">No service, process, port, or mount rule applies to this node</div></td></tr>`
-    }</tbody></table></div>`,
-    watches.observedAt ? `<span class="muted">Observed ${formatDateTime(watches.observedAt)}</span>` : "",
-  );
+  const watchesTab = watchesCard(watches);
 
   const subTab = card(
     "Sub-resources",
@@ -2149,7 +2132,36 @@ const WATCH_STATES = {
   active: "Active",
   failed: "Failed",
   inactive: "Inactive",
+  unreadable: "Unreadable",
 };
+
+// A node's watch list: each target its rules watch and what its latest
+// inventory shows of it. A metric rule is listed only when the agent cannot
+// read the mount its reading is for.
+function watchesCard(watches) {
+  const watchState = (w) =>
+    w.state === "unknown"
+      ? ["unknown", "Not reported by this agent"]
+      : w.state === "unreadable"
+        ? ["unknown", WATCH_STATES.unreadable]
+        : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
+  const ruleKind = (w) =>
+    w.kind === "metric" ? `<span class="mono" data-i18n-skip>${escapeHTML(w.metric)}</span>` : WATCH_TEXT[w.kind]?.option || escapeHTML(w.kind);
+  return card(
+    "Watched targets",
+    `<div class="table-wrap"><table class="table"><thead><tr><th>Target</th><th>Rule</th><th>State</th><th>Since</th></tr></thead><tbody>${
+      watches.items.length
+        ? watches.items
+            .map((w) => {
+              const [tone, label] = watchState(w);
+              return `<tr><td class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
+            })
+            .join("")
+        : `<tr><td colspan="4"><div class="empty">No service, process, port, or mount rule applies to this node</div></td></tr>`
+    }</tbody></table></div>`,
+    watches.observedAt ? `<span class="muted">Observed ${formatDateTime(watches.observedAt)}</span>` : "",
+  );
+}
 
 // What a rule watches, as the rules table reads it.
 function ruleCondition(rule) {

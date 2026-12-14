@@ -205,6 +205,7 @@ test("process, port, and mount rules read in Korean", () => {
     "Present",
     "Absent",
     "Not reported by this agent",
+    "Unreadable",
     "No service, process, port, or mount rule applies to this node",
   ];
   const ko = inLang("ko", () => strings.map(translateLive));

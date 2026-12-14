@@ -44,6 +44,29 @@ type place struct {
 	path  string // what the agent calls statfs on to reach it
 }
 
+// mountPoint is where the host mounts a filesystem worth a usage reading.
+type mountPoint struct {
+	point string
+	nfs   bool
+}
+
+// The prefixes of a mount's readings: space and inodes used on a local
+// filesystem, space used on an NFS one.
+const (
+	spacePrefix = "fs_"
+	inodePrefix = "inode_"
+	nfsPrefix   = "nfs_"
+)
+
+// readings are the names this mount's usage is sent under when the agent
+// reads the filesystem there.
+func (m mountPoint) readings() []string {
+	if m.nfs {
+		return []string{mountReadingName(nfsPrefix, m.point)}
+	}
+	return []string{mountReadingName(spacePrefix, m.point), mountReadingName(inodePrefix, m.point)}
+}
+
 // MountEntry is one line of mountinfo: the mount's ID and the ID of the mount
 // it sits on, where it is mounted, the device it is on and its type.
 type MountEntry struct {
@@ -103,7 +126,11 @@ func ReadMountTable(path string) ([]MountEntry, error) {
 // take CAP_SYS_PTRACE. A mount reachable neither way, such as an NFS /home
 // under the unit's ProtectHome=true, is no place: a statfs on its path in the
 // agent's namespace would measure the empty mount laid over it.
-func readMounts(procRoot string) []filesystem {
+//
+// unreached are the mount points the agent's own namespace does not reach,
+// in mount order, and host says the table was init's, so a path through
+// init's root was tried for each.
+func readMounts(procRoot string) (filesystems []filesystem, unreached []mountPoint, host bool) {
 	entries, host, _ := HostMountTable(procRoot)
 	own := entries
 	if host {
@@ -132,7 +159,10 @@ func readMounts(procRoot string) []filesystem {
 		}
 		if reached[point] == entry.Device {
 			byDevice[entry.Device].places = append(byDevice[entry.Device].places, place{point, point})
-		} else if host {
+			continue
+		}
+		unreached = append(unreached, mountPoint{point, networkFilesystems[entry.Type]})
+		if host {
 			throughInit = append(throughInit, entry)
 		}
 	}
@@ -140,14 +170,43 @@ func readMounts(procRoot string) []filesystem {
 		item := byDevice[entry.Device]
 		item.places = append(item.places, place{entry.Point, filepath.Join(procRoot, "1", "root") + entry.Point})
 	}
-	filesystems := []filesystem{}
+	filesystems = []filesystem{}
 	for _, device := range devices {
 		if item := byDevice[device]; len(item.places) > 0 {
 			filesystems = append(filesystems, *item)
 		}
 	}
 	sort.Slice(filesystems, func(i, j int) bool { return filesystems[i].places[0].point < filesystems[j].places[0].point })
-	return filesystems
+	return filesystems, unreached, host
+}
+
+// UnreadableMount is a mount whose usage the agent cannot read: its own
+// namespace hides it and init's root, the other way to it, is refused.
+// Readings are the names its usage would be sent under, which never arrive.
+type UnreadableMount struct {
+	Path     string   `json:"path"`
+	Readings []string `json:"readings"`
+}
+
+// UnreadableMounts lists the host's mounts the agent cannot read, sorted by
+// path. A filesystem mounted at two places is still read through the other,
+// under that place's name, so only this place's readings are missing.
+func UnreadableMounts(procRoot string) []UnreadableMount {
+	return unreadableMounts(procRoot, syscall.Statfs)
+}
+
+func unreadableMounts(procRoot string, statfs statfsFunc) []UnreadableMount {
+	_, unreached, host := readMounts(procRoot)
+	var stat syscall.Statfs_t
+	if host && statfs(filepath.Join(procRoot, "1", "root")+"/", &stat) == nil {
+		return []UnreadableMount{}
+	}
+	out := make([]UnreadableMount, 0, len(unreached))
+	for _, mount := range unreached {
+		out = append(out, UnreadableMount{Path: mount.point, Readings: mount.readings()})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
 }
 
 // reachedDevices maps each mount point in a mount table to the device a path
@@ -249,11 +308,11 @@ func filesystemUsage(filesystems []filesystem, statfs statfsFunc, probe *nfsProb
 			continue
 		}
 		if used, ok := spaceUsed(result.stat); ok {
-			out.mounts = append(out.mounts, reading{mountReadingName("fs_", result.point), used})
+			out.mounts = append(out.mounts, reading{mountReadingName(spacePrefix, result.point), used})
 			fsMax, local = max(fsMax, used), true
 		}
 		if used, ok := inodesUsed(result.stat); ok {
-			out.mounts = append(out.mounts, reading{mountReadingName("inode_", result.point), used})
+			out.mounts = append(out.mounts, reading{mountReadingName(inodePrefix, result.point), used})
 			inodeMax, inodes = max(inodeMax, used), true
 		}
 	}
@@ -283,7 +342,7 @@ func filesystemUsage(filesystems []filesystem, statfs statfsFunc, probe *nfsProb
 			continue
 		}
 		if used, ok := spaceUsed(result.stat); ok {
-			out.mounts = append(out.mounts, reading{mountReadingName("nfs_", result.point), used})
+			out.mounts = append(out.mounts, reading{mountReadingName(nfsPrefix, result.point), used})
 		}
 	}
 	out.scalars = append(out.scalars, reading{"nfs_stalled", float64(stalled)})

@@ -1117,6 +1117,7 @@ export const ko = {
   Present: "있음",
   Absent: "없음",
   "Not reported by this agent": "이 에이전트가 보고하지 않음",
+  Unreadable: "읽을 수 없음",
   "No service, process, port, or mount rule applies to this node": "이 노드에 적용되는 서비스·프로세스·포트·마운트 규칙이 없습니다",
   Acknowledge: "확인",
   Resolve: "해결",

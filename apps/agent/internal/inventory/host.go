@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 )
 
 type Host struct {
@@ -42,6 +44,11 @@ type Host struct {
 	// MountsHidden are paths whose mounts the agent cannot see, so a mount
 	// rule on one is unknown rather than present or absent.
 	MountsHidden []string `json:"mountsHidden,omitempty"`
+	// Unreadable are the mounts whose usage the agent cannot read, with the
+	// readings that never arrive for them, so a rule on one is unknown rather
+	// than quiet. Null when the mount table could not be read.
+	Unreadable          []metrics.UnreadableMount `json:"unreadable"`
+	UnreadableTruncated bool                      `json:"unreadableTruncated,omitempty"`
 }
 
 type Disk struct {
@@ -117,7 +124,12 @@ func Collect() Host {
 	table, truncated := processes(processLimit)
 	sockets, socketsTruncated := listeners(procRoot)
 	mounted, mountsTruncated, hidden := mounts(procRoot)
-	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden}
+	var unreadable []metrics.UnreadableMount
+	var unreadableTruncated bool
+	if mounted != nil {
+		unreadable, unreadableTruncated = capped(metrics.UnreadableMounts(procRoot))
+	}
+	return Host{Hostname: hostname, MachineID: readTrimmed("/etc/machine-id"), OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated}
 }
 
 func osName() string {

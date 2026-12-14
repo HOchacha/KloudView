@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { loadApp } from "./app-harness.js";
 import { readSources, scan, templates } from "./html-scan.js";
+import { setLang, translateLive } from "../src/i18n.js";
 
 // Ids, statuses and names come from agents and API clients, so any of them
 // can carry a quote that closes the attribute it is written into.
@@ -85,4 +86,27 @@ test("a resource id that closes its attribute stays inside it in the resources t
     for (const a of carried) assert.equal(decode(a.value), id);
   }
   assert.match(html, /agent&quot; onfocus=&quot;alert\(2\)/);
+});
+
+// A metric rule whose reading is for a mount the agent cannot read is listed
+// on the node as Unreadable, in Korean 읽을 수 없음, with the mount and the
+// reading the agent reported written as text.
+test("a rule on a mount the agent cannot read reads Unreadable on the node", async () => {
+  const { watchesCard } = await loadApp(["watchesCard"]);
+  const html = watchesCard({
+    items: [
+      { ruleName: "Home NFS full", kind: "metric", metric: "nfs_<b>home", target: "/home<img src=x>", state: "unreadable", healthy: false, firing: false },
+    ],
+    observedAt: null,
+  });
+  assert.match(html, /<td class="unknown"><i class="dot"><\/i><span>Unreadable<\/span><\/td>/);
+  assert.match(html, /\/home&lt;img src=x&gt;/);
+  assert.match(html, /nfs_&lt;b&gt;home/);
+  assert.doesNotMatch(html, /<img|<b>/);
+  setLang("ko");
+  try {
+    assert.equal(translateLive("Unreadable"), "읽을 수 없음");
+  } finally {
+    setLang("en");
+  }
 });
