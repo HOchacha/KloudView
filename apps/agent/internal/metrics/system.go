@@ -3,6 +3,8 @@ package metrics
 import (
 	"bufio"
 	"os"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -12,42 +14,127 @@ import (
 type Sample struct {
 	CPU, Memory, Disk    float64
 	NetworkRx, NetworkTx uint64
-	// Values are named readings beyond the five above: each uplink's rate.
+	// Values are named readings beyond the five above. docs/agent-installation.md
+	// lists them.
 	Values map[string]float64
 }
 
+// reading is one named value. Readers return them in the order they should
+// survive the cap, so a slice and not a map.
+type reading struct {
+	name  string
+	value float64
+}
+
+// maxReadings is the most named readings the server accepts in one sample.
+// One more and it refuses the whole sample, so the node would look silent.
+const maxReadings = 64
+
+// keepReadings takes groups of readings most important first and keeps the
+// first maxReadings distinct names.
+func keepReadings(groups ...[]reading) map[string]float64 {
+	values := map[string]float64{}
+	for _, group := range groups {
+		for _, item := range group {
+			if len(values) == maxReadings {
+				return values
+			}
+			if _, taken := values[item.name]; !taken {
+				values[item.name] = item.value
+			}
+		}
+	}
+	return values
+}
+
 type Collector struct {
-	total      uint64
-	idle       uint64
+	root       string
+	statfs     statfsFunc
+	nfsTimeout time.Duration
+	cpu        cpuTimes
 	interfaces map[string]interfaceReading
+	nics       map[string]nicCounters
+	disks      diskTicks
+	nfs        *nfsProbe
 }
 
 func NewCollector() *Collector {
-	total, idle := cpuCounters()
-	collector := &Collector{total: total, idle: idle, interfaces: map[string]interfaceReading{}}
-	uplinkRates(readInterfaces(procNetDev, sysClassNet), collector.interfaces, time.Now())
-	return collector
+	return newCollector("/", syscall.Statfs, 2*time.Second)
 }
 
+func newCollector(root string, statfs statfsFunc, nfsTimeout time.Duration) *Collector {
+	c := &Collector{
+		root: root, statfs: statfs, nfsTimeout: nfsTimeout,
+		cpu:        cpuCounters(root),
+		interfaces: map[string]interfaceReading{},
+		nics:       map[string]nicCounters{},
+		nfs:        newNFSProbe(),
+	}
+	now := time.Now()
+	interfaces := readInterfaces(c.path(procNetDev), c.path(sysClassNet))
+	uplinkRates(interfaces, c.interfaces, now)
+	linkReadings(c.path(sysClassNet), interfaces, c.nics, now)
+	c.disks = diskUtilisation(root, diskTicks{}, now).next
+	return c
+}
+
+func (c *Collector) path(name string) string { return filepath.Join(c.root, name) }
+
 func (c *Collector) Collect() Sample {
-	total, idle := cpuCounters()
-	cpu := percentFromCounters(c.total, c.idle, total, idle)
-	c.total, c.idle = total, idle
-	interfaces := readInterfaces(procNetDev, sysClassNet)
+	now := time.Now()
+	cpu := cpuCounters(c.root)
+	busy := percentFromCounters(c.cpu.total, c.cpu.idle, cpu.total, cpu.idle)
+	iowait := iowaitReading(c.cpu, cpu)
+	c.cpu = cpu
+	meminfo := readMeminfo(c.path("proc/meminfo"))
+	interfaces := readInterfaces(c.path(procNetDev), c.path(sysClassNet))
 	rx, tx := nodeTotals(interfaces)
-	sample := Sample{CPU: cpu, Memory: memoryPercent(), Disk: diskPercent(), NetworkRx: rx, NetworkTx: tx}
-	if values := uplinkRates(interfaces, c.interfaces, time.Now()); len(values) > 0 {
+	sample := Sample{CPU: busy, Memory: memoryPercentFromValues(meminfo), Disk: diskPercent(), NetworkRx: rx, NetworkTx: tx}
+
+	filesystems := filesystemUsage(readMounts(c.path("proc/self/mountinfo")), c.statfs, c.nfs, c.nfsTimeout)
+	disks := diskUtilisation(c.root, c.disks, now)
+	c.disks = disks.next
+	links := linkReadings(c.path(sysClassNet), interfaces, c.nics, now)
+	uplinks := sortedReadings(uplinkRates(interfaces, c.interfaces, now))
+	values := keepReadings(
+		swapReading(meminfo), iowait, filesystems.scalars, disks.scalars, links.scalars, clockReadings(),
+		uplinks, filesystems.mounts, links.nics, disks.devices,
+	)
+	if len(values) > 0 {
 		sample.Values = values
 	}
 	return sample
 }
 
-func cpuCounters() (uint64, uint64) {
-	data, err := os.ReadFile("/proc/stat")
+func sortedReadings(values map[string]float64) []reading {
+	out := make([]reading, 0, len(values))
+	for name, value := range values {
+		out = append(out, reading{name, value})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+// cpuTimes is the aggregate line of /proc/stat: every column summed, idle,
+// and iowait.
+type cpuTimes struct{ total, idle, iowait uint64 }
+
+func cpuCounters(root string) cpuTimes {
+	data, err := os.ReadFile(filepath.Join(root, "proc/stat"))
 	if err != nil {
-		return 0, 0
+		return cpuTimes{}
 	}
 	return parseCPULine(strings.SplitN(string(data), "\n", 2)[0])
+}
+
+// iowaitReading is the share of CPU time spent waiting on I/O since the
+// previous reading, as cpu_iowait.
+func iowaitReading(previous, current cpuTimes) []reading {
+	if previous.total == 0 || current.total <= previous.total || current.iowait < previous.iowait {
+		return nil
+	}
+	share := float64(current.iowait-previous.iowait) / float64(current.total-previous.total) * 100
+	return []reading{{"cpu_iowait", min(share, 100)}}
 }
 
 // parseCPULine turns the aggregate line of /proc/stat into busy-plus-idle and
@@ -59,22 +146,22 @@ func cpuCounters() (uint64, uint64) {
 // named the problem hid it instead. Steal, two fields further along, has the
 // same shape -- time the machine wanted and did not get -- and is already
 // counted as busy, which is right.
-func parseCPULine(line string) (uint64, uint64) {
+func parseCPULine(line string) cpuTimes {
 	fields := strings.Fields(line)
 	if len(fields) < 8 || fields[0] != "cpu" {
-		return 0, 0
+		return cpuTimes{}
 	}
 	var total uint64
 	values := make([]uint64, 0, len(fields)-1)
 	for _, field := range fields[1:] {
 		value, err := strconv.ParseUint(field, 10, 64)
 		if err != nil {
-			return 0, 0
+			return cpuTimes{}
 		}
 		values = append(values, value)
 		total += value
 	}
-	return total, values[3]
+	return cpuTimes{total: total, idle: values[3], iowait: values[4]}
 }
 
 func percentFromCounters(previousTotal, previousIdle, total, idle uint64) float64 {
@@ -89,15 +176,15 @@ func percentFromCounters(previousTotal, previousIdle, total, idle uint64) float6
 	return float64(totalDelta-idleDelta) / float64(totalDelta) * 100
 }
 
-func memoryPercent() float64 {
-	data, err := os.ReadFile("/proc/meminfo")
+func readMeminfo(path string) map[string]float64 {
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return 0
+		return nil
 	}
-	return memoryPercentFromData(string(data))
+	return parseMeminfo(string(data))
 }
 
-func memoryPercentFromData(data string) float64 {
+func parseMeminfo(data string) map[string]float64 {
 	values := map[string]float64{}
 	scanner := bufio.NewScanner(strings.NewReader(data))
 	for scanner.Scan() {
@@ -106,6 +193,10 @@ func memoryPercentFromData(data string) float64 {
 			values[strings.TrimSuffix(fields[0], ":")], _ = strconv.ParseFloat(fields[1], 64)
 		}
 	}
+	return values
+}
+
+func memoryPercentFromValues(values map[string]float64) float64 {
 	if values["MemTotal"] == 0 {
 		return 0
 	}
@@ -120,6 +211,16 @@ func memoryPercentFromData(data string) float64 {
 		available = values["MemTotal"]
 	}
 	return (values["MemTotal"] - available) / values["MemTotal"] * 100
+}
+
+// swapReading is swap in use, as swap. A host without swap has no reading.
+func swapReading(values map[string]float64) []reading {
+	total := values["SwapTotal"]
+	if total <= 0 {
+		return nil
+	}
+	used := max(total-values["SwapFree"], 0)
+	return []reading{{"swap", min(used/total*100, 100)}}
 }
 
 func diskPercent() float64 {
