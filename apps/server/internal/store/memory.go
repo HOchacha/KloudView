@@ -1007,6 +1007,18 @@ func (s *Memory) LatestMetric(resourceID string) (domain.MetricSample, bool) {
 	return samples[len(samples)-1], true
 }
 
+// MetricBefore is one resource's newest sample taken before at.
+func (s *Memory) MetricBefore(resourceID string, at time.Time) (domain.MetricSample, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	samples := s.metrics[resourceID]
+	index := sort.Search(len(samples), func(i int) bool { return !samples[i].Timestamp.Before(at) })
+	if index == 0 {
+		return domain.MetricSample{}, false
+	}
+	return samples[index-1], true
+}
+
 // fleetHost reports whether a resource is one of the hosts the fleet figures
 // are made of. A guest's traffic leaves through its host's NIC, and its CPU
 // and memory are drawn from its host's, as are a process's: counting them

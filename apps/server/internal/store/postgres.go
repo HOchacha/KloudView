@@ -651,7 +651,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			return err
 		}
 		values := make([][]any, 0, len(metrics))
-		for _, sample := range metrics {
+		for _, sample := range latestPerKey(metrics) {
 			named := sample.Values
 			if named == nil {
 				named = map[string]float64{}
@@ -872,4 +872,29 @@ func (p *Postgres) PruneMetrics(ctx context.Context) error {
 		prune("metric_rollup", "bucket_start", sampleKind, "rollup:"+name, rollupCutoff, cond, arg)
 	}
 	return firstErr
+}
+
+// latestPerKey keeps the last of the samples that share a resource and an
+// instant. An agent resends a request whose response it lost, and one insert
+// cannot set the same row twice: a duplicate in the batch would fail every
+// save until the queue overflowed.
+func latestPerKey(samples []domain.MetricSample) []domain.MetricSample {
+	type key struct {
+		resourceID string
+		at         int64
+	}
+	last := make(map[key]int, len(samples))
+	for index, sample := range samples {
+		last[key{sample.ResourceID, sample.Timestamp.UnixMicro()}] = index
+	}
+	if len(last) == len(samples) {
+		return samples
+	}
+	kept := make([]domain.MetricSample, 0, len(last))
+	for index, sample := range samples {
+		if last[key{sample.ResourceID, sample.Timestamp.UnixMicro()}] == index {
+			kept = append(kept, sample)
+		}
+	}
+	return kept
 }

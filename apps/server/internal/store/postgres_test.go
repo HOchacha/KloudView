@@ -509,6 +509,30 @@ func TestLoadSkipsSamplesOfResourcesNoLongerHeld(t *testing.T) {
 	}
 }
 
+// An agent that lost the response to a delivered request sends it again, so
+// one save can carry the same sample twice. The save still commits, with the
+// later copy.
+func TestASampleSentTwiceStillSaves(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node", Type: domain.ResourceNode})
+	at := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: at, CPU: 30})
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: at.Add(10 * time.Second), CPU: 31})
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: at, CPU: 40})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatalf("a batch holding a resent sample failed to save: %v", err)
+	}
+	var rows int
+	var cpu float64
+	if err := database.pool.QueryRow(ctx, `SELECT count(*), max(cpu) FILTER (WHERE sampled_at = $1) FROM metric_samples WHERE resource_id = 'node-01'`, at).Scan(&rows, &cpu); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || cpu != 40 {
+		t.Fatalf("stored %d rows with cpu %v at the resent instant, want 2 rows and the later copy's 40", rows, cpu)
+	}
+}
+
 // The day read back after a restart does not bring back a resource removed
 // while it was read, and a read that fails leaves the store saying it is
 // still loading, so readers keep answering from the database.

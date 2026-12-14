@@ -2,6 +2,7 @@ package config
 
 import (
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -19,6 +20,9 @@ type Config struct {
 	LogStreamEnabled bool
 	AutoUpdate       bool
 	TerminalUser     string
+	// SpoolMaxBytes bounds the metrics kept on disk through an outage; 0
+	// keeps none.
+	SpoolMaxBytes int64
 }
 
 func Load() Config {
@@ -34,7 +38,11 @@ func Load() Config {
 			services = append(services, value)
 		}
 	}
-	return Config{ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false")}
+	spoolMB, err := strconv.ParseInt(getenv("KLOUDVIEW_SPOOL_MAX_MB", "64"), 10, 64)
+	if err != nil || spoolMB < 0 {
+		spoolMB = 64
+	}
+	return Config{SpoolMaxBytes: spoolMB << 20, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false")}
 }
 
 func getenv(key, fallback string) string {
