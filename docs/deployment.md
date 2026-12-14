@@ -46,6 +46,17 @@ KloudView's alerts stop when KloudView does, so the heartbeat is how its own out
 
 `text` is the field a Slack-style incoming webhook posts; a check URL (healthchecks.io and the like) ignores the body and counts the ping. `lastSaveOk` is `null` while the server keeps no record of its saves. A beat that fails or gets a non-2xx answer is logged as `heartbeat send failed`, without the URL, since a check URL's path is its secret. An invalid setting stops the server at startup rather than leaving the heartbeat silently off.
 
+### Metric time indexes: a background schema step
+
+Numbered migrations run in one transaction before the server serves. The btree indexes on `metric_samples(sampled_at)` and `metric_rollup(bucket_start)`, which pruning and the rollup sweep need on a large database, are not among them: building one inside that transaction would hold every save for the whole build, and `CREATE INDEX CONCURRENTLY` cannot run in a transaction. Instead, once the server is serving, it builds whichever is missing with `CREATE INDEX CONCURRENTLY` on a connection of its own:
+
+- Saves continue during the build. The log shows `index build started` and `index build finished duration=...` for each index. On a database the size of a large fleet's, expect minutes of extra read I/O on the metric tables. The build session sets `maintenance_work_mem` to 1 GB for itself only.
+- An index left invalid by an interrupted build is dropped with `DROP INDEX CONCURRENTLY` and built again at the next start.
+- Two servers overlapping during a deploy never build side by side: the build holds a PostgreSQL advisory lock, and a server that finds it taken logs `index build skipped` and checks again every five minutes.
+- A failed build logs `index build failed` as a warning and the server keeps running; it is tried again at the next start.
+
+Nothing waits for the build. Until it finishes, pruning and the rollup sweep take the plans they had without the indexes: correct, only slower. To check: `SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid::regclass::text IN ('metric_samples_sampled_at', 'metric_rollup_bucket_start')`.
+
 If the Server needs a separate Web origin, specify the single origin to allow in `KLOUDVIEW_CORS_ORIGIN`. The default is same-origin only.
 If `KLOUDVIEW_DATABASE_URL` is set, the Server persists state and metrics to PostgreSQL. The default Compose configuration uses the PostgreSQL adapter. Only when no connection string is present does it fall back to JSON snapshots at `KLOUDVIEW_STATE_PATH` and `KLOUDVIEW_ACCESS_STATE_PATH`.
 After enrollment, the agent uses a per-ID runtime credential. Production deployments should add Server certificate verification, one-time bootstrap, mTLS, and per-credential rotation.
@@ -208,7 +219,7 @@ actually use and the check will confirm it is `https://`.
 
 ## 7. Observability and data
 
-- State and access control are stored in PostgreSQL JSONB documents, and metrics in time-series tables (BRIN index, downsampling, retention).
+- State and access control are stored in PostgreSQL JSONB documents, and metrics in time-series tables (time indexes, downsampling, retention).
 - Without `KLOUDVIEW_DATABASE_URL`, it operates on atomic JSON snapshots at `KLOUDVIEW_STATE_PATH`/`KLOUDVIEW_ACCESS_STATE_PATH` (single node).
 - Logs: `docker compose logs -f server`.
 

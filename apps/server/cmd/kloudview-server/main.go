@@ -161,6 +161,9 @@ func main() {
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
 	go func() { errors <- server.ListenAndServe() }()
+	if database != nil {
+		go ensureTimeIndexes(ctx, database, timeIndexRetry)
+	}
 	var serverErr error
 	select {
 	case err := <-errors:
@@ -346,6 +349,37 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 			lastSweep = time.Now()
 		}
 		timer.Reset(metricPruneInterval)
+	}
+}
+
+// The metric tables' time indexes are built after the server is serving, never
+// before: on a large database the build takes minutes, and nothing waits on
+// it. Until it finishes, pruning and the sweep run on the plans they had
+// without it. Another server building them (two overlap during a deploy) holds
+// the build lock; this one tries again later, so the build still finishes
+// here if that server stops before it does. A failed build is reported and
+// tried again at the next start.
+const timeIndexRetry = 5 * time.Minute
+
+func ensureTimeIndexes(ctx context.Context, database *store.Postgres, retry time.Duration) {
+	for {
+		busy, err := database.EnsureTimeIndexes(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Warn("index build failed; pruning and the rollup sweep keep their slower plans until the next start", "error", err)
+			return
+		}
+		if !busy {
+			return
+		}
+		slog.Info("index build skipped: another server holds the build lock", "retry", retry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
+		}
 	}
 }
 
