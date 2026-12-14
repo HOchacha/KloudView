@@ -1,5 +1,5 @@
 import { api, apiCollection } from "./api.js";
-import { auditEventsQuery, auditFilterBar, card, checkPicker, icon, kpi, pageHead, pager, renderShell } from "./components.js";
+import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, icon, kpi, pageHead, pager, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import {
@@ -19,6 +19,7 @@ import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
 import {
   escapeHTML,
+  resourceFact,
   chartAxis,
   BUSY_PERCENT,
   tinySpark,
@@ -660,7 +661,7 @@ function liveResourceDetailPage() {
       }</div>`,
     )}</div><div>${card(
       "Resource facts",
-      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(String(v))}</span></div>`).join("")}</div>`,
+      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([key, value]) => resourceFact(key, value)).map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(v)}</span></div>`).join("")}</div>`,
     )}${uplinkCard}</div></div>`;
 
   // What the rules watch on this node, from its latest inventory.
@@ -2034,6 +2035,9 @@ const WATCH_STATES = {
 
 // What a rule watches, as the rules table reads it.
 function ruleCondition(rule) {
+  if (rule.kind === "vm-state") {
+    return `<span title="${escapeHTML(`Fires when a VM is crashed, or shut off or paused by a host fault, for ${rule.duration}`)}">VM stopped by its host</span>`;
+  }
   const watch = WATCH_TEXT[rule.kind];
   if (watch) {
     const targets = watchTargetLabels(rule).join(", ");
@@ -2052,7 +2056,7 @@ function alertRulesPage() {
       "Manage metric thresholds, watched targets, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Reason</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="prose">${s.reason ? `<span data-i18n-skip>${escapeHTML(s.reason)}</span>` : '<span class="muted">—</span>'}${s.noticeId ? `<div class="muted"><span>Notice no.</span> <span class="mono" data-i18n-skip>${escapeHTML(s.noticeId)}</span></div>` : ""}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="silence-alerts" data-silence-id="${escapeHTML(s.id)}">Alerts</button> <button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="7"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td>${ruleCondition(r)}</td><td>${r.duration}</td>${severityCell(r.severity)}<td><span class="scope-badge">${escapeHTML(r.scopePath || "*")}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${escapeHTML(r.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${escapeHTML(r.id)}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Reason</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="prose">${s.reason ? `<span data-i18n-skip>${escapeHTML(s.reason)}</span>` : '<span class="muted">—</span>'}${s.noticeId ? `<div class="muted"><span>Notice no.</span> <span class="mono" data-i18n-skip>${escapeHTML(s.noticeId)}</span></div>` : ""}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="silence-alerts" data-silence-id="${escapeHTML(s.id)}">Alerts</button> <button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${escapeHTML(s.id)}">Delete</button></td></tr>`).join("") : '<tr><td colspan="7"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -3178,6 +3182,13 @@ function modal(
     // number, its unit, and the duration are seen together.
     const preview = () => {
       const duration = $("#rule-duration")?.value.trim() || "0s";
+      if ($("#rule-kind").value === "vm-state") {
+        setHTML(
+          $("#rule-preview"),
+          escapeHTML(`Fires when a VM is crashed, or shut off or paused by a host fault, for ${duration}`),
+        );
+        return;
+      }
       const kind = $("#rule-kind").value;
       if (WATCH_TEXT[kind]) {
         const targets = pickedTargets(kind).join(", ");
@@ -3227,6 +3238,8 @@ function modal(
     $("#rule-kind").onchange = () => {
       const kind = $("#rule-kind").value;
       document.querySelectorAll("#modal-root [data-watch-kind]").forEach((fields) => (fields.hidden = fields.dataset.watchKind !== kind));
+      $("#rule-name").placeholder = t(RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric);
+      $("#rule-vm-fields").hidden = kind !== "vm-state";
       $("#rule-metric-fields").hidden = kind !== "metric";
       preview();
     };
@@ -3251,10 +3264,10 @@ function modal(
       const onlyPicked = only.classList.contains("active");
       let shown = 0;
       for (const row of rows) {
-        const visible =
-          (!kind || row.dataset.kind === kind) &&
-          (!onlyPicked || row.querySelector("input").checked) &&
-          (!query || row.dataset.text.includes(query));
+        const visible = pickerRowShown(
+          { kind: row.dataset.kind, text: row.dataset.text, checked: row.querySelector("input").checked },
+          { kind, query, onlyPicked },
+        );
         row.hidden = !visible;
         if (visible) shown += 1;
       }
@@ -3779,6 +3792,7 @@ const FORM_HELP = {
       "An alert is raised only after the condition holds continuously for the duration.",
       "CPU, memory, and disk are percentages of capacity. The network metrics are a byte rate; pick the unit beside the threshold.",
       "A service rule watches systemd units on nodes. Active and reloading are healthy; failed, stopped, restarting, and missing units are not. Nodes whose agent is offline are not evaluated.",
+      "A VM rule watches libvirt guests for a stop the host caused, told apart by libvirt's reason: shut off after a crash or failed start, or paused on an I/O error. A guest shut down by its owner does not fire.",
       "Scope limits the rule to a hierarchy path; the tag selector narrows it further to resources carrying every tag.",
       "Editing, disabling, or deleting a rule resolves the alerts it raised and restarts its duration.",
     ],
@@ -4159,6 +4173,9 @@ function tagChip(pair) {
   return `<span class="tag-chip"><span class="mono">${escapeHTML(pair)}</span><button type="button" data-tag-remove="${escapeHTML(pair)}" aria-label="Remove">×</button></span>`;
 }
 
+// The name the rule form suggests, by what the rule watches.
+const RULE_NAME_EXAMPLE = { metric: "CPU saturation", service: "Core service down", "vm-state": "VM crashed" };
+
 function alertRuleFields(rule = {}) {
   // A network threshold is stored in bytes/second; show it in the largest unit
   // that keeps the number readable.
@@ -4174,8 +4191,8 @@ function alertRuleFields(rule = {}) {
     ["<", "< below"],
     ["<=", "≤ at or below"],
   ];
-  const watched = !!WATCH_TEXT[rule.kind];
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="CPU saturation"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${watched ? "" : "selected"}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${text.option}</option>`).join("")}</select></div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${watched ? "hidden" : ""}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  const kind = WATCH_TEXT[rule.kind] || rule.kind === "vm-state" ? rule.kind : "metric";
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${text.option}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${rule.duration || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Fixed readings by label, then each mount, disk and NIC a node reported under
 // its family, then a way to type a name no node has sent yet.
@@ -4197,6 +4214,7 @@ function alertRulePayload(rule = {}) {
     enabled: $("#rule-enabled").value === "true",
   };
   const kind = $("#rule-kind").value;
+  if (kind === "vm-state") return { ...common, ...watchCondition("vm-state", []) };
   if (WATCH_TEXT[kind]) return { ...common, ...watchCondition(kind, pickedTargets(kind)) };
   return {
     ...common,

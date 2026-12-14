@@ -217,7 +217,7 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 
 A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 
-A rule has a `kind`: `metric`, the default, or `service`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
+A rule has a `kind`: `metric`, the default, `service`, or `vm-state`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
 
 ```json
 {"name": "Control plane", "kind": "service", "units": ["cloudstack-management", "mysql", "openvpn@server"],
@@ -269,6 +269,24 @@ The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which la
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
 
 `GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
+
+A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
+
+| State | Reason | Resource health | `vm-state` rule fires |
+|---|---|---|---|
+| `running`, `blocked` | any | healthy | no |
+| `crashed` | any | critical | yes |
+| `shut off` | `crashed` (QEMU died), `failed` (could not start), `daemon` (killed by libvirtd) | critical | yes |
+| `paused` | `ioerror` (its disk stopped answering, as when NFS hangs), `watchdog`, `crashed`, `postcopy_failed`, `api_error` | critical | yes |
+| `shut off` | `shutdown` (from inside the guest), `destroyed`, `saved`, `migrated`, `from_snapshot`, `unknown` | warning | no |
+| `paused` | `user`, `migration`, `save`, `dump`, `snapshot` and the rest | warning | no |
+| `shutting down`, `suspended` | any | warning | no |
+
+`unknown` does not fire. It is what an older agent sends, and what libvirt reports for a guest it has not run since libvirtd started, so after a host reboot every guest that was left off reads `shut off (unknown)`. The hypervisor's own offline alert covers the reboot. The summary reads `web-01 is shut off (crashed)`. The guests come from the hypervisor's latest inventory and their state from the VM metric path, which updates it every tick, so a crash is seen within a tick. A guest no longer in the inventory resolves its alert. As with service rules, the duration is rechecked on each heartbeat, and a hypervisor whose agent is offline is not evaluated:
+
+```json
+{"name": "Guest stopped by host", "kind": "vm-state", "duration": "10m", "severity": "critical", "enabled": true}
+```
 
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 

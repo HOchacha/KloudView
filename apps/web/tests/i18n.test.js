@@ -6,6 +6,7 @@ import {
   formatDate,
   formatDateTime,
   formatTime,
+  formatSpan,
   formatWhen,
   localTimes,
   setLang,
@@ -164,6 +165,28 @@ test("process, port, and mount rules read in Korean", () => {
     "포트 tcp/10.0.0.5:443: 없음",
     "프로세스 /java .*cloudstack/: 없음",
     "마운트 /var/lib/mysql: 있음",
+  ]);
+});
+
+test("a length of time reads in the console language", () => {
+  assert.deepEqual(inLang("en", () => [formatSpan(82938.757), formatSpan(90061), formatSpan(59), formatSpan(0)]), ["23h 2m", "1d 1h", "59s", "0s"]);
+  assert.deepEqual(inLang("ko", () => [formatSpan(82938.757), formatSpan(3600)]), ["23시간 2분", "1시간"]);
+});
+
+test("a vm-state rule and its alerts have Korean", () => {
+  const ko = inLang("ko", () =>
+    [
+      "VM stopped by its host",
+      "Fires when a VM is crashed, or shut off or paused by a host fault, for 10m",
+      "web-01 is shut off (crashed)",
+      "nfs-hung is paused (ioerror)",
+    ].map(translateLive),
+  );
+  assert.deepEqual(ko, [
+    "호스트로 인한 VM 중지",
+    "VM이 10m 동안 크래시 상태이거나 호스트 장애로 꺼짐·일시정지 상태이면 발동",
+    "web-01: 꺼짐 (crashed)",
+    "nfs-hung: 일시정지 (ioerror)",
   ]);
 });
 

@@ -351,6 +351,9 @@ const (
 	RuleKindProcess AlertRuleKind = "process"
 	RuleKindPort    AlertRuleKind = "port"
 	RuleKindMount   AlertRuleKind = "mount"
+	// RuleKindVMState watches libvirt guests for a stop the host caused: see
+	// ObserveVM.
+	RuleKindVMState AlertRuleKind = "vm-state"
 )
 
 // IsMetric reports whether the rule compares a reading from metric samples.

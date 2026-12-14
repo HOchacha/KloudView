@@ -68,8 +68,11 @@ type Service struct {
 // balloon driver and is absent without it. Guest filesystem usage and guest
 // processes are not visible from here at all.
 type VirtualMachine struct {
-	Name         string `json:"name"`
-	State        string `json:"state"`
+	Name  string `json:"name"`
+	State string `json:"state"`
+	// StateReason is libvirt's reason for the state, such as crashed for a
+	// guest that is shut off. Empty when libvirt did not say.
+	StateReason  string `json:"stateReason,omitempty"`
 	VCPUs        int    `json:"vcpus,omitempty"`
 	CPUTimeNanos uint64 `json:"cpuTimeNanos,omitempty"`
 	// MemoryBytes is what the host assigned the guest, and MemoryUsedBytes what

@@ -17,9 +17,11 @@ import {
   windowFrom,
   chartMarks,
   escapeHTML,
+  labelCardCells,
   failureCard,
   fleetVerdict,
   formatBytes,
+  resourceFact,
   guestTags,
   networkShares,
   percentAxisTop,
@@ -535,6 +537,14 @@ test("a watch rule's targets read as the text its alerts name them by, and back"
   assert.deepEqual(watchTargetLabels({ kind: "metric", metric: "cpu" }), []);
 });
 
+// The VM facts read "CPU TIME NANOS 82938757031000"; the unit belongs in the value.
+test("resource facts carry their unit in the value, not the name", () => {
+  assert.deepEqual(resourceFact("cpuTimeNanos", "82938757031000"), ["cpuTime", "23h 2m"]);
+  assert.deepEqual(resourceFact("diskWriteBytes", "46315802624"), ["diskWrite", "43.1 GB"]);
+  assert.deepEqual(resourceFact("state", "shut off"), ["state", "shut off"]);
+  assert.deepEqual(resourceFact("memoryBytes", ""), ["memoryBytes", ""]);
+});
+
 // A percentage sits on a 0–100% scale: a flat 9% is drawn near the floor, not
 // stretched to fill the box, and a dashed line marks the busy mark.
 test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () => {
@@ -550,6 +560,30 @@ test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () =
   assert.doesNotMatch(rate, /stroke-dasharray/);
   assert.match(rate, /title="NET↓ last hour 1 B\/s–4 B\/s · scale 0 to peak"/);
   assert.equal(tinySpark([5], "#000", { percent: true }), "");
+});
+
+// A minimal table as the parsed page holds it: headers, then rows of cells.
+function cardTable(headers, rows) {
+  const cell = (colSpan = 1) => ({ colSpan, dataset: {} });
+  const body = rows.map((spans) => ({ children: spans.map(cell) }));
+  return {
+    table: {
+      querySelectorAll: (selector) =>
+        selector === "thead th" ? headers.map((text) => ({ textContent: ` ${text} ` })) : body,
+    },
+    body,
+  };
+}
+
+// On a phone the header row is hidden, so each card value names its column.
+test("each cell of a card table carries its column's label", () => {
+  const { table, body } = cardTable(["", "Resource", "Health", "Actions"], [[1, 1, 1, 1], [4]]);
+  labelCardCells({ querySelectorAll: (selector) => (selector === "table.table-cards" ? [table] : []) });
+  assert.deepEqual(
+    body[0].children.map((c) => c.dataset.label),
+    [undefined, "Resource", "Health", "Actions"],
+  );
+  assert.equal(body[1].children[0].dataset.label, undefined, "an empty-state row spans the table");
 });
 
 // Each axis label sits on the height its value is drawn at (y = 118 - v/top *

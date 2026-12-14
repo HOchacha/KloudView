@@ -145,8 +145,14 @@ func validateAlertRule(rule domain.AlertRule) error {
 		return validatePortCondition(rule)
 	case domain.RuleKindMount:
 		return validateMountCondition(rule)
+	case domain.RuleKindVMState:
+		// The condition is fixed (domain.ObserveVM), so the rule carries none.
+		if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 || len(rule.Units) > 0 || len(rule.Processes) > 0 || len(rule.Ports) > 0 || len(rule.Mounts) > 0 {
+			return fmt.Errorf("a vm-state rule has no metric, operator, threshold or targets")
+		}
+		return nil
 	default:
-		return fmt.Errorf("kind must be metric, service, process, port or mount")
+		return fmt.Errorf("kind must be metric, service, process, port, mount or vm-state")
 	}
 }
 
