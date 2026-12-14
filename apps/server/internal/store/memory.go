@@ -1175,8 +1175,11 @@ func (s *Memory) PutAlert(alert domain.Alert) domain.Alert {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
+	// Only the store sets these, whatever a caller's copy carries.
+	alert.SilencedAt, alert.DeletedAt = nil, nil
 	if previous, ok := s.alerts[alert.ID]; ok {
 		alert.StartedAt = previous.StartedAt
+		alert.SilencedAt = previous.SilencedAt
 	} else if alert.StartedAt.IsZero() {
 		alert.StartedAt = now
 	}
@@ -1186,16 +1189,22 @@ func (s *Memory) PutAlert(alert domain.Alert) domain.Alert {
 	} else if alert.Status != "resolved" {
 		alert.ResolvedAt = nil
 	}
+	if alert.Status == "silenced" && alert.SilencedAt == nil {
+		alert.SilencedAt = &now
+	}
 	s.alerts[alert.ID] = alert
 	return alert
 }
 
+// ListAlerts is the live list: every alert not deleted, newest change first.
 func (s *Memory) ListAlerts() []domain.Alert {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	items := make([]domain.Alert, 0, len(s.alerts))
 	for _, item := range s.alerts {
-		items = append(items, item)
+		if item.DeletedAt == nil {
+			items = append(items, item)
+		}
 	}
 	sort.Slice(items, func(i, j int) bool {
 		if items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
@@ -1206,20 +1215,54 @@ func (s *Memory) ListAlerts() []domain.Alert {
 	return items
 }
 
+// AlertHistory is every alert, deleted ones included, that was open at some
+// moment in [from, to), oldest first.
+func (s *Memory) AlertHistory(from, to time.Time) []domain.Alert {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	items := []domain.Alert{}
+	for _, item := range s.alerts {
+		if item.StartedAt.Before(to) && (item.ResolvedAt == nil || !item.ResolvedAt.Before(from)) {
+			items = append(items, item)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].StartedAt.Equal(items[j].StartedAt) {
+			return items[i].ID < items[j].ID
+		}
+		return items[i].StartedAt.Before(items[j].StartedAt)
+	})
+	return items
+}
+
 func (s *Memory) Alert(id string) (domain.Alert, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	item, ok := s.alerts[id]
+	if item.DeletedAt != nil {
+		return domain.Alert{}, false
+	}
 	return item, ok
 }
 
+// DeleteAlert takes an alert off the live list and keeps it in the history,
+// and drops deleted alerts that have outlived AlertHistoryRetention.
 func (s *Memory) DeleteAlert(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.alerts[id]; !ok {
+	alert, ok := s.alerts[id]
+	if !ok || alert.DeletedAt != nil {
 		return ErrNotFound
 	}
-	delete(s.alerts, id)
+	now := time.Now().UTC()
+	alert.DeletedAt = &now
+	s.alerts[id] = alert
+	cutoff := now.Add(-domain.AlertHistoryRetention)
+	for key, item := range s.alerts {
+		if item.DeletedAt != nil && item.DeletedAt.Before(cutoff) {
+			delete(s.alerts, key)
+		}
+	}
 	return nil
 }
 

@@ -4,6 +4,7 @@ import "net/http"
 
 func (s *Server) registerIncidentRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/alerts", s.require("alerts", "read", http.HandlerFunc(s.listAlerts)))
+	mux.Handle("GET /api/v1/alerts/export", egress(s.require("alerts", "read", http.HandlerFunc(s.exportAlerts))))
 	mux.Handle("POST /api/v1/alerts", s.require("alerts", "create", http.HandlerFunc(s.createAlert)))
 	mux.Handle("PUT /api/v1/alerts/{id}", s.require("alerts", "update", http.HandlerFunc(s.updateAlert)))
 	mux.Handle("DELETE /api/v1/alerts/{id}", s.require("alerts", "delete", http.HandlerFunc(s.deleteAlert)))
@@ -19,6 +20,8 @@ func (s *Server) registerIncidentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/alert-rules", s.require("alert-rules", "create", http.HandlerFunc(s.createAlertRule)))
 	mux.Handle("PUT /api/v1/alert-rules/{id}", s.require("alert-rules", "update", http.HandlerFunc(s.updateAlertRule)))
 	mux.Handle("DELETE /api/v1/alert-rules/{id}", s.require("alert-rules", "delete", http.HandlerFunc(s.deleteAlertRule)))
+	mux.Handle("GET /api/v1/alert-config/export", egress(s.require("alert-rules", "read", http.HandlerFunc(s.exportAlertConfig))))
+	mux.Handle("POST /api/v1/alert-config/import", s.require("alert-rules", "update", http.HandlerFunc(s.importAlertConfig)))
 	mux.Handle("GET /api/v1/alert-silences", s.require("alert-rules", "read", http.HandlerFunc(s.listAlertSilences)))
 	mux.Handle("POST /api/v1/alert-silences", s.require("alert-rules", "create", http.HandlerFunc(s.createAlertSilence)))
 	mux.Handle("PUT /api/v1/alert-silences/{id}", s.require("alert-rules", "update", http.HandlerFunc(s.updateAlertSilence)))

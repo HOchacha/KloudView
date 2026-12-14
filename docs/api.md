@@ -243,6 +243,33 @@ Rule duration is allowed from 0 up to 30 days, and an alert is created only afte
 
 An Incident must include at least one resource or an existing alert. The resources of linked alerts are automatically merged into the Incident's `resourceIds`, and creation, modification, status changes, and timeline queries are validated against the actual scope of those targets. The supported states are `declared`, `investigating`, `mitigating`, `monitoring`, and `resolved`.
 
+## Inspection exports
+
+Four exports hand an inspection its evidence. Each is a GET that answers JSON by default or CSV with `format=csv`, and is sent as a download (`Content-Disposition: attachment`). Times are written to the minute with their offset, for example `2026-12-01T18:05+09:00`, in the zone `tz` names (an IANA name such as `Asia/Seoul`; UTC when omitted). Exports with a period take `from` and `to` as RFC 3339 times; `to` defaults to now and `from` to 30 days before `to`. A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it rather than runs it.
+
+| Endpoint | Permission | Rows |
+| --- | --- | --- |
+| `GET /api/v1/alerts/export` | `alerts:read`, filtered per target | Every alert open at some moment in the period, deleted ones included: `id`, `alert`, `ruleId`, `severity`, `target`, `targetId`, `unit`, `firedAt`, `resolvedAt`, `durationMinutes`, `status`, `silenced`, `silencedAt`, `deletedAt`. |
+| `GET /api/v1/agents/outages` | `alerts:read`, filtered per node | Each time an agent stopped reporting in the period: `hostname`, `agentId`, `disconnectedAt` (its last report), `recoveredAt` (the sweep that saw it report again, within 15 seconds), `durationMinutes`, `ongoing`. |
+| `GET /api/v1/agents/coverage` | `resources:read`, filtered per node | Every agent: `hostname`, `agentId`, `status` (`online`, `offline`, `missing`), `version`, `lastSeenAt`, `capabilities`, `expected`. |
+| `GET /api/v1/alert-config/export` | `alert-rules:read`, filtered per scope | JSON only: rules, silences, inhibitions, notification channels and routes. |
+
+An ongoing alert or outage has no end time, and its duration runs to the moment of the export.
+
+`expected` on the coverage export is a list of hostnames separated by commas, spaces or newlines. A host matches an agent case-insensitively and by its short name, so `hv-01` finds `hv-01.example.local`. Each agent then says whether it was expected, and each expected host with no agent is a `missing` row. An agent outside the caller's scope is not listed, so an expected host it covers reads as missing; take the export from the Global scope.
+
+Exports are audited although they are reads, because they are data leaving the system. The event's `query` metadata records what was asked for, period and `expected` list included, and a refused export is recorded as failed.
+
+### Alert history
+
+Deleting an alert takes it off the live list (`GET /api/v1/alerts`) and keeps it in the history for 400 days from the delete, marked with `deletedAt`. Alerts that are not deleted are kept without a limit. `silencedAt` is set the first time an alert is silenced and stays after it resolves. A condition that starts while a silence already covers its target raises no alert, so it is in no history.
+
+### Alert config file
+
+`GET /api/v1/alert-config/export` writes `{"kind": "kloudview-alert-config", "version": 1, "secrets": ..., "rules": [], "silences": [], "inhibitions": [], "channels": [], "routes": []}`. A channel's URL path and query and every header value are its credentials, so they are masked as `***` (`https://hooks.slack.com/***`) by default. `secrets=include` writes them in clear and needs `alert-rules:read-secrets`. Of the built-in roles only Administrator has it, through its wildcard. A restore file needs it.
+
+`POST /api/v1/alert-config/import` takes that file. It merges by `id`: an item whose id exists is replaced, a new id is created, and nothing missing from the file is changed or deleted, so importing the same file twice changes nothing more and an old or partial file cannot remove working alerting. Every item is checked first (its fields, as the item's own endpoint checks them, and the caller's grant on its old and new scope); if any fails the answer is `400 invalid_import` with every `problems` entry and nothing is written. `dryRun=true` checks and reports the plan without writing. A masked URL or header keeps the value of the channel with the same id, and is a problem when no such channel exists. A silence that has already ended is skipped. The answer counts `created`, `updated` and `skipped` and lists each item with its action. The route needs `alert-rules:update`, and each new item also needs `create` on its scope.
+
 ## Audit queries
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
@@ -257,7 +284,7 @@ User mutation events record the approved request scope, and Agent events record 
 
 An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet.
 
-Reads are not recorded, and neither is a work poll that found nothing: an agent claims terminal and operation work every few seconds, and recording the empty answers would push what people did out of the log.
+Reads are not recorded, except the inspection exports, and neither is a work poll that found nothing: an agent claims terminal and operation work every few seconds, and recording the empty answers would push what people did out of the log.
 
 ## Agent authentication
 

@@ -245,6 +245,35 @@
         ]
       }
     },
+    "/api/v1/agents/coverage": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "getApiV1AgentsCoverage",
+        "summary": "GET /api/v1/agents/coverage",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/agents/enroll": {
       "post": {
         "tags": [
@@ -277,6 +306,35 @@
             "description": "Error response"
           }
         }
+      }
+    },
+    "/api/v1/agents/outages": {
+      "get": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "getApiV1AgentsOutages",
+        "summary": "GET /api/v1/agents/outages",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
       }
     },
     "/api/v1/agents/rollout": {
@@ -978,6 +1036,74 @@
         ]
       }
     },
+    "/api/v1/alert-config/export": {
+      "get": {
+        "tags": [
+          "alert-config"
+        ],
+        "operationId": "getApiV1AlertConfigExport",
+        "summary": "GET /api/v1/alert-config/export",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/alert-config/import": {
+      "post": {
+        "tags": [
+          "alert-config"
+        ],
+        "operationId": "postApiV1AlertConfigImport",
+        "summary": "POST /api/v1/alert-config/import",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/alert-inhibitions": {
       "get": {
         "tags": [
@@ -1478,6 +1604,35 @@
           },
           "required": true
         },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/alerts/export": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "getApiV1AlertsExport",
+        "summary": "GET /api/v1/alerts/export",
         "responses": {
           "2XX": {
             "description": "Successful response"

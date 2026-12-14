@@ -190,7 +190,18 @@ type Alert struct {
 	// watching several units raises one alert per unit, so a second unit
 	// failing is news of its own.
 	Unit string `json:"unit,omitempty"`
+	// SilencedAt is when the alert was first silenced. It stays set after the
+	// alert resolves, so the history still says the alert was silenced.
+	SilencedAt *time.Time `json:"silencedAt,omitempty"`
+	// DeletedAt marks an alert removed from the live list. It is kept for
+	// AlertHistoryRetention, so a delete does not erase the history an
+	// export is built from.
+	DeletedAt *time.Time `json:"deletedAt,omitempty"`
 }
+
+// AlertHistoryRetention is how long a deleted alert stays in the history.
+// An inspection asks about the past year, so this covers a year and a margin.
+const AlertHistoryRetention = 400 * 24 * time.Hour
 
 type Incident struct {
 	ID          string     `json:"id"`
