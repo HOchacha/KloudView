@@ -73,14 +73,16 @@ func TestABusyNodeKeepsTheDayOfCounts(t *testing.T) {
 // few seconds, as for one that reports once a minute.
 func TestABusyNodesCountCoversTheRulesWholeDuration(t *testing.T) {
 	memory := NewMemory()
-	now := time.Now().UTC()
-	for at := now.Add(-23*time.Hour - 30*time.Minute); at.Before(now); at = at.Add(5 * time.Second) {
+	// Half a minute past the minute, so the rule's start is too. Where in its
+	// minute the start falls decides how much the count reaches back.
+	now := time.Now().UTC().Truncate(time.Minute).Add(30 * time.Second)
+	for at := now.Add(-23*time.Hour - 30*time.Minute); !at.After(now); at = at.Add(5 * time.Second) {
 		memory.AddLogBatch("node-busy", "agent-busy", domain.LogCounters{From: at.Add(-5 * time.Second), To: at, Counts: map[string]int{"err": 1}}, nil)
 	}
 	count, known := memory.LogCount("node-busy", "log_err", now.Add(-23*time.Hour), now)
-	// Twelve reports a minute for 23 hours, and up to a minute more: the
-	// count reaches back to the start of its first minute.
-	if !known || count < 23*60*12 || count > 23*60*12+12 {
-		t.Fatalf("23 hours of errors counted %v (known %v), want about %d", count, known, 23*60*12)
+	// Twelve reports a minute for 23 hours, and the six of the half minute
+	// before the start: the count reaches back to the start of its minute.
+	if want := float64(23*60*12 + 6); !known || count != want {
+		t.Fatalf("23 hours of errors counted %v (known %v), want %v", count, known, want)
 	}
 }
