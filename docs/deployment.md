@@ -176,9 +176,9 @@ BE RECREATED`). While postgres is down:
   sweep. `stop_grace_period` gives it 2 minutes. Running
   `docker exec <postgres container> psql -U kloudview -c CHECKPOINT` just before
   writes them while everything still runs, and leaves the shutdown little to do.
-- The server starts listening only after it has loaded state and the last day of
-  metrics from the database (the `startup load step` log lines), so that load time is
-  part of the outage, as it is in every deploy.
+- The server starts listening once it has connected, migrated and read its state
+  document (the `startup load step` log lines); the last day of metrics follows in
+  the background. That start is part of the outage, as it is in every deploy.
 - In a deploy the server is replaced in the same step. Agents send each reading once
   and do not keep one the server did not accept (`apps/agent/cmd/kloudview-agent/main.go`
   logs `metric failed` and moves on), so readings from the time the server is down are
