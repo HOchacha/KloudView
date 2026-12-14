@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  chartAxis,
   BUSY_PERCENT,
   tinySpark,
   alertPickNoun,
@@ -532,4 +533,17 @@ test("a map sparkline of a percentage is drawn on 0-100% with a busy line", () =
   assert.doesNotMatch(rate, /stroke-dasharray/);
   assert.match(rate, /title="NET↓ last hour 1 B\/s–4 B\/s · scale 0 to peak"/);
   assert.equal(tinySpark([5], "#000", { percent: true }), "");
+});
+
+// Each axis label sits on the height its value is drawn at (y = 118 - v/top *
+// 112 of a 120-high viewBox), which is also where .chart-grid strikes a line.
+test("a chart's axis labels sit on the heights their values are drawn at", () => {
+  const html = chartAxis(200, (v) => `${v}`);
+  const placed = [...html.matchAll(/top:([\d.]+)%">(\d+)</g)].map((m) => [Number(m[2]), Number(m[1])]);
+  assert.equal(placed.length, 5);
+  for (const [value, top] of placed) {
+    const drawnAt = ((118 - (value / 200) * 112) / 120) * 100;
+    assert.ok(Math.abs(top - drawnAt) < 0.01, `${value} labelled at ${top}%, drawn at ${drawnAt}%`);
+  }
+  assert.deepEqual(placed.map(([, top]) => top), [5, 28.33, 51.67, 75, 98.33]);
 });
