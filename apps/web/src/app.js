@@ -16,6 +16,7 @@ import {
   chunked,
   settleEach,
   failureCard,
+  fleetVerdict,
   maintenanceWindows,
   windowFrom,
   heatmapTier,
@@ -96,6 +97,8 @@ function overviewGroups() {
     : [];
 }
 function groupCards() {
+  if (!state.liveOverview)
+    return `<div class="card-body"><span class="sk sk-chart"></span></div>`;
   let cards = overviewGroups();
   if (!cards.length)
     return `<div class="card-body"><div class="empty">No groups configured</div></div>`;
@@ -108,6 +111,8 @@ function groupCards() {
 }
 
 function attention() {
+  if (!state.liveOverview)
+    return `<div class="attention-list"><span class="sk sk-line"></span></div>`;
   // Action list: active alerts plus unhealthy resources that have no alert.
   let alerts = state.apiOnline
     ? state.liveAlerts.filter(
@@ -293,7 +298,9 @@ function networkChart() {
 
 function liveResourceKpis() {
   let m = state.liveMetrics;
-  if (!m || !m.count) return "";
+  if (!m)
+    return `<div class="section-label">Live telemetry</div><div class="grid kpis">${["LIVE CPU", "LIVE MEMORY", "LIVE DISK", "NETWORK RX", "NETWORK TX"].map((label) => kpi(label, '<span class="sk sk-line"></span>', "Waiting for data")).join("")}</div>`;
+  if (!m.count) return "";
   let fmt = (v) => Number(v || 0).toFixed(1) + "%";
   // The same figure as Capacity & usage and the utilization page: the online
   // hosts' share of cores and memory in use. Guests and processes run on
@@ -302,53 +309,17 @@ function liveResourceKpis() {
 }
 // Verdict banner: current overall state.
 function statusHero() {
-  let o = state.liveOverview || {};
-  // Resource health leaves silenced alerts out, so the verdict counts them
-  // separately rather than reading all-clear.
-  const muted = (state.liveAlerts || []).filter((a) => a.status === "silenced").length;
-  const mutedLabel = muted ? `${muted} alert${muted === 1 ? "" : "s"} silenced` : "";
-  let crit = o.critical || 0,
-    warn = o.warning || 0,
-    inc = o.activeIncidents || 0,
-    unknown = o.unknown || 0,
-    total = o.total || 0,
-    healthy = o.healthy ?? Math.max(0, total - crit - warn - unknown),
-    online = state.liveAgents.filter((a) => a.status === "online").length,
-    agents = state.liveAgents.length,
-    level = crit || inc ? "critical" : warn || muted ? "warn" : "ok",
-    glyph = level === "critical" ? "✕" : level === "warn" ? "!" : "✓",
-    verdict =
-      level === "critical"
-        ? "Action required"
-        : level === "warn"
-          ? warn
-            ? "Warnings to review"
-            : "Alerts are silenced"
-          : "All systems operational",
-    sub =
-      level === "critical"
-        ? `${crit} critical · ${inc} active incident${inc === 1 ? "" : "s"}${mutedLabel ? ` · ${mutedLabel}` : ""}`
-        : level === "warn"
-          ? warn
-            ? // Any resource type can carry a warning -- today's are zombie
-              // processes, not nodes, so the banner does not say "nodes".
-              `${warn} warning${warn === 1 ? "" : "s"} across the fleet${mutedLabel ? ` · ${mutedLabel}` : ""}`
-            : `${mutedLabel} · the condition is still there`
-          : `${total} resources monitored`,
-    // 100% is reserved for nothing unhealthy and 0% for nothing healthy; every
-    // mixed state clamps to 1-99 rather than rounding into either.
-    healthPct = !total
-      ? 100
-      : healthy === total
-        ? 100
-        : healthy === 0
-          ? 0
-          : Math.min(99, Math.max(1, Math.round((healthy / total) * 100))),
-    // Banner target: incidents when open, else alerts.
-    target = inc ? "incidents" : crit || warn ? "alerts" : null,
-    stat = (value, label, cls = "") =>
-      `<div class="hero-stat"><div class="hs-value ${cls}">${value}</div><div class="hs-label">${label}</div></div>`;
-  return `<div class="status-hero ${level}${target ? " clickable" : ""}"${target ? ` data-page="${target}"` : ""}><div class="hero-verdict"><span class="hero-glyph">${glyph}</span><div><div class="hero-title">${verdict}${target ? ' <span class="hero-cta">→</span>' : ""}</div><div class="hero-sub">${sub}</div></div></div><div class="hero-stats">${stat(healthPct + "%", "Healthy")}${stat(warn, "Warning", warn ? "warn" : "")}${stat(crit, "Critical", crit ? "critical" : "")}${stat(`${online}/${agents}`, "Agents online")}${stat(inc, "Incidents", inc ? "critical" : "")}</div></div>`;
+  const { level, glyph, title, sub, target, stats } = fleetVerdict(
+    state.liveOverview,
+    state.liveAlerts,
+    state.liveAgents,
+  );
+  return `<div class="status-hero ${level}${target ? " clickable" : ""}"${target ? ` data-page="${target}"` : ""}><div class="hero-verdict"><span class="hero-glyph">${glyph}</span><div><div class="hero-title">${title}${target ? ' <span class="hero-cta">→</span>' : ""}</div><div class="hero-sub">${sub}</div></div></div><div class="hero-stats">${stats
+    .map(
+      (stat) =>
+        `<div class="hero-stat"><div class="hs-value ${stat.tone}">${stat.value}</div><div class="hs-label">${escapeHTML(stat.label)}</div></div>`,
+    )
+    .join("")}</div></div>`;
 }
 
 function capacitySummary() {

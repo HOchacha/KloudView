@@ -100,6 +100,90 @@ export function heatmapTier(tiers, chosen, pinned) {
   return populated ? populated.type : chosen;
 }
 
+// The dashboard banner: a verdict on the fleet and the figures behind it.
+//
+// `overview` is null until the first load lands. That is a wait, not a fleet
+// with nothing wrong in it, so nothing here reads healthy before then. A fleet
+// that has loaded with no resources in it is its own case too: there is
+// nothing to be healthy, so it is not 100% of anything.
+//
+// `alerts` and `agents` are assigned by the same load as `overview`, so they
+// are counted only once it is there.
+export function fleetVerdict(overview, alerts, agents) {
+  const stat = (value, label, tone = "") => ({ value, label, tone });
+  if (!overview)
+    return {
+      level: "pending",
+      glyph: "…",
+      title: "Loading fleet status",
+      sub: "Waiting for the first report from the server",
+      target: null,
+      stats: [
+        stat("—", "Healthy"),
+        stat("—", "Warning"),
+        stat("—", "Critical"),
+        stat("—", "Agents online"),
+        stat("—", "Incidents"),
+      ],
+    };
+  // Resource health leaves silenced alerts out, so the verdict counts them
+  // separately rather than reading all-clear.
+  const muted = (alerts || []).filter((a) => a.status === "silenced").length;
+  const mutedLabel = muted ? `${muted} alert${muted === 1 ? "" : "s"} silenced` : "";
+  const crit = overview.critical || 0,
+    warn = overview.warning || 0,
+    inc = overview.activeIncidents || 0,
+    unknown = overview.unknown || 0,
+    total = overview.total || 0,
+    healthy = overview.healthy ?? Math.max(0, total - crit - warn - unknown),
+    online = (agents || []).filter((a) => a.status === "online").length,
+    level = crit || inc ? "critical" : warn || muted ? "warn" : total ? "ok" : "pending";
+  // 100% is reserved for nothing unhealthy and 0% for nothing healthy; every
+  // mixed state clamps to 1-99 rather than rounding into either.
+  const healthPct = !total
+    ? "—"
+    : `${
+        healthy === total
+          ? 100
+          : healthy === 0
+            ? 0
+            : Math.min(99, Math.max(1, Math.round((healthy / total) * 100)))
+      }%`;
+  const verdict = {
+    critical: [
+      "✕",
+      "Action required",
+      `${crit} critical · ${inc} active incident${inc === 1 ? "" : "s"}${mutedLabel ? ` · ${mutedLabel}` : ""}`,
+    ],
+    warn: warn
+      ? [
+          "!",
+          "Warnings to review",
+          // Any resource type can carry a warning -- today's are zombie
+          // processes, not nodes, so the banner does not say "nodes".
+          `${warn} warning${warn === 1 ? "" : "s"} across the fleet${mutedLabel ? ` · ${mutedLabel}` : ""}`,
+        ]
+      : ["!", "Alerts are silenced", `${mutedLabel} · the condition is still there`],
+    ok: ["✓", "All systems operational", `${total} resources monitored`],
+    pending: ["–", "No resources reporting", "Install an agent to see the fleet here"],
+  }[level];
+  return {
+    level,
+    glyph: verdict[0],
+    title: verdict[1],
+    sub: verdict[2],
+    // Banner target: incidents when open, else alerts.
+    target: inc ? "incidents" : crit || warn ? "alerts" : null,
+    stats: [
+      stat(healthPct, "Healthy"),
+      stat(warn, "Warning", warn ? "warn" : ""),
+      stat(crit, "Critical", crit ? "critical" : ""),
+      stat(`${online}/${(agents || []).length}`, "Agents online"),
+      stat(inc, "Incidents", inc ? "critical" : ""),
+    ],
+  };
+}
+
 // The noun the alert selection bar uses for a count.
 //
 // Plural because one is the ordinary case: an operator declaring a single
