@@ -89,3 +89,30 @@ export function kpi(label, value, footer, className = "", glow = "", meter = nul
 export function card(title, body, tools = "", className = "") {
   return `<div class="card ${className}"><div class="card-head"><div class="card-title">${title}</div>${tools ? `<div class="card-tools">${tools}</div>` : ""}</div>${body}</div>`;
 }
+
+// A checkbox list with a text filter, one chip per kind present, and a
+// "Selected" chip to review what is ticked. Rows are hidden rather than
+// rebuilt, so a tick survives any filter. Ticked rows lead the list.
+// items: { value, title, sub, kind, text, checked }; kinds: [[kind, label]].
+export function checkPicker(name, items, kinds = [], opts = {}) {
+  if (!items.length)
+    return `<div class="muted">${escapeHTML(opts.empty || "Nothing to choose from")}</div>`;
+  const sorted = [...items.filter((i) => i.checked), ...items.filter((i) => !i.checked)];
+  const present = kinds.filter(([kind]) => items.some((i) => i.kind === kind));
+  const chips =
+    present.length > 1
+      ? `<button type="button" class="filter-chip active" data-picker-kind="">All ${items.length}</button>${present
+          .map(
+            ([kind, label]) =>
+              `<button type="button" class="filter-chip" data-picker-kind="${escapeHTML(kind)}">${escapeHTML(label)} ${items.filter((i) => i.kind === kind).length}</button>`,
+          )
+          .join("")}`
+      : "";
+  const rows = sorted
+    .map(
+      (i) =>
+        `<label class="relation-node member-option" data-picker-row data-kind="${escapeHTML(i.kind || "")}" data-text="${escapeHTML(String(i.text || i.title).toLowerCase())}"><input type="checkbox" value="${escapeHTML(i.value)}" ${i.checked ? "checked" : ""}><div><b data-i18n-skip>${escapeHTML(i.title)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(i.sub || "")}</div></div></label>`,
+    )
+    .join("");
+  return `<div class="check-picker" data-picker="${escapeHTML(name)}"><div class="filterbar member-filter"><input data-picker-search placeholder="${escapeHTML(opts.placeholder || "Filter by name, type, or id…")}" autocomplete="off">${chips}<button type="button" class="filter-chip" data-picker-only>Selected</button><span class="result-count" data-picker-count></span></div><div class="member-list scroll-list">${rows}</div></div>`;
+}
