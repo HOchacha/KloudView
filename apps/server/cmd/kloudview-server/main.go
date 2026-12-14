@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -112,7 +113,8 @@ func main() {
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithLogHistory(database)
+		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -205,7 +207,7 @@ func loadState(path string) (*store.Memory, error) {
 func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	reportedDrops := 0
+	reportedDrops, reportedLost := 0, 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -223,6 +225,10 @@ func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, a
 			if dropped := memory.DroppedMetrics(); dropped > reportedDrops {
 				slog.Warn("metric samples dropped: the write queue is full", "total", dropped)
 				reportedDrops = dropped
+			}
+			if lost := memory.LogHistoryLost(); lost > reportedLost {
+				slog.Warn("log lines aged out of memory before the database took them", "total", lost)
+				reportedLost = lost
 			}
 		}
 	}
@@ -250,6 +256,9 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 		case <-timer.C:
 		}
 		started := time.Now()
+		if err := database.PruneLogs(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("log pruning failed", "error", err)
+		}
 		if err := database.PruneMetrics(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("metric pruning incomplete", "error", err, "duration", time.Since(started).Round(time.Second))
 		} else if ctx.Err() == nil {
@@ -274,7 +283,13 @@ func saveState(ctx context.Context, memory *store.Memory, accessEngine *access.E
 		if err != nil {
 			return err
 		}
-		return database.Save(ctx, memory, accessData)
+		// Logs are written apart from the state, so a failure in one never
+		// holds up the other; what was not written is retried next time.
+		saveErr := database.Save(ctx, memory, accessData)
+		if err := database.FlushLogs(ctx, memory); err != nil {
+			saveErr = errors.Join(saveErr, fmt.Errorf("log history: %w", err))
+		}
+		return saveErr
 	}
 	if path != "" {
 		if err := memory.Save(path); err != nil {
@@ -301,7 +316,8 @@ func connectPostgres(ctx context.Context, databaseURL string) (*store.Postgres, 
 				database.Close()
 				return nil, err
 			}
-			return database.WithRetention(defaults.RawDays, defaults.RollupDays, getenvInt("KLOUDVIEW_METRIC_ROLLUP_SECONDS", 60)).WithKindRetention(policy.ByKind), nil
+			return database.WithRetention(defaults.RawDays, defaults.RollupDays, getenvInt("KLOUDVIEW_METRIC_ROLLUP_SECONDS", 60)).WithKindRetention(policy.ByKind).
+				WithLogRetention(getenvInt("KLOUDVIEW_LOG_RETENTION_DAYS", store.DefaultLogRetentionDays)), nil
 		}
 		lastErr = err
 		select {

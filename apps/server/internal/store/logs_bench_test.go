@@ -31,10 +31,10 @@ func seedLogs(b *testing.B, nodes, linesPerNode int) *Memory {
 
 func BenchmarkLogLinesOneNodeOfFifty(b *testing.B) {
 	memory := seedLogs(b, 50, 20000)
-	since := time.Now().UTC().Add(-time.Hour)
+	since, until := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(time.Minute)
 	b.ResetTimer()
 	for range b.N {
-		if got := memory.LogLines(map[string]bool{"node-007": true}, since, 500); len(got) == 0 {
+		if got := memory.LogLines(map[string]bool{"node-007": true}, since, until, 500); len(got) == 0 {
 			b.Fatal("no lines")
 		}
 	}
@@ -42,10 +42,10 @@ func BenchmarkLogLinesOneNodeOfFifty(b *testing.B) {
 
 func BenchmarkLogLinesWholeFleet(b *testing.B) {
 	memory := seedLogs(b, 50, 20000)
-	since := time.Now().UTC().Add(-time.Hour)
+	since, until := time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(time.Minute)
 	b.ResetTimer()
 	for range b.N {
-		if got := memory.LogLines(nil, since, 500); len(got) == 0 {
+		if got := memory.LogLines(nil, since, until, 500); len(got) == 0 {
 			b.Fatal("no lines")
 		}
 	}

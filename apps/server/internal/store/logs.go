@@ -1,6 +1,7 @@
 package store
 
 import (
+	"math"
 	"sort"
 	"strconv"
 	"time"
@@ -8,14 +9,23 @@ import (
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
-// Streamed logs are held in memory only. They exist so the evidence for a
-// node-side failure is on the server before the node goes quiet, not as an
-// archive; a window worth keeping is captured on demand instead.
+// Streamed logs are held in memory for a day so the evidence for a node-side
+// failure is on the server before the node goes quiet. With a database the
+// history writer also copies them there, and keeps them for as long as the
+// operator chose; memory is then the write buffer and the fallback.
 const (
 	logRetention      = 24 * time.Hour
 	logLinesPerNode   = 20000
 	logWindowsPerNode = 24 * 60
 )
+
+// KeepLogHistory marks lines and windows as owed to the database until
+// markLogsFlushed says they are written.
+func (s *Memory) KeepLogHistory() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logHistory = true
+}
 
 // AddLogBatch records one reporting window from a node.
 func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters, lines []domain.LogLine) {
@@ -37,11 +47,17 @@ func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters
 			line.At = counters.To
 		}
 		line.ID = nodeID + "-" + strconv.FormatInt(line.At.UnixNano(), 36) + "-" + strconv.Itoa(index)
+		s.logSeq++
+		line.Seq = s.logSeq
 		s.logLines[nodeID] = append(s.logLines[nodeID], line)
 	}
-	s.logLines[nodeID] = trimLogLines(s.logLines[nodeID], cutoff)
+	var lost int
+	s.logLines[nodeID], lost = trimLogLines(s.logLines[nodeID], cutoff, s.owedAfter())
+	s.logHistoryLost += lost
 
 	counters.NodeID = nodeID
+	s.logSeq++
+	counters.Seq = s.logSeq
 	s.logCounters[nodeID] = append(s.logCounters[nodeID], counters)
 	windows := s.logCounters[nodeID]
 	kept := windows[:0]
@@ -56,32 +72,91 @@ func (s *Memory) AddLogBatch(nodeID, agentID string, counters domain.LogCounters
 	s.logCounters[nodeID] = append([]domain.LogCounters(nil), kept...)
 }
 
+// owedAfter is the sequence past which a trimmed line was never written to
+// the database. Without history nothing is owed.
+func (s *Memory) owedAfter() uint64 {
+	if !s.logHistory {
+		return math.MaxUint64
+	}
+	return s.logFlushedSeq
+}
+
 // trimLogLines drops what has aged out. Lines arrive in time order, so the
-// expired ones are a prefix and the rest is re-sliced rather than copied.
-func trimLogLines(items []domain.LogLine, cutoff time.Time) []domain.LogLine {
+// expired ones are a prefix and the rest is re-sliced rather than copied. It
+// reports how many of the dropped lines were numbered past owed: lines the
+// database never received.
+func trimLogLines(items []domain.LogLine, cutoff time.Time, owed uint64) ([]domain.LogLine, int) {
 	drop := 0
 	for drop < len(items) && !items[drop].At.After(cutoff) {
 		drop++
 	}
-	items = items[drop:]
-	if len(items) > logLinesPerNode {
-		items = items[len(items)-logLinesPerNode:]
+	drop = max(drop, len(items)-logLinesPerNode)
+	lost := 0
+	for _, line := range items[:drop] {
+		if line.Seq > owed {
+			lost++
+		}
 	}
+	items = items[drop:]
 	// Re-slicing keeps the original array alive; compact once it is mostly
 	// dead weight.
 	if cap(items) > 2*logLinesPerNode && cap(items) > 2*len(items) {
 		items = append(make([]domain.LogLine, 0, len(items)+logLinesPerNode/4), items...)
 	}
-	return items
+	return items, lost
 }
 
-// LogLines returns streamed lines newest first for the nodes in allowed, or
-// every node when allowed is nil.
+// LogHistoryLost counts lines that aged out of memory before the database
+// took them, so a long outage says what it cost.
+func (s *Memory) LogHistoryLost() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.logHistoryLost
+}
+
+// logBatch is what the database does not have yet, up to sequence upTo.
+type logBatch struct {
+	lines   []domain.LogLine
+	windows []domain.LogCounters
+	upTo    uint64
+}
+
+// unflushedLogs collects every line and window numbered past what the
+// database has. Each node's slices are in arrival order, so the walk stops at
+// the first one already written.
+func (s *Memory) unflushedLogs() logBatch {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	batch := logBatch{upTo: s.logSeq}
+	if !s.logHistory {
+		return batch
+	}
+	for _, lines := range s.logLines {
+		for index := len(lines) - 1; index >= 0 && lines[index].Seq > s.logFlushedSeq; index-- {
+			batch.lines = append(batch.lines, lines[index])
+		}
+	}
+	for _, windows := range s.logCounters {
+		for index := len(windows) - 1; index >= 0 && windows[index].Seq > s.logFlushedSeq; index-- {
+			batch.windows = append(batch.windows, windows[index])
+		}
+	}
+	return batch
+}
+
+func (s *Memory) markLogsFlushed(upTo uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logFlushedSeq = max(s.logFlushedSeq, upTo)
+}
+
+// LogLines returns streamed lines after from and up to to, newest first, for
+// the nodes in allowed, or every node when allowed is nil.
 //
 // Only the newest `limit` of each node can reach the answer, so that many are
 // taken from each tail and merged rather than sorting the whole window under
 // the read lock.
-func (s *Memory) LogLines(allowed map[string]bool, since time.Time, limit int) []domain.LogLine {
+func (s *Memory) LogLines(allowed map[string]bool, from, to time.Time, limit int) []domain.LogLine {
 	if limit <= 0 {
 		limit = logLinesPerNode
 	}
@@ -100,14 +175,18 @@ func (s *Memory) LogLines(allowed map[string]bool, since time.Time, limit int) [
 		}
 	}
 	cursors := make([]int, len(windows))
-	for index := range cursors {
-		cursors[index] = len(windows[index]) - 1
+	for index, lines := range windows {
+		cursor := len(lines) - 1
+		for cursor >= 0 && lines[cursor].At.After(to) {
+			cursor--
+		}
+		cursors[index] = cursor
 	}
 	items := make([]domain.LogLine, 0, min(limit, 256))
 	for len(items) < limit {
 		newest := -1
 		for index, cursor := range cursors {
-			if cursor < 0 || !windows[index][cursor].At.After(since) {
+			if cursor < 0 || !windows[index][cursor].At.After(from) {
 				continue
 			}
 			if newest < 0 || windows[index][cursor].At.After(windows[newest][cursors[newest]].At) {
@@ -123,9 +202,9 @@ func (s *Memory) LogLines(allowed map[string]bool, since time.Time, limit int) [
 	return items
 }
 
-// LogCounterWindows returns a node's severity counts newest last, so a chart
-// reads left to right.
-func (s *Memory) LogCounterWindows(allowed map[string]bool, since time.Time) []domain.LogCounters {
+// LogCounterWindows returns the severity counts of windows ending after from
+// and by to, newest last, so a chart reads left to right.
+func (s *Memory) LogCounterWindows(allowed map[string]bool, from, to time.Time) []domain.LogCounters {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	items := []domain.LogCounters{}
@@ -134,7 +213,7 @@ func (s *Memory) LogCounterWindows(allowed map[string]bool, since time.Time) []d
 			continue
 		}
 		for _, window := range windows {
-			if window.To.After(since) {
+			if window.To.After(from) && !window.To.After(to) {
 				items = append(items, window)
 			}
 		}

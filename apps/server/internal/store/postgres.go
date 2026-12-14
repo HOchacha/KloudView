@@ -120,6 +120,8 @@ type Postgres struct {
 	// change.
 	stateDigest  [32]byte
 	accessDigest [32]byte
+	// logRetention is how long streamed log lines and their counts are kept.
+	logRetention time.Duration
 }
 
 // rollupSweepChunk is how much of the raw window one sweep statement
@@ -218,7 +220,7 @@ func OpenPostgres(ctx context.Context, databaseURL string) (*Postgres, error) {
 	}
 	// Retention defaults: raw covers incident investigation at
 	// full fidelity, rollups carry the year at a minute with peaks preserved.
-	return &Postgres{pool: pool, retention: RetentionPolicy{Default: MetricRetention{RawDays: 30, RollupDays: 400}}, rollupSeconds: 60, prunedTo: map[string]time.Time{}}, nil
+	return &Postgres{pool: pool, retention: RetentionPolicy{Default: MetricRetention{RawDays: 30, RollupDays: 400}}, rollupSeconds: 60, prunedTo: map[string]time.Time{}, logRetention: DefaultLogRetentionDays * 24 * time.Hour}, nil
 }
 
 func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
@@ -250,6 +252,12 @@ func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
 		}
 	}
 	if _, err := tx.Exec(ctx, postgresEnsure); err != nil {
+		return err
+	}
+	// New tables are created here rather than numbered: branches developed
+	// side by side each append a migration, and two that take the same number
+	// would leave one of them never applied.
+	if _, err := tx.Exec(ctx, logHistorySchema); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

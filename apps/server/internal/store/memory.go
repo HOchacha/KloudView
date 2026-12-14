@@ -55,6 +55,13 @@ type Memory struct {
 	droppedMetrics     int
 	logLines           map[string][]domain.LogLine
 	logCounters        map[string][]domain.LogCounters
+	// logSeq numbers every line and window as it arrives. With history on,
+	// logFlushedSeq is how far the database has them; everything past it is
+	// still to be written, and is held here until it is.
+	logSeq         uint64
+	logFlushedSeq  uint64
+	logHistory     bool
+	logHistoryLost int
 	// Resources are persisted incrementally rather than inside the state
 	// document, so what changed since the last save is tracked here.
 	dirtyResources   map[string]bool

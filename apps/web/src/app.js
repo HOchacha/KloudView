@@ -2346,6 +2346,33 @@ function waitingNote(totals, containerTotal) {
   return `<div class="term-dim" style="margin-top:8px">Logins and kernel activity stream here. In the same window the node logged ${parts.join(" and ")} — read either from the node.</div>`;
 }
 
+// The window selector, and with a server-side history a date range beside it.
+// Memory holds a day, so the longer choices are only offered when the server
+// keeps more.
+function logWindowControls() {
+  const days = state.logHistoryDays;
+  const windows = [
+    [60, "Last hour"],
+    [360, "Last 6 hours"],
+    [1440, "Last 24 hours"],
+    ...(days >= 7 ? [[7 * 1440, "Last 7 days"]] : []),
+    ...(days > 7 ? [[days * 1440, `Last ${days} days`]] : []),
+  ];
+  const ranged = Boolean(days && state.logFrom);
+  const options =
+    windows
+      .map(
+        ([minutes, label]) =>
+          `<option value="${minutes}" ${!ranged && minutes === state.logWindowMinutes ? "selected" : ""}>${label}</option>`,
+      )
+      .join("") + (ranged ? `<option value="" selected>Custom range</option>` : "");
+  const select = `<select id="log-window">${options}</select>`;
+  if (!days) return select;
+  const earliest = localDateTime(Date.now() - days * 86400000);
+  const latest = localDateTime(Date.now());
+  return `${select}<label class="muted">From</label><input id="log-from" type="datetime-local" min="${earliest}" max="${latest}" value="${escapeHTML(state.logFrom)}"><label class="muted">To</label><input id="log-to" type="datetime-local" min="${earliest}" max="${latest}" value="${escapeHTML(state.logTo)}">`;
+}
+
 function liveLogsSection(nodes, target, level, query, scope) {
   const inScope = LOG_SCOPES[scope] || LOG_SCOPES.live;
   const counters = state.liveLogCounters.filter(
@@ -2364,9 +2391,10 @@ function liveLogsSection(nodes, target, level, query, scope) {
       containerTotal += Number(count || 0);
     dropped += window.dropped || 0;
   }
-  // The window the server actually holds. Streamed logs live in memory only,
-  // so a restart starts it over; asking for 24 hours does not make the data
-  // older than the process, and the selector alone implied it did.
+  // The window the server actually holds. Without a history streamed logs
+  // live in memory only, so a restart starts it over; asking for 24 hours does
+  // not make the data older than the process, and the selector alone implied
+  // it did.
   const windowStart = counters.reduce(
     (earliest, window) =>
       !earliest || window.from < earliest ? window.from : earliest,
@@ -2420,17 +2448,21 @@ function liveLogsSection(nodes, target, level, query, scope) {
       (n) =>
         `<option value="${escapeHTML(n.id)}" ${n.id === target ? "selected" : ""} data-i18n-skip>${escapeHTML(n.name)}</option>`,
     )
-    .join("")}</select><select id="log-window"><option value="60" selected>Last hour</option><option value="360">Last 6 hours</option><option value="1440">Last 24 hours</option></select><input id="log-filter" placeholder="Filter lines…" value="${escapeHTML(state.logQuery || "")}">${/* The pager already carries the matched total; this only adds a fact when a
+    .join("")}</select>${logWindowControls()}<input id="log-filter" placeholder="Filter lines…" value="${escapeHTML(state.logQuery || "")}">${/* The pager already carries the matched total; this only adds a fact when a
      filter has narrowed the window. */ ""}${shown.length < lines.length ? `<span class="mono muted">${shown.length} of ${lines.length} match</span>` : ""}</div>`;
 
   // Counters cover every severity; only login and kernel lines are shipped.
   // Stated, so the chips beside the list are not read as lines being withheld.
   const note = volume
-    ? `<div class="page-sub" style="margin:-4px 0 12px">Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node.${windowStart ? ` Held since ${formatDateTime(windowStart)}.` : ""}</div>`
+    ? `<div class="page-sub" style="margin:-4px 0 12px">Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node.${state.logHistoryDays && !state.logHistoryDown ? ` Kept for ${state.logHistoryDays} days.` : windowStart ? ` Held since ${formatDateTime(windowStart)}.` : ""}</div>`
+    : "";
+  const down = state.logHistoryDown
+    ? `<div class="warning-box">The log history cannot be read right now. Showing what this server has held in memory since it started.</div>`
     : "";
   return (
     `<div class="grid kpis">${tile("all", "LINES", "Streamed as they happen")}${tile("error", "ERRORS", "Error and worse", count("error") ? "critical" : "calm")}${tile("warn", "WARNINGS", "Warnings", count("warn") ? "warn" : "calm")}${tile("auth", "ACCESS", "Sessions and sudo")}</div>` +
     note +
+    down +
     card(
       LOG_SOURCES.find(([key]) => key === scope)?.[1] || "Live",
       `${controls}<div class="term-body">${body}</div>`,
@@ -6423,10 +6455,27 @@ function bind() {
   const logWindow = $("#log-window");
   if (logWindow && LOG_SCOPES[state.logSource])
     logWindow.onchange = async () => {
+      if (!logWindow.value) return;
       state.logWindowMinutes = Number(logWindow.value) || 60;
+      state.logFrom = state.logTo = "";
       await loadLogStream();
       render();
     };
+  // A range starts when From is set; To left empty runs up to now.
+  for (const [id, key] of [
+    ["#log-from", "logFrom"],
+    ["#log-to", "logTo"],
+  ]) {
+    const input = $(id);
+    if (input)
+      input.onchange = async () => {
+        state[key] = input.value;
+        if (state.logTo && !state.logFrom)
+          state.logFrom = localDateTime(new Date(state.logTo).getTime() - 3600000);
+        await loadLogStream();
+        render();
+      };
+  }
   document.querySelectorAll("[data-user-status]").forEach(
     (b) =>
       (b.onclick = () => {
@@ -7413,10 +7462,13 @@ async function loadResources(query = "", silent = false) {
 }
 // Streamed lines and their severity counts for the selected window.
 async function loadLogStream() {
-  const parameters = new URLSearchParams({
-    minutes: String(state.logWindowMinutes || 60),
-    limit: "1000",
-  });
+  const parameters = new URLSearchParams({ limit: "1000" });
+  if (state.logHistoryDays && state.logFrom) {
+    parameters.set("from", new Date(state.logFrom).toISOString());
+    if (state.logTo) parameters.set("to", new Date(state.logTo).toISOString());
+  } else {
+    parameters.set("minutes", String(state.logWindowMinutes || 60));
+  }
   if (state.logTarget) parameters.set("nodeId", state.logTarget);
   try {
     const [lines, counters] = await Promise.all([
@@ -7425,6 +7477,8 @@ async function loadLogStream() {
     ]);
     state.liveLogLines = lines.items || [];
     state.liveLogCounters = counters.items || [];
+    state.logHistoryDays = counters.historyDays || 0;
+    state.logHistoryDown = Boolean(lines.historyUnavailable || counters.historyUnavailable);
   } catch {
     state.liveLogLines = [];
     state.liveLogCounters = [];

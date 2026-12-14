@@ -1,6 +1,8 @@
 package api
 
 import (
+	"context"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,6 +17,9 @@ const (
 	logBatchMaxLines  = 2000
 	logBatchMaxLength = 4000
 	logWindowMaxAge   = 24 * time.Hour
+	// logClockSkew is how far ahead of the server a node's clock may run and
+	// still be believed.
+	logClockSkew = 5 * time.Minute
 	// Sized to the caps above so a full batch parses; the agent's own limits
 	// are well inside it.
 	logBatchMaxBody = 8 << 20
@@ -57,7 +62,7 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 	if request.To.IsZero() {
 		request.To = now
 	}
-	if request.To.Before(now.Add(-logWindowMaxAge)) || request.To.After(now.Add(5*time.Minute)) {
+	if request.To.Before(now.Add(-logWindowMaxAge)) || request.To.After(now.Add(logClockSkew)) {
 		writeError(w, http.StatusBadRequest, "invalid_window", "window is outside the accepted range")
 		return
 	}
@@ -69,14 +74,17 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 		if item.Priority < 0 || item.Priority > 7 {
 			continue
 		}
-		message := strings.TrimSpace(item.Message)
+		// The database refuses NUL and broken UTF-8 in text, and one such line
+		// would fail every history write after it.
+		message := strings.ToValidUTF8(strings.ReplaceAll(strings.TrimSpace(item.Message), "\x00", ""), "")
 		if message == "" {
 			continue
 		}
 		if len(message) > logBatchMaxLength {
-			message = message[:logBatchMaxLength]
+			message = strings.ToValidUTF8(message[:logBatchMaxLength], "")
 		}
-		lines = append(lines, domain.LogLine{At: item.At, Priority: item.Priority, Unit: item.Unit, Message: message, Repeat: item.Repeat})
+		unit := strings.ToValidUTF8(strings.ReplaceAll(item.Unit, "\x00", ""), "")
+		lines = append(lines, domain.LogLine{At: item.At, Priority: item.Priority, Unit: unit, Message: message, Repeat: item.Repeat})
 	}
 	counters := domain.LogCounters{From: request.From, To: request.To, Counts: request.Counters, Containers: request.Containers, Dropped: request.Dropped}
 	s.store.AddLogBatch(request.NodeID, agentID, counters, lines)
@@ -89,18 +97,32 @@ func (s *Server) listLogLines(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "node scope is not assigned")
 		return
 	}
-	since, limit := logQuery(r)
+	window, err := s.logWindow(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_time", err.Error())
+		return
+	}
 	raw := s.canReadRawLogs(r)
 	// The scope check decides which nodes are read, rather than filtering the
 	// result afterwards, so the store never assembles lines the caller cannot
 	// see and the page limit is honest.
-	items := s.store.LogLines(s.authorizedLogNodes(r, nodeID), since, limit)
+	allowed := s.authorizedLogNodes(r, nodeID)
+	var items []domain.LogLine
+	if s.logHistory != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		items, err = s.logHistory.LogLines(ctx, allowed, window.from, window.to, window.limit)
+		window.read(err)
+	}
+	if window.source == "memory" {
+		items = s.store.LogLines(allowed, window.from, window.to, window.limit)
+	}
 	if !raw {
 		for index := range items {
 			items[index].Message = redactSecrets(items[index].Message)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "raw": raw})
+	writeJSON(w, http.StatusOK, window.answer(map[string]any{"items": items, "raw": raw}))
 }
 
 func (s *Server) listLogCounters(w http.ResponseWriter, r *http.Request) {
@@ -109,9 +131,23 @@ func (s *Server) listLogCounters(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "node scope is not assigned")
 		return
 	}
-	since, _ := logQuery(r)
-	items := s.store.LogCounterWindows(s.authorizedLogNodes(r, nodeID), since)
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	window, err := s.logWindow(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_time", err.Error())
+		return
+	}
+	allowed := s.authorizedLogNodes(r, nodeID)
+	var items []domain.LogCounters
+	if s.logHistory != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		defer cancel()
+		items, err = s.logHistory.LogCounters(ctx, allowed, window.from, window.to)
+		window.read(err)
+	}
+	if window.source == "memory" {
+		items = s.store.LogCounterWindows(allowed, window.from, window.to)
+	}
+	writeJSON(w, http.StatusOK, window.answer(map[string]any{"items": items}))
 }
 
 // authorizedLogNodes is the set of nodes this request may read. A named node
@@ -130,14 +166,66 @@ func (s *Server) authorizedLogNodes(r *http.Request, nodeID string) map[string]b
 	return allowed
 }
 
-func logQuery(r *http.Request) (time.Time, int) {
-	minutes := 60
-	if value, err := strconv.Atoi(r.URL.Query().Get("minutes")); err == nil && value > 0 {
-		minutes = min(value, 24*60)
+// logReadWindow is one read of the log endpoints: the range, the page size,
+// and where the answer came from.
+type logReadWindow struct {
+	from, to time.Time
+	limit    int
+	// source is "history" when the database answered and "memory" otherwise.
+	source        string
+	historyDays   int
+	historyFailed bool
+}
+
+// logWindow reads either from and to (RFC3339) or minutes back from now. Memory
+// holds a day, so without history minutes stop there; with it they reach as
+// far back as the history keeps.
+func (s *Server) logWindow(r *http.Request) (logReadWindow, error) {
+	window := logReadWindow{limit: 500, source: "memory"}
+	reach := 24 * time.Hour
+	if s.logHistory != nil {
+		reach = s.logHistory.LogRetention()
+		window.historyDays = int(reach / (24 * time.Hour))
 	}
-	limit := 500
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
-		limit = min(value, 2000)
+		window.limit = min(value, 2000)
 	}
-	return time.Now().UTC().Add(-time.Duration(minutes) * time.Minute), limit
+	from, to, ranged, err := parseMetricWindow(r)
+	if err != nil {
+		return window, err
+	}
+	if !ranged {
+		minutes := 60
+		if value, err := strconv.Atoi(r.URL.Query().Get("minutes")); err == nil && value > 0 {
+			minutes = min(value, int(reach/time.Minute))
+		}
+		now := time.Now().UTC()
+		// Up to now, and past it by as much as a node's clock may run ahead,
+		// or a line stamped a second early in the server's terms goes missing.
+		from, to = now.Add(-time.Duration(minutes)*time.Minute), now.Add(logClockSkew)
+	}
+	window.from, window.to = from, to
+	return window, nil
+}
+
+// read records how the history read went. A database that cannot answer
+// leaves the day memory holds, which is better than an empty page.
+func (w *logReadWindow) read(err error) {
+	if err != nil {
+		slog.Warn("log history read failed; answering from memory", "error", err)
+		w.historyFailed = true
+		return
+	}
+	w.source = "history"
+}
+
+func (w logReadWindow) answer(body map[string]any) map[string]any {
+	body["from"], body["to"], body["source"] = w.from, w.to, w.source
+	if w.historyDays > 0 {
+		body["historyDays"] = w.historyDays
+	}
+	if w.historyFailed {
+		body["historyUnavailable"] = true
+	}
+	return body
 }

@@ -21,7 +21,7 @@ func TestLogLinesReturnTheNewestAcrossNodes(t *testing.T) {
 		})
 	}
 
-	got := memory.LogLines(nil, now.Add(-time.Minute), 4)
+	got := memory.LogLines(nil, now.Add(-time.Minute), now, 4)
 	if len(got) != 4 {
 		t.Fatalf("returned %d lines, want the 4 newest inside the window", len(got))
 	}
@@ -37,7 +37,7 @@ func TestLogLinesReturnTheNewestAcrossNodes(t *testing.T) {
 	}
 
 	// A scope that names one node never reads the other.
-	only := memory.LogLines(map[string]bool{"node-a": true}, now.Add(-time.Hour), 10)
+	only := memory.LogLines(map[string]bool{"node-a": true}, now.Add(-time.Hour), now, 10)
 	for _, line := range only {
 		if line.NodeID != "node-a" {
 			t.Fatalf("read outside the allowed set: %+v", line)

@@ -145,13 +145,29 @@ Metric ingestion is allowed only for enrolled resources owned by the credential'
 `POST /api/v1/agents/{id}/logs` accepts one reporting window from an agent: severity
 counters for all eight syslog priorities, and the lines worth keeping — warning and
 worse, plus authentication activity at any severity. `GET /api/v1/logs/lines` and
-`GET /api/v1/logs/counters` read them back over `minutes`, optionally for one
-`nodeId`. A read decides which nodes the caller may see first, then merges the
-newest lines from each of those windows, so its cost follows the page size and
-the node count rather than the volume retained. Lines are stored as the node produced them; secret values are masked on
-read for every subject without the `logs:read-raw` permission, which only role-admin
-holds. Usernames, source addresses, ports, ttys, and commands are never masked. The
-window is held in memory for 24 hours and is not persisted.
+`GET /api/v1/logs/counters` read them back, optionally for one `nodeId`, over
+either `minutes` back from now or a date range `from`/`to` (RFC3339; `to` defaults
+to now). Lines come newest first, at most `limit` (default 500, at most 2000). A
+read decides which nodes the caller may see first, so its page limit is honest. Lines
+are stored as the node produced them; secret values are masked on read for every
+subject without the `logs:read-raw` permission, which only role-admin holds.
+Usernames, source addresses, ports, ttys, and commands are never masked. NUL bytes
+and broken UTF-8 are removed on ingest.
+
+Both answers carry `from`, `to` and `source`. Without a database the server holds
+lines and counts in memory for 24 hours (at most 20000 lines per node), `minutes`
+stops at 1440, a restart starts the window over, and `source` is `memory`. With
+`KLOUDVIEW_DATABASE_URL` set they are also written to PostgreSQL (`log_lines`, and
+`log_counts`: one row per node and minute with a column per priority for the host
+and for its containers) on each five-second save, kept for
+`KLOUDVIEW_LOG_RETENTION_DAYS` (default 14), and read from there: `source` is
+`history`, `historyDays` is the retention, and `minutes` reaches as far back as
+it. Counts over a long range come summed into about 240 buckets per node. A line
+reaches the history up to five seconds after it arrives. When the database cannot
+answer a read, the server answers from memory with `historyUnavailable: true`.
+When it cannot take a write, memory keeps what it owes and the next save writes
+it; what ages out of memory first (a day, or 20000 lines per node) is lost from
+the history, and the server logs how many lines that was.
 
 The heartbeat response's `targetVersion` is per agent, not fleet-wide. With
 `KLOUDVIEW_AGENT_CANARY` naming a node (by hostname, node ID or agent ID), that node

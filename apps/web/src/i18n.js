@@ -906,6 +906,12 @@ export const ko = {
   "Network throughput": "네트워크 처리량",
   "Last 1 hour": "최근 1시간",
   "Last 6 hours": "최근 6시간",
+  "Last 7 days": "최근 7일",
+  "Custom range": "직접 지정",
+  "From": "시작",
+  "To": "끝",
+  "The log history cannot be read right now. Showing what this server has held in memory since it started.":
+    "지금은 로그 이력을 읽을 수 없습니다. 이 서버가 시작된 뒤 메모리에 보관한 내용을 보여 줍니다.",
   "No active alerts": "활성 알림 없음",
   "Absolute throughput": "절대 처리량",
   "Stale / idle": "오래됨 / 유휴",
@@ -1884,10 +1890,11 @@ const patterns = [
   [/^([▲▼→]) ([+-][\d.]+) pp$/, (m) => `${m[1]} ${m[2]}%p`],
   [/^Change since (.+), in percentage points$/, (m) => `${m[1]} 이후 변화(%p)`],
   [
-    /^Only logins and kernel activity stream in as lines\. The counts beside the list are every entry the node logged in this window — read the rest from the node\.(?: Held since (.+)\.)?$/,
+    /^Only logins and kernel activity stream in as lines\. The counts beside the list are every entry the node logged in this window — read the rest from the node\.(?: Held since (.+)\.| Kept for (\d+) days\.)?$/,
     (m) =>
-      `로그인과 커널 활동만 줄 단위로 들어옵니다. 목록 옆의 개수는 이 구간에 노드가 기록한 모든 항목이며, 나머지는 노드에서 읽어 오세요.${m[1] ? ` ${m[1]}부터 보관 중입니다.` : ""}`,
+      `로그인과 커널 활동만 줄 단위로 들어옵니다. 목록 옆의 개수는 이 구간에 노드가 기록한 모든 항목이며, 나머지는 노드에서 읽어 오세요.${m[1] ? ` ${m[1]}부터 보관 중입니다.` : m[2] ? ` ${m[2]}일 동안 보관합니다.` : ""}`,
   ],
+  [/^Last (\d+) days$/, (m) => `최근 ${m[1]}일`],
   [/^(\d+)–(\d+) of (\d+)$/, (m) => `${m[3]}개 중 ${m[1]}–${m[2]}`],
   [/^(\d+) of (\d+) match$/, (m) => `${m[2]}개 중 ${m[1]}개 일치`],
   // An agent's granted capabilities arrive as one comma-separated text node.
