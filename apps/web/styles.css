@@ -503,6 +503,9 @@ button {
 .status-hero.critical {
   border-left-color: var(--red);
 }
+.status-hero.pending {
+  border-left-color: var(--muted);
+}
 .status-hero.clickable {
   cursor: pointer;
   transition: 0.15s;
@@ -538,6 +541,10 @@ button {
 }
 .status-hero.critical .hero-glyph {
   background: var(--red);
+}
+.status-hero.pending .hero-glyph {
+  background: var(--line);
+  color: var(--muted);
 }
 .hero-title {
   font-size: 20px;
