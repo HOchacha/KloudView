@@ -207,6 +207,26 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 
 A rule on a reading a node does not send never fires on that node. `GET /api/v1/alert-rules` returns the catalog next to the rules: `metrics` lists each entry's `name`, `unit`, `label`, `hint` and `family`, and `reportedMetrics` lists the family names the caller's visible nodes sent in their latest sample, such as `fs_var_lib_mysql`. The console's rule form offers both and accepts a typed name for a mount or NIC no node has reported yet.
 
+A rule has a `kind`: `metric`, the default, or `service`. A rule without `kind` is a metric rule, so rules saved before service rules existed load unchanged. A metric rule needs `metric`, `operator` and `threshold` and takes no `units`. A service rule needs `units`, 1 to 32 systemd service names, and takes no metric condition:
+
+```json
+{"name": "Control plane", "kind": "service", "units": ["cloudstack-management", "mysql", "openvpn@server"],
+ "duration": "5m", "severity": "critical", "scopePath": "production", "selector": {"role": "mgmt"}, "enabled": true}
+```
+
+The `.service` suffix is optional, so `mysql` and `mysql.service` are the same unit and listing both is refused. Other unit types (`.timer`, `.socket` and so on) are refused, because the agent lists services only. A service rule reads the services list of each matching node's latest inventory and sorts each watched unit into one of four states:
+
+| State | systemd says |
+|---|---|
+| `active` | ACTIVE is `active` or `reloading` |
+| `failed` | ACTIVE is `failed` |
+| `inactive` | anything else, including `activating` and `deactivating` |
+| `absent` | the unit is not listed, or LOAD is `not-found` |
+
+Only `active` is healthy. `reloading` counts as active because the service keeps running while it rereads its configuration. `activating` does not, because a unit that crashes and restarts sits in `activating (auto-restart)` between attempts. The duration is the grace for a slow start. Each unit raises its own alert on the node, with `unit` set and a summary such as `mysql.service is inactive (activating/auto-restart)`, so a second unit failing pages on its own. The alert resolves when the unit is active again.
+
+The agent sends inventory every five minutes, so that is how quickly a state change is seen. The duration is measured from the first inventory that showed the unit down, and each heartbeat checks it again, so a `1m` rule fires about a minute after that inventory rather than at the next one. A node whose agent is offline is not evaluated, because its own offline alert covers it. An inventory with no services list (an older agent, or systemctl could not be read) is not evaluated either, rather than reading every unit as absent. `GET /api/v1/alert-rules` also returns `reportedServices`, the service names (without `.service`) that the caller's visible nodes listed in their latest inventory, for the rule form to offer.
+
 Rule duration is allowed from 0 up to 30 days, and an alert is created only after the condition holds continuously for that duration. Thresholds must be 0 or greater, at most 100 for a percent reading and at most 1 for a bool reading. Severity is `warning` or `critical`. When a rule is modified, disabled, or deleted, existing active alerts are resolved and the evaluation duration is reset. When a user resolves or deletes an alert, the tracking state is also reset so that later conditions are re-evaluated with a fresh duration.
 
 `/api/v1/alert-silences` suppresses alerts based on a time window of up to 30 days, a hierarchical scope, a tag selector, and optionally `resourceIds` (up to 500 resources, each of which must exist and be in the caller's scope; empty means no narrowing). A resource covered by an active silence, or set to `maintenance` by hand, reports `health: maintenance`, ahead of alert-derived and stale health. When an active window is created, existing matching alerts transition to `silenced`, and new matching alerts are not created within the window.

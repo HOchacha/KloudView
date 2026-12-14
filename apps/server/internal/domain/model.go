@@ -2,6 +2,7 @@ package domain
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -185,6 +186,10 @@ type Alert struct {
 	ResolvedAt  *time.Time `json:"resolvedAt,omitempty"`
 	Inhibited   bool       `json:"inhibited,omitempty"`
 	InhibitedBy []string   `json:"inhibitedBy,omitempty"`
+	// Unit is the systemd unit a service rule's alert is about. One rule
+	// watching several units raises one alert per unit, so a second unit
+	// failing is news of its own.
+	Unit string `json:"unit,omitempty"`
 }
 
 type Incident struct {
@@ -307,11 +312,17 @@ type BatchTarget struct {
 }
 
 type AlertRule struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Metric    string            `json:"metric"`
-	Operator  string            `json:"operator"`
-	Threshold float64           `json:"threshold"`
+	ID   string        `json:"id"`
+	Name string        `json:"name"`
+	Kind AlertRuleKind `json:"kind,omitempty"`
+	// Metric, Operator and Threshold are a metric rule's condition. They stay
+	// in the JSON when zero: "oom_kills > 0" has a threshold of 0.
+	Metric    string  `json:"metric"`
+	Operator  string  `json:"operator"`
+	Threshold float64 `json:"threshold"`
+	// Units are a service rule's condition: the systemd units that must stay
+	// active, with or without the .service suffix.
+	Units     []string          `json:"units,omitempty"`
 	Duration  string            `json:"duration"`
 	Severity  string            `json:"severity"`
 	ScopePath string            `json:"scopePath,omitempty"`
@@ -320,6 +331,59 @@ type AlertRule struct {
 	Enabled   bool              `json:"enabled"`
 	CreatedAt time.Time         `json:"createdAt"`
 	UpdatedAt time.Time         `json:"updatedAt"`
+}
+
+// AlertRuleKind is what a rule watches. A rule stored before kinds existed has
+// none and is a metric rule, so no stored rule needs rewriting.
+type AlertRuleKind string
+
+const (
+	RuleKindMetric  AlertRuleKind = "metric"
+	RuleKindService AlertRuleKind = "service"
+)
+
+// IsService reports whether the rule watches systemd units rather than a
+// reading.
+func (r AlertRule) IsService() bool { return r.Kind == RuleKindService }
+
+// ServiceState is what a watched unit was last seen doing. Only active is
+// healthy; the other three are why it is not.
+type ServiceState string
+
+const (
+	ServiceActive   ServiceState = "active"
+	ServiceFailed   ServiceState = "failed"
+	ServiceInactive ServiceState = "inactive"
+	// ServiceAbsent is a unit the node does not have: never installed,
+	// removed, or a unit file that is gone.
+	ServiceAbsent ServiceState = "absent"
+)
+
+// ObserveService classifies one unit from systemd's LOAD and ACTIVE columns.
+// Reloading is active: the service keeps running while it rereads its
+// configuration. Activating is not: a unit that crashes and restarts sits in
+// activating (auto-restart) between attempts, and counting that as healthy
+// would hide a crash loop. A slow start is what the rule's duration is for.
+func ObserveService(load, active string) ServiceState {
+	switch {
+	case load == "not-found":
+		return ServiceAbsent
+	case active == "active" || active == "reloading" || active == "refreshing":
+		return ServiceActive
+	case active == "failed":
+		return ServiceFailed
+	default:
+		return ServiceInactive
+	}
+}
+
+// ServiceUnitName is the name systemd lists a watched unit under: the
+// .service suffix is optional when a rule names it.
+func ServiceUnitName(name string) string {
+	if strings.HasSuffix(name, ".service") {
+		return name
+	}
+	return name + ".service"
 }
 
 type AlertSilence struct {
