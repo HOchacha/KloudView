@@ -1460,9 +1460,17 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 
 // recordSample stores a sample and checks the metric rules against it. The
 // resource's sample before it is kept for rules on how far a counter rose.
+//
+// A sample no newer than the one already held is the past arriving late: an
+// agent resending what it kept through an outage, or a resend of a request
+// whose response was lost. It goes into the charts, but rules judge the
+// present, so it neither fires nor resolves anything.
 func (s *Server) recordSample(sample domain.MetricSample) {
-	previous, _ := s.store.LatestMetric(sample.ResourceID)
+	previous, known := s.store.LatestMetric(sample.ResourceID)
 	s.store.AddMetric(sample)
+	if known && !sample.Timestamp.After(previous.Timestamp) {
+		return
+	}
 	s.evaluateRules(sample, previous, s.store.NetworkRate(sample.ResourceID))
 }
 

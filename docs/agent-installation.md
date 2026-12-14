@@ -157,7 +157,45 @@ with `--no-logs`.
 | `KLOUDVIEW_TERMINAL_ENABLED` | `false` | Whether to run approved terminal sessions |
 | `KLOUDVIEW_TERMINAL_USER` | none | Account to drop privileges to when running terminals/commands |
 | `KLOUDVIEW_LOG_STREAM` | `true` | Stream warning-and-worse journal lines plus login activity |
+| `KLOUDVIEW_SPOOL_MAX_MB` | `64` | Disk the agent may use to keep metrics the server did not take, in MiB. `0` keeps none |
 | `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true`; `--no-auto-update` pins a host instead |
+
+### Metrics through an outage
+
+When the server cannot be reached, answers with a 5xx, or does not yet accept the
+agent's credential, the agent keeps that tick's metric requests on disk and sends them
+again once the server takes live metrics again. A server restart, a deploy or a network
+cut then delays the charts instead of leaving a hole in them. This covers every metric
+stream: host, process, VM and container. Heartbeats, inventory, operations, terminal
+commands and log reports are not kept; log reports already resume from the journal
+cursor.
+
+- **Where.** One file per request in `spool/` beside `KLOUDVIEW_STATE_PATH`, so
+  `/var/lib/kloudview/spool` by default: the `StateDirectory` the unit leaves writable
+  under `ProtectSystem=strict`. The directory is `0700` and each file `0600`, owned by
+  the agent's user. Each file is written to a temporary name, synced and renamed into
+  place, so a crash leaves the whole request or none of it; a file that does not read
+  back is skipped and counted. The spool survives an agent restart.
+- **How much.** At most `KLOUDVIEW_SPOOL_MAX_MB` (64 MiB by default) and at most 24
+  hours, because the server refuses a sample older than that. Past either limit the
+  oldest requests go first. A host tick is a few KiB, more with many processes or
+  guests, so 64 MiB holds several hours of a busy hypervisor.
+- **Resending.** Oldest first, after the tick's live requests, so the console's present
+  never waits behind the past. At most 30 kept requests a tick, starting after a random
+  delay of up to 30 seconds, so a fleet that lost the server together does not come
+  back in the same second. A request the server refuses for what it carries (a `4xx`
+  other than `401`, `408` or `429`) is dropped, not retried.
+- **What the server does with it.** A resent sample is stored and rolled up where it
+  belongs. Alert rules judge only a sample newer than the resource's latest, so a
+  resent breach neither fires nor resolves anything. A request delivered twice, because
+  its response was lost, stores one sample.
+- **Drops.** Requests given up on are logged as `metric spool dropped requests`, with
+  counts by reason (`full`, `expired`, `corrupt`, `rejected`), at most every five
+  minutes. They are not reported to the server.
+
+If the spool directory cannot be created or written, the agent logs `metric spool
+unavailable` once and runs without it: live metrics still go out, and an outage's
+metrics are lost as before.
 
 An agent's identity comes from its hostname, so **hostnames must be unique across the
 fleet**; a second machine enrolling under a name another holds is refused. Installing

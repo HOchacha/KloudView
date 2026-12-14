@@ -17,6 +17,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
+	"github.com/kloudview/kloudview/apps/agent/internal/spool"
 )
 
 type Client struct {
@@ -150,37 +151,58 @@ func (c *Client) DownloadRelease(release selfupdate.Release) (io.ReadCloser, err
 	return response.Body, nil
 }
 
-func (c *Client) Metric(agentID, nodeID string, sample metrics.Sample) error {
-	payload := map[string]any{"resourceId": nodeID, "timestamp": time.Now().UTC(), "cpu": sample.CPU, "memory": sample.Memory, "disk": sample.Disk, "networkRx": sample.NetworkRx, "networkTx": sample.NetworkTx}
+// Send posts one metrics request as the agent it is now.
+func (c *Client) Send(agentID string, request spool.Request) error {
+	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/"+request.Stream, request.Body, nil)
+}
+
+// Retryable reports whether a failed request could pass if sent again: the
+// server was unreachable, failed, or did not know this agent yet. Any other
+// refusal is about the request, and sending it again changes nothing.
+func Retryable(err error) bool {
+	var responseError *HTTPError
+	if !errors.As(err, &responseError) {
+		return true
+	}
+	switch code := responseError.StatusCode; {
+	case code >= 500, code == http.StatusUnauthorized, code == http.StatusRequestTimeout, code == http.StatusTooManyRequests:
+		return true
+	}
+	return false
+}
+
+// request is a metrics POST carrying readings taken at at. The timestamp is
+// the reading's, not the send's, so a request sent late lands where it belongs.
+func request(stream string, at time.Time, payload map[string]any) spool.Request {
+	payload["timestamp"] = at.UTC()
+	body, _ := json.Marshal(payload)
+	return spool.Request{Stream: stream, At: at.UTC(), Body: body}
+}
+
+func MetricRequest(nodeID string, at time.Time, sample metrics.Sample) spool.Request {
+	payload := map[string]any{"resourceId": nodeID, "cpu": sample.CPU, "memory": sample.Memory, "disk": sample.Disk, "networkRx": sample.NetworkRx, "networkTx": sample.NetworkTx}
 	if len(sample.Values) > 0 {
 		payload["values"] = sample.Values
 	}
-	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/metrics", payload, nil)
+	return request("metrics", at, payload)
 }
 
-// ContainerMetrics ships per-container cgroup readings. The server owns the
-// mapping from a runtime ID to its resource, so only the ID is sent.
-func (c *Client) ContainerMetrics(agentID, nodeID string, stats map[string]inventory.ContainerStats) error {
-	if len(stats) == 0 {
-		return nil
-	}
+// ContainerMetricsRequest carries per-container cgroup readings. The server
+// owns the mapping from a runtime ID to its resource, so only the ID is sent.
+func ContainerMetricsRequest(nodeID string, at time.Time, stats map[string]inventory.ContainerStats) spool.Request {
 	items := make([]map[string]any, 0, len(stats))
 	for id, stat := range stats {
 		items = append(items, map[string]any{"id": id, "cpuPercent": stat.CPUPercent, "memoryBytes": stat.MemoryBytes, "memoryLimitBytes": stat.MemoryLimitBytes, "hostMemoryBytes": stat.HostMemoryBytes, "memoryPercent": stat.MemoryPercent, "diskReadBytes": stat.DiskReadBytes, "diskWriteBytes": stat.DiskWriteBytes, "processes": stat.Processes,
 			"oomKills": stat.OOMKills, "throttledUsec": stat.ThrottledUsec, "throttledCount": stat.ThrottledCount,
 			"networkRxBytes": stat.NetworkRxBytes, "networkTxBytes": stat.NetworkTxBytes})
 	}
-	payload := map[string]any{"nodeId": nodeID, "timestamp": time.Now().UTC(), "items": items}
-	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/container-metrics", payload, nil)
+	return request("container-metrics", at, map[string]any{"nodeId": nodeID, "items": items})
 }
 
-// VirtualMachineMetrics ships one reading per domain. The server derives the
-// resource ID from the domain name, the same way the inventory does when it
-// creates the resource.
-func (c *Client) VirtualMachineMetrics(agentID, nodeID string, stats map[string]inventory.VMStats) error {
-	if len(stats) == 0 {
-		return nil
-	}
+// VirtualMachineMetricsRequest carries one reading per domain. The server
+// derives the resource ID from the domain name, the same way the inventory
+// does when it creates the resource.
+func VirtualMachineMetricsRequest(nodeID string, at time.Time, stats map[string]inventory.VMStats) spool.Request {
 	items := make([]map[string]any, 0, len(stats))
 	for name, stat := range stats {
 		items = append(items, map[string]any{
@@ -192,17 +214,13 @@ func (c *Client) VirtualMachineMetrics(agentID, nodeID string, stats map[string]
 			"networkRxRate": stat.NetworkRxRate, "networkTxRate": stat.NetworkTxRate,
 		})
 	}
-	payload := map[string]any{"nodeId": nodeID, "timestamp": time.Now().UTC(), "items": items}
-	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/vm-metrics", payload, nil)
+	return request("vm-metrics", at, map[string]any{"nodeId": nodeID, "items": items})
 }
 
-// ProcessMetrics ships one reading per sampled process. The server derives the
-// resource ID from the process ID, the same way the inventory does when it
-// creates the resource.
-func (c *Client) ProcessMetrics(agentID, nodeID string, stats []inventory.ProcessStats) error {
-	if len(stats) == 0 {
-		return nil
-	}
+// ProcessMetricsRequest carries one reading per sampled process. The server
+// derives the resource ID from the process ID, the same way the inventory
+// does when it creates the resource.
+func ProcessMetricsRequest(nodeID string, at time.Time, stats []inventory.ProcessStats) spool.Request {
 	items := make([]map[string]any, 0, len(stats))
 	for _, stat := range stats {
 		items = append(items, map[string]any{
@@ -212,8 +230,7 @@ func (c *Client) ProcessMetrics(agentID, nodeID string, stats []inventory.Proces
 			"threads": stat.Threads, "startedAt": stat.StartedAt,
 		})
 	}
-	payload := map[string]any{"nodeId": nodeID, "timestamp": time.Now().UTC(), "items": items}
-	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/process-metrics", payload, nil)
+	return request("process-metrics", at, map[string]any{"nodeId": nodeID, "items": items})
 }
 
 // Logs ships one reporting window: severity counters for every level and the

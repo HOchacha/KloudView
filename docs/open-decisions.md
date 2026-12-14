@@ -51,12 +51,13 @@ the capabilities, so self-update cannot replace the privileged part.
 ## Blind spots when a node dies
 
 A host that loses power cannot be asked anything afterwards. Two pieces close most of
-the gap; neither is built:
+the gap:
 
-1. **Agent spool.** Failed metric sends are dropped, so a ten-minute network cut is a
-   permanent hole in the metric series even after the agent returns. A bounded on-disk
-   queue flushed on reconnect turns that into a delay. Log lines already survive this:
-   the journal cursor only advances once the server has accepted a window.
+1. **Agent spool.** Built: the agent keeps metric requests it could not deliver on disk,
+   bounded by size and by the server's 24-hour window, and resends them oldest first
+   once the server answers (see [agent installation](agent-installation.md#metrics-through-an-outage)).
+   Log lines already survived this: the journal cursor only advances once the server
+   has accepted a window.
 2. **journald persistence.** Distributions default to `Storage=auto`, which keeps the
    journal in tmpfs when `/var/log/journal` is absent — a reboot then erases the
    reason for the reboot. The installer should create the directory and set a size.

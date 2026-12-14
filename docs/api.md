@@ -176,6 +176,8 @@ In memory the server retains the last hour of samples at their original resoluti
 
 Metric ingestion is allowed only for enrolled resources owned by the credential's Agent. CPU, Memory, and Disk are validated to the 0–100 range, and sample timestamps are accepted only from 24 hours in the past to 5 minutes in the future relative to the server, preventing arbitrary resources and abnormal values from polluting monitoring and alert state.
 
+An agent keeps the metric requests it could not deliver and resends them later, each with the time its readings were taken. A sample no newer than the resource's latest is stored and rolled up, but alert rules do not judge it: it neither fires, resolves nor advances an `increased` rule. A VM sample's network counter is built from the sample just before it in time, so a late one does not fold an outage's traffic into one interval. The same sample sent twice is stored once, with the later copy.
+
 `POST /api/v1/agents/{id}/logs` accepts one reporting window from an agent: severity
 counters for all eight syslog priorities, and the lines worth keeping — warning and
 worse, plus authentication activity at any severity. `GET /api/v1/logs/lines` and
