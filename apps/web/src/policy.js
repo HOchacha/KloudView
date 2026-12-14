@@ -22,7 +22,6 @@ export const actionPermissions = {
   "issue-token": ["agents", "create"],
   "ack-alert": ["alerts", "update"],
   "resolve-alert": ["alerts", "update"],
-  "delete-alert": ["alerts", "delete"],
   "pick-all-resources": ["resources", "read"],
   "bulk-set-tag": ["resources", "update"],
   "bulk-remove-tag": ["resources", "update"],

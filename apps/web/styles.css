@@ -5,7 +5,7 @@
   --line: #222c38;
   --text: #edf2f7;
   --muted: #97a3b4;
-  --dim: #6d7a8b;
+  --dim: #818e9f;
   --green: #45d49b;
   --amber: #f2b84b;
   --red: #f06464;
@@ -1169,15 +1169,15 @@ tr[data-live-resource],
 }
 .map-expand {
   flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   /* Centres the glyph: a button's default padding and baseline push it low and
      to the right of its box. */
   display: inline-flex;
   align-items: center;
   justify-content: center;
   padding: 0;
-  font-size: 13px;
+  font-size: 15px;
   line-height: 1;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -1883,14 +1883,14 @@ td.num,
 .table-wrap {
   overflow: auto;
 }
-/* A log message runs longer than any screen. Scanning the columns to its left is
-   what the table is for, so it holds one line and the tooltip carries the rest. */
-.log-message {
-  max-width: 0;
+/* The message takes the width the other columns leave and wraps inside it, so a
+   long line is read whole instead of scrolling the table or hiding in a tooltip
+   no phone can open. */
+.table td.log-message {
   width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 240px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .table {
   width: 100%;
@@ -1906,14 +1906,6 @@ td.num,
 .table td.prose {
   white-space: normal;
   min-width: 240px;
-}
-/* Two lines keeps row heights uniform, which the viewport page fitting
-   measures; the title attribute carries the rest. */
-.table td.prose .clamp {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 .table th {
   font-size: 11px;
@@ -2766,12 +2758,6 @@ textarea:focus-visible,
   .group-grid {
     grid-template-columns: repeat(2, 1fr);
   }
-  .kpis {
-    grid-template-columns: repeat(3, 1fr);
-  }
-  .kpi:nth-child(n + 4) {
-    display: none;
-  }
   .heat-cells {
     grid-template-columns: repeat(auto-fill, minmax(15px, 18px));
   }
@@ -2789,6 +2775,9 @@ textarea:focus-visible,
   }
   .search .key {
     display: none;
+  }
+  .search input {
+    padding-right: 10px;
   }
   .app,
   .app.sidebar-collapsed {
@@ -2839,11 +2828,13 @@ textarea:focus-visible,
   .span-2 {
     grid-column: auto;
   }
+  /* Two to a row, and an odd last tile takes the whole row rather than
+     standing beside a gap. */
   .kpis {
     grid-template-columns: repeat(2, 1fr);
   }
-  .kpi:nth-child(3) {
-    display: block;
+  .kpis > :last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .group-grid {
     grid-template-columns: 1fr;
@@ -2854,13 +2845,88 @@ textarea:focus-visible,
   .heat-cells {
     grid-template-columns: repeat(auto-fill, minmax(14px, 16px));
   }
+  /* A pinned actions column fills most of a phone's width and leaves the row's
+     controls as the only thing in it -- often just a red Delete. The row's
+     name stays in view instead, and its controls are a scroll away. */
+  .table.sticky-actions th:last-child,
+  .table.sticky-actions td:last-child {
+    position: static;
+    border-left: 0;
+  }
+  /* Tables an operator works through on a phone stack each row into a card:
+     the name on top, its figures wrapped beneath, and its controls on their
+     own line, in the order the desktop row gives them. */
+  .table.table-cards,
+  .table.table-cards tbody {
+    display: block;
+  }
+  .table.table-cards thead tr {
+    display: flex;
+  }
+  .table.table-cards thead th:not(.pick-col) {
+    display: none;
+  }
+  .table.table-cards tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .table.table-cards td {
+    padding: 0;
+    border: 0;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .table.table-cards td.prose,
+  .table.table-cards td[colspan] {
+    flex-basis: 100%;
+  }
+  .table.table-cards td.pick-col {
+    width: 28px;
+  }
+  .table.table-cards td.row-head {
+    flex: 1 1 calc(100% - 42px);
+  }
+  .table.table-cards td:last-child:not(:only-child) {
+    flex-basis: 100%;
+  }
+  .table.table-cards td:last-child:empty {
+    display: none;
+  }
 }
 .pagination {
   align-items: center;
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 6px;
   justify-content: flex-end;
   padding: 12px 16px;
+}
+.pager-range {
+  margin-right: 6px;
+}
+.pager-step {
+  min-width: 32px;
+}
+.pager-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px;
+}
+.pager-jump input {
+  width: 64px;
+  height: 28px;
+  padding: 0 6px;
+  text-align: right;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 /* ============================================================
@@ -2876,11 +2942,11 @@ textarea:focus-visible,
   --line: #d5dde6;
   --text: #1a2230;
   --muted: #5a6675;
-  --dim: #8592a3;
-  --green: #1f9d6b;
-  --amber: #b9791a;
-  --red: #d63d3d;
-  --blue: #2f6fd6;
+  --dim: #5a6675;
+  --green: #187a53;
+  --amber: #946115;
+  --red: #c33838;
+  --blue: #275db4;
   --purple: #6d4fd0;
   --sidebar: 224px;
   --radius: 10px;
