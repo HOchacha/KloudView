@@ -92,7 +92,7 @@ type snapshot struct {
 	TerminalCommands       map[string]domain.TerminalCommand      `json:"terminalCommands"`
 	TerminalRecordings     map[string]domain.TerminalRecording    `json:"terminalRecordings"`
 	EnrollmentTokens       map[string]persistedEnrollmentToken    `json:"enrollmentTokens"`
-	Audit                  []domain.AuditEvent                    `json:"audit"`
+	Audit                  []domain.AuditEvent                    `json:"audit,omitempty"`
 	Inventories            map[string]domain.AgentInventory       `json:"inventories"`
 	Users                  map[string]domain.User                 `json:"users"`
 	Teams                  map[string]domain.Team                 `json:"teams"`

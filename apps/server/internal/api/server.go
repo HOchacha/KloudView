@@ -27,6 +27,7 @@ import (
 
 type Server struct {
 	store              *store.Memory
+	audit              auditLog
 	access             *access.Engine
 	enrollmentKey      string
 	credentialKey      string
@@ -104,12 +105,24 @@ func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time,
 	return s
 }
 
+// auditLog is where audit events go: memory by default, the database once
+// WithAuditLog names it.
+type auditLog interface {
+	AddAudit(domain.AuditEvent)
+	AuditPage(context.Context, store.AuditQuery) (store.AuditPage, error)
+}
+
+func (s *Server) WithAuditLog(log auditLog) *Server {
+	s.audit = log
+	return s
+}
+
 func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 	return NewWithAccess(memory, access.NewEngine(), enrollmentKey, webRoot)
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), devHeaderAuth: true}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), devHeaderAuth: true}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
@@ -2620,53 +2633,33 @@ func (s *Server) listAuditEvents(w http.ResponseWriter, r *http.Request) {
 	if offset < 0 {
 		offset = 0
 	}
-	actor := r.URL.Query().Get("actor")
-	action := r.URL.Query().Get("action")
-	items := make([]domain.AuditEvent, 0)
 	subject := s.subjectFromRequest(r)
 	allowed := s.resourceAuthorizer(r, "audit", "read")
-	for _, event := range s.store.Audit() {
-		if !auditActorMatches(event, actor) || (action != "" && !strings.EqualFold(event.Action, action)) {
-			continue
-		}
-		if resourceID := event.Metadata["resourceId"]; resourceID != "" {
-			if allowed(resourceID) {
-				items = append(items, event)
+	page, err := s.audit.AuditPage(r.Context(), store.AuditQuery{
+		Actor:  r.URL.Query().Get("actor"),
+		Action: r.URL.Query().Get("action"),
+		Limit:  limit,
+		Offset: offset,
+		Visible: func(key store.AuditKey) bool {
+			if key.ResourceID != "" {
+				return allowed(key.ResourceID)
 			}
-			continue
-		}
-		eventScope := event.Metadata["scope"]
-		if eventScope == "" {
-			eventScope = "*"
-		}
-		decision := s.access.Evaluate(access.Request{SubjectID: subject, Resource: "audit", Action: "read", ResourcePath: eventScope})
-		if decision.Allowed {
-			items = append(items, event)
-		}
+			scope := key.Scope
+			if scope == "" {
+				scope = "*"
+			}
+			return s.access.Evaluate(access.Request{SubjectID: subject, Resource: "audit", Action: "read", ResourcePath: scope}).Allowed
+		},
+	})
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "audit_unavailable", err.Error())
+		return
 	}
-	total := len(items)
-	if offset > total {
-		offset = total
-	}
-	end := min(offset+limit, total)
-	response := map[string]any{"items": items[offset:end], "total": total, "limit": limit, "offset": offset}
-	if end < total {
+	response := map[string]any{"items": page.Items, "total": page.Total, "limit": limit, "offset": page.Offset}
+	if end := page.Offset + len(page.Items); end < page.Total {
 		response["nextOffset"] = end
 	}
 	writeJSON(w, http.StatusOK, response)
-}
-
-// auditActorMatches reads the actor filter: "people" is every signed-in
-// person, any other value one actor by name, and none everyone.
-func auditActorMatches(event domain.AuditEvent, actor string) bool {
-	switch actor {
-	case "":
-		return true
-	case "people":
-		return event.ByPerson()
-	default:
-		return event.Actor == actor
-	}
 }
 
 func (s *Server) claimOperation(w http.ResponseWriter, r *http.Request) {

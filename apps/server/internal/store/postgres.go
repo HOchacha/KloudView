@@ -101,7 +101,50 @@ ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS values_max jsonb NOT NULL DEF
 -- recorded; those take the kind from the resource while it still exists.
 ALTER TABLE metric_samples ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
 ALTER TABLE metric_rollup ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT '';
+`, `
+-- The audit log. Rows are only ever inserted; the server deletes them only
+-- when they pass the retention window, or for machine rows, the machine cap.
+CREATE TABLE IF NOT EXISTS audit_events (
+    seq bigserial PRIMARY KEY,
+    id text NOT NULL,
+    at timestamptz NOT NULL,
+    actor text NOT NULL,
+    -- An agent or an unauthenticated caller rather than a person.
+    machine boolean NOT NULL,
+    action text NOT NULL,
+    target text NOT NULL,
+    result text NOT NULL,
+    source_ip text NOT NULL,
+    -- From metadata, which also keeps them: what a reader is authorized by.
+    resource_id text NOT NULL,
+    scope text NOT NULL,
+    metadata jsonb NOT NULL
+);
+CREATE INDEX IF NOT EXISTS audit_events_at ON audit_events (at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS audit_events_people_at ON audit_events (at DESC, seq DESC) WHERE NOT machine;
+CREATE INDEX IF NOT EXISTS audit_events_actor_at ON audit_events (actor, at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS audit_events_action_at ON audit_events (lower(action), at DESC, seq DESC);
+CREATE INDEX IF NOT EXISTS audit_events_machine_seq ON audit_events (seq) WHERE machine;
 `}
+
+// auditFromStateDocument moves the audit events a state document still carries
+// into the audit table and takes them out of the document, in one transaction,
+// so a second run finds nothing to move. It runs on every start rather than
+// once, because an older server started against the same database writes
+// audit back into the document.
+const auditFromStateDocument = `
+WITH moved AS (
+    INSERT INTO audit_events (id, at, actor, machine, action, target, result, source_ip, resource_id, scope, metadata)
+    SELECT coalesce(e->>'id', ''), (e->>'timestamp')::timestamptz, coalesce(e->>'actor', ''),
+           coalesce(e->>'actor', '') IN ('agent', 'anonymous'),
+           coalesce(e->>'action', ''), coalesce(e->>'target', ''), coalesce(e->>'result', ''),
+           coalesce(e->>'sourceIp', ''), coalesce(e#>>'{metadata,resourceId}', ''), coalesce(e#>>'{metadata,scope}', ''),
+           CASE WHEN jsonb_typeof(e->'metadata') = 'object' THEN e->'metadata' ELSE '{}'::jsonb END
+    FROM kloudview_documents d, jsonb_array_elements(d.payload->'audit') WITH ORDINALITY AS a(e, n)
+    WHERE d.kind = 'state' AND jsonb_typeof(d.payload->'audit') = 'array'
+    ORDER BY 2, n
+)
+UPDATE kloudview_documents SET payload = payload - 'audit' WHERE kind = 'state' AND payload ? 'audit'`
 
 type Postgres struct {
 	pool *pgxpool.Pool
@@ -250,6 +293,9 @@ func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if _, err := tx.Exec(ctx, postgresEnsure); err != nil {
 		return err
+	}
+	if _, err := tx.Exec(ctx, auditFromStateDocument); err != nil {
+		return fmt.Errorf("moving audit events out of the state document: %w", err)
 	}
 	return tx.Commit(ctx)
 }

@@ -92,9 +92,17 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_METRIC_ROLLUP_DAYS` | `400` | Days of rolled-up samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size |
 | `KLOUDVIEW_METRIC_RETENTION` | `process=14/0,vm=30/90,container=30/90` | Per-kind raw/rollup days; a kind not named takes the two settings above. See docs/postgresql.md |
-| `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `90` | Days an audit event is kept, at most 3650 |
-| `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Most of people's audit events kept, whatever their age |
+| `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `365` | Days an audit event is kept, at most 3650 |
+| `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Without a database, the most of people's audit events kept. With one, people's events are kept for the full retention and this bounds only events waiting to be written |
 | `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS` | `5000` | Most audit events kept from agents and unauthenticated callers, capped apart so a flood of them cannot push out people's |
+
+### Audit log in PostgreSQL
+
+With `KLOUDVIEW_DATABASE_URL` set, audit events live in the `audit_events` table, not in the state document. The table is append-only: no API route changes or deletes a row. The server deletes rows in two cases only. An hourly sweep removes rows older than `KLOUDVIEW_AUDIT_RETENTION_DAYS`. Each write that carries machine events trims machine rows to the newest `KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS`.
+
+A request adds its event to an in-memory buffer, which is written once a second, at shutdown, and before every audit read. A crash loses at most the last second of events.
+
+On every start, the server moves any audit events still inside the state document into the table and removes them from the document, in one transaction. A 28 MB document holding 30,000 events, the most the old caps allowed, took 1.4 s locally. Starting an older server against the same database is safe. It does not read the table, so its audit page shows only events made while it ran. It writes those events into the state document, and the next start of a current server moves them into the table.
 
 If the Server needs a separate Web origin, specify the single origin to allow in `KLOUDVIEW_CORS_ORIGIN`. The default is same-origin only.
 
