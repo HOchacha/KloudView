@@ -19,6 +19,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
+	"github.com/kloudview/kloudview/apps/agent/internal/probe"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
 )
 
@@ -32,7 +33,10 @@ func main() {
 	cfg := config.Load()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	host := inventory.Collect()
+	applied := &probe.Applied{}
+	pings := probe.NewRunner()
+	go pings.Run(ctx)
+	host := collectInventory(applied, pings)
 	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
@@ -58,6 +62,15 @@ func main() {
 		if err == nil {
 			adoptCredential(cfg.StatePath, api, agentID, nodeID, beat)
 			applyUpdate(cfg, api, beat)
+			// A changed config, or a refusal, is reported on this tick so
+			// the node shows it within a heartbeat, not in five minutes.
+			if len(beat.Config) > 0 && string(beat.Config) != "null" && applied.Apply(beat.Config) {
+				if applied.Error != "" {
+					slog.Warn("collection config refused", "error", applied.Error)
+				}
+				pings.Set(applied.Config.Ping)
+				lastInventory = time.Time{}
+			}
 		} else {
 			slog.Warn("heartbeat failed", "error", err)
 			if client.RequiresEnrollment(err) {
@@ -71,7 +84,9 @@ func main() {
 			}
 		}
 		if metricReady {
-			if err := api.Metric(agentID, nodeID, collector.Collect()); err != nil {
+			sample := collector.Collect()
+			sample.Add(pings.Readings())
+			if err := api.Metric(agentID, nodeID, sample); err != nil {
 				slog.Warn("metric failed", "error", err)
 			}
 		} else {
@@ -138,8 +153,8 @@ func main() {
 			}
 			lastLogReport = time.Now()
 		}
-		if time.Since(lastInventory) >= 5*time.Minute {
-			host = inventory.Collect()
+		if pings.Changed() || time.Since(lastInventory) >= 5*time.Minute {
+			host = collectInventory(applied, pings)
 			if err := api.Inventory(agentID, host); err != nil {
 				slog.Warn("inventory failed", "error", err)
 			} else {
@@ -153,6 +168,17 @@ func main() {
 		case <-ticker.C:
 		}
 	}
+}
+
+// collectInventory is the host's inventory with what the server's config
+// asks for: the kernel parameters its rules name, the config's state, and
+// the state of probing.
+func collectInventory(applied *probe.Applied, pings *probe.Runner) inventory.Host {
+	host := inventory.Collect()
+	host.Sysctls = inventory.ReadSysctls(applied.Config.Sysctl.Keys)
+	host.Probes = applied.Report()
+	pings.Report(host.Probes)
+	return host
 }
 
 // journalCursorPath sits beside the agent identity, in the state directory the
