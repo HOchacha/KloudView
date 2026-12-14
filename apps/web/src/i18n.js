@@ -35,6 +35,37 @@ export function setLang(value) {
   if (typeof document !== "undefined") document.documentElement.lang = lang;
 }
 
+// Every time the console shows is written here, so it follows the console's
+// language rather than the browser's, and the clock is 24-hour in both.
+// A missing or unreadable value reads as "—".
+const DATE = { year: "numeric", month: "2-digit", day: "2-digit" };
+const CLOCK = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const TIME = { ...CLOCK, second: "2-digit" };
+
+function formatAt(value, options) {
+  const at = new Date(value ?? NaN);
+  if (value === "" || Number.isNaN(at.getTime())) return "—";
+  return at.toLocaleString(lang === "ko" ? "ko-KR" : "en-US", options);
+}
+
+export const formatDateTime = (value) => formatAt(value, { ...DATE, ...TIME });
+export const formatDate = (value) => formatAt(value, DATE);
+export const formatTime = (value) => formatAt(value, TIME);
+// Chart axes, where the minute is enough to place a point.
+export const formatClock = (value) => formatAt(value, CLOCK);
+
+// A list entry: the time alone when it is today, else the day and the minute.
+export function formatWhen(value) {
+  const today = new Date().toDateString() === new Date(value ?? NaN).toDateString();
+  return formatAt(value, today ? TIME : { month: "numeric", day: "numeric", ...CLOCK });
+}
+
+// Server text that embeds a timestamp (an alert's "last seen …") carries it as
+// RFC 3339 in UTC; show it the way every other time on the page is shown.
+const RFC3339 = /\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)/g;
+export const localTimes = (text) =>
+  `${text ?? ""}`.replace(RFC3339, (stamp) => formatDateTime(stamp));
+
 // EN -> KO dictionary. Each key is the exact visible text of one text node or a
 // user-facing attribute value, trimmed of surrounding whitespace. Anything not
 // present here (hostnames, numbers, IPs, dynamic data) is left untranslated.
@@ -332,6 +363,32 @@ export const ko = {
   "Only used by the service operations.": "서비스 작업에서만 사용합니다.",
   OFFLINE: "연결 끊김",
   "Waiting for the first update": "첫 갱신 대기 중",
+  LIVE: "실시간",
+  Theme: "테마",
+  Language: "언어",
+  "Page not found": "페이지를 찾을 수 없음",
+  "This view is unavailable": "이 화면을 사용할 수 없습니다",
+  "This view is unavailable. Use the sidebar to navigate.": "이 화면을 사용할 수 없습니다. 사이드바에서 이동하세요.",
+  "No nodes": "노드 없음",
+  "No groups": "그룹 없음",
+  "No users": "사용자 없음",
+  "No teams": "팀 없음",
+  "(deleted)": "(삭제됨)",
+  "Needs another approver": "다른 승인자 필요",
+  "Separation of duties: a different user must approve your own request": "직무 분리: 본인 요청은 다른 사용자가 승인해야 합니다",
+  "No line matches the current filter": "현재 필터와 일치하는 줄이 없습니다",
+  "● Evaluation failed": "● 판정 실패",
+  fired: "발생",
+  shell: "셸",
+  job: "작업",
+  "Inspect resource": "리소스 살펴보기",
+  Select: "선택",
+  "Show only critical resources": "심각한 리소스만 표시",
+  "Toggle children": "하위 항목 펼치기/접기",
+  "CPU saturation": "CPU 포화",
+  "Platform Team": "플랫폼 팀",
+  "Owns platform services": "플랫폼 서비스 담당",
+  "Change ticket or incident": "변경 티켓 또는 장애",
   "Filter resources…": "리소스 검색",
   "Filter alerts…": "알림 검색",
   "Incident declared": "장애 선언됨",
@@ -1811,7 +1868,12 @@ const patterns = [
   [/^([\d.]+)% in use$/, (m) => `${m[1]}% 사용 중`],
   [/^(\d+) active alerts$/, (m) => `활성 알림 ${m[1]}건`],
   [/^Execution · (.+)$/, (m) => `실행 · ${m[1]}`],
-  [/^Last update (.+)$/, (m) => `마지막 갱신 ${m[1]}`],
+  [/^Last update (.+)$/, (m) => `최종 갱신 ${m[1]}`],
+  [/^Page (\d+) of (\d+)$/, (m) => `${m[1]} / ${m[2]} 페이지`],
+  // A time from formatDateTime: digits and separators only, in both languages.
+  [/^Observed (\d[\d/.,: ]*\d)$/, (m) => `수집 시각 ${m[1]}`],
+  [/^Expires (\d[\d/.,: ]*\d)$/, (m) => `만료 ${m[1]}`],
+  [/^to (\d[\d/.,: ]*\d)$/, (m) => `~ ${m[1]}`],
   [/^(\d+) shown$/, (m) => `${m[1]}개 표시`],
   [/^(\d+) samples in bucket$/, (m) => `구간 표본 ${m[1]}개`],
   [/^(\d+) resources monitored$/, (m) => `모니터링 중인 리소스 ${m[1]}개`],
@@ -1970,7 +2032,7 @@ export function translateFragment(root) {
     for (const attr of TRANSLATABLE_ATTRS) {
       const value = el.getAttribute(attr);
       if (value == null) continue;
-      const translated = ko[value.trim()];
+      const translated = translateText(value.trim());
       if (translated !== undefined) el.setAttribute(attr, translated);
     }
   }
