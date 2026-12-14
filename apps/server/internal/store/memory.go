@@ -1061,12 +1061,20 @@ func (s *Memory) AggregatedMetrics(since time.Time, bucket time.Duration) []doma
 // Each host's samples in a bucket are averaged first, so a host that reported
 // twice counts once. CPU, memory and disk then combine as a domain.Usage, and
 // network is each host's rate summed into the fleet's throughput.
+//
+// Only buckets that lie wholly between since and now are returned. The bucket
+// holding now is still filling: early in it only the hosts that have already
+// reported are in it, so its sum of network rates reads low and its weighted
+// means shift with whichever hosts happen to be in. The bucket that starts
+// before since is cut the same way at its other end.
 func (s *Memory) AggregatedMetricsFor(since time.Time, bucket time.Duration, allowed map[string]bool) []domain.MetricPoint {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if bucket <= 0 {
 		bucket = time.Minute
 	}
+	first := (since.UnixNano() + bucket.Nanoseconds() - 1) / bucket.Nanoseconds()
+	current := time.Now().UnixNano() / bucket.Nanoseconds()
 	type hostBucket struct {
 		cpu, memory, disk float64
 		samples           int
@@ -1084,8 +1092,7 @@ func (s *Memory) AggregatedMetricsFor(since time.Time, bucket time.Duration, all
 		var previous *domain.MetricSample
 		for i := range samples {
 			sample := samples[i]
-			if !sample.Timestamp.Before(since) {
-				key := sample.Timestamp.UnixNano() / bucket.Nanoseconds()
+			if key := sample.Timestamp.UnixNano() / bucket.Nanoseconds(); key >= first && key < current {
 				if buckets[key] == nil {
 					buckets[key] = map[string]*hostBucket{}
 				}
