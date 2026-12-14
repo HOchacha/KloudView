@@ -1,6 +1,7 @@
 import { api, apiCollection, apiDownload } from "./api.js";
 import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, icon, kpi, pageHead, pager, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
+import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import {
   formatClock,
@@ -257,6 +258,25 @@ function heatmap(tier) {
 // of the box means.
 const percentTick = (value) => `${Math.round(value)}%`;
 
+// The "?" that opens a metric's explanation, and the explanation itself.
+function metricHelpToggle(key) {
+  const open = state.metricHelpOpen === key;
+  return `<button class="help-toggle${open ? " active" : ""}" data-action="toggle-metric-help" data-help="${escapeHTML(key)}" title="How is this computed?" aria-label="How is this computed?" aria-expanded="${open}">?</button>`;
+}
+
+function metricHelpPanel(key) {
+  const help = METRIC_HELP[key];
+  if (state.metricHelpOpen !== key || !help) return "";
+  return `<div class="help-panel metric-help"><b>${escapeHTML(help.title)}</b><ul>${help.points.map((point) => `<li>${escapeHTML(point)}</li>`).join("")}</ul></div>`;
+}
+
+// What the newest point of a fleet chart is made of: how many hosts, over
+// what bucket. A server that predates the host count says the bucket alone.
+function seriesCaption(latest) {
+  const bucket = bucketLabel(state.metricMinutes);
+  return latest.hosts == null ? bucket : `${Number(latest.hosts)} hosts · ${bucket}`;
+}
+
 function chart() {
   let data = state.liveMetricSeries;
   if (!data.length)
@@ -275,7 +295,7 @@ function chart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(latest.count)} samples in bucket</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))}</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 // Throughput chart: bytes/s on its own axis, scaled to peak.
@@ -301,7 +321,7 @@ function networkChart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">peak ${formatBytes(peak)}/s</span></div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))} · peak ${formatBytes(peak)}/s</span></div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 function liveResourceKpis() {
@@ -313,7 +333,7 @@ function liveResourceKpis() {
   // The same figure as Capacity & usage and the utilization page: the online
   // hosts' share of cores and memory in use. Guests and processes run on
   // those hosts, so their load is already in it.
-  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${escapeHTML(m.count)} hosts reporting · ${m.observedAt ? formatTime(m.observedAt) : "waiting"}</div><div class="grid kpis">${kpi("LIVE CPU", fmt(m.cpuAvg), `Of host cores · busiest ${fmt(m.cpuMax)}`, usageTone(m.cpuAvg))}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Of host memory · busiest ${fmt(m.memoryMax)}`, usageTone(m.memoryAvg))}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean across hosts · fullest ${fmt(m.diskMax)}`, usageTone(m.diskAvg))}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
+  return `<div class="section-label">Live telemetry ${metricHelpToggle("live")}</div>${metricHelpPanel("live")}<div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${escapeHTML(m.count)} hosts reporting · ${m.observedAt ? formatTime(m.observedAt) : "waiting"}</div><div class="grid kpis">${kpi("LIVE CPU", fmt(m.cpuAvg), `Of host cores · busiest ${fmt(m.cpuMax)}`, usageTone(m.cpuAvg))}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Of host memory · busiest ${fmt(m.memoryMax)}`, usageTone(m.memoryAvg))}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean across hosts · fullest ${fmt(m.diskMax)}`, usageTone(m.diskAvg))}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
 }
 // Verdict banner: current overall state.
 function statusHero() {
@@ -390,7 +410,7 @@ function overview() {
     liveResourceKpis() +
     `${fleetFilters}<div class="grid dashboard-grid">${capacitySummary()}${/* Paired rather than stacked full-width: both are sparse on a small fleet,
       and two full-width rows of mostly empty card pushed the charts and the
-      attention list below the fold. */ ""}${card("Group health", groupCards(), seg)}${card("Infrastructure heatmap", heatmap(heatTier), `${typeSeg}${metric}`)}${card("Host utilization", chart(), `<select id="metric-window" class="time-select"><option value="60" ${state.metricMinutes === 60 ? "selected" : ""}>Last 1 hour</option><option value="360" ${state.metricMinutes === 360 ? "selected" : ""}>Last 6 hours</option><option value="1440" ${state.metricMinutes === 1440 ? "selected" : ""}>Last 24 hours</option></select>`)}${card("Network throughput", networkChart())}${card("Attention required", attention(), `<button class="btn btn-sm" data-page="alerts">View all</button>`, "span-2")}</div>`
+      attention list below the fold. */ ""}${card("Group health", groupCards(), seg)}${card("Infrastructure heatmap", heatmap(heatTier), `${typeSeg}${metric}`)}${card("Host utilization", `${metricHelpPanel("utilization") ? `<div class="card-body">${metricHelpPanel("utilization")}</div>` : ""}${chart()}`, `${metricHelpToggle("utilization")}<select id="metric-window" class="time-select"><option value="60" ${state.metricMinutes === 60 ? "selected" : ""}>Last 1 hour</option><option value="360" ${state.metricMinutes === 360 ? "selected" : ""}>Last 6 hours</option><option value="1440" ${state.metricMinutes === 1440 ? "selected" : ""}>Last 24 hours</option></select>`)}${card("Network throughput", `${metricHelpPanel("network") ? `<div class="card-body">${metricHelpPanel("network")}</div>` : ""}${networkChart()}`, metricHelpToggle("network"))}${card("Attention required", attention(), `<button class="btn btn-sm" data-page="alerts">View all</button>`, "span-2")}</div>`
   );
 }
 
@@ -4796,6 +4816,11 @@ async function action(a, el) {
     );
     return;
   }
+  if (a === "toggle-metric-help") {
+    state.metricHelpOpen = state.metricHelpOpen === el.dataset.help ? "" : el.dataset.help;
+    render();
+    return;
+  }
   if (a === "toggle-incident-checks") {
     state.incidentChecksOpen = !state.incidentChecksOpen;
     render();
@@ -7662,8 +7687,8 @@ function resourceTrend(samples, resource) {
   if (!samples || samples.length < 2)
     return card(
       "Trend",
-      `<div class="card-body">${emptyTrendBody(resource)}</div>`,
-      metricRangeChips(),
+      `<div class="card-body">${metricHelpPanel("trend")}${emptyTrendBody(resource)}</div>`,
+      `${metricHelpToggle("trend")}${metricRangeChips()}`,
     );
   // Network counters are cumulative; the rate is the delta over elapsed time.
   const points = samples.map((sample, i) => {
@@ -7721,14 +7746,17 @@ function resourceTrend(samples, resource) {
   // Only what was actually measured gets a line. Nothing reads a process's
   // disk or network, so drawing them would be four charts where two of them
   // are a flat zero that means "never asked".
+  // A VM's or container's disk reading is bytes moved, kept as an attribute,
+  // so its sample carries no disk share either.
+  const type = resource?.type;
   const series =
-    resource?.type === "process"
+    type === "process"
       ? `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}`
-      : `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}${spark("disk", "Disk", "#f2b84b", true)}${spark("network", "Network", "#45d49b", false)}`;
+      : `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}${type === "vm" || type === "container" ? "" : spark("disk", "Disk", "#f2b84b", true)}${spark("network", "Network", "#45d49b", false)}`;
   return card(
     "Trend",
-    `<div class="card-body"><div class="mini-trend-grid">${series}</div></div>`,
-    `${marks.length ? `<span class="mark-legend"><i class="trend-mark alert"></i>fired<i class="trend-mark alert-clear"></i>resolved<i class="trend-mark shell"></i>shell<i class="trend-mark job"></i>job</span>` : ""}<span class="muted">${points.length} samples since ${span}</span>${metricRangeChips()}`,
+    `<div class="card-body">${metricHelpPanel("trend")}<div class="mini-trend-grid">${series}</div></div>`,
+    `${metricHelpToggle("trend")}${marks.length ? `<span class="mark-legend"><i class="trend-mark alert"></i>fired<i class="trend-mark alert-clear"></i>resolved<i class="trend-mark shell"></i>shell<i class="trend-mark job"></i>job</span>` : ""}<span class="muted">${points.length} samples since ${span}</span>${metricRangeChips()}`,
   );
 }
 

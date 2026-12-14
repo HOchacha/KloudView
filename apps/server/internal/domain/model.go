@@ -167,6 +167,7 @@ type NetworkRate struct {
 type MetricPoint struct {
 	Timestamp     time.Time `json:"timestamp"`
 	Count         int       `json:"count"`
+	Hosts         int       `json:"hosts"`
 	CPU           float64   `json:"cpu"`
 	Memory        float64   `json:"memory"`
 	Disk          float64   `json:"disk"`

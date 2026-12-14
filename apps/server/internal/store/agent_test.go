@@ -73,14 +73,46 @@ func TestMetricOrderingProtectsNetworkRate(t *testing.T) {
 
 func TestAggregatedMetrics(t *testing.T) {
 	memory := NewMemory()
-	start := time.Now().UTC().Truncate(time.Minute)
+	start := time.Now().UTC().Truncate(time.Minute).Add(-time.Minute)
 	memory.UpsertResource(domain.Resource{ID: "node-01", Type: domain.ResourceNode})
 	memory.UpsertResource(domain.Resource{ID: "node-02", Type: domain.ResourceNode})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: start, CPU: 20, Memory: 40, Disk: 60})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-02", Timestamp: start.Add(10 * time.Second), CPU: 40, Memory: 60, Disk: 80})
+	// A host that reported twice is one host: the console says "2 hosts".
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-02", Timestamp: start.Add(20 * time.Second), CPU: 40, Memory: 60, Disk: 80})
 	items := memory.AggregatedMetrics(start.Add(-time.Second), time.Minute)
-	if len(items) != 1 || items[0].Count != 2 || items[0].CPU != 30 || items[0].Memory != 50 || items[0].Disk != 70 {
+	if len(items) != 1 || items[0].Count != 3 || items[0].Hosts != 2 || items[0].CPU != 30 || items[0].Memory != 50 || items[0].Disk != 70 {
 		t.Fatalf("aggregated metrics = %+v", items)
+	}
+}
+
+// The newest point on the fleet chart is a whole bucket. Early in the bucket
+// holding now only some hosts have reported, so drawing it would plot a sum of
+// throughput over a third of the fleet as if it were the fleet's.
+func TestAggregatedMetricsLeavesOutTheBucketStillFilling(t *testing.T) {
+	for {
+		current := time.Now().UTC().Truncate(time.Minute)
+		memory := NewMemory()
+		for _, id := range []string{"node-01", "node-02", "node-03"} {
+			memory.UpsertResource(domain.Resource{ID: id, Type: domain.ResourceNode})
+			// Two samples in the finished minute give each host a rate of 100 B/s.
+			memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: current.Add(-50 * time.Second), CPU: 30, NetworkRx: 0})
+			memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: current.Add(-40 * time.Second), CPU: 30, NetworkRx: 1000})
+		}
+		// One host has already reported in the minute that is still running.
+		memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: current, CPU: 90, NetworkRx: 2000})
+		items := memory.AggregatedMetricsFor(current.Add(-2*time.Minute), time.Minute, nil)
+		if !time.Now().UTC().Truncate(time.Minute).Equal(current) {
+			continue // the minute ended mid-test, so "still filling" moved
+		}
+		if len(items) != 1 {
+			t.Fatalf("points = %+v, want the finished minute alone", items)
+		}
+		latest := items[0]
+		if !latest.Timestamp.Equal(current.Add(-time.Minute)) || latest.Count != 6 || latest.NetworkRxRate != 300 || latest.CPU != 30 {
+			t.Fatalf("newest point = %+v, want the finished minute: 6 samples from 3 hosts, 300 B/s, 30%% CPU", latest)
+		}
+		return
 	}
 }
 
@@ -273,7 +305,7 @@ func TestFleetThroughputCountsHostsNotGuests(t *testing.T) {
 	memory := NewMemory()
 	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceHypervisor})
 	memory.UpsertResource(domain.Resource{ID: "vm-01", Name: "vm-01", Type: domain.ResourceVM})
-	start := time.Now().UTC().Add(-time.Minute)
+	start := time.Now().UTC().Truncate(time.Minute).Add(-time.Minute)
 	for _, id := range []string{"node-01", "vm-01"} {
 		memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: start, NetworkRx: 0, NetworkTx: 0})
 		memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: start.Add(10 * time.Second), NetworkRx: 1000, NetworkTx: 500})
