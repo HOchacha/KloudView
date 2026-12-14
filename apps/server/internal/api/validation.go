@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -125,6 +126,7 @@ func validateAlertRule(rule domain.AlertRule) error {
 		domain.RuleKindProcess: len(rule.Processes) > 0,
 		domain.RuleKindPort:    len(rule.Ports) > 0,
 		domain.RuleKindMount:   len(rule.Mounts) > 0,
+		domain.RuleKindSysctl:  len(rule.Sysctls) > 0,
 	}
 	for kind, set := range conditions {
 		if set && kind != rule.Kind {
@@ -145,14 +147,16 @@ func validateAlertRule(rule domain.AlertRule) error {
 		return validatePortCondition(rule)
 	case domain.RuleKindMount:
 		return validateMountCondition(rule)
+	case domain.RuleKindSysctl:
+		return validateSysctlCondition(rule)
 	case domain.RuleKindVMState:
 		// The condition is fixed (domain.ObserveVM), so the rule carries none.
-		if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 || len(rule.Units) > 0 || len(rule.Processes) > 0 || len(rule.Ports) > 0 || len(rule.Mounts) > 0 {
+		if rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0 || len(rule.Units) > 0 || len(rule.Processes) > 0 || len(rule.Ports) > 0 || len(rule.Mounts) > 0 || len(rule.Sysctls) > 0 {
 			return fmt.Errorf("a vm-state rule has no metric, operator, threshold or targets")
 		}
 		return nil
 	default:
-		return fmt.Errorf("kind must be metric, service, process, port, mount or vm-state")
+		return fmt.Errorf("kind must be metric, service, process, port, mount, sysctl or vm-state")
 	}
 }
 
@@ -296,6 +300,32 @@ func validateMountCondition(rule domain.AlertRule) error {
 			return fmt.Errorf("mount %s is listed twice", mount)
 		}
 		seen[mount] = true
+	}
+	return nil
+}
+
+// maxSysctlExpected bounds an expected value: the longest the kernel prints
+// for a parameter worth comparing, such as tcp_rmem's three numbers, is far
+// shorter.
+const maxSysctlExpected = 256
+
+func validateSysctlCondition(rule domain.AlertRule) error {
+	if err := validateTargetCount(rule.Kind, len(rule.Sysctls)); err != nil {
+		return err
+	}
+	seen := map[string]bool{}
+	for _, target := range rule.Sysctls {
+		if !domain.ValidSysctlKey(target.Key) {
+			return fmt.Errorf("invalid sysctl key %q: give one dotted key such as vm.swappiness; wildcards, kernel.random, keys naming a secret and keys ending in _key are refused", target.Key)
+		}
+		expected := domain.NormalizeSysctlValue(target.Expected)
+		if expected == "" || len(target.Expected) > maxSysctlExpected || strings.ContainsFunc(expected, unicode.IsControl) {
+			return fmt.Errorf("sysctl %s needs an expected value of at most %d characters", target.Key, maxSysctlExpected)
+		}
+		if seen[target.Key] {
+			return fmt.Errorf("sysctl %s is listed twice", target.Key)
+		}
+		seen[target.Key] = true
 	}
 	return nil
 }

@@ -2143,6 +2143,13 @@ const WATCH_TEXT = {
     known: () => state.reportedMounts,
     verb: "is not mounted",
   },
+  sysctl: {
+    option: "Kernel parameter",
+    field: "KERNEL PARAMETERS",
+    hint: "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random, keys naming a secret and keys ending in _key are refused.",
+    known: () => [],
+    verb: "does not hold its expected value",
+  },
 };
 
 // A watched target's state as the node's watch list shows it.
@@ -2153,6 +2160,15 @@ const WATCH_STATES = {
   failed: "Failed",
   inactive: "Inactive",
   unreadable: "Unreadable",
+  match: "Matches",
+  mismatch: "Mismatch",
+};
+
+// Why the agent did not send a target the server asked it to collect.
+const WATCH_UNKNOWN = {
+  "agent-update": "Agent update needed",
+  "config-pending": "Waiting for the agent to apply its config",
+  "config-rejected": "The agent refused its config",
 };
 
 // A node's watch list: each target its rules watch and what its latest
@@ -2161,10 +2177,12 @@ const WATCH_STATES = {
 function watchesCard(watches) {
   const watchState = (w) =>
     w.state === "unknown"
-      ? ["unknown", "Not reported by this agent"]
+      ? ["unknown", WATCH_UNKNOWN[w.reason] || "Not reported by this agent"]
       : w.state === "unreadable"
         ? ["unknown", WATCH_STATES.unreadable]
-        : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
+        : w.kind === "sysctl" && w.state === "absent"
+          ? [w.firing ? "critical" : "warn", "Not in this kernel"]
+          : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
   const ruleKind = (w) =>
     w.kind === "metric" ? `<span class="mono" data-i18n-skip>${escapeHTML(w.metric)}</span>` : WATCH_TEXT[w.kind]?.option || escapeHTML(w.kind);
   return card(
@@ -2174,10 +2192,15 @@ function watchesCard(watches) {
         ? watches.items
             .map((w) => {
               const [tone, label] = watchState(w);
-              return `<tr><td class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
+              const refusal = w.reason === "config-rejected" ? `<div class="muted mono" data-i18n-skip>${escapeHTML(w.summary)}</div>` : "";
+              const values =
+                w.kind === "sysctl" && w.expected
+                  ? `<div class="muted"><span>Expected</span> <span class="mono" data-i18n-skip>${escapeHTML(w.expected)}</span> · <span>Actual</span> <span class="mono" data-i18n-skip>${escapeHTML(w.actual || "—")}</span></div>`
+                  : "";
+              return `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</span>${values}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${refusal}${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
             })
             .join("")
-        : `<tr><td colspan="4"><div class="empty">No service, process, port, or mount rule applies to this node</div></td></tr>`
+        : `<tr><td colspan="4"><div class="empty">No service, process, port, mount, or kernel parameter rule applies to this node</div></td></tr>`
     }</tbody></table></div>`,
     watches.observedAt ? `<span class="muted">Observed ${formatDateTime(watches.observedAt)}</span>` : "",
   );
