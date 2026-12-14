@@ -43,7 +43,7 @@ type Memory struct {
 	terminalCommands       map[string]domain.TerminalCommand
 	terminalRecordings     map[string]domain.TerminalRecording
 	enrollmentTokens       map[string]domain.EnrollmentToken
-	audit                  []domain.AuditEvent
+	audit                  auditLog
 	inventories            map[string]domain.AgentInventory
 	users                  map[string]domain.User
 	teams                  map[string]domain.Team
@@ -63,7 +63,7 @@ type Memory struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, logLines: map[string][]domain.LogLine{}, logCounters: map[string][]domain.LogCounters{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
+	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logCounters: map[string][]domain.LogCounters{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
 }
 
 func (s *Memory) UpsertAgent(agent domain.Agent) domain.Agent {
@@ -792,7 +792,7 @@ func (s *Memory) Membership(id string) (domain.GroupMembership, bool) {
 }
 
 // pendingMetricLimit bounds the samples waiting to be written. Everything else
-// held in memory has a ceiling — the audit log is trimmed, log lines and
+// held in memory has a ceiling — the audit log, log lines and
 // counters age out — and this queue drains only when a save commits, so a
 // storage fault that lasts hours would otherwise grow it until the process
 // dies. Past the limit the oldest samples go: the newest readings are the ones
@@ -1774,22 +1774,6 @@ func (s *Memory) CancelTerminalCommands(sessionID string) {
 		command.FinishedAt = &now
 		s.terminalCommands[id] = command
 	}
-}
-
-func (s *Memory) AddAudit(event domain.AuditEvent) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.audit = append(s.audit, event)
-	if len(s.audit) > 10000 {
-		s.audit = s.audit[len(s.audit)-10000:]
-	}
-}
-func (s *Memory) Audit() []domain.AuditEvent {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	items := append([]domain.AuditEvent(nil), s.audit...)
-	sort.Slice(items, func(i, j int) bool { return items[i].Timestamp.After(items[j].Timestamp) })
-	return items
 }
 
 func (s *Memory) PutInventory(inventory domain.AgentInventory) domain.AgentInventory {

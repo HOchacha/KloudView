@@ -196,6 +196,12 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
 
+`actor` narrows to one actor by name, or to `people` for every signed-in person (neither `agent` nor `anonymous`). `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
+
+Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
+
+Events are kept 90 days. People's events and machine events (`agent`, `anonymous`) are capped apart, at 25,000 and 5,000, so that refused agents retrying cannot push out what people did. See `KLOUDVIEW_AUDIT_*` in docs/deployment.md. The usernames `agent` and `anonymous` are reserved.
+
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 
 An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet.

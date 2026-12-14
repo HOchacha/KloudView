@@ -69,6 +69,11 @@ func main() {
 		}
 		accessEngine = loaded
 	}
+	memory.SetAuditRetention(store.AuditRetention{
+		MaxAge:     time.Duration(getenvInt("KLOUDVIEW_AUDIT_RETENTION_DAYS", int(store.DefaultAuditRetention.MaxAge.Hours()/24))) * 24 * time.Hour,
+		MaxPeople:  getenvInt("KLOUDVIEW_AUDIT_MAX_EVENTS", store.DefaultAuditRetention.MaxPeople),
+		MaxMachine: getenvInt("KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS", store.DefaultAuditRetention.MaxMachine),
+	})
 	type seedUser struct{ username, display, password string }
 	seedUsers := []seedUser{{"admin", "Administrator", getenv("KLOUDVIEW_ADMIN_PASSWORD", "admin")}}
 	for _, seed := range seedUsers {

@@ -1,0 +1,91 @@
+package store
+
+import (
+	"encoding/json"
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+)
+
+func auditIDs(memory *Memory) map[string]bool {
+	ids := map[string]bool{}
+	for _, event := range memory.Audit() {
+		ids[event.ID] = true
+	}
+	return ids
+}
+
+// Refused agents retrying every few seconds fill the machine cap, not people's.
+func TestAMachineFloodDoesNotEvictAPersonsEvent(t *testing.T) {
+	memory := NewMemory()
+	now := time.Now().UTC()
+	memory.AddAudit(domain.AuditEvent{ID: "rule-change", Timestamp: now, Actor: "operator", Action: "PUT", Target: "/api/v1/alert-rules/cpu"})
+	flood := DefaultAuditRetention.MaxMachine * 3
+	for index := 0; index < flood; index++ {
+		actor := domain.AuditActorAnonymous
+		if index%2 == 0 {
+			actor = domain.AuditActorAgent
+		}
+		memory.AddAudit(domain.AuditEvent{ID: fmt.Sprintf("machine-%d", index), Timestamp: now, Actor: actor, Result: "failed"})
+	}
+	ids := auditIDs(memory)
+	if !ids["rule-change"] {
+		t.Fatal("the person's event was evicted by machine events")
+	}
+	if len(ids) != DefaultAuditRetention.MaxMachine+1 {
+		t.Fatalf("held %d events, want the machine cap %d plus the person's", len(ids), DefaultAuditRetention.MaxMachine)
+	}
+	if ids["machine-0"] || !ids[fmt.Sprintf("machine-%d", flood-1)] {
+		t.Fatal("the cap should drop the oldest machine events and keep the newest")
+	}
+}
+
+func TestAuditEventsPastTheRetentionWindowAreDropped(t *testing.T) {
+	now := time.Now().UTC()
+	state, err := json.Marshal(snapshot{Audit: []domain.AuditEvent{
+		{ID: "expired-person", Timestamp: now.Add(-91 * 24 * time.Hour), Actor: "operator"},
+		{ID: "expired-agent", Timestamp: now.Add(-91 * 24 * time.Hour), Actor: domain.AuditActorAgent},
+		{ID: "kept-person", Timestamp: now.Add(-89 * 24 * time.Hour), Actor: "operator"},
+		{ID: "kept-agent", Timestamp: now.Add(-time.Hour), Actor: domain.AuditActorAgent},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory, err := RestoreState(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := auditIDs(memory)
+	if ids["expired-person"] || ids["expired-agent"] || !ids["kept-person"] || !ids["kept-agent"] {
+		t.Fatalf("after restore with the default 90 days: %v", ids)
+	}
+
+	// A shorter window set at startup applies to what is already held.
+	memory.SetAuditRetention(AuditRetention{MaxAge: 30 * 24 * time.Hour, MaxPeople: 10, MaxMachine: 10})
+	ids = auditIDs(memory)
+	if ids["kept-person"] || !ids["kept-agent"] {
+		t.Fatalf("after a 30-day window: %v", ids)
+	}
+}
+
+// The state document keeps both kinds, and a restart restores them.
+func TestAuditSurvivesTheStateDocument(t *testing.T) {
+	memory := NewMemory()
+	now := time.Now().UTC()
+	memory.AddAudit(domain.AuditEvent{ID: "person", Timestamp: now.Add(-time.Minute), Actor: "operator"})
+	memory.AddAudit(domain.AuditEvent{ID: "agent", Timestamp: now, Actor: domain.AuditActorAgent})
+	data, err := memory.MarshalState(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := RestoreState(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := restored.Audit()
+	if len(events) != 2 || events[0].ID != "agent" || events[1].ID != "person" {
+		t.Fatalf("restored %+v", events)
+	}
+}

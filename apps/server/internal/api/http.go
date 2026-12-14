@@ -75,7 +75,36 @@ func (s *Server) require(resource, action string, next http.Handler) http.Handle
 	})
 }
 
-func (s *Server) requireAgentKey(next http.Handler) http.Handler {
+// agentAudit is what the audit log keeps of an agent route once the agent's
+// credential is accepted. Every agent route names one where it is registered.
+// A refused credential, and any request from a person or nobody, is always
+// recorded whatever the class.
+type agentAudit int
+
+const (
+	// agentAction is recorded every time: completing an operation or a
+	// terminal command is the end of something a person started.
+	agentAction agentAudit = iota
+	// agentPoll is recorded unless it found nothing to do (204). A poll that
+	// hands out work is the start of something.
+	agentPoll
+	// agentTelemetry is recorded only when it fails. Each agent reports every
+	// few seconds, and recorded, the reports push what people did out of the log.
+	agentTelemetry
+)
+
+func (class agentAudit) records(status int) bool {
+	switch class {
+	case agentPoll:
+		return status != http.StatusNoContent
+	case agentTelemetry:
+		return status >= 400
+	default:
+		return true
+	}
+}
+
+func (s *Server) requireAgentKey(class agentAudit, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		agentID := r.PathValue("id")
 		credential := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -88,7 +117,7 @@ func (s *Server) requireAgentKey(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "agent_authentication_failed", "valid agent credential is required")
 			return
 		}
-		acceptAgentCredential(r)
+		acceptAgentCredential(r, class)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -172,17 +201,21 @@ func (w *statusWriter) WriteHeader(status int) {
 // after the handler has run.
 type agentAuthKey struct{}
 
-type agentAuth struct{ accepted bool }
+type agentAuth struct {
+	accepted bool
+	class    agentAudit
+}
 
-func acceptAgentCredential(r *http.Request) {
+func acceptAgentCredential(r *http.Request, class agentAudit) {
 	if holder, ok := r.Context().Value(agentAuthKey{}).(*agentAuth); ok {
 		holder.accepted = true
+		holder.class = class
 	}
 }
 
-func agentCredentialAccepted(r *http.Request) bool {
+func acceptedAgent(r *http.Request) (*agentAuth, bool) {
 	holder, ok := r.Context().Value(agentAuthKey{}).(*agentAuth)
-	return ok && holder.accepted
+	return holder, ok && holder.accepted
 }
 
 func (s *Server) requestLog(next http.Handler) http.Handler {
@@ -196,11 +229,12 @@ func (s *Server) requestLog(next http.Handler) http.Handler {
 			metadata := map[string]string{"status": fmt.Sprintf("%d", writer.status)}
 			if actor == "" {
 				// Agent only where a credential was accepted; anything else is anonymous.
-				if agent, ok := s.store.Agent(r.PathValue("id")); ok && agentCredentialAccepted(r) {
-					actor = "agent"
+				_, accepted := acceptedAgent(r)
+				if agent, ok := s.store.Agent(r.PathValue("id")); ok && accepted {
+					actor = domain.AuditActorAgent
 					metadata["resourceId"] = agent.NodeID
 				} else {
-					actor = "anonymous"
+					actor = domain.AuditActorAnonymous
 				}
 			} else if writer.status != http.StatusUnauthorized && writer.status != http.StatusForbidden {
 				metadata["scope"] = r.Header.Get("X-KloudView-Scope")
@@ -219,12 +253,8 @@ func shouldAudit(r *http.Request, status int) bool {
 	if r.Method == http.MethodGet || r.Method == http.MethodOptions || !strings.HasPrefix(r.URL.Path, "/api/v1/") {
 		return false
 	}
-	if strings.HasSuffix(r.URL.Path, "/metrics") || strings.HasSuffix(r.URL.Path, "/heartbeat") {
-		return false
-	}
-	// Empty work polls, which arrive every few seconds per agent.
-	if strings.HasSuffix(r.URL.Path, "/claim") && status == http.StatusNoContent {
-		return false
+	if agent, ok := acceptedAgent(r); ok {
+		return agent.class.records(status)
 	}
 	return true
 }
