@@ -2,7 +2,18 @@ import { api, apiCollection } from "./api.js";
 import { card, checkPicker, icon, kpi, pageHead, renderShell } from "./components.js";
 import { nav } from "./navigation.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { getLang, setLang, t, translateLive } from "./i18n.js";
+import {
+  formatClock,
+  formatDate,
+  formatDateTime,
+  formatTime,
+  formatWhen,
+  getLang,
+  localTimes,
+  setLang,
+  t,
+  translateLive,
+} from "./i18n.js";
 import { state } from "./state.js";
 import { createTerminal, keyBytes, renderTerminal } from "./terminal.js";
 import { applyTheme, getTheme, setTheme } from "./theme.js";
@@ -114,9 +125,9 @@ function attention() {
   let items = alerts.map((a) => ({
     resource: a.resourceId || "",
     title: a.name,
-    desc: `${a.resourceId || a.target || ""} · ${a.summary || a.status}`,
+    desc: `${a.resourceId || a.target || ""} · ${summaryLabel(a.summary) || a.status}`,
     sev: sev(a.severity || a.sev),
-    time: a.updatedAt ? new Date(a.updatedAt).toLocaleTimeString() : a.time || "",
+    time: a.updatedAt ? formatTime(a.updatedAt) : a.time || "",
   }));
   // The server's attention list spans every authorized resource; cells carry
   // the heatmap's type filter.
@@ -246,11 +257,7 @@ function chart() {
         })
         .join(" "),
     labels = [data[0], data[Math.floor(data.length / 2)], data.at(-1)].map(
-      (point) =>
-        new Date(point.timestamp).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+      (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
   return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${latest.count} samples in bucket</span></div><div class="spark-area">${chartAxis(100, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
@@ -276,11 +283,7 @@ function networkChart() {
         })
         .join(" "),
     labels = [data[0], data[Math.floor(data.length / 2)], data.at(-1)].map(
-      (point) =>
-        new Date(point.timestamp).toLocaleTimeString([], {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+      (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
   return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">peak ${formatBytes(peak)}/s</span></div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
@@ -290,7 +293,7 @@ function liveResourceKpis() {
   let m = state.liveMetrics;
   if (!m || !m.count) return "";
   let fmt = (v) => Number(v || 0).toFixed(1) + "%";
-  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${m.count} reporting resources · ${m.observedAt ? new Date(m.observedAt).toLocaleTimeString() : "waiting"}</div><div class="grid kpis">${/* These are the mean across reporting resources, which is a different number
+  return `<div class="section-label">Live telemetry</div><div class="page-sub" style="margin:-9px 0 12px"><span class="ok"><i class="dot"></i>Live Agent data</span> · ${m.count} reporting resources · ${m.observedAt ? formatTime(m.observedAt) : "waiting"}</div><div class="grid kpis">${/* These are the mean across reporting resources, which is a different number
       from the core-weighted figure in Capacity & usage further down the page.
       Both were labelled just "CPU", so the two disagreed with no explanation. */ ""}${kpi("LIVE CPU", fmt(m.cpuAvg), `Mean per resource · peak ${fmt(m.cpuMax)}`, m.cpuMax > 90 ? "critical" : "info")}${kpi("LIVE MEMORY", fmt(m.memoryAvg), `Mean per resource · peak ${fmt(m.memoryMax)}`, m.memoryMax > 90 ? "critical" : "")}${kpi("LIVE DISK", fmt(m.diskAvg), `Mean per resource · peak ${fmt(m.diskMax)}`, m.diskMax > 90 ? "critical" : "")}${kpi("NETWORK RX", formatBytes(m.networkRxRate) + "/s", "Current receive rate", "info")}${kpi("NETWORK TX", formatBytes(m.networkTxRate) + "/s", "Current transmit rate", "info")}</div>`;
 }
@@ -433,7 +436,7 @@ function liveResourceTable(data, pickable = false) {
       // A terminated resource is a record: its last health is history, not state.
       if (r.terminatedAt)
         return `<tr class="row-terminated" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="muted"><i class="dot"></i>Terminated</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatWhen(r.terminatedAt)}</td><td><span class="muted">Read-only</span></td></tr>`;
-      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${new Date(r.updatedAt).toLocaleTimeString()}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
+      return `<tr class="${picked.has(r.id) ? "picked" : ""}" data-live-resource="${r.id}">${pickCell(r)}<td><div class="resource"><span class="resource-icon">${String(r.type).slice(0, 2).toUpperCase()}</span><div>${escapeHTML(r.name)}<div class="muted mono" data-i18n-skip>${escapeHTML(resourceIdentity(r))}</div></div></div></td><td class="mono">${escapeHTML(t(TYPE_LABELS[r.type] || r.type))}</td><td class="mono">${escapeHTML(addressOf(r))}</td><td class="${healthTone(health)}"><i class="dot"></i>${health}</td><td>${escapeHTML(membership?.name || "Ungrouped")}</td><td class="mono">${r.agentId || "—"}</td><td class="mono muted">${formatTime(r.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-resource" data-resource-id="${r.id}">Edit</button> ${r.agentId ? "" : `<button class="btn btn-sm btn-danger" data-action="delete-resource" data-target-name="${escapeHTML(r.name || "")}" data-resource-id="${r.id}">Delete</button>`}</td></tr>`;
     })
     .join("") ||
     (!state.apiOnline
@@ -659,7 +662,7 @@ function liveResourceDetailPage() {
           ? alerts
               .map(
                 (a) =>
-                  `<div class="relation-node"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted">${escapeHTML(a.summary || "")} · ${formatWhen(a.updatedAt)}</div></div><span class="status-pill ${a.severity === "critical" ? "critical" : "warn"}" style="margin-left:auto">${escapeHTML(a.severity)}</span></div>`,
+                  `<div class="relation-node"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted">${escapeHTML(summaryLabel(a.summary))} · ${formatWhen(a.updatedAt)}</div></div><span class="status-pill ${a.severity === "critical" ? "critical" : "warn"}" style="margin-left:auto">${escapeHTML(a.severity)}</span></div>`,
               )
               .join("")
           : '<div class="empty">No active alert on this resource</div>'
@@ -1641,7 +1644,7 @@ function fleetPage() {
         ? data
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${a.id}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${a.status}</td><td class="mono">${a.version}</td><td>${a.labels?.os || inv.os || "—"}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${a.capabilities.join(", ")}</td><td class="mono muted">${new Date(a.lastSeenAt).toLocaleTimeString()}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${a.id}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${a.id}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${a.status}</td><td class="mono">${a.version}</td><td>${a.labels?.os || inv.os || "—"}</td><td class="mono num">${inv.cpuCount ? `${inv.cpuCount} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${a.capabilities.join(", ")}</td><td class="mono muted">${formatTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${a.id}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
@@ -1683,7 +1686,7 @@ function agentInventoryPage() {
         `<button class="tab ${key === agentTab ? "active" : ""}" data-agent-tab="${key}">${label} <span class="count-badge">${specCount(d, key)}</span></button>`,
     )
     .join("")}</div>`;
-  return `<div class="breadcrumb"><button class="link" data-page="fleet">Agents</button> / <span>${agent?.hostname || report.agentId}</span></div>${pageHead(agent?.hostname || "Agent inventory", `${platform ? `${escapeHTML(platform)} · ` : ""}Observed ${new Date(report.observedAt).toLocaleString(consoleLocale())}`, `${node ? `<button class="btn" data-live-resource="${escapeHTML(node.id)}">Open node</button>` : ""}<button class="btn btn-primary" data-action="create-operation" data-target-id="${escapeHTML(node?.id || "")}">Refresh inventory</button>`)}<div class="grid kpis">${kpi("CPU CORES", String(d.cpuCount || 0), used(usage?.cpu) || d.arch || "—")}${kpi("MEMORY", formatBytes(d.memoryBytes), used(usage?.memory) || "Installed capacity")}${kpi("DISKS", String((d.disks || []).length), used(usage?.disk) || "Block devices")}${kpi("NETWORK", String((d.interfaces || []).length), "Interfaces")}${kpi("PROCESSES", String((d.processes || []).length), "Running on this host")}</div>${agentTabs}${machineSpecs(d, agentTab)}`;
+  return `<div class="breadcrumb"><button class="link" data-page="fleet">Agents</button> / <span>${agent?.hostname || report.agentId}</span></div>${pageHead(agent?.hostname || "Agent inventory", `${platform ? `${escapeHTML(platform)} · ` : ""}Observed ${formatDateTime(report.observedAt)}`, `${node ? `<button class="btn" data-live-resource="${escapeHTML(node.id)}">Open node</button>` : ""}<button class="btn btn-primary" data-action="create-operation" data-target-id="${escapeHTML(node?.id || "")}">Refresh inventory</button>`)}<div class="grid kpis">${kpi("CPU CORES", String(d.cpuCount || 0), used(usage?.cpu) || d.arch || "—")}${kpi("MEMORY", formatBytes(d.memoryBytes), used(usage?.memory) || "Installed capacity")}${kpi("DISKS", String((d.disks || []).length), used(usage?.disk) || "Block devices")}${kpi("NETWORK", String((d.interfaces || []).length), "Interfaces")}${kpi("PROCESSES", String((d.processes || []).length), "Running on this host")}</div>${agentTabs}${machineSpecs(d, agentTab)}`;
 }
 
 // Inventory sections: hardware is what the machine is, runtime what it runs.
@@ -1845,7 +1848,7 @@ function bindingsPage() {
       "Assign roles to users and teams within hierarchy scopes",
       `<button class="btn btn-primary" data-action="create-binding">+ Create binding</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Subject</th><th>Role</th><th>Scope</th><th>Expires</th><th>Created</th><th>Actions</th></tr></thead><tbody>${state.liveBindings.length ? state.liveBindings.map((b) => `<tr><td><div class="resource"><span class="resource-icon">ID</span>${users.has(b.subjectId) ? `<button class="link" data-open-user="${escapeHTML(b.subjectId)}">${escapeHTML(b.subjectId)}</button>` : escapeHTML(b.subjectId)}</div></td><td>${roles.get(b.roleId) || b.roleId}</td><td><span class="scope-badge">${scopes.get(b.scopeId) || b.scopeId}</span></td><td class="mono muted">${b.expiresAt ? new Date(b.expiresAt).toLocaleString() : "Never"}</td><td class="mono muted">${new Date(b.createdAt).toLocaleDateString()}</td><td><button class="btn btn-sm" data-action="edit-binding" data-binding-id="${b.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-binding" data-target-name="${escapeHTML(b.subjectId || "")}" data-binding-id="${b.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">No role bindings</div></td></tr>`}</tbody></table></div></div>`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Subject</th><th>Role</th><th>Scope</th><th>Expires</th><th>Created</th><th>Actions</th></tr></thead><tbody>${state.liveBindings.length ? state.liveBindings.map((b) => `<tr><td><div class="resource"><span class="resource-icon">ID</span>${users.has(b.subjectId) ? `<button class="link" data-open-user="${escapeHTML(b.subjectId)}">${escapeHTML(b.subjectId)}</button>` : escapeHTML(b.subjectId)}</div></td><td>${roles.get(b.roleId) || b.roleId}</td><td><span class="scope-badge">${scopes.get(b.scopeId) || b.scopeId}</span></td><td class="mono muted">${b.expiresAt ? formatDateTime(b.expiresAt) : "Never"}</td><td class="mono muted">${formatDate(b.createdAt)}</td><td><button class="btn btn-sm" data-action="edit-binding" data-binding-id="${b.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-binding" data-target-name="${escapeHTML(b.subjectId || "")}" data-binding-id="${b.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="6"><div class="empty">No role bindings</div></td></tr>`}</tbody></table></div></div>`
   );
 }
 
@@ -1987,7 +1990,7 @@ function incidentDetailPage() {
       ? linkedAlerts
           .map(
             (alert) =>
-              `<div class="relation-node"><span class="resource-icon">AL</span><div>${escapeHTML(alert.name)}<div class="muted">${escapeHTML(alert.summary || "")} · ${formatWhen(alert.updatedAt)}</div></div><span class="status-pill ${alert.severity === "critical" ? "critical" : "warn"}" style="margin-left:auto">${escapeHTML(alert.status)}</span></div>`,
+              `<div class="relation-node"><span class="resource-icon">AL</span><div>${escapeHTML(alert.name)}<div class="muted">${escapeHTML(summaryLabel(alert.summary))} · ${formatWhen(alert.updatedAt)}</div></div><span class="status-pill ${alert.severity === "critical" ? "critical" : "warn"}" style="margin-left:auto">${escapeHTML(alert.status)}</span></div>`,
           )
           .join("")
       : '<div class="empty">No alert was linked to this incident</div>'
@@ -2004,7 +2007,7 @@ function alertRulesPage() {
       "Manage metric thresholds, duration, severity, and hierarchy scope",
       `<button class="btn" data-action="silence">+ Silence window</button><button class="btn btn-primary" data-action="create-alert-rule">+ New rule</button>`,
     ) +
-    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${new Date(s.startsAt).toLocaleString()}<br><span class="muted">to ${new Date(s.endsAt).toLocaleString()}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
+    `<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th>Rule</th><th>Condition</th><th>Duration</th><th>Severity</th><th>Scope</th><th>Status</th><th>Actions</th></tr></thead><tbody>${data.length ? data.map((r) => `<tr><td><div class="resource"><span class="resource-icon">AR</span>${escapeHTML(r.name)}</div></td><td><span title="${escapeHTML(`Fires when ${metricLabel(r.metric)} stays ${r.operator} ${thresholdLabel(r)} for ${r.duration}`)}"><span>${metricLabel(r.metric)}</span> <span class="mono">${escapeHTML(r.operator)} ${escapeHTML(thresholdLabel(r))}</span></span></td><td>${r.duration}</td><td class="${r.severity === "critical" ? "critical" : "warn"}">${r.severity}</td><td><span class="scope-badge">${r.scopePath || "*"}</span>${Object.entries(r.selector || {}).map(([k, v]) => `<span class="scope-badge">${escapeHTML(`${k}=${v}`)}</span>`).join("")}</td><td class="${r.enabled ? "ok" : "unknown"}"><i class="dot"></i>${r.enabled ? "Enabled" : "Disabled"}</td><td><button class="btn btn-sm" data-action="edit-alert-rule" data-rule-id="${r.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-rule" data-target-name="${escapeHTML(r.name || "")}" data-rule-id="${r.id}">Delete</button></td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">No alert rules configured</div></td></tr>`}</tbody></table></div></div><div style="height:12px"></div>${card("Silence windows", `<div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Scope</th><th>Selector</th><th>Window</th><th>Status</th><th>Actions</th></tr></thead><tbody>${silences.length ? silences.map((s) => `<tr><td>${escapeHTML(s.name)}</td><td class="mono">${escapeHTML(s.scopePath || "*")}${(s.resourceIds || []).length ? `<div class="muted" title="${escapeHTML(s.resourceIds.map(resourceName).join(", "))}">${escapeHTML(silenceTargetLabel(s.resourceIds))}</div>` : ""}</td><td class="mono">${escapeHTML(Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(", ") || "*")}</td><td>${formatDateTime(s.startsAt)}<br><span class="muted">to ${formatDateTime(s.endsAt)}</span></td><td><span class="status-pill ${now >= Date.parse(s.startsAt) && now < Date.parse(s.endsAt) ? "ok" : "unknown"}">${now < Date.parse(s.startsAt) ? "Scheduled" : now < Date.parse(s.endsAt) ? "Active" : "Expired"}</span></td><td><button class="btn btn-sm" data-action="edit-alert-silence" data-silence-id="${s.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-alert-silence" data-target-name="${escapeHTML(s.name || "")}" data-silence-id="${s.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No silence windows</div></td></tr>'}</tbody></table></div>`)}`
   );
 }
 
@@ -2014,7 +2017,7 @@ function notificationRoutingPage() {
   return pageHead("Alert delivery", "Inhibition policies, webhook routes, and delivery status", `<button class="btn" data-action="create-inhibition">+ Inhibition</button><button class="btn" data-action="create-channel">+ Channel</button><button class="btn btn-primary" data-action="create-route">+ Route</button>`) +
     `<div class="card"><div class="card-head"><div class="card-title">Inhibition policies</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Name</th><th>Source</th><th>Target</th><th>Scope</th><th>Equal labels</th><th>Actions</th></tr></thead><tbody>${state.liveAlertInhibitions.length ? state.liveAlertInhibitions.map((item) => `<tr><td>${escapeHTML(item.name)}</td><td class="critical">${item.sourceSeverity}</td><td class="warn">${item.targetSeverity}</td><td class="mono">${escapeHTML(item.scopePath || "*")}</td><td class="mono">${escapeHTML((item.equalLabels || []).join(", ") || "same resource")}</td><td><button class="btn btn-sm" data-action="edit-inhibition" data-id="${item.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-inhibition" data-target-name="${escapeHTML(item.name || "")}" data-id="${item.id}">Delete</button></td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No inhibition policies</div></td></tr>'}</tbody></table></div></div><div style="height:12px"></div>` +
     `<div class="detail-layout"><div class="card"><div class="card-head"><div class="card-title">Webhook channels</div></div><div class="card-body">${state.liveNotificationChannels.length ? state.liveNotificationChannels.map((item) => `<div class="relation-node"><span class="resource-icon">WH</span><div><b>${escapeHTML(item.name)}</b><div class="mono muted">${escapeHTML(item.url)}</div></div><button class="btn btn-sm" style="margin-left:auto" data-action="edit-channel" data-id="${item.id}">Edit</button><button class="btn btn-sm btn-danger" data-action="delete-channel" data-target-name="${escapeHTML(item.name || "")}" data-id="${item.id}">Delete</button></div>`).join("") : '<div class="empty">No channels</div>'}</div></div><div class="card"><div class="card-head"><div class="card-title">Routes</div></div><div class="card-body">${state.liveNotificationRoutes.length ? state.liveNotificationRoutes.map((item) => `<div class="relation-node"><span class="resource-icon">RT</span><div><b>${escapeHTML(item.name)}</b><div class="muted">${escapeHTML((item.severities || []).join(", ") || "all severities")} · ${(item.channelIds || []).map((id) => escapeHTML(channels.get(id) || id)).join(", ")}</div></div><button class="btn btn-sm" style="margin-left:auto" data-action="edit-route" data-id="${item.id}">Edit</button><button class="btn btn-sm btn-danger" data-action="delete-route" data-target-name="${escapeHTML(item.name || "")}" data-id="${item.id}">Delete</button></div>`).join("") : '<div class="empty">No routes</div>'}</div></div></div><div style="height:12px"></div>` +
-    `<div class="card"><div class="card-head"><div class="card-title">Recent deliveries</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Alert</th><th>Event</th><th>Channel</th><th>Status</th><th>Attempts</th></tr></thead><tbody>${state.liveNotificationDeliveries.length ? del.slice.map((item) => `<tr><td class="mono muted">${new Date(item.createdAt).toLocaleTimeString()}</td><td class="mono">${item.alertId}</td><td>${item.event}</td><td>${escapeHTML(channels.get(item.channelId) || item.channelId)}</td><td class="${item.status === "succeeded" ? "ok" : item.status === "failed" ? "critical" : "warn"}">${item.status}</td><td>${item.attempts}</td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No deliveries</div></td></tr>'}</tbody></table></div>${del.bar}</div>`;
+    `<div class="card"><div class="card-head"><div class="card-title">Recent deliveries</div></div><div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Alert</th><th>Event</th><th>Channel</th><th>Status</th><th>Attempts</th></tr></thead><tbody>${state.liveNotificationDeliveries.length ? del.slice.map((item) => `<tr><td class="mono muted">${formatTime(item.createdAt)}</td><td class="mono">${item.alertId}</td><td>${item.event}</td><td>${escapeHTML(channels.get(item.channelId) || item.channelId)}</td><td class="${item.status === "succeeded" ? "ok" : item.status === "failed" ? "critical" : "warn"}">${item.status}</td><td>${item.attempts}</td></tr>`).join("") : '<tr><td colspan="6"><div class="empty">No deliveries</div></td></tr>'}</tbody></table></div>${del.bar}</div>`;
 }
 
 function runbooksPage() {
@@ -2443,7 +2446,7 @@ function liveLogsSection(nodes, target, level, query, scope) {
   const debug = totals.debug || 0;
   const note =
     debug > 0
-      ? `<div class="page-sub" style="margin:-4px 0 12px">Every severity but debug streams in as it happens. The ${debug} debug entries in this window are counted only — reach them with a journal read.${windowStart ? ` Held since ${new Date(windowStart).toLocaleString()}.` : ""}</div>`
+      ? `<div class="page-sub" style="margin:-4px 0 12px">Every severity but debug streams in as it happens. The ${debug} debug entries in this window are counted only — reach them with a journal read.${windowStart ? ` Held since ${formatDateTime(windowStart)}.` : ""}</div>`
       : "";
   return (
     `<div class="grid kpis">${tile("all", "LINES", "Streamed as they happen")}${tile("error", "ERRORS", "Error and worse", count("error") ? "critical" : "calm")}${tile("warn", "WARNINGS", "Warnings", count("warn") ? "warn" : "calm")}${tile("auth", "ACCESS", "Sessions and sudo")}</div>` +
@@ -2604,7 +2607,7 @@ function usersPage() {
           ? users
               .map(
                 (u) =>
-                  `<tr><td class="mono">${escapeHTML(u.username)}</td><td>${escapeHTML(u.displayName || "")}</td><td class="${u.status === "active" ? "ok" : "muted"}"><i class="dot"></i>${u.status}</td><td class="mono muted">${new Date(u.createdAt).toLocaleDateString()}</td><td><button class="btn btn-sm" data-action="edit-user" data-user-id="${u.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-user" data-target-name="${escapeHTML(u.username || "")}" data-user-id="${u.id}">Delete</button></td></tr>`,
+                  `<tr><td class="mono">${escapeHTML(u.username)}</td><td>${escapeHTML(u.displayName || "")}</td><td class="${u.status === "active" ? "ok" : "muted"}"><i class="dot"></i>${u.status}</td><td class="mono muted">${formatDate(u.createdAt)}</td><td><button class="btn btn-sm" data-action="edit-user" data-user-id="${u.id}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-user" data-target-name="${escapeHTML(u.username || "")}" data-user-id="${u.id}">Delete</button></td></tr>`,
               )
               .join("")
           : '<tr><td colspan="5"><div class="empty">No users</div></td></tr>'
@@ -4022,7 +4025,7 @@ const COUNTER_METRICS = new Set(["oom_kills", "throttled_usec", "throttled_count
 // Rule summaries are stored with the metric identifier; substitute the display
 // name so existing alerts read the same as new ones.
 const summaryLabel = (summary) =>
-  `${summary || ""}`.replace(
+  localTimes(summary).replace(
     new RegExp(`^(${Object.keys(METRIC_LABELS).join("|")})\\b`),
     (metric) => metricLabel(metric),
   );
@@ -4485,9 +4488,7 @@ async function action(a, el) {
           maxUses: 0,
         }),
       });
-      const expires = new Date(issued.token.expiresAt).toLocaleTimeString(
-        consoleLocale(),
-      );
+      const expires = formatTime(issued.token.expiresAt);
       const options = { logs: true, containers: true, vms: true, terminal: true, autoUpdate: true };
       const header = `<div class="field-hint">Shown once. A bound token is refused from any other host and expires whether or not it is used.</div><div class="copy-field"><code>${escapeHTML(issued.value)}</code><button class="btn btn-sm" data-copy="${escapeHTML(issued.value)}">Copy</button></div><div class="field-hint">Expires at ${escapeHTML(expires)}${issued.token.hostname ? ` · host ${escapeHTML(issued.token.hostname)}` : ""}${issued.token.allowedCidr ? ` · from ${escapeHTML(issued.token.allowedCidr)}` : ""}</div>`;
       const bindInstall = () => {
@@ -5606,8 +5607,6 @@ async function action(a, el) {
       }),
     );
     const events = recording.events || [];
-    const locale = getLang() === "ko" ? "ko-KR" : "en-US";
-    const clock = (ts) => new Date(ts).toLocaleTimeString(locale);
     // Replay: output goes through the same emulator the live session uses, so
     // a redraw reads as what the operator saw rather than as the escape codes
     // that produced it. Control events are dividers and echoed input is
@@ -5633,7 +5632,7 @@ async function action(a, el) {
           continue;
         }
         blocks.push(
-          `<div class="term-line"><span class="rec-mark">── ${escapeHTML(stripAnsi(data).trim())} · ${clock(event.timestamp)} ──</span></div>`,
+          `<div class="term-line"><span class="rec-mark">── ${escapeHTML(stripAnsi(data).trim())} · ${formatTime(event.timestamp)} ──</span></div>`,
         );
         continue;
       }
@@ -5663,7 +5662,7 @@ async function action(a, el) {
     const screen = blocks.join("");
     modal(
       "Masked terminal recording",
-      `<div class="terminal"><div class="terminal-head"><span class="term-dots"><i></i><i></i><i></i></span>${escapeHTML(session?.targetId || sessionId)} — replay<span style="margin-left:auto" class="term-dim">${events.length} events · ${recording.bytes} bytes${recording.truncated ? " · truncated" : ""}</span></div><div class="term-body"><pre class="terminal-screen rec-screen" data-i18n-skip>${screen || '<span class="rec-mark">Nothing was recorded for this session</span>'}</pre></div></div><div class="term-dim" style="margin:10px 0">Expires ${new Date(recording.expiresAt).toLocaleString()}</div><a class="btn" href="${url}" download="terminal-${recording.sessionId}.json">Download JSON</a>`,
+      `<div class="terminal"><div class="terminal-head"><span class="term-dots"><i></i><i></i><i></i></span>${escapeHTML(session?.targetId || sessionId)} — replay<span style="margin-left:auto" class="term-dim">${events.length} events · ${recording.bytes} bytes${recording.truncated ? " · truncated" : ""}</span></div><div class="term-body"><pre class="terminal-screen rec-screen" data-i18n-skip>${screen || '<span class="rec-mark">Nothing was recorded for this session</span>'}</pre></div></div><div class="term-dim" style="margin:10px 0">Expires ${formatDateTime(recording.expiresAt)}</div><a class="btn" href="${url}" download="terminal-${recording.sessionId}.json">Download JSON</a>`,
       "Close",
       false,
       async () => URL.revokeObjectURL(url),
@@ -5973,7 +5972,7 @@ async function action(a, el) {
     );
     modal(
       `Operation · ${escapeHTML(operation.id)}`,
-      `<div class="spec-grid"><div class="spec"><label>Type</label><span>${escapeHTML(operation.type)}</span></div><div class="spec"><label>Status</label><span>${escapeHTML(operation.status)}</span></div><div class="spec"><label>Target</label><span class="mono">${escapeHTML(operation.targetIds.join(", "))}</span></div><div class="spec"><label>Requested by</label><span>${escapeHTML(operation.requestedBy)}</span></div><div class="spec"><label>Attempts</label><span>${operation.attempts || 0}</span></div><div class="spec"><label>Updated</label><span>${new Date(operation.updatedAt).toLocaleString()}</span></div></div><div class="form-row"><label>REASON</label><div>${escapeHTML(operation.reason)}</div></div>${operation.result ? `<div class="form-row"><label>RESULT</label><pre class="term-output">${escapeHTML(operation.result)}</pre></div>` : ""}${operation.error ? `<div class="warning-box">${escapeHTML(operation.error)}</div>` : ""}`,
+      `<div class="spec-grid"><div class="spec"><label>Type</label><span>${escapeHTML(operation.type)}</span></div><div class="spec"><label>Status</label><span>${escapeHTML(operation.status)}</span></div><div class="spec"><label>Target</label><span class="mono">${escapeHTML(operation.targetIds.join(", "))}</span></div><div class="spec"><label>Requested by</label><span>${escapeHTML(operation.requestedBy)}</span></div><div class="spec"><label>Attempts</label><span>${operation.attempts || 0}</span></div><div class="spec"><label>Updated</label><span>${formatDateTime(operation.updatedAt)}</span></div></div><div class="form-row"><label>REASON</label><div>${escapeHTML(operation.reason)}</div></div>${operation.result ? `<div class="form-row"><label>RESULT</label><pre class="term-output">${escapeHTML(operation.result)}</pre></div>` : ""}${operation.error ? `<div class="warning-box">${escapeHTML(operation.error)}</div>` : ""}`,
       "Close",
     );
   } else if (a === "approve-operation") {
@@ -6601,7 +6600,7 @@ function bind() {
         );
         modal(
           "Timeline entry",
-          `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(event.type)}</span></div><div class="spec"><label>Actor</label><span>${escapeHTML(event.actor)}</span></div><div class="spec"><label>Recorded</label><span class="mono">${new Date(event.createdAt).toLocaleString(consoleLocale())}</span></div><div class="spec"><label>Entry</label><span class="mono">${escapeHTML(event.id)}</span></div></div><div class="form-row"><label>MESSAGE</label><div>${escapeHTML(event.message)}</div></div>${
+          `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(event.type)}</span></div><div class="spec"><label>Actor</label><span>${escapeHTML(event.actor)}</span></div><div class="spec"><label>Recorded</label><span class="mono">${formatDateTime(event.createdAt)}</span></div><div class="spec"><label>Entry</label><span class="mono">${escapeHTML(event.id)}</span></div></div><div class="form-row"><label>MESSAGE</label><div>${escapeHTML(event.message)}</div></div>${
             metadata.length
               ? `<div class="form-row"><label>DETAILS</label><div class="spec-grid">${metadata.map(([key, value]) => `<div class="spec"><label>${escapeHTML(key)}</label><span class="mono">${escapeHTML(value)}</span></div>`).join("")}</div></div>`
               : ""
@@ -7145,24 +7144,6 @@ function resourceTrend(samples, resource) {
 }
 
 // Locale for browser-rendered dates.
-function consoleLocale() {
-  return getLang() === "ko" ? "ko-KR" : "en-US";
-}
-
-// Log timestamp: 24-hour clock, prefixed with the date when not today.
-function formatWhen(value) {
-  if (!value) return "—";
-  const at = new Date(value);
-  if (Number.isNaN(at.getTime())) return "—";
-  const today = new Date().toDateString() === at.toDateString();
-  return at.toLocaleString(consoleLocale(), {
-    hour12: false,
-    hour: "2-digit",
-    minute: "2-digit",
-    ...(today ? { second: "2-digit" } : { month: "numeric", day: "numeric" }),
-  });
-}
-
 // Shared status vocabulary for operations, executions, and terminal sessions.
 const statusTone = (status) =>
   ({
