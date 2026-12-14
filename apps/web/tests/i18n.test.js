@@ -152,3 +152,10 @@ test("the log count readings and their rule preview have Korean", () => {
   assert.equal(ko[6], "10m 동안 로그인 실패이(가) 20 이상이면 발동");
   for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
 });
+
+test("a silence's reason, notice and alerts have Korean", () => {
+  const ko = inLang("ko", () =>
+    ["NOTICE NO.", "Notice no.", "Enter why alerts are being silenced", "Alerts during · Rack 8", "No alert was open during this window"].map(translateLive),
+  );
+  assert.deepEqual(ko, ["공지 번호", "공지 번호", "알림을 무음 처리하는 사유를 입력하세요", "무음 기간의 알림 · Rack 8", "이 기간에 열려 있던 알림이 없습니다"]);
+});
