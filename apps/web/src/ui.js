@@ -74,7 +74,7 @@ export function labelCardCells(root) {
 // one state that cannot cover the page underneath, so it is the safe landing
 // for a value from an older console or a hand-edited store.
 export function terminalDockView(mode) {
-  const resolved = mode === "open" || mode === "max" ? mode : "collapsed";
+  const resolved = mode === "open" ? "open" : mode === "max" ? "max" : "collapsed";
   const folded = resolved === "collapsed";
   return {
     mode: resolved,
@@ -660,7 +660,7 @@ export function tinySpark(values, color, { label = "", percent = false, format =
     `<line x1="0" x2="60" y1="${y(at)}" y2="${y(at)}" stroke="currentColor" stroke-opacity="${dash ? 0.45 : 0.25}"${dash ? ' stroke-dasharray="2 2"' : ""} vector-effect="non-scaling-stroke"/>`;
   const range = `${label} last hour ${format(low)}–${format(high)}`;
   const title = percent ? `${range} · scale 0–100% · dashed line ${BUSY_PERCENT}%` : `${range} · scale 0 to peak`;
-  return `<span class="map-spark-wrap" title="${escapeHTML(title)}"><svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">${rule(0, false)}${percent ? rule(BUSY_PERCENT, true) : ""}<polyline points="${points}" fill="none" stroke="${color}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg></span>`;
+  return `<span class="map-spark-wrap" title="${escapeHTML(title)}"><svg class="map-spark" viewBox="0 0 60 18" preserveAspectRatio="none" aria-hidden="true">${rule(0, false)}${percent ? rule(BUSY_PERCENT, true) : ""}<polyline points="${points}" fill="none" stroke="${escapeHTML(color)}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg></span>`;
 }
 
 // The scale beside a plot. Each label sits on the height its value is drawn

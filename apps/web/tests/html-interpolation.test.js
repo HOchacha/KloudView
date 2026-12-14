@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { loadApp } from "./app-harness.js";
+import { readSources, scan, templates } from "./html-scan.js";
+
+// Ids, statuses and names come from agents and API clients, so any of them
+// can carry a quote that closes the attribute it is written into.
+test("every value the console writes into HTML is escaped or provably safe", () => {
+  const hits = scan();
+  assert.equal(hits.length, 0, `interpolate these through escapeHTML:\n${hits.join("\n")}`);
+});
+
+const scanOne = (code) => scan({ "app.js": code }).map((hit) => hit.replace(/^app\.js:\d+: /, ""));
+
+test("the scan finds a record's field written raw, however it gets there", () => {
+  assert.deepEqual(scanOne('const row = (r) => `<td class="mono">${r.agentId || "—"}</td>`;'), ["r.agentId"]);
+  assert.deepEqual(scanOne("function row(r) { const id = r.id; return `<tr data-id=\"${id}\">`; }"), ["r.id"]);
+  assert.deepEqual(
+    scanOne("function cell(text) { return `<td>${text}</td>`; }\nconst a = cell(r.name);\nconst b = cell(\"fixed\");"),
+    ["r.name"],
+  );
+  assert.deepEqual(scanOne("const tags = r.tags;\nconst list = `<ul>${tags.map((x) => `<li>${x}</li>`).join(\"\")}</ul>`;"), ["r.tags"]);
+  assert.deepEqual(scanOne("const s = `<b>${t(r.status)}</b>`;"), ["r.status"]);
+});
+
+test("the scan passes escaped values, numbers, fixed text and fixed maps", () => {
+  assert.deepEqual(
+    scanOne(
+      [
+        "const TONES = { ok: \"ok\" };",
+        "const label = (s) => ({ ok: \"Healthy\" })[s] || \"Unknown\";",
+        "function row(r, items) {",
+        "  const count = items.length;",
+        "  return `<tr data-id=\"${escapeHTML(r.id)}\" class=\"${TONES[r.health]}\"><td>${count} of ${r.total * 1}</td>` +",
+        "    `<td>${t(\"Name\")}</td><td>${label(r.status)}</td><td>${formatDateTime(r.updatedAt)}</td><td>${r.cpu.toFixed(1)}</td></tr>`;",
+        "}",
+      ].join("\n"),
+    ),
+    [],
+  );
+});
+
+test("a selector built from a value escapes it with CSS.escape", () => {
+  const raw = [];
+  for (const [file, src] of Object.entries(readSources())) {
+    for (const tpl of templates(src)) {
+      tpl.exprs.forEach((x, i) => {
+        if (/\[[\w-]+=["']$/.test(tpl.quasis[i]) && !/^CSS\.escape\(/.test(x.text)) raw.push(`${file}: ${x.text}`);
+      });
+    }
+  }
+  assert.deepEqual(raw, []);
+});
+
+// Every attribute of every tag, read the way a browser tokenises a tag.
+function attributesOf(html) {
+  const out = [];
+  for (const [, body] of html.matchAll(/<[a-zA-Z][\w-]*((?:[^>"']|"[^"]*"|'[^']*')*)>/g)) {
+    for (const [, name, , value = ""] of body.matchAll(/([^\s"'=<>/]+)(\s*=\s*"([^"]*)"|\s*=\s*'[^']*'|\s*=\s*[^\s"'>]+)?/g)) {
+      out.push({ name, value });
+    }
+  }
+  return out;
+}
+
+const decode = (value) =>
+  value.replaceAll("&quot;", '"').replaceAll("&#39;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+
+test("a resource id that closes its attribute stays inside it in the resources table", async () => {
+  const { liveResourceTable, state } = await loadApp(["liveResourceTable", "state"]);
+  state.liveOverview = { cells: [] };
+  const id = 'x" onmouseover="alert(1)';
+  const html = liveResourceTable(
+    [{ id, name: "web-01", type: "vm", agentId: 'agent" onfocus="alert(2)', health: 'healthy" onclick="alert(3)' }],
+    "resources",
+    true,
+  );
+  const attributes = attributesOf(html);
+  assert.deepEqual(attributes.filter((a) => /^on/i.test(a.name)), []);
+  // The row and its buttons carry the id whole, so a click reads it back.
+  for (const name of ["data-live-resource", "data-resource-id", "data-resource-pick"]) {
+    const carried = attributes.filter((a) => a.name === name);
+    assert.ok(carried.length, `the row writes ${name}`);
+    for (const a of carried) assert.equal(decode(a.value), id);
+  }
+  assert.match(html, /agent&quot; onfocus=&quot;alert\(2\)/);
+});

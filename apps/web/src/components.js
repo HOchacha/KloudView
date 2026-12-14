@@ -43,15 +43,15 @@ export function icon(name) {
 }
 
 export function renderShell(content, state, navigation) {
-  const label = (name) => `<span class="nav-text">${name}</span>`;
+  const label = (name) => `<span class="nav-text">${escapeHTML(name)}</span>`;
   const current = navPage(state);
   const navigationHTML = navigation
     .map((item) => {
-      if (item.label) return `<div class="nav-label">${item.label}</div>`;
+      if (item.label) return `<div class="nav-label">${escapeHTML(item.label)}</div>`;
       const active =
         current === item.page ||
         (item.tabs && item.tabs.some((t) => t[0] === current));
-      return `<button class="nav-item ${active ? "active" : ""}" data-page="${item.page}"><span class="nav-icon">${icon(item.icon)}</span>${label(item.name)}${item.badge ? `<span class="nav-badge">${item.badge}</span>` : ""}</button>`;
+      return `<button class="nav-item ${active ? "active" : ""}" data-page="${escapeHTML(item.page)}"><span class="nav-icon">${icon(item.icon)}</span>${label(item.name)}${item.badge ? `<span class="nav-badge">${escapeHTML(item.badge)}</span>` : ""}</button>`;
     })
     .join("");
   const sidebarLabel = state.sidebarCollapsed ? "Open" : "Close";
@@ -117,9 +117,9 @@ export function auditEventsQuery({ offset = 0, actor = "", action = "" }) {
 }
 
 export function auditFilterBar(actor, action) {
-  const chip = (attribute, current) => ([value, label]) =>
-    `<button class="filter-chip ${value === current ? "active" : ""}" data-${attribute}="${value}">${label}</button>`;
-  return `<div class="filterbar">${AUDIT_ACTORS.map(chip("audit-actor", actor)).join("")}<span class="filter-divider"></span>${AUDIT_ACTIONS.map(chip("audit-action", action)).join("")}</div>`;
+  const chip = (attribute, current, [value, label]) =>
+    `<button class="filter-chip ${value === current ? "active" : ""}" data-${attribute}="${escapeHTML(value)}">${escapeHTML(label)}</button>`;
+  return `<div class="filterbar">${AUDIT_ACTORS.map((choice) => chip("audit-actor", actor, choice)).join("")}<span class="filter-divider"></span>${AUDIT_ACTIONS.map((choice) => chip("audit-action", action, choice)).join("")}</div>`;
 }
 
 // A checkbox list with a text filter, one chip per kind present, and a
@@ -163,5 +163,5 @@ export function pager(kind, offset, total) {
   const p = pageOf(offset, total);
   const step = (to, glyph, label, off) =>
     `<button class="btn btn-sm pager-step" data-pager="${escapeHTML(kind)}" data-page-to="${p.at(to)}" aria-label="${label}" title="${label}" ${off ? "disabled" : ""}>${glyph}</button>`;
-  return `<nav class="pagination" aria-label="Pages"><span class="mono muted pager-range">${p.first}–${p.last} of ${total}</span>${step(1, "«", "First page", p.page === 1)}${step(p.page - 1, "‹", "Previous page", p.page === 1)}<span class="pager-jump"><input type="number" class="mono" inputmode="numeric" min="1" max="${p.pages}" value="${p.page}" data-pager-input="${escapeHTML(kind)}" data-total="${total}" aria-label="Page number" title="Page number"><span class="mono muted">/ ${p.pages}</span></span>${step(p.page + 1, "›", "Next page", p.page === p.pages)}${step(p.pages, "»", "Last page", p.page === p.pages)}</nav>`;
+  return `<nav class="pagination" aria-label="Pages"><span class="mono muted pager-range">${p.first}–${p.last} of ${escapeHTML(total)}</span>${step(1, "«", "First page", p.page === 1)}${step(p.page - 1, "‹", "Previous page", p.page === 1)}<span class="pager-jump"><input type="number" class="mono" inputmode="numeric" min="1" max="${p.pages}" value="${p.page}" data-pager-input="${escapeHTML(kind)}" data-total="${escapeHTML(total)}" aria-label="Page number" title="Page number"><span class="mono muted">/ ${p.pages}</span></span>${step(p.page + 1, "›", "Next page", p.page === p.pages)}${step(p.pages, "»", "Last page", p.page === p.pages)}</nav>`;
 }
