@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 )
 
 // AgentConfig is what one node's agent is told to collect beyond its own
-// readings: the kernel parameters its sysctl rules name. It is derived from
+// readings: the kernel parameters its sysctl rules name and the targets its
+// ping rules probe. It is derived from
 // the enabled rules whose scope holds the node, and from nothing else, so it
 // changes only with a rule or with the node's scope. The agent decodes it
 // strictly and refuses the whole document on anything it does not know.
@@ -17,6 +19,13 @@ type AgentConfig struct {
 	Schema  int          `json:"schema"`
 	Version string       `json:"version"`
 	Sysctl  SysctlConfig `json:"sysctl"`
+	// Ping is in schema 2 and later. A schema 1 agent probes nothing.
+	Ping *PingConfig `json:"ping,omitempty"`
+}
+
+type PingConfig struct {
+	IntervalSeconds int         `json:"intervalSeconds"`
+	Targets         []PingProbe `json:"targets"`
 }
 
 type SysctlConfig struct {
@@ -24,8 +33,9 @@ type SysctlConfig struct {
 }
 
 // AgentConfigSchema is the newest document shape the server renders. An
-// agent states the newest it reads, and gets the older of the two.
-const AgentConfigSchema = 1
+// agent states the newest it reads, and gets the older of the two. Schema 2
+// added ping.
+const AgentConfigSchema = 2
 
 // MaxAgentConfigBytes is the largest document the agent accepts. 128 keys of
 // 128 bytes, the most a node can be given, render to about 17 KiB.
@@ -40,6 +50,9 @@ const MaxNodeSysctlKeys = 128
 // Version is a hash of the rest, so an unchanged document keeps its version.
 func BuildAgentConfig(schema int, rules []AlertRule) AgentConfig {
 	config := AgentConfig{Schema: min(schema, AgentConfigSchema), Sysctl: SysctlConfig{Keys: []string{}}}
+	if config.Schema >= 2 {
+		config.Ping = &PingConfig{IntervalSeconds: PingIntervalSeconds, Targets: []PingProbe{}}
+	}
 	for _, rule := range rules {
 		if !rule.Enabled {
 			continue
@@ -47,9 +60,16 @@ func BuildAgentConfig(schema int, rules []AlertRule) AgentConfig {
 		for _, target := range rule.Sysctls {
 			config.Sysctl.Keys = append(config.Sysctl.Keys, target.Key)
 		}
+		if rule.Probe != nil && config.Ping != nil {
+			config.Ping.Targets = append(config.Ping.Targets, *rule.Probe)
+		}
 	}
 	slices.Sort(config.Sysctl.Keys)
 	config.Sysctl.Keys = slices.Compact(config.Sysctl.Keys)
+	if config.Ping != nil {
+		slices.SortFunc(config.Ping.Targets, func(a, b PingProbe) int { return strings.Compare(a.Name, b.Name) })
+		config.Ping.Targets = slices.Compact(config.Ping.Targets)
+	}
 	body, _ := json.Marshal(config)
 	sum := sha256.Sum256(body)
 	config.Version = hex.EncodeToString(sum[:8])
@@ -62,6 +82,9 @@ func BuildAgentConfig(schema int, rules []AlertRule) AgentConfig {
 func CheckAgentConfig(config AgentConfig) error {
 	if len(config.Sysctl.Keys) > MaxNodeSysctlKeys {
 		return fmt.Errorf("a node would be asked for more than %d kernel parameters across its rules", MaxNodeSysctlKeys)
+	}
+	if config.Ping != nil && len(config.Ping.Targets) > MaxNodePingTargets {
+		return fmt.Errorf("a node would probe more than %d targets across its rules", MaxNodePingTargets)
 	}
 	return nil
 }

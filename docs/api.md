@@ -228,7 +228,7 @@ became the target does not hand the fleet a window that has expired.
 
 ### Collection config
 
-Some rules need the agent to collect something it does not read on its own: a `sysctl` rule's keys. The server sends them in the heartbeat response. There is no other channel and no listening port on the agent.
+Some rules need the agent to collect something it does not read on its own: a `sysctl` rule's keys and a ping rule's target. The server sends them in the heartbeat response. There is no other channel and no listening port on the agent.
 
 An agent that takes collection config says so in its inventory, in a `probes` section:
 
@@ -240,11 +240,15 @@ An agent that takes collection config says so in its inventory, in a `probes` se
 
 ```json
 {"targetVersion": "0.2.0", "releases": [], "configVersion": "5d1f0c9a7be2e410",
- "config": {"schema": 1, "version": "5d1f0c9a7be2e410", "sysctl": {"keys": ["net.ipv4.ip_forward", "vm.swappiness"]}}}
+ "config": {"schema": 2, "version": "5d1f0c9a7be2e410",
+   "sysctl": {"keys": ["net.ipv4.ip_forward", "vm.swappiness"]},
+   "ping": {"intervalSeconds": 60, "targets": [{"name": "core1", "address": "10.0.0.1"}, {"name": "gw", "gateway": true}]}}}
 ```
 
+The server renders the document in the older of its own schema and the agent's `configSchema`. Schema 1 has `sysctl` only; schema 2 adds `ping`. An agent that reads schema 1 is sent no targets, and its node's ping rules show `agent-update`.
+
 - The document is the union of what the node's enabled rules ask, using the same scope test as rule evaluation. A node is never sent another node's keys, nor any rule ID or name. `version` is the first 16 hex digits of the SHA-256 of the rest of the document, so it changes only when what the node is asked changes. It is not stored.
-- The agent decodes it strictly: an unknown field, more than 24 KiB, a schema newer than its own, more than 128 keys, or a key it would not read (see Kernel parameter rules) refuses the whole document. It keeps the config it had and reports the reason in `configError`. The reason names no key.
+- The agent decodes it strictly: an unknown field, more than 24 KiB, a schema newer than its own, more than 128 keys, a key it would not read (see Kernel parameter rules), more than 8 ping targets, or a target outside Ping rules' bounds refuses the whole document. It holds `intervalSeconds` between 30 and 600. It keeps the config it had and reports the reason in `configError`. The reason names no key.
 - After applying a new version, or refusing one, the agent sends its inventory on that tick rather than at the five-minute cadence.
 - A document the agent refused goes out again at most once a minute for the same version, and at once when a rule changes it.
 - The config lives in the agent's memory only. After a restart the agent collects nothing extra until its first heartbeat.
@@ -305,6 +309,8 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
 | `nic_crc_<nic>` | count | Received frames with a bad checksum per second since the previous sample, so `> 0` means rising. A driver without `rx_crc_errors` sends none. CRC errors are also inside `nic_errors_<nic>` |
 | `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+| `ping_loss_<target>` | percent | Share of 5 ICMP echoes to the rule's probe target that got no reply. A target that answers nothing reads 100. See Ping rules |
+| `ping_rtt_<target>` | ms | Mean reply time of the echoes that came back. None when none came back |
 | `log_emerg`, `log_alert`, `log_crit`, `log_err`, `log_warning`, `log_notice`, `log_info`, `log_debug` | count | Entries the node's own journal logged at that priority within the rule's duration; container output is not counted |
 | `log_auth_failures` | count | Failed logins within the duration: sshd's `Failed password` lines, and PAM's `authentication failure` lines from every other sender (sudo, su, login), so one attempt counts once. Any local user can write such a line with `logger`, so a count is a lead, not proof, and lines the agent's rate cap dropped are not counted |
 | `log_kernel_io_errors` | count | Kernel lines containing `I/O error` within the duration |
@@ -375,6 +381,34 @@ The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which la
 A metric rule on one of those readings neither fires nor resolves on that node, because the reading never arrives. An alert already firing from before stays firing. The node's watch list shows the rule as `unreadable`.
 
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
+
+### Ping rules
+
+A `ping_loss_<target>` or `ping_rtt_<target>` metric rule carries the target it measures as `probe`, and only such a rule takes one:
+
+```json
+{"name": "Core switch loss", "kind": "metric", "metric": "ping_loss_core1", "operator": ">", "threshold": 20, "duration": "3m", "severity": "warning", "enabled": true, "probe": {"name": "core1", "address": "10.0.0.1"}}
+```
+
+- `probe.name` equals the metric's `<target>`: a lowercase letter and up to 15 lowercase letters or digits.
+- `probe.address` is one IPv4 literal, unicast or loopback. `0.0.0.0`, broadcast and multicast are refused, and so are hostnames, ranges, CIDRs and IPv6: only IPv4 targets are probed.
+- `{"name": "gw", "gateway": true}`, with no address, probes the node's default gateway, read on each node from `/proc/net/route`. `gw` names nothing else. The gateway is never probed unless a rule names it.
+- One name is one target across every rule: a write that gives a known name another address is refused with `400 probe_conflict`. The message names neither the other address nor the rule that holds it. Two rules on the same name and address, such as loss and RTT, share the target.
+- A node probes at most 8 targets across the rules that apply to it, and the fleet at most 32 distinct addresses across its enabled rules (gateways not counted). A write over either is refused with `400 collection_limit`, naming no other rule's target.
+
+The targets reach the agent as the `ping` part of its collection config (schema 2, see Collection config). The agent probes them one after another every 60 seconds, off its sample loop: 5 echoes 200 ms apart, each waiting at most 1 s, so a round of 8 dead targets lasts at most 14.4 s. It uses unprivileged ICMP datagram sockets, which the kernel allows only to groups inside `net.ipv4.ping_group_range` (see `docs/agent-installation.md`). The readings rank below every reading the agent takes itself under the 64-value cap.
+
+The inventory's `probes` section gains `ping` and `unavailable`:
+
+```json
+"probes": {"configSchema": 2, "configVersion": "5d1f0c9a7be2e410", "configError": "",
+  "ping": {"state": "denied", "reason": "net.ipv4.ping_group_range is \"1 0\"; agent gid 998 is outside it"},
+  "unavailable": [{"reading": "ping_loss_gw", "reason": "no default route"}, {"reading": "ping_rtt_gw", "reason": "no default route"}]}
+```
+
+`ping.state` is `ok`, `idle` (no targets) or `denied` (the kernel refused the socket). A denied agent sends no ping reading at all, never a made-up 100% loss. The agent sends its inventory on the tick after the state changes.
+
+A ping rule is listed on the node's watch list only when its reading cannot arrive: `unknown` with `reason` `agent-update` on an agent older than schema 2, `config-pending` or `config-rejected` as for sysctl keys; `unreadable` with the agent's reason when it is denied or the reading is unavailable. Such a rule neither fires nor resolves on that node.
 
 ### Kernel parameter rules
 

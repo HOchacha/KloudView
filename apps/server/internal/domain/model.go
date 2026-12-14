@@ -354,7 +354,9 @@ type AlertRule struct {
 	Mounts    []string        `json:"mounts,omitempty"`
 	// Sysctls are a sysctl rule's condition: kernel parameters and the value
 	// each must hold.
-	Sysctls   []SysctlTarget    `json:"sysctls,omitempty"`
+	Sysctls []SysctlTarget `json:"sysctls,omitempty"`
+	// Probe is the target a ping_loss_ or ping_rtt_ metric rule measures.
+	Probe     *PingProbe        `json:"probe,omitempty"`
 	Duration  string            `json:"duration"`
 	Severity  string            `json:"severity"`
 	ScopePath string            `json:"scopePath,omitempty"`

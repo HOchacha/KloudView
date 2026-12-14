@@ -98,6 +98,8 @@ var MetricCatalog = []MetricReading{
 	{Name: "nic_drops_", Family: true, Unit: UnitCount, Label: "NIC drops, per NIC", Hint: "Dropped packets per second since the previous sample. Over 0 means they are rising."},
 	{Name: "nic_crc_", Family: true, Unit: UnitCount, Label: "NIC CRC errors, per NIC", Hint: "Received frames with a bad checksum per second since the previous sample, a sign of a bad cable or port. Over 0 means they are rising."},
 	{Name: "net_rx_", Family: true, Unit: UnitRate, Label: "Inbound throughput, per NIC", Hint: "Inbound throughput on one physical NIC, such as net_rx_eth0."},
+	{Name: "ping_loss_", Family: true, Unit: UnitPercent, Label: "Ping loss, per target", Hint: "Share of 5 ICMP echoes that got no reply, sent every minute to the rule's probe target, such as ping_loss_core1. A target that answers nothing reads 100. No reading while the node refuses the agent ICMP."},
+	{Name: "ping_rtt_", Family: true, Unit: UnitMs, Label: "Ping round trip, per target", Hint: "Mean reply time of the echoes that came back, in milliseconds, such as ping_rtt_core1. No reading when none came back."},
 	{Name: "net_tx_", Family: true, Unit: UnitRate, Label: "Outbound throughput, per NIC", Hint: "Outbound throughput on one physical NIC, such as net_tx_eth0."},
 }
 

@@ -133,6 +133,9 @@ func validateAlertRule(rule domain.AlertRule) error {
 			return fmt.Errorf("%s targets belong to a %s rule", kind, kind)
 		}
 	}
+	if !rule.IsMetric() && rule.Probe != nil {
+		return fmt.Errorf("only a ping_loss_ or ping_rtt_ rule takes a probe")
+	}
 	if !rule.IsMetric() && (rule.Metric != "" || rule.Operator != "" || rule.Threshold != 0) {
 		return fmt.Errorf("a %s rule has no metric, operator or threshold", rule.Kind)
 	}
@@ -167,6 +170,9 @@ func validateMetricCondition(rule domain.AlertRule) error {
 	reading, known := domain.LookupMetric(rule.Metric)
 	if !known {
 		return fmt.Errorf("unsupported metric")
+	}
+	if err := domain.ValidatePingProbe(rule.Metric, rule.Probe); err != nil {
+		return err
 	}
 	if rule.Operator != ">" && rule.Operator != ">=" && rule.Operator != "<" && rule.Operator != "<=" && rule.Operator != "==" && rule.Operator != domain.OperatorIncreased {
 		return fmt.Errorf("unsupported operator")

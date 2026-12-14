@@ -24,7 +24,7 @@ func TestDecodeConfigRefusesTheWholeDocument(t *testing.T) {
 		"an unknown nested field": `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[],"paths":["/etc"]}}`,
 		"over 24 KiB":             `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":["vm.swappiness"]}}` + strings.Repeat(" ", MaxConfigBytes),
 		"trailing data":           goodConfig + `{}`,
-		"a newer schema":          `{"schema":2,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[]}}`,
+		"a newer schema":          `{"schema":3,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[]}}`,
 		"no version":              `{"schema":1,"sysctl":{"keys":[]}}`,
 		"129 keys":                `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[` + keys(129) + `]}}`,
 		"a kernel.random key":     `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":["vm.swappiness","kernel.random.boot_id"]}}`,
@@ -70,5 +70,45 @@ func TestApplyKeepsTheLastGoodConfig(t *testing.T) {
 	}
 	if !applied.Apply([]byte(goodConfig)) || applied.Error != "" {
 		t.Fatalf("a good document did not clear the refusal: %+v", applied)
+	}
+}
+
+func pingConfig(interval int, targets string) string {
+	return fmt.Sprintf(`{"schema":2,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[]},"ping":{"intervalSeconds":%d,"targets":[%s]}}`, interval, targets)
+}
+
+// Ping targets are held to what the server allows: at most 8, the gateway
+// only as gw, IPv4 literals only, and nothing but names and addresses.
+func TestDecodeConfigHoldsPingTargetsToTheCaps(t *testing.T) {
+	nine := []string{}
+	for i := range 9 {
+		nine = append(nine, fmt.Sprintf(`{"name":"t%d","address":"10.0.0.%d"}`, i, i+1))
+	}
+	for name, raw := range map[string]string{
+		"nine targets":           pingConfig(60, strings.Join(nine, ",")),
+		"a hostname":             pingConfig(60, `{"name":"core1","address":"core1.example"}`),
+		"a range":                pingConfig(60, `{"name":"core1","address":"10.0.0.0/24"}`),
+		"IPv6":                   pingConfig(60, `{"name":"core1","address":"::1"}`),
+		"broadcast":              pingConfig(60, `{"name":"bc","address":"255.255.255.255"}`),
+		"multicast":              pingConfig(60, `{"name":"mc","address":"224.0.0.1"}`),
+		"the gateway by address": pingConfig(60, `{"name":"gw","address":"10.0.0.1"}`),
+		"a gateway not named gw": pingConfig(60, `{"name":"router","gateway":true}`),
+		"a name too long":        pingConfig(60, `{"name":"abcdefghijklmnopq","address":"10.0.0.1"}`),
+		"one name twice":         pingConfig(60, `{"name":"a","address":"10.0.0.1"},{"name":"a","address":"10.0.0.1"}`),
+		"a count field":          pingConfig(60, `{"name":"a","address":"10.0.0.1","count":1000}`),
+		"ping in schema 1":       `{"schema":1,"version":"5d1f0c9a7be2e410","sysctl":{"keys":[]},"ping":{"intervalSeconds":60,"targets":[]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if config, err := DecodeConfig([]byte(raw)); err == nil {
+				t.Fatalf("accepted %+v", config.Ping)
+			}
+		})
+	}
+	eight := strings.Join(nine[:7], ",") + `,{"name":"gw","gateway":true}`
+	for interval, want := range map[int]int{1: 30, 60: 60, 86400: 600} {
+		config, err := DecodeConfig([]byte(pingConfig(interval, eight)))
+		if err != nil || len(config.Ping.Targets) != 8 || config.Ping.IntervalSeconds != want {
+			t.Fatalf("interval %d: %+v, %v; want 8 targets every %ds", interval, config.Ping, err, want)
+		}
 	}
 }

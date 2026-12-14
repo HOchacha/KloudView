@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  pingProbe,
   chartAxis,
   BUSY_PERCENT,
   tinySpark,
@@ -607,4 +608,13 @@ test("a chart's axis labels sit on the heights their values are drawn at", () =>
     assert.ok(Math.abs(top - drawnAt) < 0.01, `${value} labelled at ${top}%, drawn at ${drawnAt}%`);
   }
   assert.deepEqual(placed.map(([, top]) => top), [5, 28.33, 51.67, 75, 98.33]);
+});
+
+// A ping rule carries its probe: the gateway by name alone, anything else
+// with the address typed for it. Other readings carry none.
+test("a ping reading's probe comes from its name and the address typed", () => {
+  assert.deepEqual(pingProbe("ping_loss_core1", " 10.0.0.1 "), { name: "core1", address: "10.0.0.1" });
+  assert.deepEqual(pingProbe("ping_rtt_gw", "10.0.0.1"), { name: "gw", gateway: true });
+  assert.equal(pingProbe("cpu", "10.0.0.1"), undefined);
+  assert.equal(pingProbe("ping_loss_", "10.0.0.1"), undefined);
 });

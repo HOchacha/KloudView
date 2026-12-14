@@ -546,3 +546,24 @@ func TestReadingsPastTheServerLimitAreDroppedLowestPriorityFirst(t *testing.T) {
 		t.Fatal("the same readings kept a different set")
 	}
 }
+
+// Readings from outside the collector fill only the room the cap leaves,
+// and never displace one the collector took.
+func TestAddedReadingsRankBelowTheCollectorsOwn(t *testing.T) {
+	sample := Sample{Values: map[string]float64{"cpu_iowait": 1}}
+	for i := range maxReadings - 2 {
+		sample.Values[fmt.Sprintf("fs_m%d", i)] = 1
+	}
+	sample.Add(map[string]float64{"ping_rtt_core1": 3, "ping_loss_core1": 0, "cpu_iowait": 99})
+	if len(sample.Values) != maxReadings || sample.Values["cpu_iowait"] != 1 || sample.Values["ping_loss_core1"] != 0 {
+		t.Fatalf("values = %d, cpu_iowait %v", len(sample.Values), sample.Values["cpu_iowait"])
+	}
+	if _, kept := sample.Values["ping_rtt_core1"]; kept {
+		t.Fatal("a ping reading went past the cap")
+	}
+	var empty Sample
+	empty.Add(map[string]float64{"ping_loss_gw": 100})
+	if empty.Values["ping_loss_gw"] != 100 {
+		t.Fatalf("values = %v", empty.Values)
+	}
+}

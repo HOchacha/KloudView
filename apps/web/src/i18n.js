@@ -553,6 +553,15 @@ export const ko = {
   "Share of one mount's inodes in use, named like fs_.": "마운트 하나의 inode 사용률. 이름은 fs_와 같은 규칙입니다.",
   "NFS used, per mount": "마운트별 NFS 사용률",
   "Share of one NFS mount in use, named like fs_.": "NFS 마운트 하나의 사용률. 이름은 fs_와 같은 규칙입니다.",
+  "Ping loss, per target": "대상별 핑 손실",
+  "Share of 5 ICMP echoes that got no reply, sent every minute to the rule's probe target, such as ping_loss_core1. A target that answers nothing reads 100. No reading while the node refuses the agent ICMP.":
+    "1분마다 규칙의 프로브 대상에 보낸 ICMP 에코 5개 중 응답이 없던 비율. 예: ping_loss_core1. 전혀 응답하지 않는 대상은 100입니다. 노드가 에이전트의 ICMP를 막는 동안은 값이 없습니다.",
+  "Ping round trip, per target": "대상별 핑 왕복 시간",
+  "Mean reply time of the echoes that came back, in milliseconds, such as ping_rtt_core1. No reading when none came back.":
+    "돌아온 에코의 평균 응답 시간(밀리초). 예: ping_rtt_core1. 하나도 돌아오지 않으면 값이 없습니다.",
+  "PROBE ADDRESS": "프로브 주소",
+  "The IPv4 address to ping, such as 10.0.0.1. Every rule on this target name must give the same address. ping_loss_gw and ping_rtt_gw ping the node's default gateway and take no address. Hostnames and IPv6 are not pinged.":
+    "핑을 보낼 IPv4 주소입니다. 예: 10.0.0.1. 같은 대상 이름을 쓰는 규칙은 모두 같은 주소여야 합니다. ping_loss_gw와 ping_rtt_gw는 노드의 기본 게이트웨이로 핑을 보내며 주소를 받지 않습니다. 호스트 이름과 IPv6에는 핑을 보내지 않습니다.",
   "Disk busy, per disk": "디스크별 사용 시간",
   "Share of time one physical disk was busy, such as disk_util_sda.": "물리 디스크 하나가 바빴던 시간 비율. 예: disk_util_sda.",
   "NIC link, per NIC": "NIC별 링크",
