@@ -1799,6 +1799,8 @@ function translateAlertSummary(text) {
     : undefined;
 }
 
+// The map header's figure names, for its sparkline tooltips.
+const MAP_FIGURE_KO = { CPU: "CPU", MEM: "메모리", DSK: "디스크", "NET↓": "네트워크↓", "NET↑": "네트워크↑" };
 const patterns = [
   [/^(\d+) hosts will run this$/, (m) => `호스트 ${m[1]}대에서 실행됩니다`],
   [/^Every connected node \((\d+)\)$/, (m) => `연결된 모든 노드 (${m[1]})`],
@@ -1979,6 +1981,15 @@ const patterns = [
     /^(\d+) hosts · CPU (.+)% · MEM (.+)% · DSK (.+)% · NET↓ (.+) · NET↑ (.+)$/,
     (m) =>
       `호스트 ${m[1]} · CPU ${m[2]}% · 메모리 ${m[3]}% · 디스크 ${m[4]}% · 네트워크↓ ${m[5]} · 네트워크↑ ${m[6]}`,
+  ],
+  // A map sparkline's tooltip: its range over the hour and the scale it is drawn on.
+  [
+    /^(CPU|MEM|DSK|NET↓|NET↑) last hour (.+)–(.+) · scale 0–100% · dashed line (\d+)%$/,
+    (m) => `${MAP_FIGURE_KO[m[1]]} 최근 1시간 ${m[2]}–${m[3]} · 눈금 0–100% · 점선 ${m[4]}%`,
+  ],
+  [
+    /^(CPU|MEM|DSK|NET↓|NET↑) last hour (.+)–(.+) · scale 0 to peak$/,
+    (m) => `${MAP_FIGURE_KO[m[1]]} 최근 1시간 ${m[2]}–${m[3]} · 눈금 0부터 최고값까지`,
   ],
   [/^(\d+) visible groups$/, (m) => `그룹 ${m[1]}개`],
   [/^(\d+) unknown$/, (m) => `${m[1]} 알 수 없음`],
