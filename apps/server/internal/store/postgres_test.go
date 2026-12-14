@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
@@ -472,7 +471,11 @@ func TestAnAuditEventWithANulStillSaves(t *testing.T) {
 	if err := database.Save(ctx, memory, nil); err != nil {
 		t.Fatalf("save after a NUL path: %v", err)
 	}
-	if target := memory.Audit()[0].Target; strings.ContainsRune(target, 0) || !utf8.ValidString(target) {
-		t.Fatalf("target kept %q", target)
+	restored, _, err := database.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target := restored.Audit()[0].Target; target != "/api/v1/\uFFFD\uFFFD" {
+		t.Fatalf("target saved as %q", target)
 	}
 }
