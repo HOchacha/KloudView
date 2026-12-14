@@ -715,7 +715,7 @@ function liveResourceDetailPage() {
       }</div>`,
     )}</div><div>${card(
       "Resource facts",
-      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([key, value]) => resourceFact(key, value)).map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(v)}</span></div>`).join("")}</div>`,
+      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${hasSpecs ? journalStorageFact(inventory) : ""}${attributes.map(([key, value]) => resourceFact(key, value)).map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(v)}</span></div>`).join("")}</div>`,
     )}${uplinkCard}</div></div>`;
 
   // What the rules watch on this node, from its latest inventory.
@@ -3999,6 +3999,7 @@ const INSTALL_OPTIONS = [
   ["vms", "Virtual machines", "--no-vms", "Discovers guests and reads their usage from the hypervisor. Needs the libvirt group."],
   ["terminal", "Remote shell", "--no-terminal", "Offers approval-gated shell sessions on this host."],
   ["autoUpdate", "Automatic updates", "--no-auto-update", "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again."],
+  ["persistentJournal", "Reboot logs", "--no-persistent-journal", "Keeps the journal across reboots. A Storage= the host already sets is left alone."],
 ];
 
 function installCommands(origin, token, options = {}) {
@@ -4291,6 +4292,19 @@ const TYPE_LABELS = {
   container: "Container",
   process: "Process",
 };
+
+// Whether the logs that say why a node rebooted survive the reboot: journald
+// keeps them only when it writes under /var/log/journal. An agent older than
+// the check sends nothing, which is unknown rather than lost.
+const JOURNAL_STORAGE = {
+  persistent: "Kept across reboots",
+  volatile: "Lost at reboot",
+};
+function journalStorageFact(inventory) {
+  const label = JOURNAL_STORAGE[inventory.journalStorage] || "Unknown";
+  const tone = inventory.journalStorage === "volatile" ? "status-pill warn" : "";
+  return `<div class="spec"><label>Reboot logs</label><span class="${tone}">${label}</span></div>`;
+}
 
 // The node a workload runs on, from the structural relations.
 // Where a workload runs. Process links are not loaded with the rest, since
@@ -4966,7 +4980,7 @@ async function action(a, el) {
         }),
       });
       const expires = formatTime(issued.token.expiresAt);
-      const options = { logs: true, containers: true, vms: true, terminal: true, autoUpdate: true };
+      const options = { logs: true, containers: true, vms: true, terminal: true, autoUpdate: true, persistentJournal: true };
       const header = `<div class="field-hint">Shown once. A bound token is refused from any other host and expires whether or not it is used.</div><div class="copy-field"><code>${escapeHTML(issued.value)}</code><button class="btn btn-sm" data-copy="${escapeHTML(issued.value)}">Copy</button></div><div class="field-hint">Expires at ${escapeHTML(expires)}${issued.token.hostname ? ` · host ${escapeHTML(issued.token.hostname)}` : ""}${issued.token.allowedCidr ? ` · from ${escapeHTML(issued.token.allowedCidr)}` : ""}</div>`;
       const bindInstall = () => {
         document.querySelectorAll("[data-copy]").forEach(

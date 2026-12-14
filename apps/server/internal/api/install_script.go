@@ -21,7 +21,7 @@ func (s *Server) agentInstallScript(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	fmt.Fprintf(w, installScriptTemplate, digests.String(), origin, origin)
+	fmt.Fprintf(w, installScriptTemplate, persistJournalScript, digests.String(), origin, origin)
 }
 
 // requestOrigin reconstructs the address the caller used, honouring the proxy
@@ -55,6 +55,9 @@ const installScriptTemplate = `#!/bin/sh
 #   --no-terminal     do not offer approval-gated shell sessions
 #   --no-auto-update  pin this binary; the server may not replace it, and the
 #                     host is then updated by running this script again
+#   --no-persistent-journal
+#                     leave journald as it is; by default the installer keeps
+#                     the journal across reboots
 set -eu
 
 token=""
@@ -63,6 +66,7 @@ want_containers=1
 want_vms=1
 want_terminal=1
 want_auto_update=1
+want_persistent_journal=1
 for arg in "$@"; do
   case "$arg" in
     --no-logs) want_logs=0 ;;
@@ -72,14 +76,15 @@ for arg in "$@"; do
     --terminal) want_terminal=1 ;;
     --auto-update) want_auto_update=1 ;;
     --no-auto-update) want_auto_update=0 ;;
+    --no-persistent-journal) want_persistent_journal=0 ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) token="$arg" ;;
   esac
 done
 [ -n "$token" ] || token="${KLOUDVIEW_ENROLLMENT_TOKEN:-}"
-[ -n "$token" ] || { echo "usage: sh -s -- <enrollment-token> [--no-logs] [--no-containers] [--no-vms] [--no-terminal] [--no-auto-update]" >&2; exit 2; }
+[ -n "$token" ] || { echo "usage: sh -s -- <enrollment-token> [--no-logs] [--no-containers] [--no-vms] [--no-terminal] [--no-auto-update] [--no-persistent-journal]" >&2; exit 2; }
 [ "$(id -u)" = "0" ] || { echo "run as root" >&2; exit 2; }
-
+%s
 arch=$(uname -m)
 case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
 case "$arch" in
@@ -206,6 +211,8 @@ LockPersonality=true
 WantedBy=multi-user.target
 UNIT
 
+[ "$want_persistent_journal" = 1 ] && persist_journal ""
+
 systemctl daemon-reload
 systemctl enable kloudview-agent
 # restart rather than enable --now: on a re-run the unit is already active and
@@ -231,4 +238,37 @@ if [ -n "$missing" ]; then
     *libvirt*) echo "WARNING: the agent cannot reach the hypervisor, so virtual machines will not be discovered" >&2 ;;
   esac
 fi
+`
+
+// persistJournalScript keeps the journal across reboots, so the logs that say
+// why a node went down are still there when it comes back. It is a function of
+// the root it works under so a test can run it against a scratch directory.
+const persistJournalScript = `
+# journald keeps the journal across reboots only when /var/log/journal exists
+# (Storage=auto, its default). A Storage= the host already sets is the
+# operator's and is left alone.
+journal_storage_set_in() { # root: the first config file that sets Storage=
+  for f in "$1/etc/systemd/journald.conf" "$1"/etc/systemd/journald.conf.d/*.conf \
+    "$1"/run/systemd/journald.conf.d/*.conf "$1"/usr/lib/systemd/journald.conf.d/*.conf; do
+    [ -f "$f" ] || continue
+    grep -qE "^[[:space:]]*Storage[[:space:]]*=" "$f" && { echo "$f"; return 0; }
+  done
+  return 1
+}
+persist_journal() { # root
+  [ -d "$1/run/systemd/system" ] || { echo "journal: not a systemd host, left alone"; return 0; }
+  if set_by=$(journal_storage_set_in "$1"); then
+    echo "journal: Storage= is set in $set_by, left alone"
+  elif [ -d "$1/var/log/journal" ]; then
+    echo "journal: already kept across reboots"
+  else
+    mkdir -p "$1/var/log/journal"
+    # Ownership, mode and ACLs as systemd's own tmpfiles.d sets them.
+    systemd-tmpfiles --create --prefix "$1/var/log/journal" || true
+    echo "journal: created /var/log/journal, so the journal is kept across reboots"
+    # An agent is worth installing even where journald would not take this.
+    journalctl --flush || echo "WARNING: the journal was not moved to /var/log/journal; it will be from the next boot" >&2
+  fi
+  return 0
+}
 `

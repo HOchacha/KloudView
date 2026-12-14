@@ -244,6 +244,7 @@ Also needed: `git`, `rsync`, and Docker to build the agent binaries.
 | `kloudview_server_install_dir` | `/opt/kloudview` | Install location on the server |
 | `kloudview_server_http_port` | `8080` | Host port the server is published on, or `127.0.0.1:8080` to keep it to the host for a proxy there |
 | `kloudview_agent_options` | `[]` | Installer options: `--no-logs`, `--no-containers`, `--no-vms`, `--no-terminal`, `--no-auto-update` |
+| `kloudview_agent_persistent_journal` | `true` | Keep the journal across reboots; `false` passes `--no-persistent-journal` |
 
 The installer turns on approval-gated shell sessions unless `--no-terminal` is
 given.

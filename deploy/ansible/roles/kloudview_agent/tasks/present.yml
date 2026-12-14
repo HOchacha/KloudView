@@ -17,7 +17,7 @@
 # so it shows up in neither the process list nor the task output.
 - name: Install and enrol the agent
   ansible.builtin.command:
-    argv: "{{ ['sh', '/root/kloudview-agent-install.sh'] + kloudview_agent_options }}"
+    argv: "{{ ['sh', '/root/kloudview-agent-install.sh'] + kloudview_agent_options + ([] if kloudview_agent_persistent_journal | bool else ['--no-persistent-journal']) }}"
     creates: "{{ omit if kloudview_agent_reinstall | bool else '/var/lib/kloudview/agent.json' }}"
   environment:
     KLOUDVIEW_ENROLLMENT_TOKEN: "{{ kloudview_enrollment_token }}"
