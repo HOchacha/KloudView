@@ -68,15 +68,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	}
 	user, ok := s.store.UserByUsername(input.Username)
 	if !ok || user.Status != "active" || !auth.CheckPassword(user.PasswordHash, input.Password) {
+		nameAudit(r, auditName{attempted: input.Username})
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
+	nameAudit(r, auditName{actor: user.Username})
 	session := s.sessions.Create(user.ID, user.Username, time.Now().UTC())
 	s.setSessionCookie(w, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public()})
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if session, ok := s.sessionFromRequest(r); ok {
+		nameAudit(r, auditName{actor: session.Username})
+	}
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
 		s.sessions.Delete(cookie.Value)
 	}
