@@ -465,17 +465,67 @@ func (p *Postgres) Load(ctx context.Context) (*Memory, []byte, error) {
 	}
 	loadStep("inventories", started)
 	started = time.Now()
-	// Only the samples of resources the store holds. A pruned process keeps its
-	// rows until retention takes them, and reloading them would put a day of
-	// series for resources that no longer exist back into memory: about 14k
-	// in production, each one startup time and memory for nothing.
-	memory.mu.RLock()
-	known := make([]string, 0, len(memory.resources))
-	for id := range memory.resources {
-		known = append(known, id)
+	// Each resource's newest sample before serving: a VM's network counter
+	// and every rate and "increased" rule build on the previous sample, and
+	// without it a counter would start again from 0. The rest of the day is
+	// read by LoadRecentMetrics once the server is serving.
+	latest, err := p.latestMetrics(ctx, memory.resourceIDs())
+	if err != nil {
+		return nil, nil, err
 	}
-	memory.mu.RUnlock()
-	rows, err := p.pool.Query(ctx, `
+	loadStep("latest metrics", started, "resources", len(latest))
+	memory.mu.Lock()
+	memory.metrics = latest
+	memory.recentMetricsLoading = true
+	memory.mu.Unlock()
+	var accessData []byte
+	err = p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'access'`).Scan(&accessData)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil, err
+	}
+	return memory, accessData, nil
+}
+
+// LoadRecentMetrics reads the last day of samples back into a store Load
+// returned, merging them under the samples that arrived since. It is the slow
+// part of a restart, two scans of the raw table, so it runs while the server
+// serves. It returns how many resources it read samples for.
+func (p *Postgres) LoadRecentMetrics(ctx context.Context, memory *Memory) (int, error) {
+	if !memory.RecentMetricsLoading() {
+		return 0, nil
+	}
+	loaded, err := p.recentMetrics(ctx, memory.resourceIDs())
+	if err != nil {
+		return 0, err
+	}
+	memory.mergeRecentMetrics(loaded)
+	return len(loaded), nil
+}
+
+// RecentMetrics is one resource's last day as LoadRecentMetrics reads it,
+// for answering from the database while that load runs.
+func (p *Postgres) RecentMetrics(ctx context.Context, resourceID string) ([]domain.MetricSample, error) {
+	loaded, err := p.recentMetrics(ctx, []string{resourceID})
+	return loaded[resourceID], err
+}
+
+// latestMetrics is each resource's newest sample of the last day.
+func (p *Postgres) latestMetrics(ctx context.Context, ids []string) (map[string][]domain.MetricSample, error) {
+	return p.queryMetrics(ctx, `
+SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values
+FROM unnest($1::text[]) AS r(id)
+CROSS JOIN LATERAL (
+    SELECT * FROM metric_samples
+    WHERE resource_id = r.id AND sampled_at >= now() - interval '24 hours'
+    ORDER BY sampled_at DESC
+    LIMIT 1
+) s`, ids)
+}
+
+// recentMetrics is the last day of the resources' samples: the last hour
+// raw and the 23 before it in 5-minute buckets.
+func (p *Postgres) recentMetrics(ctx context.Context, ids []string) (map[string][]domain.MetricSample, error) {
+	return p.queryMetrics(ctx, `
 WITH binned AS (
     SELECT resource_id,
            date_bin(interval '5 minutes', sampled_at, timestamptz '1970-01-01') AS sampled_at,
@@ -515,35 +565,27 @@ WITH binned AS (
 )
 SELECT resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values
 FROM retained
-ORDER BY resource_id, sampled_at`, known)
+ORDER BY resource_id, sampled_at`, ids)
+}
+
+func (p *Postgres) queryMetrics(ctx context.Context, query string, ids []string) (map[string][]domain.MetricSample, error) {
+	rows, err := p.pool.Query(ctx, query, ids)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	metrics := map[string][]domain.MetricSample{}
 	for rows.Next() {
 		var sample domain.MetricSample
 		if err := rows.Scan(&sample.ResourceID, &sample.Timestamp, &sample.CPU, &sample.Memory, &sample.Disk, &sample.NetworkRx, &sample.NetworkTx, &sample.Values); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if len(sample.Values) == 0 {
 			sample.Values = nil
 		}
 		metrics[sample.ResourceID] = append(metrics[sample.ResourceID], sample)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-	loadStep("recent metrics", started, "resources", len(metrics))
-	memory.mu.Lock()
-	memory.metrics = metrics
-	memory.mu.Unlock()
-	var accessData []byte
-	err = p.pool.QueryRow(ctx, `SELECT payload FROM kloudview_documents WHERE kind = 'access'`).Scan(&accessData)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, err
-	}
-	return memory, accessData, nil
+	return metrics, rows.Err()
 }
 
 func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) error {
@@ -609,7 +651,7 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 			return err
 		}
 		values := make([][]any, 0, len(metrics))
-		for _, sample := range metrics {
+		for _, sample := range latestPerKey(metrics) {
 			named := sample.Values
 			if named == nil {
 				named = map[string]float64{}
@@ -677,14 +719,21 @@ const sampleKind = `coalesce(nullif(s.kind, ''), (SELECT r.payload->>'type' FROM
 // rollupSQL summarises raw samples from $3 up to $4 into buckets of $1
 // seconds, leaving out the kinds in $2, which are never rolled up. Both
 // bounds are bucket boundaries. Each rollup row records its kind.
+//
+// The samples are read once: each bucket keeps its samples' value documents
+// and takes the peak of every named reading from them, so a key present in
+// only some samples still keeps its highest value. A bucket whose summary
+// has not changed is left as it is; rewriting it anyway made the daily sweep
+// write every rollup in the raw window, unchanged or not.
 var rollupSQL = `
-WITH src AS NOT MATERIALIZED (
-  SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values,
-         ` + sampleKind + ` AS kind
-  FROM metric_samples s
-  WHERE s.sampled_at >= $3 AND s.sampled_at < $4
-), kept AS NOT MATERIALIZED (
-  SELECT * FROM src WHERE NOT (kind = ANY($2::text[]))
+WITH kept AS (
+  SELECT * FROM (
+    SELECT s.resource_id, s.sampled_at, s.cpu, s.memory, s.disk, s.network_rx, s.network_tx, s.values,
+           ` + sampleKind + ` AS kind
+    FROM metric_samples s
+    WHERE s.sampled_at >= $3 AND s.sampled_at < $4
+  ) src
+  WHERE NOT (kind = ANY($2::text[]))
 ), buckets AS (
   SELECT resource_id,
          date_bin(make_interval(secs => $1), sampled_at, timestamptz '1970-01-01') AS bucket,
@@ -692,23 +741,9 @@ WITH src AS NOT MATERIALIZED (
          avg(cpu) AS cpu, avg(memory) AS memory, avg(disk) AS disk,
          max(cpu) AS cpu_max, max(memory) AS memory_max, max(disk) AS disk_max,
          max(network_rx) AS network_rx, max(network_tx) AS network_tx,
-         count(*) AS samples
+         count(*) AS samples, array_agg(values) AS documents
   FROM kept
   GROUP BY resource_id, 2
-), peaks AS (
-  -- The peak each named reading reached in the bucket. Expanded to rows and
-  -- folded back so a key present in only some samples still keeps its highest
-  -- value rather than being lost to the others.
-  SELECT resource_id, bucket, jsonb_object_agg(key, peak) AS values_max
-  FROM (
-    SELECT k.resource_id,
-           date_bin(make_interval(secs => $1), k.sampled_at, timestamptz '1970-01-01') AS bucket,
-           e.key AS key,
-           max((e.value)::numeric) AS peak
-    FROM kept k, LATERAL jsonb_each(k.values) AS e
-    GROUP BY 1, 2, 3
-  ) per_key
-  GROUP BY resource_id, bucket
 )
 INSERT INTO metric_rollup (resource_id, bucket_start, bucket_seconds, kind, cpu, memory, disk,
                            cpu_max, memory_max, disk_max, network_rx, network_tx, values_max, samples)
@@ -716,15 +751,23 @@ SELECT b.resource_id, b.bucket, $1, b.kind,
        b.cpu, b.memory, b.disk,
        b.cpu_max, b.memory_max, b.disk_max,
        b.network_rx, b.network_tx,
-       coalesce(p.values_max, '{}'::jsonb),
+       coalesce((SELECT jsonb_object_agg(per_key.key, per_key.peak)
+                 FROM (SELECT e.key, max((e.value)::numeric) AS peak
+                       FROM unnest(b.documents) AS d, jsonb_each(d) AS e
+                       GROUP BY e.key) per_key), '{}'::jsonb),
        b.samples
 FROM buckets b
-LEFT JOIN peaks p ON p.resource_id = b.resource_id AND p.bucket = b.bucket
 ON CONFLICT (resource_id, bucket_seconds, bucket_start) DO UPDATE
 SET kind = excluded.kind, cpu = excluded.cpu, memory = excluded.memory, disk = excluded.disk,
     cpu_max = excluded.cpu_max, memory_max = excluded.memory_max, disk_max = excluded.disk_max,
     network_rx = excluded.network_rx, network_tx = excluded.network_tx,
-    values_max = excluded.values_max, samples = excluded.samples`
+    values_max = excluded.values_max, samples = excluded.samples
+WHERE (metric_rollup.kind, metric_rollup.cpu, metric_rollup.memory, metric_rollup.disk,
+       metric_rollup.cpu_max, metric_rollup.memory_max, metric_rollup.disk_max,
+       metric_rollup.network_rx, metric_rollup.network_tx, metric_rollup.values_max, metric_rollup.samples)
+  IS DISTINCT FROM (excluded.kind, excluded.cpu, excluded.memory, excluded.disk,
+       excluded.cpu_max, excluded.memory_max, excluded.disk_max,
+       excluded.network_rx, excluded.network_tx, excluded.values_max, excluded.samples)`
 
 // metricChunk is how much time one maintenance statement covers. The sweep
 // and the pruning run beside the saves, not inside one; a save that touches
@@ -755,25 +798,47 @@ func (p *Postgres) chunks(ctx context.Context, from, to time.Time, run func(star
 	return firstErr
 }
 
-// SweepRollups summarises the whole raw window again. That is what repairs
-// buckets no save would revisit: rows left by an earlier bucket size, samples
-// written outside a save. It reads every retained sample, so it is the
-// expensive form: it runs in chunks, each its own statement, and never inside
-// a save, which would hold the state document uncommitted for as long as the
-// sweep takes.
+// rollupSweepDocument records the bucket size of the last full sweep.
+const rollupSweepDocument = "rollup_sweep"
+
+// SweepRollups summarises recent samples again, which repairs buckets a save
+// did not reach. Every save rolls up its own samples in the same transaction,
+// and a sample older than domain.MetricSampleMaxAge is refused, so only that
+// window can change after a save. It ends two buckets before now: the newest
+// buckets are the saves' to write, and a sweep reading them from an older
+// snapshot would overwrite a save's fresher row.
+//
+// When the bucket size differs from the one the last full sweep recorded,
+// every retained bucket was written at the old size, so the sweep covers the
+// whole raw window once and records the new size. It runs in chunks, each its
+// own statement, and never inside a save.
 func (p *Postgres) SweepRollups(ctx context.Context) error {
 	now := time.Now().UTC()
-	raw, _ := p.retention.longest()
+	bucket := time.Duration(p.rollupSeconds) * time.Second
+	var swept *int
+	if err := p.pool.QueryRow(ctx, `SELECT (SELECT (payload->>'bucketSeconds')::int FROM kloudview_documents WHERE kind = $1)`, rollupSweepDocument).Scan(&swept); err != nil {
+		return fmt.Errorf("rollup sweep: reading the last full sweep: %w", err)
+	}
+	full := swept == nil || *swept != p.rollupSeconds
+	from := now.Add(-domain.MetricSampleMaxAge - bucket)
+	if full {
+		raw, _ := p.retention.longest()
+		from = now.AddDate(0, 0, -raw)
+	}
+	to := bucketStart(now, p.rollupSeconds).Add(-bucket)
 	unrolled := p.retention.unrolled()
-	err := p.chunks(ctx, now.AddDate(0, 0, -raw), now, func(start, end time.Time) error {
-		if !end.Before(now) {
-			end = rollupOpenEnd
-		}
+	err := p.chunks(ctx, from, to, func(start, end time.Time) error {
 		_, err := p.pool.Exec(ctx, rollupSQL, p.rollupSeconds, unrolled, start, end)
 		return err
 	})
 	if err != nil {
 		return fmt.Errorf("rollup sweep %w", err)
+	}
+	if full {
+		if _, err := p.pool.Exec(ctx, `INSERT INTO kloudview_documents (kind, payload, updated_at) VALUES ($1, jsonb_build_object('bucketSeconds', $2::int), now())
+ON CONFLICT (kind) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at`, rollupSweepDocument, p.rollupSeconds); err != nil {
+			return fmt.Errorf("rollup sweep: recording the bucket size: %w", err)
+		}
 	}
 	return nil
 }
@@ -783,19 +848,47 @@ func (p *Postgres) SweepRollups(ctx context.Context) error {
 // never rolled up. A row takes its kind as the rollup does, and a kind with no
 // retention of its own takes the default. It works in time chunks from where
 // the last pass stopped, so a pass after the first covers only the hour or so
-// since; the first starts as far back as anything could have been kept.
+// since. The first pass in a process starts at each table's oldest row, which
+// bounds every kind in it: walking from the longest retention instead was
+// thousands of statements over ranges that hold nothing.
 func (p *Postgres) PruneMetrics(ctx context.Context) error {
 	now := time.Now().UTC()
 	_, longestRollup := p.retention.longest()
 	floor := now.AddDate(0, 0, -max(longestRollup, p.retention.Default.RawDays)-1)
 	listed := p.retention.Kinds()
 	var firstErr error
+	oldest := map[string]time.Time{}
+	start := func(table, column string) (time.Time, error) {
+		if at, ok := oldest[table]; ok {
+			return at, nil
+		}
+		// An empty table starts at now: there is nothing behind it to delete.
+		var at *time.Time
+		if err := p.pool.QueryRow(ctx, fmt.Sprintf(`SELECT min(%s) FROM %s`, column, table)).Scan(&at); err != nil {
+			return time.Time{}, err
+		}
+		from := now
+		if at != nil {
+			from = maxTime(floor, at.UTC())
+		}
+		oldest[table] = from
+		return from, nil
+	}
 	prune := func(table, column, kindExpr, key string, cutoff time.Time, kindCond string, kindArg any) {
 		from, ok := p.prunedTo[key]
 		if !ok {
-			from = floor
+			var err error
+			if from, err = start(table, column); err != nil {
+				if firstErr == nil {
+					firstErr = fmt.Errorf("pruning %s for %s: finding its oldest row: %w", table, key, err)
+				}
+				return
+			}
 		}
 		if !cutoff.After(from) {
+			// Nothing this old; the next pass starts at this cutoff, as it
+			// would had there been rows to delete.
+			p.prunedTo[key] = cutoff
 			return
 		}
 		statement := fmt.Sprintf(`DELETE FROM %s s WHERE s.%s >= $1 AND s.%s < $2 AND %s`, table, column, column, strings.ReplaceAll(kindCond, "KIND", kindExpr))
@@ -830,4 +923,36 @@ func (p *Postgres) PruneMetrics(ctx context.Context) error {
 		prune("metric_rollup", "bucket_start", sampleKind, "rollup:"+name, rollupCutoff, cond, arg)
 	}
 	return firstErr
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+// latestPerKey keeps the last of the samples that share a resource and an
+// instant. An agent resends a request whose response it lost, and one insert
+// cannot set the same row twice: a duplicate in the batch would fail every
+// save until the queue overflowed.
+func latestPerKey(samples []domain.MetricSample) []domain.MetricSample {
+	type key struct {
+		resourceID string
+		at         int64
+	}
+	last := make(map[key]int, len(samples))
+	for index, sample := range samples {
+		last[key{sample.ResourceID, sample.Timestamp.UnixMicro()}] = index
+	}
+	if len(last) == len(samples) {
+		return samples
+	}
+	kept := make([]domain.MetricSample, 0, len(last))
+	for index, sample := range samples {
+		if last[key{sample.ResourceID, sample.Timestamp.UnixMicro()}] == index {
+			kept = append(kept, sample)
+		}
+	}
+	return kept
 }

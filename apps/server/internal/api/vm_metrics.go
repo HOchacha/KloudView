@@ -116,15 +116,17 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 // Storing the rate in the counter field instead, as before, made the console
 // and the fleet total read the change in rate as traffic: a guest pushing a
 // steady 100 MB/s read as idle, and one slowing down read as nothing at all.
+//
+// The previous sample is the one just before this one in time, not the newest
+// held: a sample an agent resends after an outage lands between two it
+// already has, and counting on from the newest would put the whole outage's
+// traffic into one interval.
 func (s *Server) vmNetworkCounters(resourceID string, at time.Time, rxRate, txRate float64) (uint64, uint64) {
-	previous, ok := s.store.LatestMetric(resourceID)
+	previous, ok := s.store.MetricBefore(resourceID, at)
 	if !ok {
 		return 0, 0
 	}
 	seconds := at.Sub(previous.Timestamp).Seconds()
-	if seconds <= 0 {
-		return previous.NetworkRx, previous.NetworkTx
-	}
 	return advanceCounter(previous.NetworkRx, rxRate, seconds), advanceCounter(previous.NetworkTx, txRate, seconds)
 }
 

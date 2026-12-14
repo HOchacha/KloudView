@@ -29,6 +29,7 @@ import {
   watchCondition,
   watchTargetLabels,
   familyChoices,
+  pingProbe,
   metricReading,
   pickedForDelete,
   batchProgress,
@@ -277,6 +278,15 @@ function seriesCaption(latest) {
   return latest.hosts == null ? bucket : `${Number(latest.hosts)} hosts · ${bucket}`;
 }
 
+// After a restart the server serves before it has read the last day back,
+// and a fleet series or a day's average drawn until then covers minutes.
+const DAY_LOADING = "Reading the last day back after a restart";
+function dayLoadingNote() {
+  return state.liveMetricSeriesLoading
+    ? `<span class="muted">${DAY_LOADING}</span>`
+    : "";
+}
+
 function chart() {
   let data = state.liveMetricSeries;
   if (!data.length)
@@ -295,7 +305,7 @@ function chart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))}</span></div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:var(--blue)"></i>CPU <b>${Number(latest.cpu).toFixed(1)}%</b></span><span><i style="background:var(--purple)"></i>Memory <b>${Number(latest.memory).toFixed(1)}%</b></span><span><i style="background:var(--amber)"></i>Disk <b>${Number(latest.disk).toFixed(1)}%</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))}</span>${dayLoadingNote()}</div><div class="spark-area">${chartAxis(top, percentTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("cpu")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("memory")}" fill="none" stroke="#9d85f5" stroke-width="2"/><path d="${path("disk")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 // Throughput chart: bytes/s on its own axis, scaled to peak.
@@ -321,7 +331,7 @@ function networkChart() {
       (point) => formatClock(point.timestamp),
     ),
     latest = data.at(-1);
-  return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))} · peak ${formatBytes(peak)}/s</span></div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
+  return `<div class="card-body"><div class="metric-legend"><span><i style="background:#5c9cf5"></i>RX <b>${formatBytes(Number(latest.networkRxRate || 0))}/s</b></span><span><i style="background:#f2b84b"></i>TX <b>${formatBytes(Number(latest.networkTxRate || 0))}/s</b></span><span class="muted" style="margin-left:auto">${escapeHTML(seriesCaption(latest))} · peak ${formatBytes(peak)}/s</span>${dayLoadingNote()}</div><div class="spark-area">${chartAxis(peak, rateTick)}<div class="chart-grid"></div><svg viewBox="0 0 800 120" preserveAspectRatio="none"><path d="${path("networkRxRate")}" fill="none" stroke="#5c9cf5" stroke-width="2"/><path d="${path("networkTxRate")}" fill="none" stroke="#f2b84b" stroke-width="2"/></svg><div class="chart-labels">${labels.map((label) => `<span>${label}</span>`).join("")}</div></div></div>`;
 }
 
 function liveResourceKpis() {
@@ -714,7 +724,7 @@ function liveResourceDetailPage() {
       }</div>`,
     )}</div><div>${card(
       "Resource facts",
-      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${attributes.map(([key, value]) => resourceFact(key, value)).map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(v)}</span></div>`).join("")}</div>`,
+      `<div class="spec-grid"><div class="spec"><label>Type</label><span class="mono">${escapeHTML(resource.type)}</span></div><div class="spec"><label>Group</label><span>${escapeHTML(groupName)}</span></div><div class="spec"><label>Agent</label>${resource.agentId ? `<button class="link mono" data-live-agent-id="${escapeHTML(resource.agentId)}">${escapeHTML(resource.agentId)}</button>` : '<span class="mono">—</span>'}</div><div class="spec"><label>Last update</label><span class="mono">${formatWhen(resource.updatedAt)}</span></div>${hasSpecs ? journalStorageFact(inventory) : ""}${attributes.map(([key, value]) => resourceFact(key, value)).map(([k, v]) => `<div class="spec"><label>${escapeHTML(labelFromKey(k))}</label><span class="mono">${escapeHTML(v)}</span></div>`).join("")}</div>`,
     )}${uplinkCard}</div></div>`;
 
   // What the rules watch on this node, from its latest inventory.
@@ -979,13 +989,13 @@ function utilizationPage() {
     '<div class="section-label">Rightsizing</div>' +
     card(
       "Reclaim candidates",
-      `${recRows(reclaimNodes, { head: '<th class="num">Reclaimable</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores)} cores · ${formatBytes(n.memoryBytes)}</td>`, empty: "No sustained-idle nodes" })}`,
+      `${recRows(reclaimNodes, { head: '<th class="num">Reclaimable</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores)} cores · ${formatBytes(n.memoryBytes)}</td>`, empty: u.loading ? DAY_LOADING : "No sustained-idle nodes" })}`,
       `<span class="muted">${escapeHTML(f.reclaim)} nodes · ${f.reclaimCores.toFixed(0)} cores · ${formatBytes(f.reclaimMemBytes)}</span>`,
     ) +
     '<div style="height:12px"></div>' +
     card(
       "Scale candidates",
-      `${recRows(scaleNodes, { head: '<th class="num">Cores</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores) || "—"}</td>`, empty: "No sustained-saturated nodes" })}`,
+      `${recRows(scaleNodes, { head: '<th class="num">Cores</th>', cell: (n) => `<td class="mono num">${escapeHTML(n.cores) || "—"}</td>`, empty: u.loading ? DAY_LOADING : "No sustained-saturated nodes" })}`,
       `<span class="muted">${escapeHTML(f.scale)} nodes</span>`,
     );
   const series = u.series || [];
@@ -2143,6 +2153,13 @@ const WATCH_TEXT = {
     known: () => state.reportedMounts,
     verb: "is not mounted",
   },
+  sysctl: {
+    option: "Kernel parameter",
+    field: "KERNEL PARAMETERS",
+    hint: "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random, keys naming a secret and keys ending in _key are refused.",
+    known: () => [],
+    verb: "does not hold its expected value",
+  },
 };
 
 // A watched target's state as the node's watch list shows it.
@@ -2153,6 +2170,15 @@ const WATCH_STATES = {
   failed: "Failed",
   inactive: "Inactive",
   unreadable: "Unreadable",
+  match: "Matches",
+  mismatch: "Mismatch",
+};
+
+// Why the agent did not send a target the server asked it to collect.
+const WATCH_UNKNOWN = {
+  "agent-update": "Agent update needed",
+  "config-pending": "Waiting for the agent to apply its config",
+  "config-rejected": "The agent refused its config",
 };
 
 // A node's watch list: each target its rules watch and what its latest
@@ -2161,10 +2187,12 @@ const WATCH_STATES = {
 function watchesCard(watches) {
   const watchState = (w) =>
     w.state === "unknown"
-      ? ["unknown", "Not reported by this agent"]
+      ? ["unknown", WATCH_UNKNOWN[w.reason] || "Not reported by this agent"]
       : w.state === "unreadable"
         ? ["unknown", WATCH_STATES.unreadable]
-        : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
+        : w.kind === "sysctl" && w.state === "absent"
+          ? [w.firing ? "critical" : "warn", "Not in this kernel"]
+          : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
   const ruleKind = (w) =>
     w.kind === "metric" ? `<span class="mono" data-i18n-skip>${escapeHTML(w.metric)}</span>` : WATCH_TEXT[w.kind]?.option || escapeHTML(w.kind);
   return card(
@@ -2174,10 +2202,15 @@ function watchesCard(watches) {
         ? watches.items
             .map((w) => {
               const [tone, label] = watchState(w);
-              return `<tr><td class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
+              const refusal = w.reason === "config-rejected" ? `<div class="muted mono" data-i18n-skip>${escapeHTML(w.summary)}</div>` : "";
+              const values =
+                w.kind === "sysctl" && w.expected
+                  ? `<div class="muted"><span>Expected</span> <span class="mono" data-i18n-skip>${escapeHTML(w.expected)}</span> · <span>Actual</span> <span class="mono" data-i18n-skip>${escapeHTML(w.actual || "—")}</span></div>`
+                  : "";
+              return `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(w.target || "—")}</span>${values}</td><td>${escapeHTML(w.ruleName)}<div class="muted">${ruleKind(w)}</div></td><td class="${tone}"><i class="dot"></i><span>${label}</span>${refusal}${w.firing ? ' <span class="status-pill critical">firing</span>' : ""}</td><td class="mono muted">${w.since ? formatWhen(w.since) : "—"}</td></tr>`;
             })
             .join("")
-        : `<tr><td colspan="4"><div class="empty">No service, process, port, or mount rule applies to this node</div></td></tr>`
+        : `<tr><td colspan="4"><div class="empty">No service, process, port, mount, or kernel parameter rule applies to this node</div></td></tr>`
     }</tbody></table></div>`,
     watches.observedAt ? `<span class="muted">Observed ${formatDateTime(watches.observedAt)}</span>` : "",
   );
@@ -3399,6 +3432,7 @@ function modal(
   if ($("#rule-metric")) {
     const applyUnit = () => {
       const spec = readingOf($("#rule-metric").value);
+      $("#rule-probe-row").hidden = pingProbe($("#rule-metric").value)?.address === undefined;
       const rate = spec.unit === "rate";
       $("#rule-threshold-unit").style.display = rate ? "" : "none";
       $("#rule-threshold-unit-text").style.display = rate ? "none" : "";
@@ -3967,18 +4001,39 @@ const EVENT_TAGS = {
 // The one-line installer. Over plain HTTP the script itself is fetched in the
 // clear, so the reviewable form is offered instead of piping it into a shell.
 // The agent runs unprivileged, so each collection needs its own group. The
-// installer grants only what is enabled here.
+// installer grants only what is enabled here. A --no- option is on until turned
+// off; the others are off until asked for. The last two entries let the server
+// act on the host, so the installer refuses them over plain http.
 const INSTALL_OPTIONS = [
   ["logs", "Logs", "--no-logs", "Reads the system journal and /var/log. Needs the systemd-journal and adm groups."],
   ["containers", "Containers", "--no-containers", "Discovers containers and reads their cgroup usage. Needs the container runtime group."],
   ["vms", "Virtual machines", "--no-vms", "Discovers guests and reads their usage from the hypervisor. Needs the libvirt group."],
-  ["terminal", "Remote shell", "--no-terminal", "Offers approval-gated shell sessions on this host."],
-  ["autoUpdate", "Automatic updates", "--no-auto-update", "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again."],
+  ["persistentJournal", "Reboot logs", "--no-persistent-journal", "Keeps the journal across reboots. A Storage= the host already sets is left alone."],
+  ["terminal", "Remote shell", "--terminal", "Offers approval-gated shell sessions on this host. Off unless chosen, and only over https.", true],
+  ["autoUpdate", "Automatic updates", "--auto-update", "Lets the server replace the agent binary. Off unless chosen, and only over https. Without it, update the host by running the install command again.", true],
 ];
 
+const installDefaults = () => Object.fromEntries(INSTALL_OPTIONS.map(([key, , flag]) => [key, flag.startsWith("--no-")]));
+
+// The installer's own rule: https, or http to the host itself, where no
+// network lies between the agent and the server.
+function serverUrlIsPrivate(origin) {
+  const { protocol, hostname } = new URL(origin);
+  return protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
+}
+
+// Options the installer would carry out for a server at origin.
+function effectiveInstallOptions(origin, options) {
+  if (serverUrlIsPrivate(origin)) return options;
+  const effective = { ...options };
+  for (const [key, , , , remote] of INSTALL_OPTIONS) if (remote) effective[key] = false;
+  return effective;
+}
+
 function installCommands(origin, token, options = {}) {
+  const effective = effectiveInstallOptions(origin, options);
   const flags = INSTALL_OPTIONS.filter(([key, , flag]) =>
-    flag.startsWith("--no-") ? options[key] === false : options[key] === true,
+    flag.startsWith("--no-") ? effective[key] === false : effective[key] === true,
   )
     .map(([, , flag]) => flag)
     .join(" ");
@@ -3991,11 +4046,16 @@ function installCommands(origin, token, options = {}) {
 // The install block, rebuilt whenever a collection option changes.
 function installBlock(origin, token, options) {
   const commands = installCommands(origin, token, options);
+  const effective = effectiveInstallOptions(origin, options);
+  const plainHttp = !serverUrlIsPrivate(origin);
   const toggles = INSTALL_OPTIONS.map(
-    ([key, label, , hint]) =>
-      `<label class="check-row" title="${escapeHTML(hint)}"><input type="checkbox" data-install-option="${key}" ${options[key] ? "checked" : ""}> ${label}</label>`,
+    ([key, label, , hint, remote]) =>
+      `<label class="check-row" title="${escapeHTML(hint)}"><input type="checkbox" data-install-option="${key}" ${effective[key] ? "checked" : ""} ${remote && plainHttp ? "disabled" : ""}> ${label}</label>`,
   ).join("");
-  return `<div class="form-row" style="margin-top:12px"><label>COLLECTION</label><div class="check-grid">${toggles}</div><div class="field-hint">The installer grants only the group each enabled collection needs.</div></div><div class="form-row"><label>ONE-LINE INSTALL</label><div class="copy-field wrap"><code>${escapeHTML(commands.pipe)}</code><button class="btn btn-sm" data-copy="${escapeHTML(commands.pipe)}">Copy</button></div><div class="field-hint">Verifies the checksum, installs the service, and enrols. Run before the token expires.</div></div>`;
+  const httpWarning = plainHttp
+    ? `<div class="warning-box">Remote shell and automatic updates need https. This console is served over plain http, where anyone on the network path could send a host commands or a binary, so the installer leaves both off.</div>`
+    : "";
+  return `<div class="form-row" style="margin-top:12px"><label>COLLECTION</label><div class="check-grid">${toggles}</div><div class="field-hint">The installer grants only the group each enabled collection needs.</div>${httpWarning}</div><div class="form-row"><label>ONE-LINE INSTALL</label><div class="copy-field wrap"><code>${escapeHTML(commands.pipe)}</code><button class="btn btn-sm" data-copy="${escapeHTML(commands.pipe)}">Copy</button></div><div class="field-hint">Verifies the checksum, installs the service, and enrols. Run before the token expires.</div></div>`;
 }
 
 // Help shown behind the [?] on create and edit dialogs.
@@ -4267,6 +4327,19 @@ const TYPE_LABELS = {
   process: "Process",
 };
 
+// Whether the logs that say why a node rebooted survive the reboot: journald
+// keeps them only when it writes under /var/log/journal. An agent older than
+// the check sends nothing, which is unknown rather than lost.
+const JOURNAL_STORAGE = {
+  persistent: "Kept across reboots",
+  volatile: "Lost at reboot",
+};
+function journalStorageFact(inventory) {
+  const label = JOURNAL_STORAGE[inventory.journalStorage] || "Unknown";
+  const tone = inventory.journalStorage === "volatile" ? "status-pill warn" : "";
+  return `<div class="spec"><label>Reboot logs</label><span class="${tone}">${label}</span></div>`;
+}
+
 // The node a workload runs on, from the structural relations.
 // Where a workload runs. Process links are not loaded with the rest, since
 // there is one per process; a process runs on the machine its agent reports.
@@ -4434,7 +4507,7 @@ function alertRuleFields(rule = {}) {
     ["increased", "Δ rose by more than"],
   ];
   const kind = WATCH_TEXT[rule.kind] || rule.kind === "vm-state" ? rule.kind : "metric";
-  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""} ${x === "increased" && !readingOf(rule.metric || "cpu").cumulative ? "hidden disabled" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
+  return `<div class="form-row"><label>NAME</label><input id="rule-name" value="${escapeHTML(rule.name || "")}" placeholder="${RULE_NAME_EXAMPLE[kind] || RULE_NAME_EXAMPLE.metric}"></div><div class="form-divider">Condition</div><div class="form-row"><label>WATCHES</label><select id="rule-kind"><option value="metric" ${kind === "metric" ? "selected" : ""}>A metric reading</option>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<option value="${kind}" ${rule.kind === kind ? "selected" : ""}>${escapeHTML(text.option)}</option>`).join("")}<option value="vm-state" ${kind === "vm-state" ? "selected" : ""}>VM stopped by its host</option></select></div><div id="rule-vm-fields" class="field-hint" ${kind === "vm-state" ? "" : "hidden"}>Fires when a VM crashes, or when libvirt reports it shut off or paused for a host reason: QEMU died, the guest failed to start, or its disk stopped answering (paused on an I/O error, as when NFS hangs). A VM its owner shut down, or an operator paused or destroyed, does not fire.</div>${Object.entries(WATCH_TEXT).map(([kind, text]) => `<div data-watch-kind="${kind}" ${rule.kind === kind ? "" : "hidden"}>${listPickerField(`rule-targets-${kind}`, rule.kind === kind ? watchTargetLabels(rule) : [], text.field, "", text.known(), text.hint)}</div>`).join("")}<div id="rule-metric-fields" ${kind === "metric" ? "" : "hidden"}><div class="form-row"><label>METRIC</label>${metricSelect(rule.metric || "cpu")}<div class="field-hint" id="rule-metric-hint"></div></div><div class="form-row" id="rule-probe-row" hidden><label>PROBE ADDRESS</label><input id="rule-probe-address" value="${escapeHTML(rule.probe?.address || "")}" placeholder="10.0.0.1"><div class="field-hint">The IPv4 address to ping, such as 10.0.0.1. Every rule on this target name must give the same address. ping_loss_gw and ping_rtt_gw ping the node's default gateway and take no address. Hostnames and IPv6 are not pinged.</div></div><div class="form-row"><label>FIRES WHEN THE VALUE IS</label><div class="condition-row"><select id="rule-operator" aria-label="Comparison">${operators.map(([x, label]) => `<option value="${x}" ${x === (rule.operator || ">") ? "selected" : ""} ${x === "increased" && !readingOf(rule.metric || "cpu").cumulative ? "hidden disabled" : ""}>${label}</option>`).join("")}</select><input id="rule-threshold" type="number" min="0" step="any" aria-label="Threshold" placeholder="90" value="${escapeHTML(String(thresholdValue))}"><select id="rule-threshold-unit" aria-label="Unit" data-i18n-skip>${RATE_UNITS.map(([label, scale]) => `<option value="${scale}" ${scale === thresholdScale ? "selected" : ""}>${label}</option>`).join("")}</select><span id="rule-threshold-unit-text" class="unit-suffix">%</span></div></div></div><div class="form-row"><label>FOR AT LEAST</label><input id="rule-duration" value="${escapeHTML(rule.duration) || "5m"}" placeholder="5m"><div class="field-hint">How long the condition must hold before the alert fires, such as 30s, 5m, or 1h.</div></div><div class="rule-preview" id="rule-preview" aria-live="polite"></div><div class="form-divider">Applies to</div>${scopeField("rule-scope", rule.scopePath || state.scopePath)}${tagSelectorField("rule-selector", rule.selector, "TAG SELECTOR", "Only resources carrying every tag are evaluated. Leave empty to match the whole scope.")}<div class="form-divider">Alert</div><div class="form-pair"><div class="form-row"><label>SEVERITY</label><select id="rule-severity"><option value="warning" ${rule.severity === "warning" ? "selected" : ""}>Warning</option><option value="critical" ${rule.severity !== "warning" ? "selected" : ""}>Critical</option></select></div><div class="form-row"><label>ENABLED</label><select id="rule-enabled"><option value="true" ${rule.enabled !== false ? "selected" : ""}>Enabled</option><option value="false" ${rule.enabled === false ? "selected" : ""}>Disabled</option></select></div></div>`;
 }
 // Why a rule is edited or deleted. The rule's change history keeps it beside
 // what changed and who changed it.
@@ -4484,6 +4557,7 @@ function alertRulePayload(rule = {}) {
     ...common,
     ...watchCondition("metric", []),
     metric: $("#rule-metric").value,
+    probe: pingProbe($("#rule-metric").value, $("#rule-probe-address").value),
     operator: $("#rule-operator").value,
     threshold:
       Number($("#rule-threshold").value) *
@@ -4940,7 +5014,7 @@ async function action(a, el) {
         }),
       });
       const expires = formatTime(issued.token.expiresAt);
-      const options = { logs: true, containers: true, vms: true, terminal: true, autoUpdate: true };
+      const options = installDefaults();
       const header = `<div class="field-hint">Shown once. A bound token is refused from any other host and expires whether or not it is used.</div><div class="copy-field"><code>${escapeHTML(issued.value)}</code><button class="btn btn-sm" data-copy="${escapeHTML(issued.value)}">Copy</button></div><div class="field-hint">Expires at ${escapeHTML(expires)}${issued.token.hostname ? ` · host ${escapeHTML(issued.token.hostname)}` : ""}${issued.token.allowedCidr ? ` · from ${escapeHTML(issued.token.allowedCidr)}` : ""}</div>`;
       const bindInstall = () => {
         document.querySelectorAll("[data-copy]").forEach(
@@ -7233,11 +7307,11 @@ function bind() {
     metricWindow.onchange = async () => {
       state.metricMinutes = Number(metricWindow.value);
       try {
-        state.liveMetricSeries = (
-          await api(
-            `/api/v1/metrics/timeseries?minutes=${state.metricMinutes}&bucketSeconds=${state.metricMinutes >= 360 ? 300 : 60}`,
-          )
-        ).items || [];
+        const series = await api(
+          `/api/v1/metrics/timeseries?minutes=${state.metricMinutes}&bucketSeconds=${state.metricMinutes >= 360 ? 300 : 60}`,
+        );
+        state.liveMetricSeries = series.items || [];
+        state.liveMetricSeriesLoading = Boolean(series.loading);
         render();
       } catch (error) {
         toast("Metric refresh failed", error.message);
@@ -8274,6 +8348,7 @@ async function refresh() {
     state.liveRelations = relations.items || [];
     state.liveMetrics = metrics;
     state.liveMetricSeries = metricSeries.items || [];
+    state.liveMetricSeriesLoading = Boolean(metricSeries.loading);
     state.liveOverview = overviewData;
     state.liveAlerts = serverAlerts.items || [];
     state.liveIncidents = incidents.items || [];

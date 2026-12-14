@@ -88,3 +88,24 @@ func TestIntervalFallsBackWhenUnusable(t *testing.T) {
 		t.Errorf("interval = %v, want 30s", got)
 	}
 }
+
+// The spool is on at 64 MiB unless an operator sizes it, and only an explicit
+// 0 turns it off; a value that does not parse keeps the default rather than
+// silently disabling it.
+func TestSpoolSizeDefaultsOnAndOnlyZeroTurnsItOff(t *testing.T) {
+	for _, testCase := range []struct {
+		value string
+		want  int64
+	}{
+		{"", 64 << 20},
+		{"16", 16 << 20},
+		{"0", 0},
+		{"-1", 64 << 20},
+		{"lots", 64 << 20},
+	} {
+		t.Setenv("KLOUDVIEW_SPOOL_MAX_MB", testCase.value)
+		if got := Load().SpoolMaxBytes; got != testCase.want {
+			t.Errorf("KLOUDVIEW_SPOOL_MAX_MB=%q gave %d bytes, want %d", testCase.value, got, testCase.want)
+		}
+	}
+}

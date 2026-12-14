@@ -248,6 +248,7 @@ export const ko = {
   "No exhaustion projected": "소진 예측 없음",
   "At capacity now": "현재 용량 한계",
   "Not enough history yet for a trend": "추세 분석에 필요한 이력이 부족합니다",
+  "Reading the last day back after a restart": "재시작 후 지난 하루 기록을 불러오는 중",
   "Total CPU": "전체 CPU",
   "Total memory": "전체 메모리",
   "Nodes by usage": "사용량별 노드",
@@ -335,8 +336,10 @@ export const ko = {
     "시스템 저널과 /var/log를 읽습니다. systemd-journal·adm 그룹이 필요합니다.",
   "Discovers containers and reads their cgroup usage. Needs the container runtime group.":
     "컨테이너를 탐지하고 cgroup 사용량을 읽습니다. 컨테이너 런타임 그룹이 필요합니다.",
-  "Offers approval-gated shell sessions on this host.":
-    "이 호스트에서 승인 기반 셸 세션을 제공합니다.",
+  "Offers approval-gated shell sessions on this host. Off unless chosen, and only over https.":
+    "이 호스트에서 승인 기반 셸 세션을 제공합니다. 선택해야 켜지며, https에서만 켤 수 있습니다.",
+  "Remote shell and automatic updates need https. This console is served over plain http, where anyone on the network path could send a host commands or a binary, so the installer leaves both off.":
+    "원격 접속과 자동 업데이트에는 https가 필요합니다. 이 콘솔은 암호화되지 않은 http로 제공되어 네트워크 경로상의 누구나 호스트에 명령이나 바이너리를 보낼 수 있으므로, 설치 스크립트는 둘 다 끈 채로 설치합니다.",
   "Attach resource": "리소스 연결",
   "Detach resource": "리소스 연결 해제",
   Attach: "연결",
@@ -553,6 +556,15 @@ export const ko = {
   "Share of one mount's inodes in use, named like fs_.": "마운트 하나의 inode 사용률. 이름은 fs_와 같은 규칙입니다.",
   "NFS used, per mount": "마운트별 NFS 사용률",
   "Share of one NFS mount in use, named like fs_.": "NFS 마운트 하나의 사용률. 이름은 fs_와 같은 규칙입니다.",
+  "Ping loss, per target": "대상별 핑 손실",
+  "Share of 5 ICMP echoes that got no reply, sent every minute to the rule's probe target, such as ping_loss_core1. A target that answers nothing reads 100. No reading while the node refuses the agent ICMP.":
+    "1분마다 규칙의 프로브 대상에 보낸 ICMP 에코 5개 중 응답이 없던 비율. 예: ping_loss_core1. 전혀 응답하지 않는 대상은 100입니다. 노드가 에이전트의 ICMP를 막는 동안은 값이 없습니다.",
+  "Ping round trip, per target": "대상별 핑 왕복 시간",
+  "Mean reply time of the echoes that came back, in milliseconds, such as ping_rtt_core1. No reading when none came back.":
+    "돌아온 에코의 평균 응답 시간(밀리초). 예: ping_rtt_core1. 하나도 돌아오지 않으면 값이 없습니다.",
+  "PROBE ADDRESS": "프로브 주소",
+  "The IPv4 address to ping, such as 10.0.0.1. Every rule on this target name must give the same address. ping_loss_gw and ping_rtt_gw ping the node's default gateway and take no address. Hostnames and IPv6 are not pinged.":
+    "핑을 보낼 IPv4 주소입니다. 예: 10.0.0.1. 같은 대상 이름을 쓰는 규칙은 모두 같은 주소여야 합니다. ping_loss_gw와 ping_rtt_gw는 노드의 기본 게이트웨이로 핑을 보내며 주소를 받지 않습니다. 호스트 이름과 IPv6에는 핑을 보내지 않습니다.",
   "Disk busy, per disk": "디스크별 사용 시간",
   "Share of time one physical disk was busy, such as disk_util_sda.": "물리 디스크 하나가 바빴던 시간 비율. 예: disk_util_sda.",
   "NIC link, per NIC": "NIC별 링크",
@@ -861,6 +873,9 @@ export const ko = {
   "Receive and transmit": "수신 + 송신",
   "No active alert": "활성 알림 없음",
   "Last update": "최종 갱신",
+  "Reboot logs": "재부팅 로그",
+  "Kept across reboots": "재부팅 후에도 보존",
+  "Lost at reboot": "재부팅 시 사라짐",
   "Approved by": "승인자",
   Requested: "요청 시각",
   Ended: "종료 시각",
@@ -1154,9 +1169,22 @@ export const ko = {
   Since: "감지 시각",
   Present: "있음",
   Absent: "없음",
+  "Not in this kernel": "커널에 이 키가 없음",
   "Not reported by this agent": "이 에이전트가 보고하지 않음",
+  "Agent update needed": "에이전트 업데이트 필요",
+  "Waiting for the agent to apply its config": "에이전트가 수집 설정을 적용하기를 기다리는 중",
+  "The agent refused its config": "에이전트가 수집 설정을 거부함",
   Unreadable: "읽을 수 없음",
-  "No service, process, port, or mount rule applies to this node": "이 노드에 적용되는 서비스·프로세스·포트·마운트 규칙이 없습니다",
+  "No service, process, port, mount, or kernel parameter rule applies to this node":
+    "이 노드에 적용되는 서비스·프로세스·포트·마운트·커널 파라미터 규칙이 없습니다",
+  "Kernel parameter": "커널 파라미터",
+  "KERNEL PARAMETERS": "커널 파라미터",
+  "A key and the value it must hold, such as vm.swappiness=10 or net.ipv4.tcp_rmem=4096 131072 6291456. Fires when a node holds another value or lacks the key. Words are compared one by one and integers by value. Wildcards, kernel.random, keys naming a secret and keys ending in _key are refused.":
+    "키와 기대값입니다. 예: vm.swappiness=10, net.ipv4.tcp_rmem=4096 131072 6291456. 노드의 값이 다르거나 키가 없으면 발동합니다. 값은 단어별로, 정수는 수치로 비교합니다. 와일드카드, kernel.random, secret이 들어간 키, _key로 끝나는 키는 받지 않습니다.",
+  Matches: "일치",
+  Mismatch: "불일치",
+  Expected: "기대값",
+  Actual: "현재값",
   Acknowledge: "확인",
   Resolve: "해결",
   "No server alerts": "서버 알림 없음",
@@ -1266,8 +1294,10 @@ export const ko = {
   "Automatic updates": "자동 업데이트",
   "Discovers guests and reads their usage from the hypervisor. Needs the libvirt group.":
     "하이퍼바이저에서 게스트를 발견하고 사용량을 읽습니다. libvirt 그룹이 필요합니다.",
-  "Takes the build the server offers. Turn off to pin this host, and update it by running the install command again.":
-    "서버가 제공하는 빌드를 받습니다. 끄면 이 호스트가 고정되며, 설치 명령을 다시 실행해 갱신합니다.",
+  "Lets the server replace the agent binary. Off unless chosen, and only over https. Without it, update the host by running the install command again.":
+    "서버가 에이전트 바이너리를 교체할 수 있게 합니다. 선택해야 켜지며, https에서만 켤 수 있습니다. 끄면 설치 명령을 다시 실행해 호스트를 갱신합니다.",
+  "Keeps the journal across reboots. A Storage= the host already sets is left alone.":
+    "재부팅 후에도 저널을 보존합니다. 호스트에 이미 있는 Storage= 설정은 건드리지 않습니다.",
   "Upgrade agents": "에이전트 업그레이드",
   REGISTERED: "등록됨",
   ONLINE: "온라인",
@@ -2006,6 +2036,10 @@ const patterns = [
     (m) =>
       `${m[1]} 중 하나라도 ${m[3]} 동안 ${{ active: "active가 아니면", running: "실행 중이 아니면", listening: "수신 대기하지 않으면", mounted: "마운트되어 있지 않으면" }[m[2]]} 발동`,
   ],
+  [/^Fires when any of (.+) does not hold its expected value for (.+)$/, (m) => `${m[1]} 중 하나라도 ${m[2]} 동안 기대값과 다르면 발동`],
+  // A sysctl alert's summary: "sysctl vm.swappiness is 60, expected 10".
+  [/^sysctl (\S+) is not in this kernel, expected (.+)$/, (m) => `커널 파라미터 ${m[1]}: 커널에 이 키가 없음 (기대값 ${m[2]})`],
+  [/^sysctl (\S+) is (.+), expected (.+)$/, (m) => `커널 파라미터 ${m[1]}: 현재값 ${m[2]}, 기대값 ${m[3]}`],
   // A process, port or mount alert's summary: "port tcp/3306 is absent".
   [
     /^(process|port|mount) (.+) is (present|absent)$/,

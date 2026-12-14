@@ -182,6 +182,9 @@ type utilizationGroup struct {
 func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 	latest := s.store.LatestMetrics()
 	online := s.onlineAgentIDs(time.Now().UTC())
+	// A day's averages and trend taken over the minutes a restart has read
+	// back so far would recommend reclaiming every host, so both wait for it.
+	loading := s.store.RecentMetricsLoading()
 	averages := s.store.ResourceAveragesSince(time.Now().Add(-rightsizeWindow))
 	rates := s.store.NetworkRates()
 	inventoryByAgent := map[string]domain.AgentInventory{}
@@ -225,7 +228,9 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 
 		avg := averages[resource.ID]
 		recommendation := "ok"
-		if cores > 0 && avg.CPU < rightsizeReclaimCPU && avg.Memory < rightsizeReclaimMemory {
+		if loading {
+			recommendation = "pending"
+		} else if cores > 0 && avg.CPU < rightsizeReclaimCPU && avg.Memory < rightsizeReclaimMemory {
 			recommendation = "reclaim"
 			reclaim++
 			reclaimCores += cores
@@ -287,11 +292,13 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 	})
 
 	series := []forecastPoint{}
-	for _, point := range s.store.AggregatedMetricsFor(time.Now().Add(-forecastWindow), forecastBucket, s.visibleResourceIDs(r, "resources")) {
-		if point.Count == 0 {
-			continue
+	if !loading {
+		for _, point := range s.store.AggregatedMetricsFor(time.Now().Add(-forecastWindow), forecastBucket, s.visibleResourceIDs(r, "resources")) {
+			if point.Count == 0 {
+				continue
+			}
+			series = append(series, forecastPoint{Timestamp: point.Timestamp, CPU: point.CPU, Memory: point.Memory, Disk: point.Disk, Network: point.NetworkRxRate + point.NetworkTxRate})
 		}
-		series = append(series, forecastPoint{Timestamp: point.Timestamp, CPU: point.CPU, Memory: point.Memory, Disk: point.Disk, Network: point.NetworkRxRate + point.NetworkTxRate})
 	}
 	forecasts := []utilizationForecast{}
 	if len(series) >= 2 {
@@ -321,5 +328,6 @@ func (s *Server) utilization(w http.ResponseWriter, r *http.Request) {
 		"groups":   groups,
 		"series":   series,
 		"forecast": forecasts,
+		"loading":  loading,
 	})
 }

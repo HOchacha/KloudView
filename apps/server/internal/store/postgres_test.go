@@ -3,12 +3,16 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -273,7 +277,7 @@ func TestSweepRollupsCoversTheRawWindow(t *testing.T) {
 		// Two in one bucket, either side of nothing: averaged together.
 		{bucketStart(now.Add(-7*time.Hour), 60).Add(5 * time.Second), 40},
 		{bucketStart(now.Add(-7*time.Hour), 60).Add(25 * time.Second), 60},
-		{now.Add(-time.Minute), 90},
+		{bucketStart(now, 60).Add(-150 * time.Second), 90},
 		// Past the raw window: retention, not the sweep, decides it.
 		{now.Add(-31 * 24 * time.Hour), 99},
 	}
@@ -299,6 +303,83 @@ func TestSweepRollupsCoversTheRawWindow(t *testing.T) {
 	var rows int
 	if err := database.pool.QueryRow(ctx, `SELECT count(*) FROM metric_rollup WHERE resource_id = 'node-a'`).Scan(&rows); err != nil || rows != 4 {
 		t.Fatalf("rollup rows = %d %v, want 4", rows, err)
+	}
+}
+
+// The sweep after the first covers the window late samples can still land
+// in, not the whole raw window, and a change of bucket size brings back one
+// full sweep. It never touches the two newest buckets, which are the saves'.
+func TestTheSweepCoversTheLateWindowUntilTheBucketSizeChanges(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	day := 24 * time.Hour
+	old := now.Add(-3 * day)
+	recent := now.Add(-2 * time.Hour)
+	for _, at := range []time.Time{old, recent} {
+		insertSample(t, database, ctx, "node-a", "node", at, 10)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range []time.Time{old, recent} {
+		if _, ok := rollupCPU(t, database, ctx, "node-a", at); !ok {
+			t.Fatalf("the first sweep left the bucket at %s unsummarised", at)
+		}
+	}
+
+	// Both buckets go wrong; only the one late samples can reach is repaired.
+	if _, err := database.pool.Exec(ctx, `UPDATE metric_rollup SET cpu = 999`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cpu, _ := rollupCPU(t, database, ctx, "node-a", recent); cpu != 10 {
+		t.Errorf("the recent bucket after the second sweep = %v, want 10", cpu)
+	}
+	if cpu, _ := rollupCPU(t, database, ctx, "node-a", old); cpu != 999 {
+		t.Errorf("the second sweep reached a bucket three days back: %v", cpu)
+	}
+
+	// A new bucket size: every retained bucket is summarised at it once.
+	database.WithRetention(30, 400, 300)
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE bucket_seconds = 300`); n != 2 {
+		t.Fatalf("buckets at the new size = %d, want both", n)
+	}
+	if _, err := database.pool.Exec(ctx, `UPDATE metric_rollup SET cpu = 999 WHERE bucket_seconds = 300`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup WHERE bucket_seconds = 300 AND cpu = 999 AND bucket_start < $1`, now.Add(-2*day)); n != 1 {
+		t.Errorf("the sweep after the full one went back past the late window: %d old buckets left as they were, want 1", n)
+	}
+}
+
+// A save's rollup of the newest buckets stands: the sweep stops two buckets
+// short of now, so it cannot overwrite them from an older snapshot.
+func TestTheSweepLeavesTheNewestBucketsToTheSaves(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC()
+	current := bucketStart(now, 60)
+	for _, at := range []time.Time{current, current.Add(-time.Minute), current.Add(-2 * time.Minute)} {
+		insertSample(t, database, ctx, "node-a", "node", at, 10)
+		insertRollup(t, database, ctx, "node-a", "node", at)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if bucketStart(time.Now().UTC(), 60) != current {
+		t.Skip("the minute turned during the sweep")
+	}
+	for at, want := range map[time.Time]float64{current: 1, current.Add(-time.Minute): 1, current.Add(-2 * time.Minute): 10} {
+		if cpu, _ := rollupCPU(t, database, ctx, "node-a", at); cpu != want {
+			t.Errorf("bucket %s after the sweep = %v, want %v", at.Format(time.TimeOnly), cpu, want)
+		}
 	}
 }
 
@@ -506,5 +587,228 @@ func TestLoadSkipsSamplesOfResourcesNoLongerHeld(t *testing.T) {
 	}
 	if _, ok := latest["process-pruned"]; ok {
 		t.Fatal("a pruned process's samples were reloaded")
+	}
+}
+
+// statementLog records the SQL a pool sends.
+type statementLog struct {
+	mu         sync.Mutex
+	statements []string
+}
+
+func (l *statementLog) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	l.mu.Lock()
+	l.statements = append(l.statements, data.SQL)
+	l.mu.Unlock()
+	return ctx
+}
+
+func (l *statementLog) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (l *statementLog) count(prefix string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, statement := range l.statements {
+		if strings.HasPrefix(strings.TrimSpace(statement), prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+// tracedCopy is the same database reached through a pool that logs each
+// statement, with an empty pruning memory, as a restarted server has.
+func tracedCopy(t *testing.T, database *Postgres) (*Postgres, *statementLog) {
+	t.Helper()
+	log := &statementLog{}
+	config := database.pool.Config()
+	config.ConnConfig.Tracer = log
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	copied := &Postgres{pool: pool, retention: database.retention, rollupSeconds: database.rollupSeconds, prunedTo: map[string]time.Time{}}
+	return copied, log
+}
+
+// The first pass after a start begins at each table's oldest row, not at the
+// longest retention: the old walk was ten thousand statements over ranges
+// that held nothing, an hour and a half on production.
+func TestPruningAfterARestartStartsAtTheOldestRow(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	day := 24 * time.Hour
+	insertSample(t, database, ctx, "node-1", "node", now.Add(-31*day), 1)
+	insertSample(t, database, ctx, "node-1", "node", now.Add(-day), 1)
+	insertRollup(t, database, ctx, "node-1", "node", now.Add(-31*day))
+	insertRollup(t, database, ctx, "vm-1", "vm", now.Add(-91*day))
+
+	restarted, log := tracedCopy(t, database)
+	if err := restarted.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// One six-hour statement per kind and table over the time that holds
+	// rows: the oldest is 91 days back, and only processes, whose rollups are
+	// kept for no time at all, walk all of it. Starting from the longest
+	// retention instead walks 401 days for each of the eight.
+	if n := log.count("DELETE"); n > 91*4+31*4+16 {
+		t.Errorf("the first pass after a start issued %d deletes; want it bounded by the oldest row", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_samples WHERE sampled_at < $1`, now.Add(-30*day)); n != 0 {
+		t.Errorf("%d raw samples past retention were kept", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_samples`); n != 1 {
+		t.Errorf("raw samples = %d, want the recent one", n)
+	}
+	if n := count(t, database, ctx, `SELECT count(*) FROM metric_rollup`); n != 1 {
+		t.Errorf("rollups = %d, want the node's; the vm's is past its 90 days", n)
+	}
+
+	// The next pass in the same process covers only the time since.
+	before := log.count("DELETE")
+	if err := restarted.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := log.count("DELETE") - before; n > 8 {
+		t.Errorf("the pass after issued %d deletes; want one per kind and table", n)
+	}
+}
+
+// The sweep leaves a bucket whose summary has not changed as it is, and still
+// repairs one that is wrong.
+func TestTheSweepRewritesOnlyBucketsThatChanged(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, cpu := range []float64{10, 30, 50, 70} {
+		at := bucketStart(now.Add(-time.Duration(i+2)*time.Hour), 60)
+		for j, value := range []string{`{"load":1,"oom":0}`, `{"load":3}`} {
+			if _, err := database.pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values) VALUES ('node-a', $1, $2, 0, 0, 0, 0, $3)`,
+				at.Add(time.Duration(j)*10*time.Second), cpu+float64(j), value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	versions := func() map[string]string {
+		rows, err := database.pool.Query(ctx, `SELECT bucket_start::text, xmin::text FROM metric_rollup`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+			var pair [2]string
+			return pair, row.Scan(&pair[0], &pair[1])
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		byBucket := map[string]string{}
+		for _, pair := range got {
+			byBucket[pair[0]] = pair[1]
+		}
+		return byBucket
+	}
+	swept := versions()
+	if len(swept) != 4 {
+		t.Fatalf("buckets = %d, want 4", len(swept))
+	}
+	var peaks string
+	if err := database.pool.QueryRow(ctx, `SELECT values_max::text FROM metric_rollup WHERE bucket_start = $1`, bucketStart(now.Add(-2*time.Hour), 60)).Scan(&peaks); err != nil || peaks != `{"oom": 0, "load": 3}` {
+		t.Fatalf("peaks = %s %v", peaks, err)
+	}
+
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if again := versions(); !maps.Equal(again, swept) {
+		t.Fatalf("a sweep over unchanged samples rewrote rollups: %v then %v", swept, again)
+	}
+
+	wrong := bucketStart(now.Add(-3*time.Hour), 60)
+	if _, err := database.pool.Exec(ctx, `UPDATE metric_rollup SET cpu = 999 WHERE bucket_start = $1`, wrong); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if cpu, ok := rollupCPU(t, database, ctx, "node-a", wrong); !ok || cpu != 30.5 {
+		t.Fatalf("the wrong bucket after the sweep = %v %v, want 30.5", cpu, ok)
+	}
+}
+
+// An agent that lost the response to a delivered request sends it again, so
+// one save can carry the same sample twice. The save still commits, with the
+// later copy.
+func TestASampleSentTwiceStillSaves(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node", Type: domain.ResourceNode})
+	at := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: at, CPU: 30})
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: at.Add(10 * time.Second), CPU: 31})
+	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: at, CPU: 40})
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatalf("a batch holding a resent sample failed to save: %v", err)
+	}
+	var rows int
+	var cpu float64
+	if err := database.pool.QueryRow(ctx, `SELECT count(*), max(cpu) FILTER (WHERE sampled_at = $1) FROM metric_samples WHERE resource_id = 'node-01'`, at).Scan(&rows, &cpu); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || cpu != 40 {
+		t.Fatalf("stored %d rows with cpu %v at the resent instant, want 2 rows and the later copy's 40", rows, cpu)
+	}
+}
+
+// The day read back after a restart does not bring back a resource removed
+// while it was read, and a read that fails leaves the store saying it is
+// still loading, so readers keep answering from the database.
+func TestTheDayReadBackKeepsRemovalsAndSurvivesAFailedRead(t *testing.T) {
+	database, ctx := openTestPostgres(t)
+	memory := NewMemory()
+	at := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Microsecond)
+	for _, id := range []string{"node-kept", "node-removed"} {
+		memory.UpsertResource(domain.Resource{ID: id, Name: id, Type: domain.ResourceNode})
+		for minute := range 3 {
+			memory.AddMetric(domain.MetricSample{ResourceID: id, Timestamp: at.Add(time.Duration(minute) * time.Minute), CPU: 10})
+		}
+	}
+	if err := database.Save(ctx, memory, nil); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := database.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(restored.Metrics("node-kept")); got != 1 {
+		t.Fatalf("samples before the day is read = %d, want the newest only", got)
+	}
+
+	closed, err := OpenPostgres(ctx, os.Getenv("KLOUDVIEW_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed.Close()
+	if _, err := closed.LoadRecentMetrics(ctx, restored); err == nil || !restored.RecentMetricsLoading() {
+		t.Fatalf("a failed read = %v, loading %v; want an error and still loading", err, restored.RecentMetricsLoading())
+	}
+
+	// Removed after the read started and before it landed.
+	loaded, err := database.recentMetrics(ctx, restored.resourceIDs())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.DeleteResource("node-removed"); err != nil {
+		t.Fatal(err)
+	}
+	restored.mergeRecentMetrics(loaded)
+	if got := len(restored.Metrics("node-kept")); got != 3 {
+		t.Fatalf("samples after the day is read = %d, want 3", got)
+	}
+	if got := restored.Metrics("node-removed"); len(got) != 0 {
+		t.Fatalf("a resource removed during the read came back with %d samples", len(got))
 	}
 }

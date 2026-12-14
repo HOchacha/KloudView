@@ -46,6 +46,17 @@ KloudView's alerts stop when KloudView does, so the heartbeat is how its own out
 
 `text` is the field a Slack-style incoming webhook posts; a check URL (healthchecks.io and the like) ignores the body and counts the ping. `lastSaveOk` is `null` while the server keeps no record of its saves. A beat that fails or gets a non-2xx answer is logged as `heartbeat send failed`, without the URL, since a check URL's path is its secret. An invalid setting stops the server at startup rather than leaving the heartbeat silently off.
 
+### Metric time indexes: a background schema step
+
+Numbered migrations run in one transaction before the server serves. The btree indexes on `metric_samples(sampled_at)` and `metric_rollup(bucket_start)`, which pruning and the rollup sweep need on a large database, are not among them: building one inside that transaction would hold every save for the whole build, and `CREATE INDEX CONCURRENTLY` cannot run in a transaction. Instead, once the server is serving, it builds whichever is missing with `CREATE INDEX CONCURRENTLY` on a connection of its own:
+
+- Saves continue during the build. The log shows `index build started` and `index build finished duration=...` for each index. On a database the size of a large fleet's, expect minutes of extra read I/O on the metric tables. The build session sets `maintenance_work_mem` to 1 GB for itself only.
+- An index left invalid by an interrupted build is dropped with `DROP INDEX CONCURRENTLY` and built again at the next start.
+- Two servers overlapping during a deploy never build side by side: the build holds a PostgreSQL advisory lock, and a server that finds it taken logs `index build skipped` and checks again every five minutes.
+- A failed build logs `index build failed` as a warning and the server keeps running; it is tried again at the next start.
+
+Nothing waits for the build. Until it finishes, pruning and the rollup sweep take the plans they had without the indexes: correct, only slower. To check: `SELECT indexrelid::regclass, indisvalid FROM pg_index WHERE indexrelid::regclass::text IN ('metric_samples_sampled_at', 'metric_rollup_bucket_start')`.
+
 If the Server needs a separate Web origin, specify the single origin to allow in `KLOUDVIEW_CORS_ORIGIN`. The default is same-origin only.
 If `KLOUDVIEW_DATABASE_URL` is set, the Server persists state and metrics to PostgreSQL. The default Compose configuration uses the PostgreSQL adapter. Only when no connection string is present does it fall back to JSON snapshots at `KLOUDVIEW_STATE_PATH` and `KLOUDVIEW_ACCESS_STATE_PATH`.
 After enrollment, the agent uses a per-ID runtime credential. Production deployments should add Server certificate verification, one-time bootstrap, mTLS, and per-credential rotation.
@@ -97,10 +108,11 @@ Once the fleet is cleared, agents take the build across a ten-minute window rath
 at once, each waiting out an offset derived from its own id. `GET /api/v1/agents/rollout`
 reports how many are on the target and names any whose turn has passed without taking
 it; the Agents page leads with the same count.
-| `KLOUDVIEW_PUBLIC_URL` | unset | Address operators and agents reach the server on; the startup hardening check confirms it is `https://` |
+| `KLOUDVIEW_PUBLIC_URL` | unset | Address operators and agents reach the server on, as `scheme://host[:port]`; the startup hardening check confirms it is `https://`, and the agent installer uses it in place of anything the request says ([Behind a TLS ingress](#behind-a-tls-ingress)) |
+| `KLOUDVIEW_TRUSTED_PROXIES` | unset | Comma-separated CIDRs or addresses of the proxies whose `X-Forwarded-Proto` and `X-Forwarded-Host` the agent installer reads, matched against the connection's address; unset, it reads neither. Once set, the console's same-origin check also reads `X-Forwarded-Proto` only from these proxies (unset, it reads it from any request, as before). The server refuses to start on an entry it cannot parse |
 | `KLOUDVIEW_METRIC_RAW_DAYS` | `30` | Days of full-resolution samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_DAYS` | `400` | Days of rolled-up samples to keep, for kinds without their own retention |
-| `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size |
+| `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size. After a change, the next daily rollup sweep summarises the whole raw window at the new size once |
 | `KLOUDVIEW_METRIC_RETENTION` | `process=14/0,vm=30/90,container=30/90` | Per-kind raw/rollup days; a kind not named takes the two settings above. See docs/postgresql.md |
 | `KLOUDVIEW_LOG_RETENTION_DAYS` | `14` | Days streamed log lines and per-minute log counts are kept in PostgreSQL. Without a database they are held in memory for a day |
 | `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `365` | Days an audit event is kept, at most 3650 |
@@ -227,7 +239,9 @@ The script picks the build for the host's architecture, verifies its SHA-256 aga
 digest the server published, creates the unprivileged `kloudview` account, grants it the
 groups its collections need, writes `/etc/kloudview/agent.env` and the systemd unit, and
 enrols. Collections are on by default and declined with `--no-logs`, `--no-containers`,
-`--no-vms`, `--no-terminal`; updates with `--no-auto-update`.
+`--no-vms`. The remote shell (`--terminal`) and automatic updates (`--auto-update`) are
+off unless asked for, and refused over plain http; see
+[Terminal and automatic updates](agent-installation.md#terminal-and-automatic-updates).
 
 Hostnames identify agents and must be unique across the fleet. Re-running the command on
 a host keeps its identity, which is how a host takes a new build after being pinned, or
@@ -257,13 +271,13 @@ actually use and the check will confirm it is `https://`.
 
 - [ ] Change `KLOUDVIEW_ADMIN_PASSWORD` to a strong value
 - [ ] `KLOUDVIEW_ENROLLMENT_TOKEN` (≥16 chars) and `KLOUDVIEW_AGENT_CREDENTIAL_KEY` (≥32 chars) are random and differ from each other. `tools/gen-env.sh` produces both; the server refuses to start on the `.env.example` placeholders or the compose defaults, since both are published here
-- [ ] Place a **TLS-terminating reverse proxy** (nginx/traefik, etc.) in front of 8080 and serve the console over HTTPS. The proxy must pass `X-Forwarded-Proto`, which is how the server knows the browser used HTTPS: without it every same-origin request is refused as cross-origin and the console loads blank
+- [ ] Place a **TLS-terminating reverse proxy** (nginx/traefik, etc.) in front of 8080 and serve the console over HTTPS. The proxy must pass `X-Forwarded-Proto`, which is how the server knows the browser used HTTPS: without it every same-origin request is refused as cross-origin and the console loads blank. Agents reach the server on `KLOUDVIEW_PUBLIC_URL` too, and the heartbeat response tells each agent what to collect (kernel parameter keys and ping targets). Over plain `http://`, anyone on the same network path can rewrite that response and point agents at other keys or targets. The agent bounds the damage: it reads at most 64 KiB of a heartbeat response and fails the heartbeat on more, keeping the config it had; it reads at most 128 keys, only under `/proc/sys`, never `kernel.random`, a key naming a secret or one ending in `_key`; it pings at most 8 IPv4 addresses, 5 echoes each at most every 30 seconds; and it refuses a document it does not fully understand. Serve the agent URL over HTTPS as well
 - [ ] Establish a PostgreSQL backup policy (state and metrics are persisted in the `kloudview` DB)
 - [ ] Automate large-scale group management with **Dynamic groups → Auto-group by label** (minimize manual mapping)
 
 ## 7. Observability and data
 
-- State and access control are stored in PostgreSQL JSONB documents, and metrics in time-series tables (BRIN index, downsampling, retention).
+- State and access control are stored in PostgreSQL JSONB documents, and metrics in time-series tables (time indexes, downsampling, retention).
 - Without `KLOUDVIEW_DATABASE_URL`, it operates on atomic JSON snapshots at `KLOUDVIEW_STATE_PATH`/`KLOUDVIEW_ACCESS_STATE_PATH` (single node).
 - Logs: `docker compose logs -f server`.
 
@@ -283,14 +297,28 @@ cd apps/web && npm test         # console unit tests on their own
 
 ## Behind a TLS ingress
 
-Terminate TLS at the ingress and forward `X-Forwarded-Proto` and `X-Forwarded-Host`.
+Terminate TLS at the ingress, forward `X-Forwarded-Proto`, and set
+`KLOUDVIEW_PUBLIC_URL` to the address agents reach the server on.
 
 `X-Forwarded-Proto` is required, not optional. The server is reached over plain
 HTTP behind the proxy, so it has no other way to know the browser used HTTPS;
 without the header every same-origin request is refused as cross-origin and the
-console renders blank. The agent install script also builds its URLs from these,
-so the command shown in the console points at the public address rather than the
-container's.
+console renders blank.
+
+The agent install script runs as root and carries the server's address, so that
+address is never taken from a request unchecked. With `KLOUDVIEW_PUBLIC_URL` set,
+the script uses it and ignores the request entirely; this is the setting to use.
+Without it, the script uses the request's `Host`, and reads `X-Forwarded-Proto`
+and `X-Forwarded-Host` only from a connection whose address is in
+`KLOUDVIEW_TRUSTED_PROXIES`, since any client can write them. Under Docker the
+proxy's connection usually comes from the bridge gateway (`docker network inspect`
+names it), and so does every connection made from the server host itself.
+
+Either way the address must be `http` or `https`, then a hostname, an IPv4
+address or a bracketed IPv6 address, then an optional port. Anything else (user
+information, a path, a list, shell syntax) gets `400 origin_unverified` naming
+`KLOUDVIEW_PUBLIC_URL`, and a `KLOUDVIEW_PUBLIC_URL` that does not fit gets `500`.
+`curl -f` shows only the status, so fetch the URL without `-f` to read why.
 
 The sign-in limit counts failures by the connection's address and never reads
 `X-Forwarded-For`, which any client can write. Behind a proxy every sign-in comes

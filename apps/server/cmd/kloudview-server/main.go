@@ -33,6 +33,11 @@ func main() {
 		slog.Error("invalid heartbeat settings", "error", heartbeatErr)
 		os.Exit(1)
 	}
+	trustedProxies, proxiesErr := api.ParseTrustedProxies(os.Getenv("KLOUDVIEW_TRUSTED_PROXIES"))
+	if proxiesErr != nil {
+		slog.Error("invalid KLOUDVIEW_TRUSTED_PROXIES", "error", proxiesErr)
+		os.Exit(1)
+	}
 	webRoot := os.Getenv("KLOUDVIEW_WEB_ROOT")
 	statePath := os.Getenv("KLOUDVIEW_STATE_PATH")
 	accessPath := os.Getenv("KLOUDVIEW_ACCESS_STATE_PATH")
@@ -125,9 +130,10 @@ func main() {
 		slog.Warn("not production hardened", "item", warning)
 	}
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
-		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
+		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
+		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit).WithLogHistory(database)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithAuditLog(audit).WithLogHistory(database)
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -161,6 +167,10 @@ func main() {
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
 	go func() { errors <- server.ListenAndServe() }()
+	if database != nil {
+		go loadRecentMetrics(ctx, database, memory)
+		go ensureTimeIndexes(ctx, database, timeIndexRetry)
+	}
 	var serverErr error
 	select {
 	case err := <-errors:
@@ -306,6 +316,34 @@ func flushLogHistory(ctx context.Context, apiServer *api.Server, memory *store.M
 	return err
 }
 
+// recentMetricsRetry is how long a failed read of the last day waits before
+// it is tried again. Until one succeeds the server serves the samples that
+// arrive, and day-long figures fall back to the database or say they are
+// still loading.
+const recentMetricsRetry = 30 * time.Second
+
+// loadRecentMetrics reads the last day of samples back once the server is
+// serving: production spent 28s on it before answering anything.
+func loadRecentMetrics(ctx context.Context, database *store.Postgres, memory *store.Memory) {
+	for {
+		started := time.Now()
+		resources, err := database.LoadRecentMetrics(ctx, memory)
+		if err == nil {
+			slog.Info("recent metrics loaded in background", "duration", time.Since(started).Round(time.Millisecond), "resources", resources)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("recent metrics load failed; serving live samples", "error", err, "duration", time.Since(started).Round(time.Millisecond), "retryIn", recentMetricsRetry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(recentMetricsRetry):
+		}
+	}
+}
+
 // Metric maintenance runs beside the saves. Pruning deletes what each kind no
 // longer keeps and runs hourly. The full rollup sweep repairs what the
 // per-save rollup cannot reach; it reads the whole raw window, which on a
@@ -346,6 +384,37 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 			lastSweep = time.Now()
 		}
 		timer.Reset(metricPruneInterval)
+	}
+}
+
+// The metric tables' time indexes are built after the server is serving, never
+// before: on a large database the build takes minutes, and nothing waits on
+// it. Until it finishes, pruning and the sweep run on the plans they had
+// without it. Another server building them (two overlap during a deploy) holds
+// the build lock; this one tries again later, so the build still finishes
+// here if that server stops before it does. A failed build is reported and
+// tried again at the next start.
+const timeIndexRetry = 5 * time.Minute
+
+func ensureTimeIndexes(ctx context.Context, database *store.Postgres, retry time.Duration) {
+	for {
+		busy, err := database.EnsureTimeIndexes(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			slog.Warn("index build failed; pruning and the rollup sweep keep their slower plans until the next start", "error", err)
+			return
+		}
+		if !busy {
+			return
+		}
+		slog.Info("index build skipped: another server holds the build lock", "retry", retry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(retry):
+		}
 	}
 }
 

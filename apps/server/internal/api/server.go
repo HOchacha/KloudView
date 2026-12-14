@@ -8,6 +8,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -36,15 +37,20 @@ type Server struct {
 	// alertConfigMu orders every write to alert rules, silences,
 	// inhibitions, channels and routes, so an import's check and its writes
 	// see the same configuration.
-	alertConfigMu      sync.Mutex
-	breaches           map[string]time.Time
-	activeAlerts       map[string]string
-	terminal           *terminalHub
-	storageHealth      func(context.Context) error
-	saveMu             sync.Mutex
-	saveHealth         saveHealth
-	logFlushHealth     logFlushHealth
-	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
+	alertConfigMu  sync.Mutex
+	breaches       map[string]time.Time
+	activeAlerts   map[string]string
+	terminal       *terminalHub
+	storageHealth  func(context.Context) error
+	saveMu         sync.Mutex
+	saveHealth     saveHealth
+	logFlushHealth logFlushHealth
+	metricHistory  func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
+	recentMetrics  func(context.Context, string) ([]domain.MetricSample, error)
+	// recentReads bounds how many requests read a resource's day from the
+	// database at once while a restart loads it, so open consoles cannot
+	// crowd out the load itself.
+	recentReads        chan struct{}
 	logHistory         LogHistory
 	notificationClient *http.Client
 	overviewCacheMu    sync.RWMutex
@@ -62,10 +68,13 @@ type Server struct {
 	canary               string
 	canarySoak           time.Duration
 	releases             releaseCache
+	publicURL            string
+	trustedProxies       []netip.Prefix
 	// lockedPasswordMu keeps two matches for one account to one alert.
 	lockedPasswordMu sync.Mutex
 	// checkPassword is auth.CheckPassword, swapped in tests to count checks.
 	checkPassword func(hash, password string) bool
+	configSent    agentConfigSent
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the
@@ -115,6 +124,18 @@ func (s *Server) WithStorageHealth(check func(context.Context) error) *Server {
 // one. Without it the metric endpoint only reaches back as far as memory holds.
 func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)) *Server {
 	s.metricHistory = read
+	return s
+}
+
+// recentMetricReads is how many database reads of a resource's day may run
+// at once while a restart loads metrics; one costs about 0.3 s.
+const recentMetricReads = 2
+
+// WithRecentMetrics supplies the reader for a resource's last day while a
+// restart is still loading it into memory.
+func (s *Server) WithRecentMetrics(read func(context.Context, string) ([]domain.MetricSample, error)) *Server {
+	s.recentMetrics = read
+	s.recentReads = make(chan struct{}, recentMetricReads)
 	return s
 }
 
@@ -169,7 +190,7 @@ func (s *Server) Handler() http.Handler {
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
 	}
-	return s.requestLog(securityHeaders(cors(mux)))
+	return s.requestLog(securityHeaders(s.cors(mux)))
 }
 
 // spaHandler serves the console's static files and falls back to index.html for
@@ -373,6 +394,14 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	// using the credential it holds, which stays valid until it uses the new one.
 	if credential != "" {
 		response["credential"] = credential
+	}
+	// Absent for an agent that takes no collection config; it would ignore
+	// both fields anyway.
+	if version, config := s.heartbeatConfig(updated, now); version != "" {
+		response["configVersion"] = version
+		if config != nil {
+			response["config"] = config
+		}
 	}
 	writeJSON(w, http.StatusOK, response)
 }
@@ -1451,9 +1480,17 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 
 // recordSample stores a sample and checks the metric rules against it. The
 // resource's sample before it is kept for rules on how far a counter rose.
+//
+// A sample no newer than the one already held is the past arriving late: an
+// agent resending what it kept through an outage, or a resend of a request
+// whose response was lost. It goes into the charts, but rules judge the
+// present, so it neither fires nor resolves anything.
 func (s *Server) recordSample(sample domain.MetricSample) {
-	previous, _ := s.store.LatestMetric(sample.ResourceID)
+	previous, known := s.store.LatestMetric(sample.ResourceID)
 	s.store.AddMetric(sample)
+	if known && !sample.Timestamp.After(previous.Timestamp) {
+		return
+	}
 	s.evaluateRules(sample, previous, s.store.NetworkRate(sample.ResourceID))
 }
 
@@ -1597,7 +1634,7 @@ func (s *Server) listMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !ranged {
-		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID)})
+		s.listRecentMetrics(w, r, resourceID)
 		return
 	}
 	if s.metricHistory == nil {
@@ -1612,6 +1649,32 @@ func (s *Server) listMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "from": from, "to": to, "source": "history"})
+}
+
+// listRecentMetrics answers with the series memory holds. While a restart is
+// still loading the last day, memory holds minutes of it, so the day is read
+// from the database and what arrived since is merged over it. Should that
+// read fail, the minutes are what there is, and the answer says so.
+func (s *Server) listRecentMetrics(w http.ResponseWriter, r *http.Request, resourceID string) {
+	if s.recentMetrics == nil || !s.store.RecentMetricsLoading() {
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID)})
+		return
+	}
+	select {
+	case s.recentReads <- struct{}{}:
+		defer func() { <-s.recentReads }()
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID), "loading": true})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	loaded, err := s.recentMetrics(ctx, resourceID)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"items": s.store.Metrics(resourceID), "loading": true})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.MetricsWith(resourceID, loaded)})
 }
 
 // parseMetricWindow reads from/to. Absent both, the caller serves the live
@@ -1695,7 +1758,7 @@ func (s *Server) metricTimeseries(w http.ResponseWriter, r *http.Request) {
 		}
 		allowed = narrowed
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.AggregatedMetricsFor(since, time.Duration(bucketSeconds)*time.Second, allowed)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": s.store.AggregatedMetricsFor(since, time.Duration(bucketSeconds)*time.Second, allowed), "loading": s.store.RecentMetricsLoading()})
 }
 
 func (s *Server) createAlert(w http.ResponseWriter, r *http.Request) {
@@ -2145,6 +2208,10 @@ func (s *Server) createAlertRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule.ID = fmt.Sprintf("alert-rule-%d", time.Now().UnixNano())
+	if err := s.checkCollectionLimits(withRule(s.store.ListAlertRules(), rule), rule); err != nil {
+		writeCollectionError(w, err)
+		return
+	}
 	stored := s.store.PutAlertRule(rule)
 	s.recordRuleChange(r, nil, &stored, reason)
 	writeJSON(w, http.StatusCreated, stored)
@@ -2168,6 +2235,10 @@ func (s *Server) updateAlertRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rule.ID = r.PathValue("id")
+	if err := s.checkCollectionLimits(withRule(s.store.ListAlertRules(), rule), rule); err != nil {
+		writeCollectionError(w, err)
+		return
+	}
 	s.deactivateAlertRule(rule.ID)
 	stored := s.store.PutAlertRule(rule)
 	s.recordRuleChange(r, &previous, &stored, reason)

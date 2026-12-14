@@ -19,7 +19,9 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
+	"github.com/kloudview/kloudview/apps/agent/internal/probe"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
+	"github.com/kloudview/kloudview/apps/agent/internal/spool"
 )
 
 var version = "dev"
@@ -32,7 +34,10 @@ func main() {
 	cfg := config.Load()
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	host := inventory.Collect()
+	applied := &probe.Applied{}
+	pings := probe.NewRunner()
+	go pings.Run(ctx)
+	host := collectInventory(applied, pings)
 	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
@@ -48,6 +53,7 @@ func main() {
 	if cfg.LogStreamEnabled {
 		go logstream.Run(ctx, logs, readJournalCursor(cursorPath))
 	}
+	outbox := spool.NewOutbox(openSpool(cfg), func(request spool.Request) error { return api.Send(agentID, request) }, client.Retryable)
 	lastInventory := time.Now()
 	lastLogReport := time.Now()
 	metricReady := false
@@ -58,6 +64,15 @@ func main() {
 		if err == nil {
 			adoptCredential(cfg.StatePath, api, agentID, nodeID, beat)
 			applyUpdate(cfg, api, beat)
+			// A changed config, or a refusal, is reported on this tick so
+			// the node shows it within a heartbeat, not in five minutes.
+			if len(beat.Config) > 0 && string(beat.Config) != "null" && applied.Apply(beat.Config) {
+				if applied.Error != "" {
+					slog.Warn("collection config refused", "error", applied.Error)
+				}
+				pings.Set(applied.Config.Ping)
+				lastInventory = time.Time{}
+			}
 		} else {
 			slog.Warn("heartbeat failed", "error", err)
 			if client.RequiresEnrollment(err) {
@@ -70,10 +85,11 @@ func main() {
 				}
 			}
 		}
+		var live []spool.Request
 		if metricReady {
-			if err := api.Metric(agentID, nodeID, collector.Collect()); err != nil {
-				slog.Warn("metric failed", "error", err)
-			}
+			sample := collector.Collect()
+			sample.Add(pings.Readings())
+			live = append(live, client.MetricRequest(nodeID, time.Now(), sample))
 		} else {
 			metricReady = true
 		}
@@ -104,16 +120,16 @@ func main() {
 			}
 		}
 		if ids := containerIDs(host); len(ids) > 0 {
-			if err := api.ContainerMetrics(agentID, nodeID, inventory.ContainerCgroupStats(ids)); err != nil {
-				slog.Warn("container metrics failed", "error", err)
+			if stats := inventory.ContainerCgroupStats(ids); len(stats) > 0 {
+				live = append(live, client.ContainerMetricsRequest(nodeID, time.Now(), stats))
 			}
 		}
 		// Guests are read every tick, not on the inventory's five-minute cycle:
 		// libvirt reports counters, and a rate needs readings close enough
 		// together to mean something.
 		if len(host.VMs) > 0 {
-			if err := api.VirtualMachineMetrics(agentID, nodeID, inventory.VirtualMachineStats()); err != nil {
-				slog.Warn("vm metrics failed", "error", err)
+			if stats := inventory.VirtualMachineStats(); len(stats) > 0 {
+				live = append(live, client.VirtualMachineMetricsRequest(nodeID, time.Now(), stats))
 			}
 		}
 		// Processes are read every tick for the same reason guests are: /proc
@@ -121,10 +137,9 @@ func main() {
 		// a rate. Not every process gets one — the collector ships the
 		// heaviest, and the console says so for the rest.
 		if stats := inventory.ProcessStatistics(host.MemoryBytes); len(stats) > 0 {
-			if err := api.ProcessMetrics(agentID, nodeID, stats); err != nil {
-				slog.Warn("process metrics failed", "error", err)
-			}
+			live = append(live, client.ProcessMetricsRequest(nodeID, time.Now(), stats))
 		}
+		outbox.Ship(live)
 		// A window holding lines goes out on the next tick; an empty one waits
 		// out the interval, because all it carries is counters.
 		if cfg.LogStreamEnabled && (logs.Pending() > 0 || time.Since(lastLogReport) >= time.Minute) {
@@ -138,8 +153,8 @@ func main() {
 			}
 			lastLogReport = time.Now()
 		}
-		if time.Since(lastInventory) >= 5*time.Minute {
-			host = inventory.Collect()
+		if pings.Changed() || time.Since(lastInventory) >= 5*time.Minute {
+			host = collectInventory(applied, pings)
 			if err := api.Inventory(agentID, host); err != nil {
 				slog.Warn("inventory failed", "error", err)
 			} else {
@@ -153,6 +168,17 @@ func main() {
 		case <-ticker.C:
 		}
 	}
+}
+
+// collectInventory is the host's inventory with what the server's config
+// asks for: the kernel parameters its rules name, the config's state, and
+// the state of probing.
+func collectInventory(applied *probe.Applied, pings *probe.Runner) inventory.Host {
+	host := inventory.Collect()
+	host.Sysctls = inventory.ReadSysctls(applied.Config.Sysctl.Keys)
+	host.Probes = applied.Report()
+	pings.Report(host.Probes)
+	return host
 }
 
 // journalCursorPath sits beside the agent identity, in the state directory the
@@ -182,6 +208,27 @@ func writeJournalCursor(path, cursor string) {
 	if err := os.WriteFile(path, []byte(cursor), 0o600); err != nil {
 		slog.Warn("journal cursor save failed", "error", err)
 	}
+}
+
+// openSpool opens the metric spool beside the agent identity, in the state
+// directory the unit leaves writable. A spool that cannot be opened is a
+// warning, not a stop: live metrics still go out, they are just not kept
+// through an outage.
+func openSpool(cfg config.Config) *spool.Spool {
+	if cfg.SpoolMaxBytes <= 0 || cfg.StatePath == "" {
+		slog.Info("metric spool disabled")
+		return nil
+	}
+	dir := filepath.Join(filepath.Dir(cfg.StatePath), "spool")
+	kept, err := spool.Open(dir, cfg.SpoolMaxBytes)
+	if err != nil {
+		slog.Warn("metric spool unavailable; metrics an outage interrupts are lost", "dir", dir, "error", err)
+		return nil
+	}
+	if kept.Len() > 0 {
+		slog.Info("metric spool holds requests from before the restart", "requests", kept.Len(), "bytes", kept.Bytes())
+	}
+	return kept
 }
 
 // containerIDs are the runtime IDs from the last inventory; cgroup readings are

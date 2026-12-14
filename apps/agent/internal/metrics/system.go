@@ -107,6 +107,28 @@ func (c *Collector) Collect() Sample {
 	return sample
 }
 
+// Add puts in readings from outside the collector, such as ping's, in name
+// order while the sample has room under the cap. They rank below every
+// reading the collector took, and never replace one.
+func (s *Sample) Add(values map[string]float64) {
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if s.Values == nil {
+			s.Values = map[string]float64{}
+		}
+		if len(s.Values) >= maxReadings {
+			return
+		}
+		if _, taken := s.Values[name]; !taken {
+			s.Values[name] = values[name]
+		}
+	}
+}
+
 func sortedReadings(values map[string]float64) []reading {
 	out := make([]reading, 0, len(values))
 	for name, value := range values {

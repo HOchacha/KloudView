@@ -25,11 +25,12 @@ curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s --
 The script picks the build for the host's architecture, verifies its SHA-256 against
 the digest the server published, creates the unprivileged `kloudview` account,
 installs the binary under `/var/lib/kloudview/bin`, writes `/etc/kloudview/agent.env`,
-and enables the systemd unit. The token is an argument, so it never appears in the
+and enables the systemd unit. The remote shell and automatic updates stay off unless
+asked for over https; see [Terminal and automatic updates](#terminal-and-automatic-updates). The token is an argument, so it never appears in the
 URL or in a proxy log.
 
-Behind a TLS ingress, set `X-Forwarded-Proto` and `X-Forwarded-Host`; the script's
-URLs follow them. Over plain HTTP the script can be replaced in transit by anyone on
+The script's URLs are `KLOUDVIEW_PUBLIC_URL` on the server; set it behind a TLS
+ingress ([why](deployment.md#behind-a-tls-ingress)). Over plain HTTP the script can be replaced in transit by anyone on
 the network path, and it is piped into a root shell — serve the console over HTTPS
 before using this on a network you do not control.
 
@@ -39,14 +40,15 @@ The agent runs unprivileged, so what it can read is decided by group membership.
 collection is enabled by default and can be turned off, in the console's install
 dialog or as an argument:
 
-All are on by default; each option turns one off.
-
 | Option | Turns off |
 |---|---|
 | `--no-logs` | Journal and `/var/log` reads, and log streaming. Skips `systemd-journal` and `adm` |
-| `--auto-update` | Lets the server replace the agent binary. Off unless given |
 | `--no-containers` | Container discovery and cgroup usage. Skips the container runtime group |
-| `--no-terminal` | Approval-gated shell sessions |
+| `--no-vms` | The hypervisor, so no virtual machines are discovered. Skips `libvirt` |
+| `--no-persistent-journal` | Keeping the journal across reboots. See [Reboot logs](#reboot-logs) |
+
+The remote shell and automatic updates are off unless asked for. See
+[Terminal and automatic updates](#terminal-and-automatic-updates).
 
 ```bash
 curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s -- <token> --no-logs
@@ -57,6 +59,40 @@ and reports severity counters of zero, which reads as a quiet node rather than a
 one. Without the container runtime group, a host running containers reports none. The
 installer prints the groups it actually granted and warns about any that the host does
 not have.
+
+### Terminal and automatic updates
+
+| Option | Turns on |
+|---|---|
+| `--terminal` | Approval-gated shell sessions (`KLOUDVIEW_TERMINAL_ENABLED=true`) |
+| `--auto-update` | The server may replace the agent binary (`KLOUDVIEW_AUTO_UPDATE=true`) |
+
+Both let whoever controls the agent's connection to the server run code on the host:
+the shell runs the commands it is sent, and an update installs the binary it is
+offered. Over plain http anyone on the network path between the host and the server
+could be that party, so the installer refuses both unless the server address it
+writes is https. The install still goes ahead, with both off, and ends with:
+
+```text
+WARNING: --terminal refused: the server is http://10.0.0.10:9080, plain http, where anyone on the network path could send this host commands or a binary. Serve the console over https (docs/agent-installation.md, Terminal and automatic updates) and run the installer again with its https address.
+```
+
+http to the host itself (`127.0.0.1`, `localhost` or `[::1]`) is allowed: it crosses
+no network, which is the case for a development server on the same machine or a local
+TLS tunnel. `127.0.0.1.example.com` is not loopback. The console's install dialog
+applies the same rule: served over plain http, it disables both toggles and says why.
+
+`--no-terminal` and `--no-auto-update` are still accepted, and keep both off.
+
+**Reinstalling turns them off.** The installer rewrites `/etc/kloudview/agent.env`
+on every run, so a rerun without `--terminal` or `--auto-update`, or over plain http,
+turns off what the host had on, and says so:
+
+```text
+NOTE: terminal was on for this host and is now off. Run the installer with --terminal over https to keep it.
+```
+
+To keep either on a host, rerun with the option and an https server address.
 
 Log collection resumes where it stopped. The agent stores the journal cursor of
 each window the server accepted, in `journal-cursor` beside its identity, and seeks
@@ -71,6 +107,32 @@ its registration and the fresh token goes unused.
 
 The binary lives under the state directory rather than `/usr/local/bin` so the agent
 can replace it during a self-update without running as root.
+
+### Reboot logs
+
+The logs that say why a node rebooted are only there after the reboot if journald
+writes them to disk. With its default `Storage=auto`, journald does that only when
+`/var/log/journal` exists; otherwise it writes to `/run`, which the reboot empties.
+Ubuntu's systemd package creates the directory on a fresh install (Debian 244.1-2,
+so Ubuntu 20.04 and later), but a minimal image, a container-built host or an
+operator can leave a node without it.
+
+By default the installer creates `/var/log/journal` when it is missing, with the
+ownership, mode and ACLs systemd's own `tmpfiles.d` sets, and runs
+`journalctl --flush` to move the current journal there. It writes no journald
+configuration and does not restart journald. The journal's size stays journald's
+own limit: 10% of the filesystem, at most 4G.
+
+If `journald.conf` or any `journald.conf.d` file already sets `Storage=`, the
+directory is not created and the installer prints where it is set. A rerun on a
+host that already keeps its journal changes nothing.
+`--no-persistent-journal` (the install dialog's "Reboot logs" toggle, or
+`kloudview_agent_persistent_journal: false` in Ansible) skips all of this.
+
+Each node's detail page shows **Reboot logs**: "Kept across reboots" when journald
+writes under `/var/log/journal`, "Lost at reboot" when it writes under `/run`, and
+"Unknown" for an agent older than this check. The uninstaller leaves
+`/var/log/journal`, which holds the host's own logs.
 
 ## Virtual machines
 
@@ -106,10 +168,11 @@ its architecture, verifies the size and digest before installing, keeps the prev
 binary as `<binary>.previous`, and exits so systemd starts the new build. A digest
 mismatch aborts the update and leaves the running binary untouched.
 
-The installer turns this on, because a fleet that does not take the build it is
-offered reports a released rollout and stays where it was. Install with
-`--no-auto-update` to pin a host instead; it then takes a new build when the install
-command is run on it again.
+The installer turns this on only with `--auto-update` and an https server address;
+see [Terminal and automatic updates](#terminal-and-automatic-updates). Without it a
+host is pinned, and takes a new build when the install command is run on it again. A
+pinned host does not take the build a rollout offers, so the Agents page names it as
+not having taken the build.
 
 The Agent is a single Go binary that connects to the Server from the managed host using an outbound connection.
 
@@ -124,6 +187,8 @@ Inventory VMs are reconciled as `hosts` child resources of the host, and Contain
 Inventory also lists the host's listening sockets, read from `/proc/net/tcp`, `tcp6`, `udp` and `udp6` (TCP in LISTEN, UDP bound with no peer), and its mounts, read from `/proc/1/mountinfo` without kernel filesystems such as `proc`, `cgroup2` and `overlay` or tmpfs under `/run` and `/var/lib/kubelet`. No `ss` or `netstat` is run. Each list stops at 1024 entries. Port and mount alert rules are matched against these lists on the server; see `docs/api.md`.
 
 The mount list is read from init's mount namespace because the agent's own one differs: the unit's `ProtectHome=true` and `PrivateTmp=true` lay empty mounts over `/home`, `/root`, `/run/user`, `/tmp` and `/var/tmp`, so from inside the unit a dropped NFS `/home` still looks mounted. If `/proc/1/mountinfo` cannot be read, for example with `/proc` mounted `hidepid=2` or a unit given `ProtectProc=invisible`, the agent falls back to its own namespace and reports those five paths as hidden. Mount rules on them, or on anything below them, then show `unknown` and never fire.
+
+Kernel parameter (`sysctl`) rules are compared against values the agent reads from `/proc/sys`, and only for the keys the server names; the agent has no built-in list and never reads a directory. A key must be dotted lowercase words, so it names exactly one file under `/proc/sys`, and keys under `kernel.random`, containing `secret` or ending in `_key` (such as `net.ipv4.tcp_fastopen_key`) are refused. At most 128 keys are read, and a value over 1024 bytes is reported as too long rather than sent. The unit's `ProtectKernelTunables=true` makes `/proc/sys` read-only to the agent, which only reads it. A root-only key, such as a write-only `vm.drop_caches`, is reported as unreadable and its rule shows `unknown`. `net.*` keys are those of the agent's network namespace, the host's under the shipped unit. The keys arrive with the heartbeat response, as the agent's collection config (see Collection config in `docs/api.md`). The agent refuses a whole document that carries anything it does not know, more than 128 keys or more than 24 KiB, keeps the keys it had, and reports why in its inventory. The keys are held in memory only, so a restarted agent reads none until its first heartbeat.
 
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
@@ -155,7 +220,45 @@ with `--no-logs`.
 | `KLOUDVIEW_TERMINAL_ENABLED` | `false` | Whether to run approved terminal sessions |
 | `KLOUDVIEW_TERMINAL_USER` | none | Account to drop privileges to when running terminals/commands |
 | `KLOUDVIEW_LOG_STREAM` | `true` | Stream warning-and-worse journal lines plus login activity |
-| `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true`; `--no-auto-update` pins a host instead |
+| `KLOUDVIEW_SPOOL_MAX_MB` | `64` | Disk the agent may use to keep metrics the server did not take, in MiB. `0` keeps none |
+| `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true` only with `--auto-update` over https |
+
+### Metrics through an outage
+
+When the server cannot be reached, answers with a 5xx, or does not yet accept the
+agent's credential, the agent keeps that tick's metric requests on disk and sends them
+again once the server takes live metrics again. A server restart, a deploy or a network
+cut then delays the charts instead of leaving a hole in them. This covers every metric
+stream: host, process, VM and container. Heartbeats, inventory, operations, terminal
+commands and log reports are not kept; log reports already resume from the journal
+cursor.
+
+- **Where.** One file per request in `spool/` beside `KLOUDVIEW_STATE_PATH`, so
+  `/var/lib/kloudview/spool` by default: the `StateDirectory` the unit leaves writable
+  under `ProtectSystem=strict`. The directory is `0700` and each file `0600`, owned by
+  the agent's user. Each file is written to a temporary name, synced and renamed into
+  place, so a crash leaves the whole request or none of it; a file that does not read
+  back is skipped and counted. The spool survives an agent restart.
+- **How much.** At most `KLOUDVIEW_SPOOL_MAX_MB` (64 MiB by default) and at most 24
+  hours, because the server refuses a sample older than that. Past either limit the
+  oldest requests go first. A host tick is a few KiB, more with many processes or
+  guests, so 64 MiB holds several hours of a busy hypervisor.
+- **Resending.** Oldest first, after the tick's live requests, so the console's present
+  never waits behind the past. At most 30 kept requests a tick, starting after a random
+  delay of up to 30 seconds, so a fleet that lost the server together does not come
+  back in the same second. A request the server refuses for what it carries (a `4xx`
+  other than `401`, `408` or `429`) is dropped, not retried.
+- **What the server does with it.** A resent sample is stored and rolled up where it
+  belongs. Alert rules judge only a sample newer than the resource's latest, so a
+  resent breach neither fires nor resolves anything. A request delivered twice, because
+  its response was lost, stores one sample.
+- **Drops.** Requests given up on are logged as `metric spool dropped requests`, with
+  counts by reason (`full`, `expired`, `corrupt`, `rejected`), at most every five
+  minutes. They are not reported to the server.
+
+If the spool directory cannot be created or written, the agent logs `metric spool
+unavailable` once and runs without it: live metrics still go out, and an outage's
+metrics are lost as before.
 
 An agent's identity comes from its hostname, so **hostnames must be unique across the
 fleet**; a second machine enrolling under a name another holds is refused. Installing
@@ -311,6 +414,20 @@ The script touches only the host it runs on. The console keeps the node, its
 resources and their history; the agent stops reporting and goes offline. Removing the
 agent in the console as well discards that node, every resource under it, and all of
 their metrics — do that only when the history is meant to go too.
+
+## Ping targets
+
+Ping rules (`ping_loss_<target>`, `ping_rtt_<target>`) make the agent send ICMP echoes to the IPv4 targets those rules name, and to the default gateway only when a rule names `gw`. It has no built-in target. It opens unprivileged ICMP datagram sockets (`SOCK_DGRAM`, `IPPROTO_ICMP`). It needs no capability: the unit adds no `CAP_NET_RAW` and keeps `NoNewPrivileges=true`. Only IPv4 targets are probed.
+
+The kernel allows those sockets only to groups inside `net.ipv4.ping_group_range`. Ubuntu leaves it at `1 0`, which allows no group (its `ping` works through a file capability instead). Under `1 0` the agent sends no ping reading, its inventory reports `ping.state` `denied` with the range and its gid, and the node shows its ping rules as unreadable. Allowing it is a decision for the site, and the install script does not make it. To allow only the agent's group:
+
+```bash
+gid=$(getent group kloudview | cut -d: -f3)
+echo "net.ipv4.ping_group_range = $gid $gid" | sudo tee /etc/sysctl.d/60-kloudview-ping.conf
+sudo sysctl --system
+```
+
+The range is one contiguous span of gids, so naming only the `kloudview` gid grants nothing to other users. The agent opens a socket per echo, so the next round, within a minute, picks up the change without a restart.
 
 ## Permission boundary
 

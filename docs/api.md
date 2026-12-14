@@ -144,6 +144,14 @@ Group health includes direct members, the members of all descendant groups, and 
 
 `GET /api/v1/metrics/timeseries?minutes=60&bucketSeconds=60` returns the fleet's CPU, Memory, and Disk per bucket for the specified interval. `resourceIds=a,b,…` (at most 1000) narrows the series to those hosts, such as one group's nodes; ids the caller may not read are left out rather than refused. The network summary provides the counter delta of the last two samples as bytes/sec.
 
+After a restart the server answers before it has read the last day of samples back from the database. It first reads each resource's newest sample, so counters, rates and `increased` rules carry on from it, then reads the rest of the day while it serves; the log says `recent metrics loaded in background` with how long it took. Until then:
+
+- `/metrics/timeseries` and `/utilization` carry `"loading": true`. A series covers only the minutes since the restart, and the console says the day is still loading.
+- `/utilization` judges no node on its day's average: each node's `recommendation` is `pending` instead of `ok`, `reclaim` or `scale`, and `series` and `forecast` are empty.
+- `GET /api/v1/resources/{id}/metrics` without `from`/`to` reads the day from the database and merges what arrived since over it. If that read fails, it answers with what memory holds and `"loading": true`.
+
+A failed read of the day is logged as a warning and retried every 30 s; the server keeps serving the samples that arrive.
+
 The fleet's figures are the same computation everywhere: `/metrics/summary` with no resource (also `metrics` in the overview), each `/metrics/timeseries` bucket, and the `fleet` and `groups` rollups of `/utilization`.
 
 - Only nodes and hypervisors count. A VM, container, or process runs on a host and its load is already in that host's figures. A sample whose resource the server no longer holds, such as a pruned process's reloaded after a restart, counts nowhere.
@@ -166,7 +174,7 @@ The fleet's figures are the same computation everywhere: `/metrics/summary` with
 
 A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs only, the interfaces sysfs does not list under `/sys/devices/virtual/net`. Bridges, bonds, VLANs, taps and veths are left out, because traffic crossing them is counted again on the NIC it leaves by. An agent that sees no physical NIC reports every non-loopback interface instead. The agent also sends each physical NIC's current rate in bytes/s as the named readings `net_rx_<nic>` and `net_tx_<nic>`, for up to 8 NICs. The NIC name is lowercased, and anything other than a letter or digit becomes `_`.
 
-`GET /api/v1/resources/{id}/metrics` returns the live in-memory series. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
+`GET /api/v1/resources/{id}/metrics` returns the live in-memory series: the last hour raw and the 23 before it in 5-minute buckets. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 
 `POST /api/v1/resources/bulk` changes tags and static group membership on up to 1000 resources: `{"resourceIds": [...], "setTags": {"k": "v"}, "removeTags": ["k"], "addToGroupId": "grp-..."}`. Only tags are patched -- name, type, health, and attributes are left as the server holds them. Each resource is authorized on its own (`resources:update` for tags, plus what a tag that decides access needs, see [Scope enforcement](#scope-enforcement), `groups:update` on the group and the resource for membership), and one refused or missing resource does not stop the rest: the response lists `updated` IDs and `failed` `{id, error}`. At most 32 tag changes; keys and values are non-blank and at most 128 characters; a key cannot be both set and removed; dynamic groups are refused with 409.
 
@@ -175,6 +183,8 @@ A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs o
 In memory the server retains the last hour of samples at their original resolution and compresses everything older, up to 24 hours, into 5-minute representative values. It replaces samples with the same timestamp using the latest received value and orders out-of-order arrivals, preserving the network counter computation order while limiting memory and snapshot size as the node count grows.
 
 Metric ingestion is allowed only for enrolled resources owned by the credential's Agent. CPU, Memory, and Disk are validated to the 0–100 range, and sample timestamps are accepted only from 24 hours in the past to 5 minutes in the future relative to the server, preventing arbitrary resources and abnormal values from polluting monitoring and alert state.
+
+An agent keeps the metric requests it could not deliver and resends them later, each with the time its readings were taken. A sample no newer than the resource's latest is stored and rolled up, but alert rules do not judge it: it neither fires, resolves nor advances an `increased` rule. A VM sample's network counter is built from the sample just before it in time, so a late one does not fold an outage's traffic into one interval. The same sample sent twice is stored once, with the later copy.
 
 `POST /api/v1/agents/{id}/logs` accepts one reporting window from an agent: severity
 counters for all eight syslog priorities, and the lines worth keeping — warning and
@@ -226,6 +236,40 @@ offset derived from its own id, rather than fetching it in the same second. The 
 counts from when the build was published, so a canary already on the version before it
 became the target does not hand the fleet a window that has expired.
 
+### Collection config
+
+Some rules need the agent to collect something it does not read on its own: a `sysctl` rule's keys and a ping rule's target. The server sends them in the heartbeat response. There is no other channel and no listening port on the agent.
+
+An agent that takes collection config says so in its inventory, in a `probes` section:
+
+```json
+"probes": {"configSchema": 1, "configVersion": "5d1f0c9a7be2e410", "configError": ""}
+```
+
+`configSchema` is the newest document shape the agent reads, `configVersion` the version it applied (empty before the first), and `configError` why it refused the last document it was sent, empty when it did not. For such an agent the heartbeat response always carries `configVersion`, and carries `config` too while the inventory reports another version:
+
+```json
+{"targetVersion": "0.2.0", "releases": [], "configVersion": "5d1f0c9a7be2e410",
+ "config": {"schema": 2, "version": "5d1f0c9a7be2e410",
+   "sysctl": {"keys": ["net.ipv4.ip_forward", "vm.swappiness"]},
+   "ping": {"intervalSeconds": 60, "targets": [{"name": "core1", "address": "10.0.0.1"}, {"name": "gw", "gateway": true}]}}}
+```
+
+The server renders the document in the older of its own schema and the agent's `configSchema`. Schema 1 has `sysctl` only; schema 2 adds `ping`. An agent that reads schema 1 is sent no targets, and its node's ping rules show `agent-update`.
+
+- The document is the union of what the node's enabled rules ask, using the same scope test as rule evaluation. A node is never sent another node's keys, nor any rule ID or name. `version` is the first 16 hex digits of the SHA-256 of the rest of the document, so it changes only when what the node is asked changes. It is not stored.
+- The agent decodes it strictly: an unknown field, more than 24 KiB, a schema newer than its own, more than 128 keys, a key it would not read (see Kernel parameter rules), more than 8 ping targets, or a target outside Ping rules' bounds refuses the whole document. It holds `intervalSeconds` between 30 and 600. It keeps the config it had and reports the reason in `configError`. The reason names no key.
+- After applying a new version, or refusing one, the agent sends its inventory on that tick rather than at the five-minute cadence.
+- A document the agent refused goes out again at most once a minute for the same version, and at once when a rule changes it.
+- The config lives in the agent's memory only. After a restart the agent collects nothing extra until its first heartbeat.
+- An agent without `probes`, 0.1.0 and older, gets neither field and behaves as before.
+
+A rule write that would ask some node for more than 128 kernel parameters across its rules is refused with `400 collection_limit`. The import refuses it as a problem of that rule. The message names no other rule's keys. A node can still pass the limit by being labelled into more rules' scope; its agent then refuses the document, and the node shows why.
+
+On the node's watch list (`GET /api/v1/resources/{id}/watches`), a key the inventory does not carry has `state` `unknown` and a `reason`: `agent-update` (the agent takes no collection config), `config-pending` (it has not yet reported the current version), or `config-rejected` (it refused the document; `summary` holds its reason).
+
+What a node is asked to collect is a function of the rules and of the node's scope, so the rule-change history records who changed it, and when. A node can also enter a rule's scope through a change to its labels or group, which that history does not record. Which version an agent has applied is state on the node (`probes.configVersion`), not an event.
+
 `POST /api/v1/operation-batches` runs one operation on up to 500 agent-managed nodes: `{"type", "parameters", "reason", "targetIds", "batchSize", "maxFailures"}`. Each target becomes a child operation in the `queued` state, which agents do not claim; the server releases at most `batchSize` (1-100) at a time as earlier ones finish, and once more than `maxFailures` have failed it cancels the rest (`canceled`) and the batch is `halted`. A type that needs approval leaves the batch `awaiting_approval` until `POST /operation-batches/{id}/approve`, which approves every child under the same separation-of-duties rule as a single operation. `POST /operation-batches/{id}/abort` cancels what has not started; hosts already working finish. A batch ends `succeeded`, `partial` (failures within tolerance), `halted`, or `aborted`, and records each target's `status` and `error` itself, so its progress outlives operation history pruning. Creating needs `operations:create` on every target and approving needs `operations:approve` on every target. A batch is listed to anyone who can read one of its targets, but `targetIds` and `targets` hold only the targets the caller can read; `progress` (`total`, `queued`, `inFlight`, `succeeded`, `failed`, `canceled`) counts the whole batch without naming hosts. The newest 100 finished batches are kept; batches still running or awaiting approval are never dropped.
 
 `GET /api/v1/agents/rollout` reports whether the fleet is released and why, how many
@@ -237,6 +281,11 @@ is on, so the count is what says whether anything took it.
 that put an agent on a host and take it off again. Neither needs authentication: the
 installer takes the enrollment token as an argument, so the URL carries no secret, and
 the uninstaller touches only the host it runs on.
+
+The installer names the server's address, taken from `KLOUDVIEW_PUBLIC_URL` or else
+from the request ([deployment.md](deployment.md#behind-a-tls-ingress)). An address that
+is not a plain `http`/`https` origin is answered `400 origin_unverified`, or `500` when
+it is `KLOUDVIEW_PUBLIC_URL` that does not fit, and never with a script.
 
 An agent's ID and node ID are derived from its hostname, so hostnames must be unique
 across the fleet. Enrollment carries the host's own machine ID, and a second machine
@@ -275,6 +324,8 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
 | `nic_crc_<nic>` | count | Received frames with a bad checksum per second since the previous sample, so `> 0` means rising. A driver without `rx_crc_errors` sends none. CRC errors are also inside `nic_errors_<nic>` |
 | `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+| `ping_loss_<target>` | percent | Share of 5 ICMP echoes to the rule's probe target that got no reply. A target that answers nothing reads 100. See Ping rules |
+| `ping_rtt_<target>` | ms | Mean reply time of the echoes that came back. None when none came back |
 | `log_emerg`, `log_alert`, `log_crit`, `log_err`, `log_warning`, `log_notice`, `log_info`, `log_debug` | count | Entries the node's own journal logged at that priority within the rule's duration; container output is not counted |
 | `log_auth_failures` | count | Failed logins within the duration: sshd's `Failed password` lines, and PAM's `authentication failure` lines from every other sender (sudo, su, login), so one attempt counts once. Any local user can write such a line with `logger`, so a count is a lead, not proof, and lines the agent's rate cap dropped are not counted |
 | `log_kernel_io_errors` | count | Kernel lines containing `I/O error` within the duration |
@@ -344,9 +395,71 @@ The agent's systemd unit sets `ProtectHome=true` and `PrivateTmp=true`, which la
 
 A metric rule on one of those readings neither fires nor resolves on that node, because the reading never arrives. An alert already firing from before stays firing. The node's watch list shows the rule as `unreadable`.
 
+`journalStorage` says whether the node keeps its journal across a reboot: `persistent` when journald writes this machine's journal under `/var/log/journal`, `volatile` when it writes it under `/run/log/journal`, which a reboot empties. It is absent when the agent finds neither, and agents older than the field do not send it; the console shows both as unknown.
+
+```json
+"journalStorage": "persistent"
+```
+
 `GET /api/v1/alert-rules` returns `reportedProcesses`, `reportedPorts` (as `tcp/443`) and `reportedMounts` from the caller's visible nodes for the rule form to offer.
 
-`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port and mount rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
+### Ping rules
+
+A `ping_loss_<target>` or `ping_rtt_<target>` metric rule carries the target it measures as `probe`, and only such a rule takes one:
+
+```json
+{"name": "Core switch loss", "kind": "metric", "metric": "ping_loss_core1", "operator": ">", "threshold": 20, "duration": "3m", "severity": "warning", "enabled": true, "probe": {"name": "core1", "address": "10.0.0.1"}}
+```
+
+- `probe.name` equals the metric's `<target>`: a lowercase letter and up to 15 lowercase letters or digits.
+- `probe.address` is one IPv4 literal, unicast or loopback. `0.0.0.0`, broadcast and multicast are refused, and so are hostnames, ranges, CIDRs and IPv6: only IPv4 targets are probed.
+- `{"name": "gw", "gateway": true}`, with no address, probes the node's default gateway, read on each node from `/proc/net/route`. `gw` names nothing else. The gateway is never probed unless a rule names it.
+- One name is one target across every rule: a write that gives a known name another address is refused with `400 probe_conflict`. The message names neither the other address nor the rule that holds it. Two rules on the same name and address, such as loss and RTT, share the target.
+- A node probes at most 8 targets across the rules that apply to it, and the fleet at most 32 distinct addresses across its enabled rules (gateways not counted). A write over either is refused with `400 collection_limit`, naming no other rule's target.
+
+The targets reach the agent as the `ping` part of its collection config (schema 2, see Collection config). The agent probes them one after another every 60 seconds, off its sample loop: 5 echoes 200 ms apart, each waiting at most 1 s, so a round of 8 dead targets lasts at most 14.4 s. It uses unprivileged ICMP datagram sockets, which the kernel allows only to groups inside `net.ipv4.ping_group_range` (see `docs/agent-installation.md`). The readings rank below every reading the agent takes itself under the 64-value cap.
+
+The inventory's `probes` section gains `ping` and `unavailable`:
+
+```json
+"probes": {"configSchema": 2, "configVersion": "5d1f0c9a7be2e410", "configError": "",
+  "ping": {"state": "denied", "reason": "net.ipv4.ping_group_range is \"1 0\"; agent gid 998 is outside it"},
+  "unavailable": [{"reading": "ping_loss_gw", "reason": "no default route"}, {"reading": "ping_rtt_gw", "reason": "no default route"}]}
+```
+
+`ping.state` is `ok`, `idle` (no targets) or `denied` (the kernel refused the socket). A denied agent sends no ping reading at all, never a made-up 100% loss. The agent sends its inventory on the tick after the state changes.
+
+A ping rule is listed on the node's watch list only when its reading cannot arrive: `unknown` with `reason` `agent-update` on an agent older than schema 2, `config-pending` or `config-rejected` as for sysctl keys; `unreadable` with the agent's reason when it is denied or the reading is unavailable. Such a rule neither fires nor resolves on that node.
+
+### Kernel parameter rules
+
+A `sysctl` rule names 1 to 32 kernel parameters and the value each must hold, with no metric condition and no other kind's field:
+
+```json
+{"name": "Kernel tuning", "kind": "sysctl", "sysctls": [{"key": "vm.swappiness", "expected": "10"}, {"key": "net.ipv4.tcp_rmem", "expected": "4096 131072 6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "expected": "1"}], "duration": "0s", "severity": "warning", "enabled": true}
+```
+
+A `key` is dotted lowercase words (`a-z`, `0-9`, `_`, `-`), at least two of them, at most 128 bytes, as `sysctl` names it: `net.ipv4.conf.eth0.rp_filter`, never `net/ipv4/...` or a wildcard such as `net.ipv4.conf.*.rp_filter`. `kernel.random` and everything under it (the boot ID and entropy state) any key containing `secret`, and any key ending in `_key` (`net.ipv4.tcp_fastopen_key`) are refused, by the server and again by the agent. `expected` is at most 256 characters, not blank, with no control characters other than whitespace. A key may appear once per rule.
+
+The value is compared word by word, so the kernel's tabs and trailing newline do not count, and a word that is an integer is compared by value, so `010` matches `10`. Anything else is compared as text: `1.0` does not match `1`.
+
+The agent reads only the keys the server gives it, from `/proc/sys/<key with dots as slashes>`, at most 128 keys and 1024 bytes each, and sends them in its inventory:
+
+```json
+"sysctls": [{"key": "vm.swappiness", "value": "60"}, {"key": "net.ipv4.tcp_rmem", "value": "4096\t131072\t6291456"}, {"key": "net.bridge.bridge-nf-call-iptables", "error": "absent"}, {"key": "vm.drop_caches", "error": "unreadable"}]
+```
+
+| What the inventory says of a key | State | Alert |
+|---|---|---|
+| a `value` equal to `expected` | `match` | resolves |
+| a `value` that differs | `mismatch` | fires, summary `sysctl vm.swappiness is 60, expected 10` |
+| `error` `absent`: this kernel has no such key, such as a bridge key without `br_netfilter` loaded | `absent` | fires, summary `sysctl net.bridge.bridge-nf-call-iptables is not in this kernel, expected 1`; the console shows "Not in this kernel" (커널에 이 키가 없음). A key the agent cannot read (EACCES, e.g. some net.* keys limited by network namespace) is `unreadable` and stays unknown, so a permission problem is never shown as a missing setting |
+| `error` `unreadable` or `too long` | `unknown` | neither fires nor resolves |
+| nothing: the key is not in `sysctls`, or there is no `sysctls` | `unknown` | neither fires nor resolves |
+
+Each key raises its own alert with `unit` set to the key. Evaluation otherwise follows the other watch rules: on each inventory and heartbeat, not on an offline or silenced node, not on an inventory more than 10 minutes old. The keys reach the agent through its collection config (see Collection config). On a node whose agent is too old to take it, every key shows `unknown` with reason `agent-update`.
+
+`GET /api/v1/resources/{id}/watches` lists what the enabled service, process, port, mount and sysctl rules watch on one node, from its latest inventory. Each item has `ruleId`, `ruleName`, `kind`, `severity`, `duration`, `target`, `state` (`present` or `absent`; a service's four states; or `unknown` when the inventory has no list for the kind or arrived more than 10 minutes ago, as one item per rule without a target), `healthy`, `summary`, `firing`, and `since`, when the target was first seen down while its alert is pending or firing. A target the inventory cannot judge (missing from a truncated list, or under `mountsHidden`) has no item. A sysctl rule has one item per key, with `expected` and, when the agent read the key, `actual`, both with their words separated by one space; `state` is `match`, `mismatch`, `absent` or `unknown`, as in the table above. A metric rule whose reading is in the inventory's `unreadable` is listed too, with `kind` `metric`, `metric` the reading, `target` the mount, `state` `unreadable`, and `firing` and `since` as for the others. Other metric rules are not listed. `observedAt` is when that inventory arrived. It needs `resources:read` on the node, and lists only the rules the caller may read under `alert-rules:read`, as `GET /api/v1/alert-rules` does.
 
 A `vm-state` rule takes no condition fields: no `metric`, `operator`, `threshold` or `units`. It watches the libvirt guests on matching hypervisors and fires when the host stopped one, told apart from a stop its owner or an operator made by libvirt's reason for the state. The agent reports each guest's `state` and `stateReason`, the reason named after libvirt's `virDomain<State>Reason` enums:
 
