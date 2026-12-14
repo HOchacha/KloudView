@@ -360,3 +360,44 @@ func TestAuditPruneSettingEndsWithItsTransaction(t *testing.T) {
 		t.Fatal("the wrong row survived")
 	}
 }
+
+// An event in the document whose time is missing or unreadable must not stop
+// the move, and with it the server's start. It is kept, stamped with the time
+// of the move, and marked so a reader knows the time is not its own.
+func TestAnAuditEventWithABadTimeStillMoves(t *testing.T) {
+	database, _, ctx := openAuditTest(t, DefaultAuditRetention)
+	document := `{"audit":[
+		{"id":"good","timestamp":"2026-12-01T00:00:00Z","actor":"operator","action":"PUT","target":"/a","result":"succeeded"},
+		{"id":"missing","actor":"operator","action":"PUT","target":"/b","result":"succeeded"},
+		{"id":"broken","timestamp":"2026-13-45T99:00:00Z","actor":"operator","action":"PUT","target":"/c","result":"succeeded"},
+		{"id":"null","timestamp":null,"actor":"agent","action":"POST","target":"/d","result":"failed"}
+	]}`
+	if _, err := database.pool.Exec(ctx, `INSERT INTO kloudview_documents (kind, payload) VALUES ('state', $1)`, document); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().Add(-time.Minute)
+	if err := migratePostgres(ctx, database.pool); err != nil {
+		t.Fatalf("migration with bad times: %v", err)
+	}
+	rows, err := database.pool.Query(ctx, `SELECT id, at, coalesce(metadata->>'timestampInvalid', '') FROM audit_events ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	got := map[string]string{}
+	for rows.Next() {
+		var id, invalid string
+		var at time.Time
+		if err := rows.Scan(&id, &at, &invalid); err != nil {
+			t.Fatal(err)
+		}
+		if invalid != "" && at.Before(before) {
+			t.Errorf("%s: stamped %v, before the move", id, at)
+		}
+		got[id] = invalid
+	}
+	want := map[string]string{"good": "", "missing": "(missing)", "broken": "2026-13-45T99:00:00Z", "null": "(missing)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("moved %v, want %v", got, want)
+	}
+}

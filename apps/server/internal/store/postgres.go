@@ -145,21 +145,38 @@ CREATE TRIGGER audit_events_prune_only BEFORE DELETE ON audit_events
 DROP TRIGGER IF EXISTS audit_events_no_truncate ON audit_events;
 CREATE TRIGGER audit_events_no_truncate BEFORE TRUNCATE ON audit_events
     FOR EACH STATEMENT EXECUTE FUNCTION audit_events_append_only();
+`, `
+-- Reads an audit event's time from a state document, or NULL when it is
+-- missing or not a time. A bad value must not fail the move, and with it the
+-- server's start.
+CREATE OR REPLACE FUNCTION kloudview_audit_time(value text) RETURNS timestamptz
+LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN value::timestamptz;
+EXCEPTION WHEN others THEN
+    RETURN NULL;
+END $$;
 `}
 
 // auditFromStateDocument moves the audit events a state document still carries
 // into the audit table and takes them out of the document, in one transaction,
-// so a second run finds nothing to move. It runs on every start rather than
+// so a second run finds nothing to move. An event whose time is missing or
+// unreadable is kept, stamped with the time of the move and marked
+// timestampInvalid in its metadata: dropping it loses evidence, and the epoch
+// would put it straight under the retention sweep. It runs on every start rather than
 // once, because an older server started against the same database writes
 // audit back into the document.
 const auditFromStateDocument = `
 WITH moved AS (
     INSERT INTO audit_events (id, at, actor, machine, action, target, result, source_ip, resource_id, scope, metadata)
-    SELECT coalesce(e->>'id', ''), (e->>'timestamp')::timestamptz, coalesce(e->>'actor', ''),
+    SELECT coalesce(e->>'id', ''), coalesce(kloudview_audit_time(e->>'timestamp'), now()), coalesce(e->>'actor', ''),
            coalesce(e->>'actor', '') IN ('agent', 'anonymous'),
            coalesce(e->>'action', ''), coalesce(e->>'target', ''), coalesce(e->>'result', ''),
            coalesce(e->>'sourceIp', ''), coalesce(e#>>'{metadata,resourceId}', ''), coalesce(e#>>'{metadata,scope}', ''),
            CASE WHEN jsonb_typeof(e->'metadata') = 'object' THEN e->'metadata' ELSE '{}'::jsonb END
+             || CASE WHEN kloudview_audit_time(e->>'timestamp') IS NULL
+                     THEN jsonb_build_object('timestampInvalid', coalesce(e->>'timestamp', '(missing)'))
+                     ELSE '{}'::jsonb END
     FROM kloudview_documents d, jsonb_array_elements(d.payload->'audit') WITH ORDINALITY AS a(e, n)
     WHERE d.kind = 'state' AND jsonb_typeof(d.payload->'audit') = 'array'
     ORDER BY 2, n
