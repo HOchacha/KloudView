@@ -37,9 +37,14 @@ func main() {
 	var memory *store.Memory
 	var err error
 	if databaseURL != "" {
+		connectStarted := time.Now()
 		startupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		database, err = connectPostgres(startupCtx, databaseURL)
 		cancel()
+		if err == nil {
+			// Connecting includes the migrations, which can lock tables.
+			slog.Info("startup load step", "step", "database connected and migrated", "duration", time.Since(connectStarted).Round(time.Millisecond))
+		}
 		if err == nil {
 			memory, databaseAccess, err = database.Load(context.Background())
 		}
