@@ -127,7 +127,7 @@ func main() {
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit).WithLogHistory(database)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithAuditLog(audit).WithLogHistory(database)
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -161,6 +161,9 @@ func main() {
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
 	go func() { errors <- server.ListenAndServe() }()
+	if database != nil {
+		go loadRecentMetrics(ctx, database, memory)
+	}
 	var serverErr error
 	select {
 	case err := <-errors:
@@ -304,6 +307,34 @@ func flushLogHistory(ctx context.Context, apiServer *api.Server, memory *store.M
 	err := database.FlushLogs(ctx, memory)
 	apiServer.RecordLogFlush(err, time.Now().UTC())
 	return err
+}
+
+// recentMetricsRetry is how long a failed read of the last day waits before
+// it is tried again. Until one succeeds the server serves the samples that
+// arrive, and day-long figures fall back to the database or say they are
+// still loading.
+const recentMetricsRetry = 30 * time.Second
+
+// loadRecentMetrics reads the last day of samples back once the server is
+// serving: production spent 28s on it before answering anything.
+func loadRecentMetrics(ctx context.Context, database *store.Postgres, memory *store.Memory) {
+	for {
+		started := time.Now()
+		resources, err := database.LoadRecentMetrics(ctx, memory)
+		if err == nil {
+			slog.Info("recent metrics loaded in background", "duration", time.Since(started).Round(time.Millisecond), "resources", resources)
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		slog.Warn("recent metrics load failed; serving live samples", "error", err, "duration", time.Since(started).Round(time.Millisecond), "retryIn", recentMetricsRetry)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(recentMetricsRetry):
+		}
+	}
 }
 
 // Metric maintenance runs beside the saves. Pruning deletes what each kind no
