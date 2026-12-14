@@ -40,7 +40,14 @@ type MetricReading struct {
 	// log reports over the rule's duration, and empty for a reading a metric
 	// sample carries.
 	Source string `json:"source,omitempty"`
+	// Cumulative marks a counter that only rises until its source restarts,
+	// so a rule may ask whether it rose since the previous sample.
+	Cumulative bool `json:"cumulative,omitempty"`
 }
+
+// OperatorIncreased compares how much a cumulative reading rose since the
+// previous sample with the threshold, rather than the reading itself.
+const OperatorIncreased = "increased"
 
 // ReadingFromLogs marks a reading counted from log reports. No sample carries
 // it, so it is outside the agent's 64-value cap, and a rule on it fires as
@@ -67,10 +74,10 @@ var MetricCatalog = []MetricReading{
 	{Name: "link_down", Unit: UnitCount, Label: "NICs without link", Hint: "Physical NICs that have no carrier."},
 	{Name: "ntp_synced", Unit: UnitBool, Label: "Clock synchronized", Hint: "1 while the kernel clock is synchronized, 0 when it is not. Fire on below 1."},
 	{Name: "ntp_maxerror_ms", Unit: UnitMs, Label: "Clock error bound (ms)", Hint: "The kernel's upper bound on clock error, not the error itself."},
-	// Counters, not shares. They only rise, so "> 0" means it has happened at all.
-	{Name: "oom_kills", Unit: UnitCount, Label: "OOM kills", Hint: "Times the kernel killed something in this container. Over 0 means it has happened at all."},
-	{Name: "throttled_usec", Unit: UnitCount, Label: "CPU throttled (µs)", Hint: "Microseconds the kernel held this container off the CPU for exceeding its quota."},
-	{Name: "throttled_count", Unit: UnitCount, Label: "CPU throttled (periods)", Hint: "Periods in which this container was held off the CPU."},
+	// Counters since the container started, not shares.
+	{Name: "oom_kills", Unit: UnitCount, Label: "OOM kills", Hint: "Times the kernel killed something in this container since it started. Rose by more than 0 means it happened again.", Cumulative: true},
+	{Name: "throttled_usec", Unit: UnitCount, Label: "CPU throttled (µs)", Hint: "Microseconds the kernel held this container off the CPU for exceeding its quota.", Cumulative: true},
+	{Name: "throttled_count", Unit: UnitCount, Label: "CPU throttled (periods)", Hint: "Periods in which this container was held off the CPU.", Cumulative: true},
 	// Counts from the node's log reports, summed over the rule's duration.
 	{Name: "log_emerg", Unit: UnitCount, Label: "Journal: emergency", Hint: LogCountHint, Source: ReadingFromLogs},
 	{Name: "log_alert", Unit: UnitCount, Label: "Journal: alert", Hint: LogCountHint, Source: ReadingFromLogs},
@@ -89,6 +96,7 @@ var MetricCatalog = []MetricReading{
 	{Name: "link_", Family: true, Unit: UnitBool, Label: "NIC link, per NIC", Hint: "1 while the NIC has carrier, 0 when it does not, such as link_eth0."},
 	{Name: "nic_errors_", Family: true, Unit: UnitCount, Label: "NIC errors, per NIC", Hint: "Errors per second since the previous sample. Over 0 means they are rising."},
 	{Name: "nic_drops_", Family: true, Unit: UnitCount, Label: "NIC drops, per NIC", Hint: "Dropped packets per second since the previous sample. Over 0 means they are rising."},
+	{Name: "nic_crc_", Family: true, Unit: UnitCount, Label: "NIC CRC errors, per NIC", Hint: "Received frames with a bad checksum per second since the previous sample, a sign of a bad cable or port. Over 0 means they are rising."},
 	{Name: "net_rx_", Family: true, Unit: UnitRate, Label: "Inbound throughput, per NIC", Hint: "Inbound throughput on one physical NIC, such as net_rx_eth0."},
 	{Name: "net_tx_", Family: true, Unit: UnitRate, Label: "Outbound throughput, per NIC", Hint: "Outbound throughput on one physical NIC, such as net_tx_eth0."},
 }
