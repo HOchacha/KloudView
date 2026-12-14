@@ -43,6 +43,18 @@ test("free text inside an attribute is escaped, or it closes the attribute", () 
   assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
 });
 
+test("what an agent reports about itself is escaped in the agents table", () => {
+  // An agent sends its version, capabilities, OS label and id, so a host
+  // that is compromised writes these strings.
+  const reported = /\$\{(?![^{}]*escapeHTML)([^{}]*\b(?:version|capabilities|os)\b[^{}]*)\}|data-(?:live-agent|agent-id|agent-pick)="\$\{(?!escapeHTML)([^{}]+)\}"/g;
+  const unescaped = [];
+  source.split("\n").forEach((line, index) => {
+    if (!line.includes("data-live-agent")) return;
+    for (const match of line.matchAll(reported)) unescaped.push(`line ${index + 1}: ${match[0]}`);
+  });
+  assert.deepEqual(unescaped, [], "interpolate these through escapeHTML");
+});
+
 // A watch state comes from the server's inventory reading. One the console has
 // no label for is shown as sent, so it goes through the escape too.
 test("a watch state without a label is escaped", () => {

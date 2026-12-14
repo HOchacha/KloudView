@@ -44,6 +44,8 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/agents/{id}/operations/claim", s.requireAgentKey(agentPoll, s.claimOperation))
 	mux.Handle("PUT /api/v1/agents/{id}/operations/{operationId}", s.requireAgentKey(agentAction, s.completeOperation))
 	mux.Handle("GET /api/v1/agents", s.require("resources", "read", http.HandlerFunc(s.listAgents)))
+	mux.Handle("GET /api/v1/agents/coverage", egress(s.require("resources", "read", http.HandlerFunc(s.exportCoverage))))
+	mux.Handle("GET /api/v1/agents/outages", egress(s.require("alerts", "read", http.HandlerFunc(s.exportOutages))))
 	mux.Handle("GET /api/v1/agents/rollout", s.require("agents", "read", http.HandlerFunc(s.getRollout)))
 	mux.Handle("DELETE /api/v1/agents/{id}", s.require("agents", "delete", http.HandlerFunc(s.deleteAgent)))
 	mux.Handle("GET /api/v1/inventories", s.require("resources", "read", http.HandlerFunc(s.listInventories)))

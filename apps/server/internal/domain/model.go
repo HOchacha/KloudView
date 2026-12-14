@@ -193,7 +193,27 @@ type Alert struct {
 	// path. One rule watching several targets raises one alert per target, so
 	// a second one failing is news of its own.
 	Unit string `json:"unit,omitempty"`
+	// SilencedAt is when the alert was first silenced. It stays set after the
+	// alert resolves, so the history still says the alert was silenced.
+	SilencedAt *time.Time `json:"silencedAt,omitempty"`
+	// DeletedAt marks an alert removed from the live list. It is kept for
+	// AlertHistoryRetention, so a delete does not erase the history an
+	// export is built from.
+	DeletedAt *time.Time `json:"deletedAt,omitempty"`
 }
+
+// EndedAt is when the alert stopped being open: resolved, or deleted while it
+// was still open. Nil while it is open.
+func (a Alert) EndedAt() *time.Time {
+	if a.ResolvedAt != nil {
+		return a.ResolvedAt
+	}
+	return a.DeletedAt
+}
+
+// AlertHistoryRetention is how long a deleted alert stays in the history.
+// An inspection asks about the past year, so this covers a year and a margin.
+const AlertHistoryRetention = 400 * 24 * time.Hour
 
 type Incident struct {
 	ID          string     `json:"id"`
