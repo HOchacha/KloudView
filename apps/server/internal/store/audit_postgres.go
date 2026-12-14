@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/textclean"
 )
 
 // PostgresAudit is the audit log kept in the audit_events table. A request
@@ -67,11 +68,11 @@ func (a *PostgresAudit) write(ctx context.Context, people, machine []domain.Audi
 	for index, event := range events {
 		metadata := make(map[string]string, len(event.Metadata))
 		for name, value := range event.Metadata {
-			metadata[pgText(name)] = pgText(value)
+			metadata[textclean.Text(name)] = textclean.Text(value)
 		}
 		key := auditKey(event)
-		rows[index] = []any{pgText(event.ID), event.Timestamp, pgText(event.Actor), !event.ByPerson(), pgText(event.Action), pgText(event.Target),
-			pgText(event.Result), pgText(event.SourceIP), pgText(key.ResourceID), pgText(key.Scope), metadata}
+		rows[index] = []any{textclean.Text(event.ID), event.Timestamp, textclean.Text(event.Actor), !event.ByPerson(), textclean.Text(event.Action), textclean.Text(event.Target),
+			textclean.Text(event.Result), textclean.Text(event.SourceIP), textclean.Text(key.ResourceID), textclean.Text(key.Scope), metadata}
 	}
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {
@@ -94,13 +95,6 @@ func (a *PostgresAudit) write(ctx context.Context, people, machine []domain.Audi
 		}
 	}
 	return tx.Commit(ctx)
-}
-
-// pgText is s as Postgres text and jsonb accept it. Both refuse a NUL byte and
-// invalid UTF-8, and a request path can carry either, so one unwritable event
-// would otherwise hold every event behind it in the buffer.
-func pgText(s string) string {
-	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
 // auditPrune lets the rest of its transaction delete audit rows, which the
