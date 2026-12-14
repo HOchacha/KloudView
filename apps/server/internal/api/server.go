@@ -58,6 +58,8 @@ type Server struct {
 	canary               string
 	canarySoak           time.Duration
 	releases             releaseCache
+	// lockedPasswordMu keeps two matches for one account to one alert.
+	lockedPasswordMu sync.Mutex
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the

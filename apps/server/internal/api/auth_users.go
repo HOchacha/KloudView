@@ -69,10 +69,20 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip, username := loginIPKey(r.RemoteAddr), loginUserKey(input.Username)
-	attempt, wait, auditRefusal := s.logins.begin(ip, username)
-	if wait > 0 {
-		nameAudit(r, auditName{attempted: input.Username, unrecorded: !auditRefusal})
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+	admission := s.logins.begin(ip, username)
+	if admission.wait > 0 {
+		name := auditName{attempted: input.Username, unrecorded: !admission.auditRefusal}
+		// The answer is the same whatever the check finds: the account stays
+		// locked, and only the audit log and the alert learn of it.
+		if admission.lockedBy != nil {
+			if user, ok := s.store.UserByUsername(input.Username); ok && user.Status == "active" && auth.CheckPassword(user.PasswordHash, input.Password) {
+				name = auditName{actor: user.Username, lockedPasswordMatched: true}
+				// Off the response path, so raising it does not time the answer.
+				go s.raiseLockedPasswordAlert(user, ip, admission.lockedBy, time.Now().UTC())
+			}
+		}
+		nameAudit(r, name)
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(admission.wait.Seconds()))))
 		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many failed sign-ins, try again later")
 		return
 	}
@@ -82,11 +92,41 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
-	s.logins.succeeded(ip, username, attempt)
+	s.logins.succeeded(ip, username, admission.attempt)
 	nameAudit(r, auditName{actor: user.Username})
 	session := s.sessions.Create(user.ID, user.Username, time.Now().UTC())
 	s.setSessionCookie(w, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public()})
+}
+
+const lockedPasswordAlertPrefix = "alert-locked-password-"
+
+// raiseLockedPasswordAlert reports the correct password for a locked account
+// arriving from an address foreign to it. One alert stays open per account;
+// a later match only moves its update time, and the audit log keeps each one.
+func (s *Server) raiseLockedPasswordAlert(user domain.User, ip string, lockedBy []string, now time.Time) {
+	s.lockedPasswordMu.Lock()
+	defer s.lockedPasswordMu.Unlock()
+	prefix := lockedPasswordAlertPrefix + user.ID + "-"
+	for _, alert := range s.store.ListAlerts() {
+		if strings.HasPrefix(alert.ID, prefix) && alert.Status != "resolved" {
+			alert.UpdatedAt = now
+			s.store.PutAlert(alert)
+			return
+		}
+	}
+	alert := s.store.PutAlert(domain.Alert{
+		ID:       fmt.Sprintf("%s%d", prefix, now.UnixNano()),
+		Name:     "Correct password for locked account " + user.Username,
+		Severity: "critical",
+		Status:   "firing",
+		Summary: fmt.Sprintf("%s is locked after failed sign-ins from %s, and its correct password came from %s, which neither failed nor signed in to it before. "+
+			"The password has probably leaked: change it and look for this address in the audit log. The sign-in was refused and no session was created.",
+			user.Username, strings.Join(lockedBy, ", "), ip),
+		StartedAt: now,
+		UpdatedAt: now,
+	})
+	s.processAlertEvent(alert, "firing")
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {

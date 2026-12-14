@@ -16,6 +16,18 @@ memory, so a restart clears them. Each table holds up to 10,000 keys and drops t
 whose last failure is oldest. The audit log records a `429` once per address per 10
 minutes, not once per attempt.
 
+While a username is locked, sign-in still checks the password of an attempt from an
+address that neither failed for it in the window nor signed in to it before (its last 4
+sign-in addresses since the server started), at most 3 times per username per 10
+minutes. Locking it took 10 checked passwords, so this adds at most 3 for every 10. A
+correct password there means it has probably leaked. The answer is the same `429` with
+the same `Retry-After` either way, and the account stays locked. The audit log records
+the attempt with the account as its actor and `lockedPasswordMatched: "true"`, and a
+critical alert, `Correct password for locked account <username>`, fires with no
+resource and names the address and the ones that caused the lock. It reaches every
+notification route without a scope or selector. Further matches while it is open move
+its `updatedAt`; each is in the audit log. The password and its hash are never recorded.
+
 A path under `/api/` that matches no route answers `404` with a JSON error body, never the console's HTML.
 
 The machine-readable OpenAPI 3.1 document is `docs/openapi.json`. Use `make openapi` to regenerate it from the registered routes and `make openapi-check` to detect method/path gaps between the implementation and the specification.
