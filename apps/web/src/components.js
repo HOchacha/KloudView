@@ -1,7 +1,7 @@
 import { formatTime, getLang } from "./i18n.js";
 import { navPage } from "./navigation.js";
 import { getTheme } from "./theme.js";
-import { escapeHTML, pageOf } from "./ui.js";
+import { escapeHTML, pageOf, PAGE_SIZE } from "./ui.js";
 
 // Feather-style inline SVG icon set (currentColor stroke, no external deps).
 const ICON_PATHS = {
@@ -106,6 +106,15 @@ const AUDIT_ACTIONS = [
   ["PUT", "PUT"],
   ["DELETE", "DELETE"],
 ];
+
+// The query for the audit page the filter bar shows. Every fetch of the page
+// builds it here, so the rows always match the chips that are lit.
+export function auditEventsQuery({ offset = 0, actor = "", action = "" }) {
+  const parameters = new URLSearchParams({ limit: PAGE_SIZE, offset });
+  if (actor) parameters.set("actor", actor);
+  if (action) parameters.set("action", action);
+  return "/api/v1/audit-events?" + parameters.toString();
+}
 
 export function auditFilterBar(actor, action) {
   const chip = (attribute, current) => ([value, label]) =>
