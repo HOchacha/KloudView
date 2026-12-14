@@ -664,7 +664,14 @@ type LogLine struct {
 	Unit     string    `json:"unit"`
 	Message  string    `json:"message"`
 	Repeat   int       `json:"repeat,omitempty"`
+	// Seq is the order the server received the line in, across every node.
+	// The history writer copies what is past the last sequence it committed.
+	Seq uint64 `json:"-"`
 }
+
+// LogPriorityNames are the syslog priorities as the agent names them in its
+// counters, indexed by priority.
+var LogPriorityNames = [8]string{"emerg", "alert", "crit", "err", "warning", "notice", "info", "debug"}
 
 // LogCounters is one node's log volume by severity over a reporting window.
 // Counting every severity is what makes "is this normal" answerable; Dropped

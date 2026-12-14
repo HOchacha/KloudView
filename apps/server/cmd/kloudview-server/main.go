@@ -127,7 +127,8 @@ func main() {
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak())
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithAuditLog(audit).WithLogHistory(database)
+		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -142,13 +143,18 @@ func main() {
 			persist(ctx, apiServer, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
-	var auditDone chan struct{}
+	var auditDone, logHistoryDone chan struct{}
 	if database != nil {
 		go maintainMetrics(ctx, database)
 		auditDone = make(chan struct{})
 		go func() {
 			defer close(auditDone)
 			maintainAudit(ctx, audit)
+		}()
+		logHistoryDone = make(chan struct{})
+		go func() {
+			defer close(logHistoryDone)
+			writeLogHistory(ctx, apiServer, memory, database)
 		}()
 	}
 	errors := make(chan error, 1)
@@ -181,6 +187,12 @@ func main() {
 		<-auditDone
 		if err := audit.Flush(finalSaveCtx); err != nil {
 			slog.Error("audit flush failed", "error", err)
+		}
+	}
+	if logHistoryDone != nil {
+		<-logHistoryDone
+		if err := flushLogHistory(context.Background(), apiServer, memory, database, 10*time.Second); err != nil {
+			slog.Error("log history write failed", "error", err)
 		}
 	}
 	if serverErr != nil {
@@ -256,6 +268,43 @@ func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, a
 	}
 }
 
+// The log history is written on its own clock and connection, never inside
+// the state save: a slow or stuck log write must not delay a save, and its
+// failure is not a failed save. Each write gets logFlushTimeout; what it did
+// not write is retried on the next tick.
+const (
+	logFlushInterval = 5 * time.Second
+	logFlushTimeout  = 30 * time.Second
+)
+
+func writeLogHistory(ctx context.Context, apiServer *api.Server, memory *store.Memory, database *store.Postgres) {
+	ticker := time.NewTicker(logFlushInterval)
+	defer ticker.Stop()
+	reportedLost := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if err := flushLogHistory(ctx, apiServer, memory, database, logFlushTimeout); err != nil && ctx.Err() != nil {
+			return
+		}
+		if lost := memory.LogHistoryLost(); lost > reportedLost {
+			slog.Warn("log lines aged out of memory before the database took them", "total", lost)
+			reportedLost = lost
+		}
+	}
+}
+
+func flushLogHistory(ctx context.Context, apiServer *api.Server, memory *store.Memory, database *store.Postgres, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := database.FlushLogs(ctx, memory)
+	apiServer.RecordLogFlush(err, time.Now().UTC())
+	return err
+}
+
 // Metric maintenance runs beside the saves. Pruning deletes what each kind no
 // longer keeps and runs hourly. The full rollup sweep repairs what the
 // per-save rollup cannot reach; it reads the whole raw window, which on a
@@ -278,6 +327,9 @@ func maintainMetrics(ctx context.Context, database *store.Postgres) {
 		case <-timer.C:
 		}
 		started := time.Now()
+		if err := database.PruneLogs(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("log pruning failed", "error", err)
+		}
 		if err := database.PruneMetrics(ctx); err != nil && ctx.Err() == nil {
 			slog.Warn("metric pruning incomplete", "error", err, "duration", time.Since(started).Round(time.Second))
 		} else if ctx.Err() == nil {
@@ -371,7 +423,8 @@ func connectPostgres(ctx context.Context, databaseURL string) (*store.Postgres, 
 				database.Close()
 				return nil, err
 			}
-			return database.WithRetention(defaults.RawDays, defaults.RollupDays, getenvInt("KLOUDVIEW_METRIC_ROLLUP_SECONDS", 60)).WithKindRetention(policy.ByKind), nil
+			return database.WithRetention(defaults.RawDays, defaults.RollupDays, getenvInt("KLOUDVIEW_METRIC_ROLLUP_SECONDS", 60)).WithKindRetention(policy.ByKind).
+				WithLogRetention(getenvInt("KLOUDVIEW_LOG_RETENTION_DAYS", store.DefaultLogRetentionDays)), nil
 		}
 		lastErr = err
 		select {

@@ -22,7 +22,12 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "version": s.version, "reason": "state save failing"})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": s.version})
+		body := map[string]string{"status": "ok", "version": s.version}
+		// Named, but not unhealthy: log history is behind, state is not.
+		if s.logHistoryFailing() {
+			body["logHistory"] = "write failing"
+		}
+		writeJSON(w, http.StatusOK, body)
 	})
 	// Authentication (public) and user management (RBAC-gated).
 	mux.HandleFunc("POST /api/v1/auth/login", s.login)

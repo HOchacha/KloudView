@@ -39,7 +39,9 @@ type Server struct {
 	storageHealth      func(context.Context) error
 	saveMu             sync.Mutex
 	saveHealth         saveHealth
+	logFlushHealth     logFlushHealth
 	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
+	logHistory         LogHistory
 	notificationClient *http.Client
 	overviewCacheMu    sync.RWMutex
 	// ignoredLabels remembers which agent labels were refused, to log each once.
@@ -105,6 +107,20 @@ func (s *Server) WithStorageHealth(check func(context.Context) error) *Server {
 // one. Without it the metric endpoint only reaches back as far as memory holds.
 func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)) *Server {
 	s.metricHistory = read
+	return s
+}
+
+// LogHistory is where streamed lines and counts are kept past a restart.
+type LogHistory interface {
+	LogLines(ctx context.Context, allowed map[string]bool, from, to time.Time, limit int) ([]domain.LogLine, error)
+	LogCounters(ctx context.Context, allowed map[string]bool, from, to time.Time) ([]domain.LogCounters, error)
+	LogRetention() time.Duration
+}
+
+// WithLogHistory makes the log endpoints read the database rather than
+// memory. Without it they read the day memory holds since the last start.
+func (s *Server) WithLogHistory(history LogHistory) *Server {
+	s.logHistory = history
 	return s
 }
 

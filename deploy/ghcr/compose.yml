@@ -73,6 +73,8 @@ services:
       KLOUDVIEW_METRIC_ROLLUP_SECONDS: ${KLOUDVIEW_METRIC_ROLLUP_SECONDS:-60}
       # Per-kind metric retention; empty keeps the built-in table.
       KLOUDVIEW_METRIC_RETENTION: ${KLOUDVIEW_METRIC_RETENTION:-}
+      # Days streamed log lines and their per-minute counts are kept.
+      KLOUDVIEW_LOG_RETENTION_DAYS: ${KLOUDVIEW_LOG_RETENTION_DAYS:-14}
       # Audit log: days kept, then the most kept of people's events and of
       # agents' and unauthenticated callers'. Empty keeps 365 / 25000 / 5000.
       KLOUDVIEW_AUDIT_RETENTION_DAYS: ${KLOUDVIEW_AUDIT_RETENTION_DAYS:-}

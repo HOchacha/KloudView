@@ -125,6 +125,22 @@ test("attributes translate through patterns, not only exact entries", () => {
   assert.deepEqual(attrs, { title: "최종 갱신 14:17:29", "aria-label": "테마" });
 });
 
+test("the log page's history controls have Korean", () => {
+  const strings = [
+    "Last 7 days",
+    "Last 14 days",
+    "Custom range",
+    "From",
+    "To",
+    "The log history cannot be read right now. Showing what this server has held in memory since it started.",
+    "Only logins and kernel activity stream in as lines. The counts beside the list are every entry the node logged in this window — read the rest from the node. Kept for 14 days.",
+  ];
+  const ko = inLang("ko", () => strings.map(translateLive));
+  assert.equal(ko[1], "최근 14일");
+  assert.match(ko[6], /14일 동안 보관합니다\.$/);
+  for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
+});
+
 test("the inspection export dialogs have Korean", () => {
   const strings = [
     "Export history",

@@ -110,6 +110,13 @@ export const state = {
   workloadQuery: "",
   logCapture: null,
   logWindowMinutes: 60,
+  // A date range read from the server's history, as datetime-local values.
+  // Empty from means the window above, counted back from now.
+  logFrom: "",
+  logTo: "",
+  // Days the server keeps lines and counts; 0 when it keeps them in memory only.
+  logHistoryDays: 0,
+  logHistoryDown: false,
   liveLogLines: [],
   liveLogCounters: [],
   userQuery: "",
