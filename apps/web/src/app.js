@@ -674,7 +674,7 @@ function liveResourceDetailPage() {
   const watchState = (w) =>
     w.state === "unknown"
       ? ["unknown", "Not reported by this agent"]
-      : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || w.state];
+      : [w.healthy ? "ok" : w.firing ? "critical" : "warn", WATCH_STATES[w.state] || escapeHTML(w.state)];
   const watchesTab = card(
     "Watched targets",
     `<div class="table-wrap"><table class="table"><thead><tr><th>Target</th><th>Rule</th><th>State</th><th>Since</th></tr></thead><tbody>${
