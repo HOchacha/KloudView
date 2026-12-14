@@ -38,6 +38,7 @@ type Server struct {
 	storageHealth      func(context.Context) error
 	saveMu             sync.Mutex
 	saveHealth         saveHealth
+	logFlushHealth     logFlushHealth
 	metricHistory      func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
 	logHistory         LogHistory
 	notificationClient *http.Client

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -139,8 +138,14 @@ func main() {
 			persist(ctx, apiServer, memory, accessEngine, database, statePath, accessPath)
 		}()
 	}
+	var logHistoryDone chan struct{}
 	if database != nil {
 		go maintainMetrics(ctx, database)
+		logHistoryDone = make(chan struct{})
+		go func() {
+			defer close(logHistoryDone)
+			writeLogHistory(ctx, apiServer, memory, database)
+		}()
 	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
@@ -167,6 +172,12 @@ func main() {
 	defer cancelFinalSave()
 	if err := saveState(finalSaveCtx, memory, accessEngine, database, statePath, accessPath); err != nil {
 		slog.Error("state save failed", "error", err)
+	}
+	if logHistoryDone != nil {
+		<-logHistoryDone
+		if err := flushLogHistory(context.Background(), apiServer, memory, database, 10*time.Second); err != nil {
+			slog.Error("log history write failed", "error", err)
+		}
 	}
 	if serverErr != nil {
 		os.Exit(1)
@@ -218,7 +229,7 @@ func loadState(path string) (*store.Memory, error) {
 func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, accessEngine *access.Engine, database *store.Postgres, path, accessPath string) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
-	reportedDrops, reportedLost := 0, 0
+	reportedDrops := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -237,12 +248,45 @@ func persist(ctx context.Context, apiServer *api.Server, memory *store.Memory, a
 				slog.Warn("metric samples dropped: the write queue is full", "total", dropped)
 				reportedDrops = dropped
 			}
-			if lost := memory.LogHistoryLost(); lost > reportedLost {
-				slog.Warn("log lines aged out of memory before the database took them", "total", lost)
-				reportedLost = lost
-			}
 		}
 	}
+}
+
+// The log history is written on its own clock and connection, never inside
+// the state save: a slow or stuck log write must not delay a save, and its
+// failure is not a failed save. Each write gets logFlushTimeout; what it did
+// not write is retried on the next tick.
+const (
+	logFlushInterval = 5 * time.Second
+	logFlushTimeout  = 30 * time.Second
+)
+
+func writeLogHistory(ctx context.Context, apiServer *api.Server, memory *store.Memory, database *store.Postgres) {
+	ticker := time.NewTicker(logFlushInterval)
+	defer ticker.Stop()
+	reportedLost := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if err := flushLogHistory(ctx, apiServer, memory, database, logFlushTimeout); err != nil && ctx.Err() != nil {
+			return
+		}
+		if lost := memory.LogHistoryLost(); lost > reportedLost {
+			slog.Warn("log lines aged out of memory before the database took them", "total", lost)
+			reportedLost = lost
+		}
+	}
+}
+
+func flushLogHistory(ctx context.Context, apiServer *api.Server, memory *store.Memory, database *store.Postgres, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := database.FlushLogs(ctx, memory)
+	apiServer.RecordLogFlush(err, time.Now().UTC())
+	return err
 }
 
 // Metric maintenance runs beside the saves. Pruning deletes what each kind no
@@ -294,13 +338,7 @@ func saveState(ctx context.Context, memory *store.Memory, accessEngine *access.E
 		if err != nil {
 			return err
 		}
-		// Logs are written apart from the state, so a failure in one never
-		// holds up the other; what was not written is retried next time.
-		saveErr := database.Save(ctx, memory, accessData)
-		if err := database.FlushLogs(ctx, memory); err != nil {
-			saveErr = errors.Join(saveErr, fmt.Errorf("log history: %w", err))
-		}
-		return saveErr
+		return database.Save(ctx, memory, accessData)
 	}
 	if path != "" {
 		if err := memory.Save(path); err != nil {

@@ -82,3 +82,40 @@ func (s *Server) saveFailing() bool {
 	defer s.saveMu.Unlock()
 	return s.saveHealth.failures >= saveFailuresReported
 }
+
+// logFlushHealth is the log history writer's record, kept apart from the
+// state saves': a log write that fails loses log history, not state, so it
+// never makes healthz fail or the heartbeat say the server is not saving.
+type logFlushHealth struct {
+	failures int
+	since    time.Time
+}
+
+// RecordLogFlush takes the outcome of each log history write. A run of
+// failures is logged when it starts and when it ends, and healthz names it
+// once it reaches saveFailuresReported.
+func (s *Server) RecordLogFlush(err error, now time.Time) {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	health := &s.logFlushHealth
+	if err != nil {
+		health.failures++
+		if health.failures == 1 {
+			health.since = now
+			slog.Warn("log history write failing", "error", err)
+		}
+		return
+	}
+	if health.failures > 0 {
+		slog.Info("log history write recovered", "failures", health.failures, "duration", now.Sub(health.since).Round(time.Second))
+	}
+	*health = logFlushHealth{}
+}
+
+// logHistoryFailing reports a run of failed log history writes long enough
+// to report.
+func (s *Server) logHistoryFailing() bool {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	return s.logFlushHealth.failures >= saveFailuresReported
+}
