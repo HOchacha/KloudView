@@ -254,7 +254,7 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 `GET /api/v1/audit-events` supports `limit` and `offset`. The default limit is 200 and the maximum is 1000; the response includes `total`, `offset`, `limit`, and an optional `nextOffset`.
 
-`actor` narrows to one actor by name, or to `people` for every signed-in person (neither `agent` nor `anonymous`). `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
+`actor` narrows to one actor by name, or to `people` for every person: signed-in actors (neither `agent` nor `anonymous`) and refused sign-ins that named an account. `action` narrows to one HTTP method, `POST`, `PUT` or `DELETE`. `total` counts what matches.
 
 Agent routes each declare what the log keeps once the agent's credential is accepted. Routine reports (heartbeat, metrics, inventory, logs) are recorded only when they fail. A work poll is recorded only when it hands out work. Completing an operation or a terminal command is always recorded. A refused agent credential is recorded on every route, as `anonymous`.
 
@@ -262,7 +262,7 @@ Events are kept 90 days. People's events and machine events (`agent`, `anonymous
 
 User mutation events record the approved request scope, and Agent events record the enrolled node ID. On query, each event is re-evaluated against the current user's `audit:read` permission and scope. Events carrying neither scope nor resource information can only be queried under the Global scope.
 
-An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet.
+An actor is the signed-in subject, `agent` when an agent credential was accepted, and `anonymous` otherwise - a request that proved nothing is never attributed to the fleet. A sign-in or sign-out is recorded under the account it signed in or out. A refused sign-in stays `anonymous` and keeps the username it gave, trimmed to 64 characters, in `metadata.attemptedUser`; it is filed with people's events and counts against their cap. The password is never recorded.
 
 Reads are not recorded, and neither is a work poll that found nothing: an agent claims terminal and operation work every few seconds, and recording the empty answers would push what people did out of the log.
 
