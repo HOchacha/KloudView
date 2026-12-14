@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -158,5 +159,37 @@ func TestAnEmptyGuestListResolvesNothing(t *testing.T) {
 	f.reportVMs("qemu-died=shut off/crashed", "up=running/booted")
 	if got := f.allVMAlerts(); len(got) != 1 || got[0].Status != "firing" || got[0].ID != alerts[0].ID {
 		t.Fatalf("after the full list again: %+v, want the same alert still firing", got)
+	}
+}
+
+// Maintenance mode is a silence on the guest, and the guest reads
+// "maintenance" for as long as it runs: neither a crash reading on the metric
+// path nor the next inventory regrades it out of maintenance.
+func TestAGuestInMaintenanceStaysInMaintenanceThroughEveryReading(t *testing.T) {
+	f := newServiceFixture(t)
+	f.reportVMs("web-01=running/booted")
+	id := stableID(string(domain.ResourceVM), f.agent.Agent.NodeID+"-web-01")
+	start, end := window()
+	if got := f.call(http.MethodPost, "/api/v1/alert-silences", `{"name":"Patch web-01","resourceIds":["`+id+`"],"startsAt":"`+start+`","endsAt":"`+end+`"}`); got.Code != http.StatusCreated {
+		t.Fatalf("maintenance = %d %s", got.Code, got.Body.String())
+	}
+	health := func() domain.Health {
+		t.Helper()
+		var resource domain.Resource
+		if err := json.Unmarshal(f.call(http.MethodGet, "/api/v1/resources/"+id, "").Body.Bytes(), &resource); err != nil {
+			t.Fatal(err)
+		}
+		return resource.Health
+	}
+
+	if got := f.call(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/vm-metrics", `{"nodeId":"`+f.agent.Agent.NodeID+`","items":[{"name":"web-01","state":"shut off","stateReason":"crashed"}]}`); got.Code != http.StatusAccepted {
+		t.Fatalf("vm-metrics = %d %s", got.Code, got.Body.String())
+	}
+	if got := health(); got != domain.HealthMaintenance {
+		t.Fatalf("after a crash reading: %q, want maintenance", got)
+	}
+	f.reportVMs("web-01=shut off/crashed")
+	if got := health(); got != domain.HealthMaintenance {
+		t.Fatalf("after the next inventory: %q, want maintenance", got)
 	}
 }
