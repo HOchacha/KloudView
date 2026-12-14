@@ -21,6 +21,7 @@ type vmMetricsRequest struct {
 	Items     []struct {
 		Name             string  `json:"name"`
 		State            string  `json:"state"`
+		StateReason      string  `json:"stateReason"`
 		VCPUs            int     `json:"vcpus"`
 		CPUPercent       float64 `json:"cpuPercent"`
 		MemoryBytes      uint64  `json:"memoryBytes"`
@@ -90,8 +91,17 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 		setAttribute(resource.Attributes, "diskReadBytes", item.DiskReadBytes)
 		setAttribute(resource.Attributes, "diskWriteBytes", item.DiskWriteBytes)
 		setAttribute(resource.Attributes, "vcpus", uint64(max(item.VCPUs, 0)))
+		// The state arrives every tick and inventory every five minutes, so
+		// the grade follows the state here or a crashed guest would read
+		// healthy for up to five minutes.
 		if item.State != "" {
 			resource.Attributes["state"] = item.State
+			if item.StateReason != "" {
+				resource.Attributes["stateReason"] = item.StateReason
+			} else {
+				delete(resource.Attributes, "stateReason")
+			}
+			resource.Health = domain.ObserveVM(item.State, item.StateReason).Health
 		}
 		s.store.UpsertResource(resource)
 		accepted++

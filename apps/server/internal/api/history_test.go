@@ -135,10 +135,10 @@ func TestTerminatedResourcesLeaveTheLiveViews(t *testing.T) {
 
 // A zombie is a child the parent has not reaped, which clears on its own.
 func TestZombieProcessIsAWarningNotCritical(t *testing.T) {
-	if got := inventoryHealth(map[string]any{"state": "Z (zombie)"}); got != domain.HealthWarning {
+	if got := inventoryHealth(domain.ResourceProcess, map[string]any{"state": "Z (zombie)"}); got != domain.HealthWarning {
 		t.Fatalf("zombie health = %q, want warning", got)
 	}
-	if got := inventoryHealth(map[string]any{"state": "dead"}); got != domain.HealthCritical {
+	if got := inventoryHealth(domain.ResourceProcess, map[string]any{"state": "dead"}); got != domain.HealthCritical {
 		t.Fatalf("dead health = %q, want critical", got)
 	}
 }
