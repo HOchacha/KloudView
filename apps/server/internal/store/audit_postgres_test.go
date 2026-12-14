@@ -443,3 +443,12 @@ func TestAnAuditEventWithABadTimeStillMoves(t *testing.T) {
 		t.Fatalf("moved %v, want %v", got, want)
 	}
 }
+
+// The refused cap's index arrives as its own migration, so a database that
+// already ran the audit table's migration gets it too.
+func TestTheRefusedSignInIndexReachesAMigratedDatabase(t *testing.T) {
+	database, _, ctx := openAuditTest(t, DefaultAuditRetention)
+	if got := count(t, database, ctx, `SELECT count(*) FROM pg_indexes WHERE schemaname = current_schema() AND indexname = 'audit_events_refused_seq'`); got != 1 {
+		t.Fatalf("audit_events_refused_seq indexes = %d, want 1", got)
+	}
+}

@@ -127,9 +127,6 @@ CREATE INDEX IF NOT EXISTS audit_events_people_at ON audit_events (at DESC, seq 
 CREATE INDEX IF NOT EXISTS audit_events_actor_at ON audit_events (actor, at DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS audit_events_action_at ON audit_events (lower(action), at DESC, seq DESC);
 CREATE INDEX IF NOT EXISTS audit_events_machine_seq ON audit_events (seq) WHERE machine;
--- A person's event by an anonymous caller is a refused sign-in that named an
--- account (domain.AuditEvent.RefusedSignIn), capped apart like machine rows.
-CREATE INDEX IF NOT EXISTS audit_events_refused_seq ON audit_events (seq) WHERE NOT machine AND actor = 'anonymous';
 `, `
 -- No statement changes an audit row or empties the table. A delete passes only
 -- in a transaction that set kloudview.audit_prune, which the server's two
@@ -161,6 +158,10 @@ BEGIN
 EXCEPTION WHEN others THEN
     RETURN NULL;
 END $$;
+`, `
+-- A person's event by an anonymous caller is a refused sign-in that named an
+-- account (domain.AuditEvent.RefusedSignIn), capped apart like machine rows.
+CREATE INDEX IF NOT EXISTS audit_events_refused_seq ON audit_events (seq) WHERE NOT machine AND actor = 'anonymous';
 `}
 
 // auditFromStateDocument moves the audit events a state document still carries
