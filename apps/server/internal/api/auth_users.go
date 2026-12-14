@@ -2,7 +2,9 @@ package api
 
 import (
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,12 +68,21 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	ip, username := loginIPKey(r.RemoteAddr), loginUserKey(input.Username)
+	attempt, wait, auditRefusal := s.logins.begin(ip, username)
+	if wait > 0 {
+		nameAudit(r, auditName{attempted: input.Username, unrecorded: !auditRefusal})
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		writeError(w, http.StatusTooManyRequests, "too_many_attempts", "too many failed sign-ins, try again later")
+		return
+	}
 	user, ok := s.store.UserByUsername(input.Username)
 	if !ok || user.Status != "active" || !auth.CheckPassword(user.PasswordHash, input.Password) {
 		nameAudit(r, auditName{attempted: input.Username})
 		writeError(w, http.StatusUnauthorized, "invalid_credentials", "invalid username or password")
 		return
 	}
+	s.logins.succeeded(ip, username, attempt)
 	nameAudit(r, auditName{actor: user.Username})
 	session := s.sessions.Create(user.ID, user.Username, time.Now().UTC())
 	s.setSessionCookie(w, session.Token, session.ExpiresAt)
