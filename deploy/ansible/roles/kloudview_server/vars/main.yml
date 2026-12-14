@@ -14,3 +14,6 @@ kloudview_server_env_managed:
   - KLOUDVIEW_AGENT_TARGET_VERSION
   - KLOUDVIEW_AGENT_CANARY
   - KLOUDVIEW_AGENT_CANARY_SOAK
+# What env.j2 writes after its own keys: the PostgreSQL settings, each
+# replaced by an extra setting of the same name, and the extra settings.
+kloudview_server_env_written: "{{ kloudview_server_postgres_settings | combine(kloudview_server_env_extra) }}"

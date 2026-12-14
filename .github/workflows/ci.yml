@@ -94,10 +94,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Shellcheck
-        run: shellcheck -S warning deploy/ghcr/kv-reload.sh deploy/ghcr/kv-remote.sh deploy/ghcr/test/run-tests.sh deploy/ghcr/test/setup.sh
+        run: shellcheck -S warning deploy/ghcr/kv-reload.sh deploy/ghcr/kv-remote.sh deploy/ghcr/test/run-tests.sh deploy/ghcr/test/setup.sh deploy/test/postgres-settings.sh
       # kv-reload and kv-remote against fake docker, curl, ssh and sudo.
       - name: Scenario tests
         run: bash deploy/ghcr/test/run-tests.sh
+      # The PostgreSQL settings' defaults, alike in compose, ansible and docs.
+      - name: PostgreSQL settings agree
+        run: bash deploy/test/postgres-settings.sh
 
   ansible:
     runs-on: ubuntu-latest
