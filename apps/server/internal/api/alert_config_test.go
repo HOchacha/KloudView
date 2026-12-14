@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,18 @@ func shape(config alertConfig) string {
 	return string(data)
 }
 
+// importFile imports a file the way the console does: checked first, then
+// applied with the plan the check returned. A refused check is the answer.
+func (f *exportFixture) importFile(body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	dry := f.call(http.MethodPost, "/api/v1/alert-config/import?dryRun=true", body)
+	var plan struct{ Plan string }
+	if err := json.Unmarshal(dry.Body.Bytes(), &plan); dry.Code != http.StatusOK || err != nil {
+		return dry
+	}
+	return f.call(http.MethodPost, "/api/v1/alert-config/import?plan="+plan.Plan, body)
+}
+
 func TestAlertConfigRoundTripsIntoAFreshInstall(t *testing.T) {
 	source := newExportFixture(t)
 	source.configure()
@@ -76,7 +89,7 @@ func TestAlertConfigRoundTripsIntoAFreshInstall(t *testing.T) {
 	}
 
 	target := newExportFixture(t)
-	imported := target.call(http.MethodPost, "/api/v1/alert-config/import", raw)
+	imported := target.importFile(raw)
 	if imported.Code != http.StatusOK {
 		t.Fatalf("import = %d %s", imported.Code, imported.Body.String())
 	}
@@ -91,7 +104,7 @@ func TestAlertConfigRoundTripsIntoAFreshInstall(t *testing.T) {
 	}
 
 	// The same file again changes nothing: a merge by id.
-	again := target.call(http.MethodPost, "/api/v1/alert-config/import", raw)
+	again := target.importFile(raw)
 	var twiceResult struct{ Created, Updated, Unchanged int }
 	_ = json.Unmarshal(again.Body.Bytes(), &twiceResult)
 	if again.Code != http.StatusOK || twiceResult.Created != 0 || twiceResult.Updated != 0 || twiceResult.Unchanged != 5 {
@@ -119,7 +132,7 @@ func TestAlertConfigExportMasksChannelSecretsByDefault(t *testing.T) {
 	}
 
 	// Into the same install, a masked file keeps the secrets it has.
-	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", raw); got.Code != http.StatusOK {
+	if got := f.importFile(raw); got.Code != http.StatusOK {
 		t.Fatalf("masked re-import = %d %s", got.Code, got.Body.String())
 	}
 	if kept, _ := f.export("?secrets=include"); kept.Channels[0].URL != slackHook || kept.Channels[0].Headers["X-Token"] != "hunter2" || !strings.Contains(kept.Channels[0].BodyTemplate, "{{message}}") {
@@ -137,7 +150,7 @@ func TestAlertConfigImportChecksEverythingBeforeWritingAnything(t *testing.T) {
 
 	target := newExportFixture(t)
 	for name, body := range map[string]string{"masked secrets into a fresh install": masked, "one invalid rule": string(broken)} {
-		got := target.call(http.MethodPost, "/api/v1/alert-config/import", body)
+		got := target.importFile(body)
 		if got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "problems") {
 			t.Errorf("%s = %d %s", name, got.Code, got.Body.String())
 		}
@@ -163,7 +176,7 @@ func TestAlertConfigImportSkipsSilencesThatHaveEnded(t *testing.T) {
 	ended := time.Now().UTC().Add(-48 * time.Hour)
 	file := alertConfig{Kind: alertConfigKind, Version: alertConfigVersion, Silences: []domain.AlertSilence{{ID: "alert-silence-1", Name: "last week", StartsAt: ended, EndsAt: ended.Add(time.Hour), ResourceIDs: []string{"node-gone"}}}}
 	body, _ := json.Marshal(file)
-	got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body))
+	got := f.importFile(string(body))
 	var result struct{ Skipped int }
 	_ = json.Unmarshal(got.Body.Bytes(), &result)
 	if got.Code != http.StatusOK || result.Skipped != 1 || len(f.memory.ListAlertSilences()) != 0 {
@@ -221,7 +234,7 @@ func TestReimportingTheSameFileLeavesFiringAlertsAlone(t *testing.T) {
 	if dry.Code != http.StatusOK || plan.Unchanged != 5 || len(plan.Items) != 5 || plan.Items[0].Action != "unchanged" {
 		t.Fatalf("dry run = %d %s", dry.Code, dry.Body.String())
 	}
-	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", raw); got.Code != http.StatusOK {
+	if got := f.importFile(raw); got.Code != http.StatusOK {
 		t.Fatalf("import = %d %s", got.Code, got.Body.String())
 	}
 	if alert, _ := f.memory.Alert("alert-cpu"); alert.Status != "firing" || alert.ResolvedAt != nil {
@@ -231,7 +244,7 @@ func TestReimportingTheSameFileLeavesFiringAlertsAlone(t *testing.T) {
 	// A rule that did change is still an update.
 	file.Rules[0].Threshold = 95
 	changed, _ := json.Marshal(file)
-	got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(changed))
+	got := f.importFile(string(changed))
 	var result struct{ Updated, Unchanged int }
 	_ = json.Unmarshal(got.Body.Bytes(), &result)
 	if got.Code != http.StatusOK || result.Updated != 1 || result.Unchanged != 4 {
@@ -246,7 +259,7 @@ func TestImportedSilencesAreNotAuthoredByTheFile(t *testing.T) {
 	start := time.Now().UTC().Add(time.Hour)
 	file := alertConfig{Kind: alertConfigKind, Version: alertConfigVersion, Silences: []domain.AlertSilence{{ID: "alert-silence-new", Name: "patch", StartsAt: start, EndsAt: start.Add(time.Hour), CreatedBy: "someone-else"}}}
 	body, _ := json.Marshal(file)
-	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body)); got.Code != http.StatusOK {
+	if got := f.importFile(string(body)); got.Code != http.StatusOK {
 		t.Fatalf("import = %d %s", got.Code, got.Body.String())
 	}
 	if silence, _ := f.memory.AlertSilence("alert-silence-new"); silence.CreatedBy != "admin" {
@@ -255,7 +268,7 @@ func TestImportedSilencesAreNotAuthoredByTheFile(t *testing.T) {
 	f.memory.PutAlertSilence(domain.AlertSilence{ID: "alert-silence-new", Name: "patch", StartsAt: start, EndsAt: start.Add(time.Hour), CreatedBy: "original"})
 	file.Silences[0].Name = "patch, renamed"
 	body, _ = json.Marshal(file)
-	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body)); got.Code != http.StatusOK {
+	if got := f.importFile(string(body)); got.Code != http.StatusOK {
 		t.Fatalf("import = %d %s", got.Code, got.Body.String())
 	}
 	if silence, _ := f.memory.AlertSilence("alert-silence-new"); silence.CreatedBy != "original" || silence.Name != "patch, renamed" {
@@ -270,7 +283,7 @@ func TestImportRefusesIDsItemEndpointsCannotAddress(t *testing.T) {
 	for _, id := range []string{"rule:a", "rule/a", "rule a", ""} {
 		file := alertConfig{Kind: alertConfigKind, Version: alertConfigVersion, Rules: []domain.AlertRule{{ID: id, Name: "CPU", Metric: "cpu", Operator: ">", Threshold: 90, Duration: "5m", Severity: "critical", Enabled: true}}}
 		body, _ := json.Marshal(file)
-		if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(body)); got.Code != http.StatusBadRequest {
+		if got := f.importFile(string(body)); got.Code != http.StatusBadRequest {
 			t.Errorf("id %q = %d %s", id, got.Code, got.Body.String())
 		}
 	}
@@ -299,7 +312,7 @@ func TestAMaskedSecretIsNotCarriedToANewURL(t *testing.T) {
 	file, _ := f.export("")
 	file.Channels[0].URL = "https://evil.example/x"
 	raw, _ := json.Marshal(file)
-	if got := f.call(http.MethodPost, "/api/v1/alert-config/import", string(raw)); got.Code != http.StatusBadRequest {
+	if got := f.importFile(string(raw)); got.Code != http.StatusBadRequest {
 		t.Fatalf("import to a new URL keeping masked secrets = %d %s", got.Code, got.Body.String())
 	}
 	// Leaving the headers out keeps them too, so it is held to the same rule.
@@ -403,5 +416,24 @@ func TestAnImportIsRefusedWhenTheConfigChangedAfterItsCheck(t *testing.T) {
 	}
 	if now := stored(); now.Rules[0].Threshold != 95 || len(now.Routes) != 0 {
 		t.Fatalf("a refused apply wrote: rule %v, routes %+v", now.Rules[0].Threshold, now.Routes)
+	}
+}
+
+// Only an apply that names the check it follows is written: without a plan
+// the file is refused whole, even one that would apply cleanly.
+func TestAnImportWithoutAPlanIsRefused(t *testing.T) {
+	f := newExportFixture(t)
+	source := newExportFixture(t)
+	source.configure()
+	_, raw := source.export("?secrets=include")
+	got := f.call(http.MethodPost, "/api/v1/alert-config/import", raw)
+	if got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), "plan_required") || !strings.Contains(got.Body.String(), "dryRun=true") {
+		t.Fatalf("apply without a plan = %d %s, want 400 plan_required", got.Code, got.Body.String())
+	}
+	if empty, _ := f.export(""); len(empty.Rules)+len(empty.Channels)+len(empty.Routes)+len(empty.Silences)+len(empty.Inhibitions) != 0 {
+		t.Fatalf("an apply without a plan wrote: %+v", empty)
+	}
+	if got := f.importFile(raw); got.Code != http.StatusOK {
+		t.Fatalf("checked then applied = %d %s", got.Code, got.Body.String())
 	}
 }

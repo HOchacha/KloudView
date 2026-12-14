@@ -224,8 +224,15 @@ func planDigest(steps []importStep) string {
 // same file twice writes nothing the second time, so no rule is reset and no
 // alert re-fires.
 // Merge rather than replace, so a partial or older file can never delete
-// alerting that is working. With dryRun=true it reports the plan only.
+// alerting that is working. With dryRun=true it reports the plan only; an
+// apply must send that plan back, so nothing is written that was not seen.
 func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
+	dryRun := r.URL.Query().Get("dryRun") == "true"
+	checked := r.URL.Query().Get("plan")
+	if !dryRun && checked == "" {
+		writeError(w, http.StatusBadRequest, "plan_required", "an import needs the plan of a check: send the file with dryRun=true first, then send it again with plan=<the plan it returned>; nothing was imported")
+		return
+	}
 	var config alertConfig
 	if err := readJSONLimit(r, &config, 8<<20); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -242,8 +249,7 @@ func (s *Server) importAlertConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := planDigest(steps)
-	dryRun := r.URL.Query().Get("dryRun") == "true"
-	if checked := r.URL.Query().Get("plan"); !dryRun && checked != "" && checked != digest {
+	if !dryRun && checked != digest {
 		writeError(w, http.StatusConflict, "import_changed", "the alert config changed after the file was checked; nothing was imported, check the file again")
 		return
 	}

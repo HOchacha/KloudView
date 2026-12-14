@@ -182,6 +182,8 @@ test("the inspection export dialogs have Korean", () => {
     "FORMAT",
     "Download",
     "Import complete",
+    "The alert config changed after you checked the file. Nothing was imported.",
+    "Below is the plan against the config now. Review it, then import again.",
   ];
   const ko = inLang("ko", () => strings.map(translateLive));
   for (const [i, text] of strings.entries()) assert.notEqual(ko[i], text, text);
