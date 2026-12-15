@@ -21,9 +21,6 @@ const (
 	// logUnitMaxLength is past any systemd unit or syslog identifier.
 	logUnitMaxLength = 256
 	logWindowMaxAge  = 24 * time.Hour
-	// logClockSkew is how far ahead of the server a node's clock may run and
-	// still be believed.
-	logClockSkew = 5 * time.Minute
 	// Sized to the caps above so a full batch parses; the agent's own limits
 	// are well inside it.
 	logBatchMaxBody = 8 << 20
@@ -66,7 +63,7 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 	if request.To.IsZero() {
 		request.To = now
 	}
-	if request.To.Before(now.Add(-logWindowMaxAge)) || request.To.After(now.Add(logClockSkew)) {
+	if request.To.Before(now.Add(-logWindowMaxAge)) || request.To.After(now.Add(domain.ClockSkewTolerance)) {
 		writeError(w, http.StatusBadRequest, "invalid_window", "window is outside the accepted range")
 		return
 	}
@@ -76,7 +73,7 @@ func (s *Server) ingestLogs(w http.ResponseWriter, r *http.Request) {
 	// A line is kept for the history's retention counted from its own time,
 	// so a time far off would keep it for years or drop it at once. It is
 	// held to the window it came in, and to what the server's clock allows.
-	earliest, latest := request.To.Add(-logWindowMaxAge), now.Add(logClockSkew)
+	earliest, latest := request.To.Add(-logWindowMaxAge), now.Add(domain.ClockSkewTolerance)
 	lines := make([]domain.LogLine, 0, len(request.Lines))
 	for _, item := range request.Lines {
 		if item.Priority < 0 || item.Priority > 7 {
@@ -171,7 +168,7 @@ func (s *Server) evaluateLogRules(nodeID string, now time.Time) {
 		if err != nil {
 			continue
 		}
-		value, ok := s.store.LogCount(nodeID, rule.Metric, now.Add(-window), now.Add(logClockSkew))
+		value, ok := s.store.LogCount(nodeID, rule.Metric, now.Add(-window), now.Add(domain.ClockSkewTolerance))
 		if !ok {
 			continue
 		}
@@ -297,7 +294,7 @@ func (s *Server) logWindow(r *http.Request) (logReadWindow, error) {
 		now := time.Now().UTC()
 		// Up to now, and past it by as much as a node's clock may run ahead,
 		// or a line stamped a second early in the server's terms goes missing.
-		from, to = now.Add(-time.Duration(minutes)*time.Minute), now.Add(logClockSkew)
+		from, to = now.Add(-time.Duration(minutes)*time.Minute), now.Add(domain.ClockSkewTolerance)
 	}
 	window.from, window.to = from, to
 	return window, nil

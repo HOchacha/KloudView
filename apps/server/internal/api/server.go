@@ -75,6 +75,7 @@ type Server struct {
 	// checkPassword is auth.CheckPassword, swapped in tests to count checks.
 	checkPassword func(hash, password string) bool
 	configSent    agentConfigSent
+	clocks        agentClocks
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the
@@ -408,7 +409,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	agents := s.store.ListAgents()
-	visible := agents[:0]
+	visible := make([]agentView, 0, len(agents))
 	for index := range agents {
 		if !s.authorizeResourceTarget(r, "resources", "read", agents[index].NodeID) {
 			continue
@@ -416,7 +417,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		if !agentOnline(agents[index], time.Now().UTC()) {
 			agents[index].Status = "offline"
 		}
-		visible = append(visible, agents[index])
+		visible = append(visible, s.agentView(agents[index]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": visible})
 }
@@ -1467,6 +1468,9 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "resource_ownership_mismatch", "resource is managed by another agent")
 		return
 	}
+	// Measured before validation, so a sample refused for its time still
+	// tells the console why.
+	s.clocks.observe(resource.AgentID, sample.Timestamp, time.Now().UTC())
 	if err := validateMetricSample(sample, time.Now().UTC()); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_metric", err.Error())
 		return
