@@ -685,6 +685,9 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 		// would replace a complete row with an average and a peak taken from
 		// the remainder.
 		rollupFrom = bucketStart(rollupFrom, p.rollupSeconds)
+		if _, err := tx.Exec(ctx, customPlan); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, rollupSQL, p.rollupSeconds, p.retention.unrolled(), rollupFrom, rollupOpenEnd); err != nil {
 			return err
 		}
@@ -700,6 +703,25 @@ func (p *Postgres) Save(ctx context.Context, memory *Memory, accessData []byte) 
 	memory.acknowledgeResourceChanges(changedResources, removedResources)
 	memory.acknowledgeInventories(changedInventories)
 	return nil
+}
+
+// customPlan makes the rest of a transaction plan each statement for its own
+// arguments. pgx prepares a statement once per connection, and after five
+// runs postgres may keep one generic plan for it, made without the time range.
+// The sweep runs the rollup over wide ranges on a connection a save later
+// uses; their costs make the generic plan look cheap, and the save then walks
+// the whole primary key for its last few minutes until the connection closes.
+const customPlan = `SET LOCAL plan_cache_mode = force_custom_plan`
+
+// rangedExec runs one time-ranged maintenance statement, planned for its range.
+func (p *Postgres) rangedExec(ctx context.Context, statement string, args ...any) error {
+	return pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, customPlan); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, statement, args...)
+		return err
+	})
 }
 
 // rollupOpenEnd is the upper bound of a rollup that runs to whatever has
@@ -828,8 +850,7 @@ func (p *Postgres) SweepRollups(ctx context.Context) error {
 	to := bucketStart(now, p.rollupSeconds).Add(-bucket)
 	unrolled := p.retention.unrolled()
 	err := p.chunks(ctx, from, to, func(start, end time.Time) error {
-		_, err := p.pool.Exec(ctx, rollupSQL, p.rollupSeconds, unrolled, start, end)
-		return err
+		return p.rangedExec(ctx, rollupSQL, p.rollupSeconds, unrolled, start, end)
 	})
 	if err != nil {
 		return fmt.Errorf("rollup sweep %w", err)
@@ -893,8 +914,7 @@ func (p *Postgres) PruneMetrics(ctx context.Context) error {
 		}
 		statement := fmt.Sprintf(`DELETE FROM %s s WHERE s.%s >= $1 AND s.%s < $2 AND %s`, table, column, column, strings.ReplaceAll(kindCond, "KIND", kindExpr))
 		err := p.chunks(ctx, from, cutoff, func(start, end time.Time) error {
-			_, err := p.pool.Exec(ctx, statement, start, end, kindArg)
-			return err
+			return p.rangedExec(ctx, statement, start, end, kindArg)
 		})
 		if err != nil {
 			if firstErr == nil {
