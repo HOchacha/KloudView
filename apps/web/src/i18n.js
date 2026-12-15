@@ -1305,6 +1305,8 @@ export const ko = {
   "LATEST VERSION": "최신 버전",
   "Connected to Server API": "서버 API에 연결됨",
   "Heartbeat within threshold": "임계값 내 하트비트",
+  "Samples more than 5 minutes off the server's clock are refused or charted at the wrong time. Check time sync on this node.":
+    "서버 시계와 5분 넘게 차이 나는 샘플은 거부되거나 잘못된 시각에 그려집니다. 이 노드의 시간 동기화를 확인하세요.",
   "Structured node reports": "구조화된 노드 보고서",
   "Initial development release": "초기 개발 릴리스",
   Version: "버전",
@@ -1979,6 +1981,8 @@ function translateAlertSummary(text) {
 // The map header's figure names, for its sparkline tooltips.
 const MAP_FIGURE_KO = { CPU: "CPU", MEM: "메모리", DSK: "디스크", "NET↓": "네트워크↓", "NET↑": "네트워크↑" };
 const patterns = [
+  [/^Clock (.+) ahead of the server$/, (m) => `시계가 서버보다 ${m[1]} 빠름`],
+  [/^Clock (.+) behind the server$/, (m) => `시계가 서버보다 ${m[1]} 느림`],
   [/^(\d+) hosts will run this$/, (m) => `호스트 ${m[1]}대에서 실행됩니다`],
   [/^Every connected node \((\d+)\)$/, (m) => `연결된 모든 노드 (${m[1]})`],
   [/^(\d+) succeeded · (\d+) failed · (\d+) dispatched · (\d+) queued · (\d+) canceled · (\d+) hosts$/, (m) => `성공 ${m[1]} · 실패 ${m[2]} · 전달 ${m[3]} · 대기 ${m[4]} · 취소 ${m[5]} · 전체 ${m[6]}대`],

@@ -218,6 +218,11 @@ func (a Alert) EndedAt() *time.Time {
 // summarised since.
 const MetricSampleMaxAge = 24 * time.Hour
 
+// ClockSkewTolerance is how far a node's clock may run ahead of the server's
+// and its readings still be believed. A node further off than this, in either
+// direction, is shown as having its clock skewed.
+const ClockSkewTolerance = 5 * time.Minute
+
 // AlertHistoryRetention is how long a deleted alert stays in the history.
 // An inspection asks about the past year, so this covers a year and a margin.
 const AlertHistoryRetention = 400 * 24 * time.Hour

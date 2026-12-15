@@ -7,6 +7,7 @@ import {
   formatClock,
   formatDate,
   formatDateTime,
+  formatSpan,
   formatTime,
   formatWhen,
   getLang,
@@ -1714,6 +1715,16 @@ function rolloutBanner() {
   return `<div class="card rollout-banner ${tone}"><div class="rollout-head"><strong>${headline}</strong><span class="mono muted">${escapeHTML(rollout.reason || "")}</span></div>${names}</div>`;
 }
 
+// The server measures each node's clock against its own from the samples it
+// sends. Past the tolerance its samples are refused or charted at the wrong
+// time, so the agent says why its charts stopped.
+function agentClockNote(a) {
+  if (!a.clockSkewed) return "";
+  const offset = Number(a.clockOffsetSeconds) || 0;
+  const text = offset > 0 ? `Clock ${formatSpan(offset)} ahead of the server` : `Clock ${formatSpan(-offset)} behind the server`;
+  return `<div class="warn" title="Samples more than 5 minutes off the server's clock are refused or charted at the wrong time. Check time sync on this node.">${escapeHTML(text)}</div>`;
+}
+
 function fleetPage() {
   let data = state.liveAgents;
   const offline = data.filter((a) => a.status === "offline");
@@ -1753,7 +1764,7 @@ function fleetPage() {
         ? table.rows
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${escapeHTML(inv.cpuCount)} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}${agentClockNote(a)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${escapeHTML(inv.cpuCount)} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`

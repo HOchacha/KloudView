@@ -128,6 +128,12 @@ The `nextOffset` field is provided only when a next page exists. Agent-owned res
 
 Processes are usually most of a fleet. `GET /api/v1/relations?excludeTypes=process` leaves out relations with a process at either end, and `GET /api/v1/inventories?summary=true` returns each report without its `processes` list; `GET /api/v1/agents/{id}/inventory` returns one report in full. The console loads processes only on the pages that show them.
 
+## Agent clock
+
+Each item of `GET /api/v1/agents` carries `clockOffsetSeconds`, how far the node's clock was from the server's when its samples last arrived (positive when the node runs ahead), and `clockSkewed: true` once that is more than 5 minutes either way. That is the tolerance the server holds samples and log windows to: a node more than 5 minutes ahead has its host sample refused (`400 invalid_metric`) and its guest, container and process samples skipped, and one behind has its samples drawn at the wrong time. Both fields are absent until the agent has sent a timed sample since the server started; nothing is stored.
+
+The offset is the largest of a minute's samples, so a sample the agent kept through an outage and resends late does not read as a clock behind: the agent sends each tick's live sample first. The server logs once when a node's clock crosses the tolerance and once when it comes back.
+
 ## Monitoring aggregation
 
 `GET /api/v1/overview?groupType=rack` computes group health and cell data on the server so the browser does not re-aggregate the full detail data. `groupType` accepts a group type such as `rack`, `service`, or `cluster`.

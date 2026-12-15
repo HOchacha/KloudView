@@ -51,6 +51,7 @@ func (s *Server) ingestVMMetrics(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "resource_ownership_mismatch", "node is managed by another agent")
 		return
 	}
+	s.clocks.observe(agentID, request.Timestamp, time.Now().UTC())
 	timestamp := request.Timestamp
 	if timestamp.IsZero() {
 		timestamp = time.Now().UTC()
