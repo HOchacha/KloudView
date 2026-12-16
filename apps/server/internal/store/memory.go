@@ -1099,19 +1099,7 @@ func networkRate(samples []domain.MetricSample) (domain.NetworkRate, bool) {
 	if len(samples) < 2 {
 		return domain.NetworkRate{}, false
 	}
-	previous, latest := samples[len(samples)-2], samples[len(samples)-1]
-	seconds := latest.Timestamp.Sub(previous.Timestamp).Seconds()
-	if seconds <= 0 {
-		return domain.NetworkRate{}, false
-	}
-	rate := domain.NetworkRate{}
-	if latest.NetworkRx >= previous.NetworkRx {
-		rate.Rx = float64(latest.NetworkRx-previous.NetworkRx) / seconds
-	}
-	if latest.NetworkTx >= previous.NetworkTx {
-		rate.Tx = float64(latest.NetworkTx-previous.NetworkTx) / seconds
-	}
-	return rate, true
+	return domain.RateBetween(samples[len(samples)-2], samples[len(samples)-1])
 }
 
 func (s *Memory) AggregatedMetrics(since time.Time, bucket time.Duration) []domain.MetricPoint {

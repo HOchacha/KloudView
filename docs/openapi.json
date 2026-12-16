@@ -2784,6 +2784,54 @@
         ]
       }
     },
+    "/api/v1/metrics/daily-summary": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "operationId": "getApiV1MetricsDailySummary",
+        "summary": "GET /api/v1/metrics/daily-summary",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_export: a bad period, zone or format, or a period before raw samples are kept"
+          },
+          "429": {
+            "description": "summary_busy: another daily summary is being read; retry after Retry-After seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "history_unavailable: the server keeps no metric database"
+          },
+          "504": {
+            "description": "summary_timeout: a statement of the read ran past 120 seconds; ask for a shorter period"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
