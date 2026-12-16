@@ -521,6 +521,8 @@ Exports are audited although they are reads, because they are data leaving the s
 
 `GET /api/v1/metrics/daily-summary` is the input of the daily inspection sheet. It covers nodes and hypervisors only. Its defaults differ from the other exports: without `tz` times are in the server's own zone (the `TZ` environment variable; UTC when unset), and without `from` and `to` the period is the last full inspection day, 09:00 the day before to 09:00 on the day, in that zone. A period may be up to 7 days long, must start in the past, and must start within the raw sample retention of nodes (30 days by default); older periods get `400 invalid_export`. A server without a database answers `503 history_unavailable`.
 
+One summary reads at a time per server, because a week of it holds the database for tens of seconds. A request while one is reading gets `429 summary_busy` at once with `Retry-After: 30`, about how long a week's read takes. Each statement of the read stops after 120 seconds; a read cut off that way gets `504 summary_timeout`. Ask for a shorter period. A 502 `history_unavailable` is a read that failed for another reason.
+
 JSON has one item per node:
 
 ```json

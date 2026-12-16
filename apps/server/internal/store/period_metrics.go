@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -28,6 +29,15 @@ type PeriodMetrics struct {
 // ErrBeforeRawWindow is a period that starts before the raw samples of nodes
 // are kept.
 var ErrBeforeRawWindow = errors.New("the period starts before raw samples are kept")
+
+// ErrPeriodMetricsTimeout is a period read cut off by periodMetricsTimeout.
+var ErrPeriodMetricsTimeout = errors.New("the period took too long to read")
+
+// periodMetricsTimeout stops each statement of a period read. A day of a
+// production fleet reads in a few seconds and a week in about thirty; past
+// this the read is holding a pool connection the saves need. A variable so
+// a test can shorten it.
+var periodMetricsTimeout = 2 * time.Minute
 
 // periodPeaksSQL takes every reading's peak from the rollups whose bucket
 // starts in the period. The array keeps the earliest bucket at that peak:
@@ -68,7 +78,7 @@ func (p *Postgres) PeriodMetrics(ctx context.Context, resourceIDs []string, from
 		items[id] = PeriodMetrics{Peaks: map[string]MetricPeak{}}
 	}
 	err := pgx.BeginTxFunc(ctx, p.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, customPlan); err != nil {
+		if _, err := tx.Exec(ctx, fmt.Sprintf("SET LOCAL statement_timeout = %d; SET LOCAL plan_cache_mode = force_custom_plan", periodMetricsTimeout.Milliseconds())); err != nil {
 			return err
 		}
 		rows, err := tx.Query(ctx, periodPeaksSQL, resourceIDs, p.rollupSeconds, from, to)
@@ -113,5 +123,9 @@ func (p *Postgres) PeriodMetrics(ctx context.Context, resourceIDs []string, from
 		}
 		return rows.Err()
 	})
+	// 57014 is query_canceled, which statement_timeout raises.
+	if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "57014" {
+		return nil, fmt.Errorf("%w: %w", ErrPeriodMetricsTimeout, err)
+	}
 	return items, err
 }

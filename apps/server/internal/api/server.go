@@ -48,6 +48,9 @@ type Server struct {
 	metricHistory  func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
 	recentMetrics  func(context.Context, string) ([]domain.MetricSample, error)
 	periodMetrics  func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error)
+	// summaryRuns holds the one daily summary that may read at a time: a
+	// week of it is tens of seconds of the database the saves share.
+	summaryRuns chan struct{}
 	// recentReads bounds how many requests read a resource's day from the
 	// database at once while a restart loads it, so open consoles cannot
 	// crowd out the load itself.
@@ -134,6 +137,7 @@ func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time,
 // minutes a point, too coarse to tell a gap or a five-minute run.
 func (s *Server) WithPeriodMetrics(read func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error)) *Server {
 	s.periodMetrics = read
+	s.summaryRuns = make(chan struct{}, 1)
 	return s
 }
 

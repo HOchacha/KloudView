@@ -96,7 +96,7 @@ func generate(patterns []string) ([]byte, error) {
 		Paths:   routes,
 		Components: map[string]any{
 			"securitySchemes": map[string]any{
-				"agentBearer": map[string]string{"type": "http", "scheme": "bearer"},
+				"agentBearer":   map[string]string{"type": "http", "scheme": "bearer"},
 				"headerSubject": map[string]string{"type": "apiKey", "in": "header", "name": "X-KloudView-Subject"},
 			},
 			"schemas": map[string]any{
@@ -106,6 +106,17 @@ func generate(patterns []string) ([]byte, error) {
 	}
 	data, err := json.MarshalIndent(doc, "", "  ")
 	return append(data, '\n'), err
+}
+
+// documentedResponses are statuses a route answers beyond success and the
+// generic error, for a client to branch on.
+var documentedResponses = map[string]map[string]any{
+	"get /api/v1/metrics/daily-summary": {
+		"400": map[string]any{"description": "invalid_export: a bad period, zone or format, or a period before raw samples are kept"},
+		"429": map[string]any{"description": "summary_busy: another daily summary is being read; retry after Retry-After seconds", "headers": map[string]any{"Retry-After": map[string]any{"schema": map[string]string{"type": "integer"}}}},
+		"503": map[string]any{"description": "history_unavailable: the server keeps no metric database"},
+		"504": map[string]any{"description": "summary_timeout: a statement of the read ran past 120 seconds; ask for a shorter period"},
+	},
 }
 
 func buildOperation(method, path string) operation {
@@ -130,6 +141,9 @@ func buildOperation(method, path string) operation {
 			"2XX":     map[string]string{"description": "Successful response"},
 			"default": map[string]any{"description": "Error response", "content": map[string]any{"application/json": map[string]any{"schema": map[string]string{"$ref": "#/components/schemas/Error"}}}},
 		},
+	}
+	for status, response := range documentedResponses[method+" "+path] {
+		op.Responses[status] = response
 	}
 	for _, match := range parameterPattern.FindAllStringSubmatch(path, -1) {
 		op.Parameters = append(op.Parameters, map[string]any{"name": match[1], "in": "path", "required": true, "schema": map[string]string{"type": "string"}})

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"math"
@@ -23,6 +22,11 @@ const collectionGap = time.Minute
 // maxSummaryPeriod bounds one summary. Every sample of every node in the
 // period is read, and a day is the period the inspection sheet is made for.
 const maxSummaryPeriod = 7 * 24 * time.Hour
+
+// summaryRetryAfter is what a summary refused for another in progress is told
+// to wait: about how long a week's summary of a production fleet reads, so a
+// retry finds the slot free rather than refused again. A day takes seconds.
+const summaryRetryAfter = 30 * time.Second
 
 // inspectionDayStarts is the hour of the inspection day's boundary: a sheet
 // covers 09:00 the day before to 09:00 on the day.
@@ -198,6 +202,14 @@ func (s *Server) exportDailySummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "history_unavailable", "the daily summary reads the metric history, and this server keeps none")
 		return
 	}
+	select {
+	case s.summaryRuns <- struct{}{}:
+		defer func() { <-s.summaryRuns }()
+	default:
+		w.Header().Set("Retry-After", strconv.Itoa(int(summaryRetryAfter.Seconds())))
+		writeError(w, http.StatusTooManyRequests, "summary_busy", "a daily summary is already being read")
+		return
+	}
 	allowed := s.resourceAuthorizer(r, "metrics", "read")
 	nodes := []domain.Resource{}
 	ids := []string{}
@@ -222,11 +234,13 @@ func (s *Server) exportDailySummary(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
-	defer cancel()
-	data, err := s.periodMetrics(ctx, ids, query.from, query.to, readings)
+	data, err := s.periodMetrics(r.Context(), ids, query.from, query.to, readings)
 	if errors.Is(err, store.ErrBeforeRawWindow) {
 		writeError(w, http.StatusBadRequest, "invalid_export", err.Error())
+		return
+	}
+	if errors.Is(err, store.ErrPeriodMetricsTimeout) {
+		writeError(w, http.StatusGatewayTimeout, "summary_timeout", "the period took too long to read; ask for a shorter one")
 		return
 	}
 	if err != nil {

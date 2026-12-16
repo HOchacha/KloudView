@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -239,5 +240,60 @@ func TestDailySummaryJudgesEachNodesDay(t *testing.T) {
 	old := "from=" + time.Now().AddDate(0, 0, -40).UTC().Format(time.RFC3339) + "&to=" + time.Now().AddDate(0, 0, -39).UTC().Format(time.RFC3339)
 	if code, _, raw = getSummary(t, handler, old); code != http.StatusBadRequest {
 		t.Errorf("a period past the raw window -> %d: %s", code, raw)
+	}
+}
+
+// One summary reads at a time. Another asked for meanwhile is refused at
+// once and told when to come back, rather than adding a second long read.
+func TestDailySummaryReadsOneAtATime(t *testing.T) {
+	memory := store.NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceNode})
+	entered, release := make(chan struct{}, 3), make(chan struct{})
+	handler := New(memory, "test-token", "").WithPeriodMetrics(func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error) {
+		entered <- struct{}{}
+		<-release
+		return map[string]store.PeriodMetrics{}, nil
+	}).Handler()
+	summary := func() <-chan *httptest.ResponseRecorder {
+		done := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/metrics/daily-summary?tz=Asia/Seoul", nil)
+			authorize(request)
+			recorder := httptest.NewRecorder()
+			handler.ServeHTTP(recorder, request)
+			done <- recorder
+		}()
+		return done
+	}
+
+	first := summary()
+	<-entered
+	select {
+	case second := <-summary():
+		if second.Code != http.StatusTooManyRequests || second.Header().Get("Retry-After") != "30" {
+			t.Errorf("second summary -> %d, Retry-After %q: %s", second.Code, second.Header().Get("Retry-After"), second.Body.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a second summary waited on the first instead of being refused")
+	}
+	close(release)
+	if recorder := <-first; recorder.Code != http.StatusOK {
+		t.Errorf("first summary -> %d", recorder.Code)
+	}
+	if code, _, raw := getSummary(t, handler, "tz=Asia/Seoul"); code != http.StatusOK {
+		t.Errorf("summary after the first finished -> %d: %s", code, raw)
+	}
+}
+
+// A read cut off by its timeout is a 504 the caller can act on by asking
+// for a shorter period, not the 502 of a database that could not be read.
+func TestDailySummaryTimeoutIsAGatewayTimeout(t *testing.T) {
+	memory := store.NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceNode})
+	handler := New(memory, "test-token", "").WithPeriodMetrics(func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error) {
+		return nil, fmt.Errorf("%w: canceling statement due to statement timeout", store.ErrPeriodMetricsTimeout)
+	}).Handler()
+	if code, _, raw := getSummary(t, handler, "tz=Asia/Seoul"); code != http.StatusGatewayTimeout || !strings.Contains(raw, "summary_timeout") {
+		t.Errorf("timed-out summary -> %d: %s", code, raw)
 	}
 }
