@@ -2784,6 +2784,35 @@
         ]
       }
     },
+    "/api/v1/metrics/daily-summary": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "operationId": "getApiV1MetricsDailySummary",
+        "summary": "GET /api/v1/metrics/daily-summary",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [

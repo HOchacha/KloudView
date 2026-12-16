@@ -508,6 +508,7 @@ Four exports hand an inspection its evidence. Each is a GET that answers JSON by
 | `GET /api/v1/agents/outages` | `alerts:read`, filtered per node | Each time an agent stopped reporting in the period: `hostname`, `agentId`, `disconnectedAt` (its last report), `recoveredAt` (the sweep that saw it report again, within 15 seconds), `durationMinutes`, `ongoing`, `deletedAt`. An outage whose alert was deleted before the agent returned has no recovery on record, so `recoveredAt` and `durationMinutes` are empty. |
 | `GET /api/v1/agents/coverage` | `resources:read`, filtered per node | Every agent: `hostname`, `agentId`, `status` (`online`, `offline`, `missing`), `version`, `lastSeenAt`, `capabilities`, `expected`. |
 | `GET /api/v1/alert-config/export` | `alert-rules:read`, filtered per scope | JSON only: rules, silences, inhibitions, notification channels and routes. |
+| `GET /api/v1/metrics/daily-summary` | `metrics:read`, filtered per node; rules filtered by `alert-rules:read` | Each node's inspection day: every reading's peak, where a rule's condition held for its duration, and where nothing was collected. See [Daily summary](#daily-summary). |
 | `GET /api/v1/alert-rule-changes` | `alert-rules:read`, filtered per rule scope | Every recorded change to an alert rule in the period, oldest first, one row per changed field: `at` (to the second), `actor`, `ruleId`, `ruleName`, `change`, `field`, `from`, `to`, `reason`. See [Rule change history](#rule-change-history). |
 
 An alert ends when it resolves, or when it is deleted while still open. An open alert or ongoing outage has no end time, and its duration runs to the moment of the export.
@@ -515,6 +516,34 @@ An alert ends when it resolves, or when it is deleted while still open. An open 
 `expected` on the coverage export is a list of hostnames separated by commas, spaces or newlines. A host matches an agent case-insensitively and by its short name, so `hv-01` finds `hv-01.example.local`. Each agent then says whether it was expected, and each expected host with no agent is a `missing` row. An agent outside the caller's scope is not listed, so an expected host it covers reads as missing; take the export from the Global scope.
 
 Exports are audited although they are reads, because they are data leaving the system. The event's `query` metadata records what was asked for, period and `expected` list included. A query longer than 1024 bytes is cut there and ends in `...[truncated, N bytes]` with its full length. A refused export is recorded as failed.
+
+### Daily summary
+
+`GET /api/v1/metrics/daily-summary` is the input of the daily inspection sheet. It covers nodes and hypervisors only. Its defaults differ from the other exports: without `tz` times are in the server's own zone (the `TZ` environment variable; UTC when unset), and without `from` and `to` the period is the last full inspection day, 09:00 the day before to 09:00 on the day, in that zone. A period may be up to 7 days long, must start in the past, and must start within the raw sample retention of nodes (30 days by default); older periods get `400 invalid_export`. A server without a database answers `503 history_unavailable`.
+
+JSON has one item per node:
+
+```json
+{"node": "hv-01", "nodeId": "hv-01", "type": "hypervisor", "samples": 8634,
+ "collectionGap": true, "gapMinutes": 10,
+ "gaps": [{"from": "2026-12-15T12:00+09:00", "to": "2026-12-15T12:10+09:00", "minutes": 10}],
+ "days": [{"from": "2026-12-15T09:00+09:00", "to": "2026-12-16T09:00+09:00", "samples": 8634, "collectionGap": true, "gapMinutes": 10}],
+ "metrics": [
+   {"metric": "cpu", "unit": "percent", "max": 95, "maxAt": "2026-12-15T11:03+09:00",
+    "rules": [{"ruleId": "cpu-high", "rule": "CPU high", "severity": "warning", "operator": ">", "threshold": 90, "duration": "5m",
+               "over": [{"from": "2026-12-15T11:00+09:00", "to": "2026-12-15T11:06+09:00", "minutes": 6, "worst": 95}]}]},
+   {"metric": "swap", "unit": "percent", "max": 3, "maxAt": "2026-12-15T09:00+09:00", "rules": []}]}
+```
+
+- `metrics` lists every reading in the metric catalog the node sent in the period (log counts and container counters aside), `network_rx_rate` and `network_tx_rate`, and every reading a rule that applies to the node names. `max` is the reading's peak and `maxAt` the start of the first minute it reached it. `max` is null when a rule names a reading the node never sent.
+- `rules` are the enabled metric rules whose scope holds the node, as configured now, that the caller may read. A reading no rule names has none, and reports its peak only. Rules on log counts and `increased` rules are not judged here.
+- `over` lists each run of consecutive samples that all met the rule's condition and lasted at least the rule's `duration`, measured from the first sample of the run to the last, as the alert does. A run ends at a sample that does not meet the condition, at a sample without the reading, and at a collection gap: across a gap nothing shows the value stayed over. A run the period's start or end cuts counts only its part inside the period. `worst` is the value furthest past the threshold: the highest for `>` and `>=`, the lowest for `<` and `<=`.
+- `gaps` lists each stretch of more than a minute without a sample, between two samples or between a sample and the period's start or end (or now, for a period not yet over). A node with no sample in the period has one gap covering it. `collectionGap` is true when there is any; `gapMinutes` is their total.
+- `days` splits the period into days from its start in the export's zone, the last cut at `to`, each with its sample count, `collectionGap` and `gapMinutes`. A gap that spans the boundary counts on both days. A sheet finds days in a row with gaps from it, in one export or by chaining daily ones.
+
+Peaks come from the minute rollups, which keep each minute's highest value. Runs, gaps and the network rates come from the raw samples, as the alerts see them. Both are read for the period alone, by node.
+
+The CSV has one line per node, reading and rule, and one line per reading no rule names: `node`, `nodeId`, `type`, `metric`, `unit`, `max`, `maxAt`, `ruleId`, `rule`, `severity`, `operator`, `threshold`, `duration`, `overCount`, `overMinutes`, `over`, `samples`, `collectionGap`, `gapMinutes`, `gaps`. `over` and `gaps` are ISO 8601 intervals (`2026-12-15T11:00+09:00/2026-12-15T11:06+09:00`) separated by spaces. A node with no readings at all has one line with its collection columns.
 
 ### Alert history
 
