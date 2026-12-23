@@ -257,6 +257,9 @@ export const ko = {
   "Hosts by throughput": "처리량 기준 호스트",
   "Hosts in": "호스트:",
   "Busiest NIC": "가장 바쁜 NIC",
+  "Fullest link": "가장 포화된 링크",
+  "Link speed": "링크 속도",
+  "Link used": "링크 사용률",
   Guests: "게스트",
   Guest: "게스트",
   "Host itself": "호스트 자체",
@@ -268,6 +271,10 @@ export const ko = {
   "No hosts report network": "네트워크를 보고하는 호스트 없음",
   "No traffic on this host": "이 호스트에 트래픽 없음",
   "This agent reports no per-NIC rates": "이 에이전트는 NIC별 처리량을 보고하지 않습니다",
+  "Link used is the busier direction against that NIC's own speed, never RX plus TX. A NIC whose agent reports no speed reads as a dash.":
+    "링크 사용률은 수신과 송신 중 더 바쁜 쪽을 그 NIC 자신의 속도로 나눈 값이며, 수신과 송신을 더하지 않습니다. 에이전트가 속도를 보고하지 않는 NIC은 —로 표시됩니다.",
+  "Link used is the busier direction against the NIC's own speed, not RX plus TX":
+    "링크 사용률은 수신과 송신 중 더 바쁜 쪽을 그 NIC 자신의 속도로 나눈 값이며, 수신과 송신을 더하지 않습니다",
   "No guests on this host": "이 호스트에 게스트 없음",
   "No guest reports network": "네트워크를 보고하는 게스트 없음",
   "Approval-controlled, audited terminal sessions to managed nodes":
@@ -578,6 +585,12 @@ export const ko = {
   "NIC drops, per NIC": "NIC별 드롭",
   "Dropped packets per second since the previous sample. Over 0 means they are rising.":
     "직전 샘플 이후 초당 버린 패킷 수. 0 초과면 늘고 있다는 뜻입니다.",
+  "Link speed, per NIC": "NIC별 링크 속도",
+  "One physical NIC's negotiated link speed in bytes per second, such as link_speed_eth0. 1 Gb/s reads as 125000000. No reading while the NIC has no carrier or its driver reports no speed.":
+    "물리 NIC 하나가 협상한 링크 속도(초당 바이트). 예: link_speed_eth0. 1 Gb/s는 125000000으로 표시됩니다. 캐리어가 없거나 드라이버가 속도를 알려주지 않으면 보고하지 않습니다.",
+  "Link utilization, per NIC": "NIC별 링크 사용률",
+  "The busier direction's share of one physical NIC's link speed, such as net_util_eth0. Receive and transmit are not added: a full-duplex link carries each at its full speed, so adding them would read a half-loaded port as saturated. No reading while the NIC has no carrier or its driver reports no speed.":
+    "물리 NIC 하나의 링크 속도 대비, 수신과 송신 중 더 바쁜 쪽의 비율. 예: net_util_eth0. 수신과 송신을 더하지 않습니다. 전이중 링크는 양방향 각각을 최대 속도로 전달하므로, 둘을 더하면 절반만 쓰는 포트가 포화로 보입니다. 캐리어가 없거나 드라이버가 속도를 알려주지 않으면 보고하지 않습니다.",
   "Inbound throughput, per NIC": "NIC별 수신 처리량",
   "Inbound throughput on one physical NIC, such as net_rx_eth0.": "물리 NIC 하나로 들어오는 초당 처리량. 예: net_rx_eth0.",
   "Outbound throughput, per NIC": "NIC별 송신 처리량",
@@ -1031,7 +1044,8 @@ export const ko = {
   "The log history cannot be read right now. Showing what this server has held in memory since it started.":
     "지금은 로그 이력을 읽을 수 없습니다. 이 서버가 시작된 뒤 메모리에 보관한 내용을 보여 줍니다.",
   "No active alerts": "활성 알림 없음",
-  "Absolute throughput": "절대 처리량",
+  "Throughput (RX+TX)": "처리량 (수신+송신)",
+  Throughput: "처리량",
   "Stale / idle": "오래됨 / 유휴",
   "Below 75%": "75% 미만",
   "75–90%": "75–90%",
