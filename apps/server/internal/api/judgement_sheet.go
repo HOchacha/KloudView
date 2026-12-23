@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
 
 // judgementCoverageFloor is how much of a day must have been collected for the
@@ -30,7 +31,7 @@ const judgementCoverageFloor = 0.90
 type judgementSheets interface {
 	SaveJudgementSheet(ctx context.Context, sheet domain.JudgementSheet) error
 	JudgementSheet(ctx context.Context, date string) (domain.JudgementSheet, bool, error)
-	ListJudgementSheets(ctx context.Context, limit int) ([]domain.JudgementSheet, error)
+	ListJudgementSheets(ctx context.Context, limit int) ([]store.JudgementSheetSummary, error)
 	ConfirmJudgementSheet(ctx context.Context, date string, confirmation domain.JudgementConfirmation) error
 }
 

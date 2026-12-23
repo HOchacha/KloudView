@@ -101,24 +101,74 @@ func (p *PostgresSheets) JudgementSheet(ctx context.Context, date string) (domai
 	return sheet, err == nil, err
 }
 
-// ListJudgementSheets reads the newest days first, rows and all: the list
-// screen counts each day's verdicts over the part of the site the reader may
-// see, so the counts cannot be precomputed.
-func (p *PostgresSheets) ListJudgementSheets(ctx context.Context, limit int) ([]domain.JudgementSheet, error) {
-	rows, err := p.pool.Query(ctx, sheetSelect+` ORDER BY sheet_date DESC LIMIT $1`, limit)
+// JudgementTally is how many rows of one verdict one resource holds on one
+// day. The list screen counts a day over the part of the site the reader may
+// see, so a stored total would be the wrong total for most readers; tallying
+// by resource lets the reader's scope decide without the rows travelling.
+type JudgementTally struct {
+	ResourceID string         `json:"resourceId"`
+	Verdict    domain.Verdict `json:"verdict"`
+	Rows       int            `json:"rows"`
+}
+
+// JudgementSheetSummary is one day without its rows.
+type JudgementSheetSummary struct {
+	domain.JudgementSheet
+	Tallies []JudgementTally
+}
+
+// sheetListSQL reads the newest days with their tallies and without their
+// rows. The console lists sheets on a page that refreshes every ten seconds,
+// and a month of a production fleet's rows is tens of megabytes of document
+// that the list never shows; the tallies are a few hundred small numbers.
+const sheetListSQL = `
+SELECT to_char(s.sheet_date, 'YYYY-MM-DD'), s.period_start, s.period_end, s.timezone, s.generated_at,
+       s.status, s.failure_reason, s.confirmed_at, s.confirmed_by, s.confirm_note,
+       coalesce(c.tallies, '[]'::jsonb)
+FROM judgement_sheets s
+LEFT JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_object('resourceId', g.resource_id, 'verdict', g.verdict, 'rows', g.n)) AS tallies
+    FROM (SELECT r->>'resourceId' AS resource_id, r->>'verdict' AS verdict, count(*) AS n
+          FROM jsonb_array_elements(s.payload->'rows') r
+          GROUP BY 1, 2) g
+) c ON true
+ORDER BY s.sheet_date DESC
+LIMIT $1`
+
+// ListJudgementSheets reads the newest days first, each with its tallies and
+// without its rows.
+func (p *PostgresSheets) ListJudgementSheets(ctx context.Context, limit int) ([]JudgementSheetSummary, error) {
+	rows, err := p.pool.Query(ctx, sheetListSQL, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	sheets := []domain.JudgementSheet{}
+	sheets := []JudgementSheetSummary{}
 	for rows.Next() {
-		sheet, err := scanSheet(rows)
+		summary, err := scanSheetSummary(rows)
 		if err != nil {
 			return nil, err
 		}
-		sheets = append(sheets, sheet)
+		sheets = append(sheets, summary)
 	}
 	return sheets, rows.Err()
+}
+
+func scanSheetSummary(row scanner) (JudgementSheetSummary, error) {
+	var summary JudgementSheetSummary
+	var tallies []byte
+	sheet, err := scanSheetInto(row, &tallies)
+	summary.JudgementSheet = sheet
+	if err != nil {
+		return summary, err
+	}
+	summary.Tallies = []JudgementTally{}
+	if len(tallies) > 0 {
+		if err := json.Unmarshal(tallies, &summary.Tallies); err != nil {
+			return summary, err
+		}
+	}
+	return summary, nil
 }
 
 // ConfirmJudgementSheet records the person on duty signing a sheet off. A
@@ -151,23 +201,12 @@ FROM judgement_sheets`
 
 type scanner interface{ Scan(dest ...any) error }
 
+// scanSheet reads a sheet with its rows.
 func scanSheet(row scanner) (domain.JudgementSheet, error) {
-	var sheet domain.JudgementSheet
-	var from, to time.Time
-	var confirmedAt *time.Time
-	var confirmedBy, note string
 	var payload []byte
-	if err := row.Scan(&sheet.Date, &from, &to, &sheet.Timezone, &sheet.GeneratedAt,
-		&sheet.Status, &sheet.FailureReason, &confirmedAt, &confirmedBy, &note, &payload); err != nil {
-		return sheet, err
-	}
-	location, err := time.LoadLocation(sheet.Timezone)
+	sheet, err := scanSheetInto(row, &payload)
 	if err != nil {
-		location = time.UTC
-	}
-	sheet.From, sheet.To = sheetTime(from, location), sheetTime(to, location)
-	if confirmedAt != nil {
-		sheet.Confirmation = &domain.JudgementConfirmation{By: confirmedBy, At: *confirmedAt, Note: note}
+		return sheet, err
 	}
 	sheet.Rows = []domain.JudgementRow{}
 	if len(payload) > 0 {
@@ -178,6 +217,28 @@ func scanSheet(row scanner) (domain.JudgementSheet, error) {
 		if document.Rows != nil {
 			sheet.Rows = document.Rows
 		}
+	}
+	return sheet, nil
+}
+
+// scanSheetInto reads the columns every sheet query selects, leaving the last
+// one -- the rows, or the tallies standing in for them -- to the caller.
+func scanSheetInto(row scanner, last *[]byte) (domain.JudgementSheet, error) {
+	var sheet domain.JudgementSheet
+	var from, to time.Time
+	var confirmedAt *time.Time
+	var confirmedBy, note string
+	if err := row.Scan(&sheet.Date, &from, &to, &sheet.Timezone, &sheet.GeneratedAt,
+		&sheet.Status, &sheet.FailureReason, &confirmedAt, &confirmedBy, &note, last); err != nil {
+		return sheet, err
+	}
+	location, err := time.LoadLocation(sheet.Timezone)
+	if err != nil {
+		location = time.UTC
+	}
+	sheet.From, sheet.To = sheetTime(from, location), sheetTime(to, location)
+	if confirmedAt != nil {
+		sheet.Confirmation = &domain.JudgementConfirmation{By: confirmedBy, At: *confirmedAt, Note: note}
 	}
 	return sheet, nil
 }

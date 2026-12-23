@@ -117,13 +117,13 @@ func writeExport[T any](w http.ResponseWriter, name string, q exportQuery, perio
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`.csv"`)
-	writeCSV(w, q, columns, items, cells)
+	writeCSV(w, q.bom, columns, items, cells)
 }
 
 // writeCSV writes the header and one line per item, each cell kept as text.
 // The caller has set the headers.
-func writeCSV[T any](w http.ResponseWriter, q exportQuery, columns []string, items []T, cells func(T) []string) {
-	if q.bom {
+func writeCSV[T any](w http.ResponseWriter, bom bool, columns []string, items []T, cells func(T) []string) {
+	if bom {
 		_, _ = w.Write([]byte("\xef\xbb\xbf"))
 	}
 	out := csv.NewWriter(w)

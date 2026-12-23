@@ -78,13 +78,24 @@ func (s *Server) listJudgementSheets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "sheets_unreadable", "judgement sheets could not be read")
 		return
 	}
+	allowed := s.resourceAuthorizer(r, "metrics", "read")
 	items := make([]sheetListEntry, 0, len(sheets))
-	for _, sheet := range sheets {
-		visible := s.visibleSheet(r, sheet)
+	for _, summary := range sheets {
+		counts, total := map[domain.Verdict]int{}, 0
+		for _, verdict := range domain.Verdicts {
+			counts[verdict] = 0
+		}
+		for _, tally := range summary.Tallies {
+			if !allowed(tally.ResourceID) {
+				continue
+			}
+			counts[tally.Verdict] += tally.Rows
+			total += tally.Rows
+		}
 		items = append(items, sheetListEntry{
-			Date: visible.Date, From: visible.From, To: visible.To, Timezone: visible.Timezone,
-			GeneratedAt: visible.GeneratedAt, Status: visible.Status, FailureReason: visible.FailureReason,
-			Rows: len(visible.Rows), Counts: visible.VerdictCounts(), Confirmation: visible.Confirmation,
+			Date: summary.Date, From: summary.From, To: summary.To, Timezone: summary.Timezone,
+			GeneratedAt: summary.GeneratedAt, Status: summary.Status, FailureReason: summary.FailureReason,
+			Rows: total, Counts: counts, Confirmation: summary.Confirmation,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "limit": limit, "coverageFloorPercent": judgementCoverageFloor * 100})
@@ -159,20 +170,14 @@ func (s *Server) getJudgementSheet(w http.ResponseWriter, r *http.Request) {
 			"coverageFloorPercent": judgementCoverageFloor * 100,
 		})
 	case "csv":
-		location, err := time.LoadLocation(visible.Timezone)
-		if err != nil {
-			location = time.UTC
-		}
-		// The sheet's own times are already written in its zone; the query
-		// only names the file and carries the byte order mark.
-		query := exportQuery{from: time.Now(), to: time.Now(), csv: true, bom: true, location: location}
 		rows := make([]sheetRow, 0, len(visible.Rows))
 		for _, row := range visible.Rows {
 			rows = append(rows, sheetRow{date: visible.Date, row: row})
 		}
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="kloudview-judgement-`+visible.Date+`.csv"`)
-		writeCSV(w, query, sheetRowColumns, rows, sheetRow.cells)
+		// Every time on a sheet is already written in the sheet's own zone.
+		writeCSV(w, true, sheetRowColumns, rows, sheetRow.cells)
 	default:
 		writeError(w, http.StatusBadRequest, "invalid_export", "format must be csv or json")
 	}
