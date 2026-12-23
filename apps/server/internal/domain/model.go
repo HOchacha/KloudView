@@ -164,6 +164,23 @@ type NetworkRate struct {
 	Tx float64 `json:"tx"`
 }
 
+// RateBetween is the network throughput from one sample's counters to the
+// next. A counter that went down was reset, and reads as no traffic.
+func RateBetween(previous, latest MetricSample) (NetworkRate, bool) {
+	seconds := latest.Timestamp.Sub(previous.Timestamp).Seconds()
+	if seconds <= 0 {
+		return NetworkRate{}, false
+	}
+	rate := NetworkRate{}
+	if latest.NetworkRx >= previous.NetworkRx {
+		rate.Rx = float64(latest.NetworkRx-previous.NetworkRx) / seconds
+	}
+	if latest.NetworkTx >= previous.NetworkTx {
+		rate.Tx = float64(latest.NetworkTx-previous.NetworkTx) / seconds
+	}
+	return rate, true
+}
+
 type MetricPoint struct {
 	Timestamp     time.Time `json:"timestamp"`
 	Count         int       `json:"count"`
