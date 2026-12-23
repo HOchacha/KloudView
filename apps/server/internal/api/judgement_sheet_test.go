@@ -16,10 +16,8 @@ import (
 )
 
 type sheetBody struct {
-	Sheet  domain.JudgementSheet  `json:"sheet"`
-	Counts map[string]int         `json:"counts"`
-	Error  map[string]string      `json:"error"`
-	Extra  map[string]json.Number `json:"-"`
+	Sheet  domain.JudgementSheet `json:"sheet"`
+	Counts map[string]int        `json:"counts"`
 }
 
 // postSheet asks the server to judge a day.
