@@ -343,4 +343,15 @@ func TestJudgementSheetsRefuseADayThatHasNotEnded(t *testing.T) {
 	if code, _, raw := getSheet(t, fixture.handler, fixture.previous, ""); code != http.StatusNotFound {
 		t.Errorf("reading a day never judged -> %d, want 404: %s", code, raw)
 	}
+	// A date older than the raw samples are kept is the request being wrong
+	// about which day to judge, not a day that failed to be judged. It is
+	// refused, and it leaves no failed sheet behind for a date somebody
+	// mistyped.
+	old := time.Now().In(fixture.seoul).AddDate(0, 0, -40).Format("2006-01-02")
+	if code, _, raw := postSheet(t, fixture.handler, old); code != http.StatusBadRequest {
+		t.Errorf("judging a day past the raw window -> %d, want 400: %s", code, raw)
+	}
+	if code, _, raw := getSheet(t, fixture.handler, old, ""); code != http.StatusNotFound {
+		t.Errorf("a mistyped old date left a sheet behind: %d %s", code, raw)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/pgtest"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
 
@@ -172,5 +174,53 @@ func TestAJudgementSheetShowsOnlyTheResourcesTheReaderMaySee(t *testing.T) {
 	}
 	if total != len(whole.Rows) {
 		t.Errorf("the counts add to %d of %d rows", total, len(whole.Rows))
+	}
+}
+
+// A day that could not be judged is on the list as a failure with its reason.
+// A day that is simply absent would look like a day with no findings.
+func TestADayThatCouldNotBeJudgedSaysSoOnTheList(t *testing.T) {
+	ctx := context.Background()
+	databaseURL := pgtest.Fresh(t)
+	database, err := store.OpenPostgres(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	seoul, err := time.LoadLocation("Asia/Seoul")
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := store.NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceNode})
+	broken := func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error) {
+		return nil, errors.New("the metric history is not answering")
+	}
+	server := New(memory, "test-token", "").WithSiteTimezone(seoul).WithPeriodMetrics(broken).WithJudgementSheets(database.Sheets())
+	handler := server.Handler()
+	date := server.judgementDateAt(time.Now().UTC())
+
+	if code, _, raw := postSheet(t, handler, date); code != http.StatusBadGateway {
+		t.Fatalf("judging an unreadable day -> %d, want 502: %s", code, raw)
+	}
+	code, sheet, raw := getSheet(t, handler, date, "")
+	if code != http.StatusOK {
+		t.Fatalf("reading the failed day -> %d: %s", code, raw)
+	}
+	if sheet.Status != domain.SheetFailed || !strings.Contains(sheet.FailureReason, "not answering") || len(sheet.Rows) != 0 {
+		t.Errorf("the failed sheet reads status %q reason %q with %d rows", sheet.Status, sheet.FailureReason, len(sheet.Rows))
+	}
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/judgement-sheets", nil)
+	authorize(request)
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, request)
+	var list struct {
+		Items []sheetListEntry `json:"items"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Items) != 1 || list.Items[0].Status != domain.SheetFailed || list.Items[0].FailureReason == "" {
+		t.Errorf("the list reports %+v, want the day marked failed with its reason", list.Items)
 	}
 }

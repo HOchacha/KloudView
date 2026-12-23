@@ -233,6 +233,14 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 	}
 	sheet, err := s.buildJudgementSheet(r.Context(), input.Date, now)
 	if err != nil {
+		// A period older than the samples are kept is the request being wrong
+		// about which day to judge, not the day failing to be judged. Recording
+		// it would leave a failed sheet on the list for a date somebody
+		// mistyped, for good.
+		if errors.Is(err, store.ErrBeforeRawWindow) {
+			writeError(w, http.StatusBadRequest, "invalid_date", err.Error())
+			return
+		}
 		// The day could not be judged. The sheet says so, with the reason, so
 		// the list shows a failed day rather than no day at all.
 		sheet.Status, sheet.FailureReason, sheet.Rows = domain.SheetFailed, err.Error(), []domain.JudgementRow{}
@@ -241,11 +249,8 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		status, code := http.StatusBadGateway, "sheet_failed"
-		switch {
-		case errors.Is(err, store.ErrPeriodMetricsTimeout):
+		if errors.Is(err, store.ErrPeriodMetricsTimeout) {
 			status, code = http.StatusGatewayTimeout, "summary_timeout"
-		case errors.Is(err, store.ErrBeforeRawWindow):
-			status, code = http.StatusBadRequest, "invalid_date"
 		}
 		writeError(w, status, code, err.Error())
 		return
