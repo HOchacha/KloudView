@@ -363,12 +363,12 @@ readings in this order, last first, and the same readings every time:
 
 1. `swap`, `cpu_iowait`, `fs_max`, `inode_max`, `nfs_stalled`, `disk_util_max`,
    `link_down`, `ntp_synced` and `ntp_maxerror_ms`.
-2. `net_rx_<nic>` and `net_tx_<nic>`, then `net_util_<nic>` and `link_speed_<nic>`,
-   NIC by NIC: a NIC that does not fit is dropped whole rather than left with a
-   speed and no traffic.
+2. `net_rx_<nic>` and `net_tx_<nic>`.
 3. `fs_<mount>` and `inode_<mount>` for each local mount, then `nfs_<mount>`.
 4. `link_<nic>`, `nic_errors_<nic>`, `nic_drops_<nic>` and `nic_crc_<nic>`.
 5. `disk_util_<disk>`.
+6. `net_util_<nic>` and `link_speed_<nic>`, NIC by NIC. They came last, so a host
+   that is short of room loses these and keeps every reading it sent before.
 
 A host with more mounts than fit still reports `fs_max` and `inode_max` over all of
 them, so a rule on those covers every mount.

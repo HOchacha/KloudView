@@ -161,10 +161,13 @@ type interfaceReading struct {
 // measure it against, and a speed sysfs kept from before the cable came out
 // would read as headroom the port does not have.
 //
-// The readings come out NIC by NIC, throughput first, so the sample's cap cuts
-// whole NICs off the end rather than leaving a NIC a speed and no traffic.
-func uplinkReadings(sysNet string, items []Interface, previous map[string]interfaceReading, now time.Time) []reading {
-	var out []reading
+// Throughput and capacity come back apart because they rank apart under the
+// sample's cap: throughput stands where it always has, and capacity goes
+// last, so a host with many NICs, mounts and disks loses the newest readings
+// and never one an existing alert rule reads. Within capacity a NIC's share
+// and speed stay side by side, so the cap cuts whole NICs.
+func uplinkReadings(sysNet string, items []Interface, previous map[string]interfaceReading, now time.Time) uplinkReadingSet {
+	var out uplinkReadingSet
 	sent := 0
 	for _, item := range items {
 		if !item.Uplink() {
@@ -182,13 +185,13 @@ func uplinkReadings(sysNet string, items []Interface, previous map[string]interf
 		name := readingName(item.Name)
 		rx := float64(item.RxBytes-last.rx) / seconds
 		tx := float64(item.TxBytes-last.tx) / seconds
-		out = append(out, reading{"net_rx_" + name, rx}, reading{"net_tx_" + name, tx})
+		out.rates = append(out.rates, reading{"net_rx_" + name, rx}, reading{"net_tx_" + name, tx})
 		dir := filepath.Join(sysNet, item.Name)
 		if up, _ := readCarrier(dir); up {
 			if speed, ok := linkSpeedBytes(dir); ok {
 				// A reading is a share, so it stops at 100: a rate a hair over
 				// the nominal speed is framing overhead, not 103% of a port.
-				out = append(out,
+				out.capacity = append(out.capacity,
 					reading{"net_util_" + name, min(max(rx, tx)/speed*100, 100)},
 					reading{"link_speed_" + name, speed})
 			}
@@ -196,6 +199,11 @@ func uplinkReadings(sysNet string, items []Interface, previous map[string]interf
 		sent++
 	}
 	return out
+}
+
+type uplinkReadingSet struct {
+	rates    []reading // net_rx_<nic>, net_tx_<nic>
+	capacity []reading // net_util_<nic>, link_speed_<nic>
 }
 
 // linkSpeedBytes is a NIC's negotiated link speed, in bytes per second. sysfs

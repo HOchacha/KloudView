@@ -99,7 +99,7 @@ func (c *Collector) Collect() Sample {
 	uplinks := uplinkReadings(c.path(sysClassNet), interfaces, c.interfaces, now)
 	values := keepReadings(
 		swapReading(meminfo), iowait, filesystems.scalars, disks.scalars, links.scalars, clockReadings(),
-		uplinks, filesystems.mounts, links.nics, disks.devices,
+		uplinks.rates, filesystems.mounts, links.nics, disks.devices, uplinks.capacity,
 	)
 	if len(values) > 0 {
 		sample.Values = values
