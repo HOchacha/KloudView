@@ -1561,6 +1561,10 @@ td.num,
   background: #3b3020;
   color: #f6c868;
 }
+.status-pill.ok {
+  background: #1b3029;
+  color: #6fdcac;
+}
 .group-count {
   font: 20px "DM Mono";
   margin: 9px 0 7px;
@@ -3113,6 +3117,10 @@ textarea:focus-visible,
 :root[data-theme="light"] .status-pill.warn {
   background: #fbf0d8;
   color: #96611a;
+}
+:root[data-theme="light"] .status-pill.ok {
+  background: #dff1e6;
+  color: #1f7a4d;
 }
 
 /* ---- Stack bar / unknown segment ---- */
