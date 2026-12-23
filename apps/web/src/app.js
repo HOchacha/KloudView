@@ -1735,12 +1735,9 @@ function fleetPage() {
   // keeps leaves processes out, so counting it said "0 processes".
   const count = (type) => Number(state.liveOverview?.types?.[type]) || 0;
   const inventoryOf = (a) => invByAgent.get(a.id) || {};
+  // sortHead escapes its labels, so the box gets a header cell of its own.
+  const pickOffline = offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : "";
   const table = sortedTable("agents", data, [
-    {
-      key: "pick",
-      className: "pick-col",
-      label: offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : "",
-    },
     { key: "name", label: "Agent", value: (a) => a.hostname },
     { key: "status", label: "Status", value: (a) => a.status },
     { key: "version", label: "Version", value: (a) => a.version },
@@ -1758,7 +1755,7 @@ function fleetPage() {
       `<span class="${state.apiOnline ? "ok" : "critical"}"><i class="dot"></i>API ${state.apiOnline ? "connected" : "offline"}</span><button class="btn" data-action="export-coverage">${icon("download")}Export coverage</button><button class="btn" data-action="export-outages">${icon("download")}Export outages</button><button class="btn btn-primary" data-action="install-agent">Install agent</button><button class="btn" data-action="uninstall-agent">Uninstall agent</button>`,
     ) +
     rolloutBanner() +
-    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickOffline}</th>${table.head}</tr></thead><tbody>${
       data.length
         ? table.rows
             .map((a) => {
