@@ -382,7 +382,12 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "sheet_not_saved", "the confirmation could not be saved")
 		return
 	}
-	s.recordSheetEvent(r, "confirmed", date, map[string]string{"note": auditCut(input.Note, confirmNoteLimit)})
+	// The version is what was signed: the audit log alone must tell which
+	// judgement of the day the person on duty stood behind.
+	s.recordSheetEvent(r, "confirmed", date, map[string]string{
+		"note":        auditCut(input.Note, confirmNoteLimit),
+		"generatedAt": input.GeneratedAt.UTC().Format(time.RFC3339Nano),
+	})
 	sheet, _, err := s.sheets.JudgementSheet(r.Context(), date)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "sheets_unreadable", "judgement sheets could not be read")
