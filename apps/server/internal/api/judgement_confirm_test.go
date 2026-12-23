@@ -143,9 +143,9 @@ type regeneratingSheets struct {
 	once       sync.Once
 }
 
-func (s *regeneratingSheets) ConfirmJudgementSheet(ctx context.Context, date string, confirmation domain.JudgementConfirmation) error {
+func (s *regeneratingSheets) ConfirmJudgementSheet(ctx context.Context, date string, generatedAt time.Time, confirmation domain.JudgementConfirmation) error {
 	s.once.Do(s.regenerate)
-	return s.judgementSheets.ConfirmJudgementSheet(ctx, date, confirmation)
+	return s.judgementSheets.ConfirmJudgementSheet(ctx, date, generatedAt, confirmation)
 }
 
 // The version is read before the write and bound into the write itself, so a
@@ -220,7 +220,8 @@ func TestConfirmingADayNeedsEveryRowInScope(t *testing.T) {
 
 	// Signing off a day they can only partly see is refused, and named.
 	code, raw := send(fixture.handler, asSubject(http.MethodPost,
-		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "duty-production", "production", `{"note":"내 랙만 확인"}`))
+		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "duty-production", "production",
+		confirmBody(t, partial.Sheet.GeneratedAt, "내 랙만 확인")))
 	if code != http.StatusForbidden || !strings.Contains(raw, "sheet_not_fully_visible") {
 		t.Fatalf("confirming a part of a day -> %d: %s", code, raw)
 	}
@@ -235,7 +236,8 @@ func TestConfirmingADayNeedsEveryRowInScope(t *testing.T) {
 		t.Errorf("an unrestricted reader is told the day is only part of itself")
 	}
 	code, raw = send(fixture.handler, asSubject(http.MethodPost,
-		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "admin", "", `{"note":"전체 확인"}`))
+		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "admin", "",
+		confirmBody(t, whole.Sheet.GeneratedAt, "전체 확인")))
 	if code != http.StatusOK {
 		t.Fatalf("confirming the whole day -> %d: %s", code, raw)
 	}
@@ -276,8 +278,8 @@ func newFailedDayFixture(t *testing.T) (http.Handler, string) {
 // it off would make it immutable, and the day could never be judged again.
 func TestAFailedDayCannotBeConfirmed(t *testing.T) {
 	handler, date := newFailedDayFixture(t)
-	code, raw := send(handler, asSubject(http.MethodPost,
-		"/api/v1/judgement-sheets/"+date+"/confirm", "admin", "", `{"note":"ok"}`))
+	failed := readSheetAs(t, handler, date, "admin", "").Sheet
+	code, raw := confirmSheet(handler, date, confirmBody(t, failed.GeneratedAt, "ok"))
 	if code != http.StatusConflict || !strings.Contains(raw, "sheet_failed_not_confirmable") {
 		t.Fatalf("confirming a failed day -> %d: %s", code, raw)
 	}

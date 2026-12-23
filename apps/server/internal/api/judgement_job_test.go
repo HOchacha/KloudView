@@ -54,10 +54,12 @@ func TestTheServerJudgesAMissedDayWithoutBeingAsked(t *testing.T) {
 func TestTheJobLeavesAConfirmedDayAlone(t *testing.T) {
 	fixture := newJudgementFixture(t)
 	now := time.Now().UTC()
-	if code, _, raw := postSheet(t, fixture.handler, fixture.sheet); code != http.StatusCreated {
+	code, judged, raw := postSheet(t, fixture.handler, fixture.sheet)
+	if code != http.StatusCreated {
 		t.Fatalf("generating -> %d: %s", code, raw)
 	}
-	request := httptest.NewRequest(http.MethodPost, "/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", strings.NewReader(`{"note":"ok"}`))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/judgement-sheets/"+fixture.sheet+"/confirm",
+		strings.NewReader(confirmBody(t, judged.GeneratedAt, "ok")))
 	authorize(request)
 	recorder := httptest.NewRecorder()
 	fixture.handler.ServeHTTP(recorder, request)

@@ -33,9 +33,11 @@ one row per resource and check item, 이상 and 판정 대기 first, filterable 
 A row unfolds to the evidence its verdict was read from: the peak and when it was
 reached, each stretch the rule's condition held, which of those a silence covered,
 and how many minutes of the day went uncollected. Confirming a day takes a note and
-signs it off, after which the day never changes. Confirming is offered only for a day
-the reader can see whole, because it signs for every row the sheet holds, and not for
-a day that could not be judged. The day downloads as a spreadsheet.
+signs it off, after which the day never changes. The console signs the version of the
+day it had on screen, so a day judged again while it was being read is refused and
+read again rather than signed unseen. Confirming is offered only for a day the reader
+can see whole, because it signs for every row the sheet holds, and not for a day that
+could not be judged. The day downloads as a spreadsheet.
 See [Judgement sheets](api.md#judgement-sheets) for the verdict rules.
 
 **Infrastructure Map** — every node boxed by cluster, rack, or label and colored by

@@ -133,8 +133,9 @@ var documentedResponses = map[string]map[string]any{
 		"504": map[string]any{"description": "summary_timeout: the period read ran past 120 seconds"},
 	},
 	"post /api/v1/judgement-sheets/{date}/confirm": {
+		"400": map[string]any{"description": "generated_at_required: the confirmation must name the generatedAt of the sheet that was read"},
 		"404": map[string]any{"description": "not_found: no sheet has been generated for that date"},
-		"409": map[string]any{"description": "sheet_confirmed: the day is already signed off"},
+		"409": map[string]any{"description": "sheet_confirmed, sheet_failed_not_confirmable or sheet_changed: the day is already signed off, could not be judged, or was judged again since it was read"},
 		"503": map[string]any{"description": "sheets_unavailable: the server keeps no database"},
 	},
 }

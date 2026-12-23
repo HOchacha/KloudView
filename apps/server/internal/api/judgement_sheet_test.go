@@ -301,17 +301,19 @@ func TestRegeneratingADayGivesTheSameSheet(t *testing.T) {
 // that rebuilds days must not overwrite it.
 func TestAConfirmedSheetIsNeverRegenerated(t *testing.T) {
 	fixture := newJudgementFixture(t)
-	if code, _, raw := postSheet(t, fixture.handler, fixture.sheet); code != http.StatusCreated {
+	code, judged, raw := postSheet(t, fixture.handler, fixture.sheet)
+	if code != http.StatusCreated {
 		t.Fatalf("generating -> %d: %s", code, raw)
 	}
 	confirm := func() (int, string) {
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", strings.NewReader(`{"note":"야간 점검 확인"}`))
+		body := confirmBody(t, judged.GeneratedAt, "야간 점검 확인")
+		request := httptest.NewRequest(http.MethodPost, "/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", strings.NewReader(body))
 		authorize(request)
 		recorder := httptest.NewRecorder()
 		fixture.handler.ServeHTTP(recorder, request)
 		return recorder.Code, recorder.Body.String()
 	}
-	code, raw := confirm()
+	code, raw = confirm()
 	if code != http.StatusOK {
 		t.Fatalf("confirming -> %d: %s", code, raw)
 	}

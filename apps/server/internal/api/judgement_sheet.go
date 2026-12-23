@@ -32,7 +32,7 @@ type judgementSheets interface {
 	SaveJudgementSheet(ctx context.Context, sheet domain.JudgementSheet) error
 	JudgementSheet(ctx context.Context, date string) (domain.JudgementSheet, bool, error)
 	ListJudgementSheets(ctx context.Context, limit int) ([]store.JudgementSheetSummary, error)
-	ConfirmJudgementSheet(ctx context.Context, date string, confirmation domain.JudgementConfirmation) error
+	ConfirmJudgementSheet(ctx context.Context, date string, generatedAt time.Time, confirmation domain.JudgementConfirmation) error
 }
 
 // What a failed day tells its readers, one line per class of failure. Every
@@ -177,7 +177,12 @@ func (s *Server) buildJudgementSheet(ctx context.Context, date string, now time.
 	}
 	location := s.siteLocation()
 	sheet := domain.JudgementSheet{
-		Date: date, Timezone: location.String(), GeneratedAt: now.UTC(),
+		// GeneratedAt names this judgement of the day, and a confirmation signs
+		// the version it names, so every reader has to see the same value: the
+		// one the sheets table keeps, to the microsecond it keeps timestamps
+		// to. Reported any finer, the version the judgement answers with would
+		// never match the version the confirming write binds to.
+		Date: date, Timezone: location.String(), GeneratedAt: now.UTC().Truncate(time.Microsecond),
 		Status: domain.SheetGenerated, Rows: []domain.JudgementRow{},
 	}
 	query := exportQuery{from: from, to: to, location: location}

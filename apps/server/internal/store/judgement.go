@@ -49,6 +49,11 @@ var ErrSheetMissing = errors.New("no sheet for that date")
 // sheet, so the day could never be judged again.
 var ErrSheetFailed = errors.New("the sheet failed to generate and cannot be confirmed")
 
+// ErrSheetChanged is a confirmation refused because the day was judged again
+// since it was read. A signature stands behind one judgement of a day, and the
+// rows of the judgement the reader never saw are not it.
+var ErrSheetChanged = errors.New("the sheet was judged again after it was read")
+
 // PostgresSheets reads and writes the judgement sheets of a database.
 type PostgresSheets struct {
 	pool *pgxpool.Pool
@@ -177,48 +182,57 @@ func scanSheetSummary(row scanner) (JudgementSheetSummary, error) {
 	return summary, nil
 }
 
-// sheetConfirmSQL signs one day off and says what it found, in one statement.
-// Only a generated day that nobody has signed off may be confirmed, and both
-// conditions are in the UPDATE rather than read first and checked in Go: a
-// regeneration that turns the day into a failure runs against the same row,
-// and a check made beforehand would be stale by the time the write lands.
-//
-// The row the statement reports is the row the UPDATE tested, so the reason a
-// confirmation was refused is the reason the database refused it.
+// sheetConfirmSQL signs one version of one day off. Every condition is in the
+// UPDATE rather than read first and checked in Go: a regeneration runs against
+// the same row, and a check made beforehand would be stale by the time the
+// write lands. The version is one of those conditions, so a signature can only
+// ever reach the judgement it was written against.
 const sheetConfirmSQL = `
-WITH existing AS (
-    SELECT status, confirmed_at IS NOT NULL AS confirmed
-    FROM judgement_sheets WHERE sheet_date = $1::date
-), signed AS (
-    UPDATE judgement_sheets SET confirmed_at = $2, confirmed_by = $3, confirm_note = $4, updated_at = now()
-    WHERE sheet_date = $1::date AND confirmed_at IS NULL AND status = $5
-    RETURNING sheet_date
-)
-SELECT existing.status, existing.confirmed, (SELECT count(*) FROM signed) = 1 FROM existing`
+UPDATE judgement_sheets SET confirmed_at = $2, confirmed_by = $3, confirm_note = $4, updated_at = now()
+WHERE sheet_date = $1::date AND confirmed_at IS NULL AND status = $5 AND generated_at = $6`
 
-// ConfirmJudgementSheet records the person on duty signing a sheet off. A
-// sheet already signed off is refused, one that could not be judged holds
-// nothing to sign, and one that does not exist cannot be signed at all.
-func (p *PostgresSheets) ConfirmJudgementSheet(ctx context.Context, date string, confirmation domain.JudgementConfirmation) error {
+// sheetRefusalSQL reads the day a refused confirmation ran against, as it
+// stands after the write. A refusal is read from this rather than from a row
+// read alongside the UPDATE: a statement sees the snapshot it began with, while
+// the UPDATE itself waits for the row and then tests the version it finds, so a
+// regeneration committed in between is in the write's answer and not in that
+// snapshot. Reading again afterwards reports the day the write actually met.
+const sheetRefusalSQL = `
+SELECT status, confirmed_at IS NOT NULL
+FROM judgement_sheets WHERE sheet_date = $1::date`
+
+// ConfirmJudgementSheet records the person on duty signing one version of a
+// sheet off, naming the judgement they read as generatedAt. A sheet already
+// signed off is refused, one that could not be judged holds nothing to sign,
+// one judged again since it was read is a version they never saw, and one that
+// does not exist cannot be signed at all.
+func (p *PostgresSheets) ConfirmJudgementSheet(ctx context.Context, date string, generatedAt time.Time, confirmation domain.JudgementConfirmation) error {
+	tag, err := p.pool.Exec(ctx, sheetConfirmSQL,
+		date, confirmation.At, confirmation.By, confirmation.Note, domain.SheetGenerated, generatedAt)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
 	var status string
-	var confirmed, signed bool
-	switch err := p.pool.QueryRow(ctx, sheetConfirmSQL,
-		date, confirmation.At, confirmation.By, confirmation.Note, domain.SheetGenerated,
-	).Scan(&status, &confirmed, &signed); {
+	var confirmed bool
+	switch err := p.pool.QueryRow(ctx, sheetRefusalSQL, date).Scan(&status, &confirmed); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ErrSheetMissing
 	case err != nil:
 		return err
-	case signed:
-		return nil
 	case confirmed:
 		return ErrSheetConfirmed
 	case status != domain.SheetGenerated:
+		// A day judged again into a failure holds nothing to sign, which is
+		// more use to the reader than being told the version moved.
 		return ErrSheetFailed
 	default:
-		// The day was there to sign and the write still did not take it, so
-		// another confirmation won the row between the read and the lock.
-		return ErrSheetConfirmed
+		// The day is there, unsigned and judged, so the only condition left for
+		// the write to have failed is the version: the day was judged again
+		// since it was read.
+		return ErrSheetChanged
 	}
 }
 
