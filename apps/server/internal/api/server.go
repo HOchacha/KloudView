@@ -51,6 +51,12 @@ type Server struct {
 	// summaryRuns holds the one daily summary that may read at a time: a
 	// week of it is tens of seconds of the database the saves share.
 	summaryRuns chan struct{}
+	// sheets is where judgement sheets are kept. Nil on a server with no
+	// database: a sheet is a record of a day and must outlive a restart.
+	sheets judgementSheets
+	// siteTimezone is the zone the inspection day is counted in. Nil means the
+	// server's own zone; see siteLocation.
+	siteTimezone *time.Location
 	// recentReads bounds how many requests read a resource's day from the
 	// database at once while a restart loads it, so open consoles cannot
 	// crowd out the load itself.
@@ -123,6 +129,22 @@ func (s *Server) WithAgentCredentialKey(key string) *Server {
 func (s *Server) WithStorageHealth(check func(context.Context) error) *Server {
 	s.storageHealth = check
 	return s
+}
+
+// WithSiteTimezone sets the zone the site's inspection day is counted in: the
+// 09:00 boundaries a judgement sheet and the daily summary use when the caller
+// names no zone. Without it they use the server's own zone.
+func (s *Server) WithSiteTimezone(location *time.Location) *Server {
+	s.siteTimezone = location
+	return s
+}
+
+// siteLocation is the site's zone, the server's own when none was set.
+func (s *Server) siteLocation() *time.Location {
+	if s.siteTimezone != nil {
+		return s.siteTimezone
+	}
+	return time.Local
 }
 
 // WithMetricHistory supplies the reader for windows older than the in-memory

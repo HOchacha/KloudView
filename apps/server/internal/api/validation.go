@@ -81,6 +81,9 @@ func validateRole(role access.Role) error {
 	allowedActions := map[string]bool{
 		"*": true, "read": true, "create": true, "update": true, "delete": true,
 		"execute": true, "approve": true, "close": true,
+		// Signing off a judgement sheet, kept apart from creating one so the
+		// person on duty can be the only one who confirms a day.
+		"confirm": true,
 		// Elevated grant that lets a subject approve its own terminal request.
 		"approve-self": true,
 	}

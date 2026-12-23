@@ -23,6 +23,10 @@ const defaultExportPeriod = 30 * 24 * time.Hour
 type exportQuery struct {
 	from, to time.Time
 	csv      bool
+	// bom writes a UTF-8 byte order mark before the CSV. Excel reads a file
+	// without one as the system code page, which turns Korean into mojibake;
+	// the judgement sheet is read in Excel and asks for it.
+	bom      bool
 	location *time.Location
 }
 
@@ -113,6 +117,15 @@ func writeExport[T any](w http.ResponseWriter, name string, q exportQuery, perio
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+filename+`.csv"`)
+	writeCSV(w, q, columns, items, cells)
+}
+
+// writeCSV writes the header and one line per item, each cell kept as text.
+// The caller has set the headers.
+func writeCSV[T any](w http.ResponseWriter, q exportQuery, columns []string, items []T, cells func(T) []string) {
+	if q.bom {
+		_, _ = w.Write([]byte("\xef\xbb\xbf"))
+	}
 	out := csv.NewWriter(w)
 	_ = out.Write(columns)
 	for _, item := range items {
