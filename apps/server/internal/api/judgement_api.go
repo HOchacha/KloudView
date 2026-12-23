@@ -293,10 +293,19 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 }
 
 // confirmJudgementSheetRequest is what the person on duty writes when they
-// sign a sheet off.
+// sign a sheet off: the note, and the sheet's generatedAt as the day was read.
+// A sheet is judged again until somebody signs it off, so a confirmation is of
+// one judgement of a day rather than of the date.
 type confirmJudgementSheetRequest struct {
-	Note string `json:"note"`
+	GeneratedAt *time.Time `json:"generatedAt"`
+	Note        string     `json:"note"`
 }
+
+// sheetChanged is what a reader is told when the day moved under them. It is
+// the same answer whether the version was already stale when they pressed the
+// button or changed while the write was landing, because there is one thing to
+// do about it either way.
+const sheetChanged = "the sheet changed; read it again and confirm"
 
 // confirmJudgementSheet records that the person on duty has read the day and
 // stands behind it. After this the sheet never changes.
@@ -320,6 +329,13 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Without the version there is nothing to sign: the confirmation would
+	// stand behind whichever judgement of the day the write happened to land on.
+	if input.GeneratedAt == nil {
+		writeError(w, http.StatusBadRequest, "generated_at_required",
+			"generatedAt must be the generatedAt of the sheet you read, so the confirmation signs the day you read")
+		return
+	}
 	// Signing a day off stands behind every row the sheet stores, while the
 	// reader saw only the rows their scope admits. Confirming a day they
 	// cannot read whole would sign for resources they never saw, so the
@@ -338,9 +354,17 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 			"the sheet for "+date+" judges resources outside your scope, and confirming it would sign for every row of it")
 		return
 	}
+	// The day the reader read, not the day as it stands: a sheet judged again
+	// since they read it holds rows they never checked. The same version goes
+	// into the write below, which is what makes the refusal hold against a
+	// regeneration landing between here and there.
+	if !input.GeneratedAt.Equal(stored.GeneratedAt) {
+		writeError(w, http.StatusConflict, "sheet_changed", sheetChanged)
+		return
+	}
 	subject := s.subjectFromRequest(r)
 	confirmation := domain.JudgementConfirmation{By: subject, At: time.Now().UTC(), Note: input.Note}
-	switch err := s.sheets.ConfirmJudgementSheet(r.Context(), date, confirmation); {
+	switch err := s.sheets.ConfirmJudgementSheet(r.Context(), date, *input.GeneratedAt, confirmation); {
 	case errors.Is(err, store.ErrSheetMissing):
 		writeError(w, http.StatusNotFound, "not_found", "no judgement sheet for "+date)
 		return
@@ -350,6 +374,9 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrSheetFailed):
 		writeError(w, http.StatusConflict, "sheet_failed_not_confirmable",
 			"the sheet for "+date+" could not be judged, so there is nothing to sign off; generate the day again first")
+		return
+	case errors.Is(err, store.ErrSheetChanged):
+		writeError(w, http.StatusConflict, "sheet_changed", sheetChanged)
 		return
 	case err != nil:
 		writeError(w, http.StatusBadGateway, "sheet_not_saved", "the confirmation could not be saved")

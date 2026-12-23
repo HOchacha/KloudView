@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -58,6 +59,130 @@ func readSheetAs(t *testing.T, handler http.Handler, date, subject, scope string
 	return body
 }
 
+// confirmBody is what the console sends to sign a day off: the note, and the
+// version of the day it had on screen when the note was written.
+func confirmBody(t *testing.T, generatedAt time.Time, note string) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"generatedAt": generatedAt, "note": note})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
+}
+
+func confirmSheet(handler http.Handler, date, body string) (int, string) {
+	return send(handler, asSubject(http.MethodPost, "/api/v1/judgement-sheets/"+date+"/confirm", "admin", "", body))
+}
+
+// A sheet is regenerated until somebody signs it off, so a confirmation is of
+// one version of a day rather than of the date. A day judged again while it was
+// being read must not be signed by a reader who read the version before it.
+func TestConfirmingSignsTheVersionThatWasRead(t *testing.T) {
+	fixture := newJudgementFixture(t)
+	if code, _, raw := postSheet(t, fixture.handler, fixture.sheet); code != http.StatusCreated {
+		t.Fatalf("generating -> %d: %s", code, raw)
+	}
+	read := readSheetAs(t, fixture.handler, fixture.sheet, "admin", "").Sheet
+	// The day is judged again while the first version is on somebody's screen.
+	code, regenerated, raw := postSheet(t, fixture.handler, fixture.sheet)
+	if code != http.StatusCreated {
+		t.Fatalf("judging the day again -> %d: %s", code, raw)
+	}
+	if regenerated.GeneratedAt.Equal(read.GeneratedAt) {
+		t.Fatalf("both judgements report %s, so the test proves nothing", read.GeneratedAt)
+	}
+
+	code, raw = confirmSheet(fixture.handler, fixture.sheet, confirmBody(t, read.GeneratedAt, "야간 점검 확인"))
+	if code != http.StatusConflict || !strings.Contains(raw, "sheet_changed") {
+		t.Fatalf("confirming the version that was read, after it was replaced -> %d: %s", code, raw)
+	}
+	if sheet := readSheetAs(t, fixture.handler, fixture.sheet, "admin", "").Sheet; sheet.Confirmation != nil {
+		t.Fatalf("the refused confirmation was recorded anyway: %+v", sheet.Confirmation)
+	}
+
+	// The version the reader is shown now signs, exactly as the judgement that
+	// produced it reported it.
+	code, raw = confirmSheet(fixture.handler, fixture.sheet, confirmBody(t, regenerated.GeneratedAt, "다시 읽고 확인"))
+	if code != http.StatusOK {
+		t.Fatalf("confirming the version now on screen -> %d: %s", code, raw)
+	}
+	sheet := readSheetAs(t, fixture.handler, fixture.sheet, "admin", "").Sheet
+	if sheet.Confirmation == nil || sheet.Confirmation.Note != "다시 읽고 확인" {
+		t.Fatalf("the day was not signed off: %+v", sheet.Confirmation)
+	}
+	if !sheet.GeneratedAt.Equal(regenerated.GeneratedAt) {
+		t.Errorf("the signed day reports %s, want the version that was signed, %s", sheet.GeneratedAt, regenerated.GeneratedAt)
+	}
+}
+
+// Without the version there is nothing to sign: a confirmation that named no
+// version would stand behind whatever the day held when the write landed.
+func TestConfirmingWithoutAVersionIsRefused(t *testing.T) {
+	fixture := newJudgementFixture(t)
+	if code, _, raw := postSheet(t, fixture.handler, fixture.sheet); code != http.StatusCreated {
+		t.Fatalf("generating -> %d: %s", code, raw)
+	}
+	for _, body := range []string{"", "{}", `{"note":"야간 점검 확인"}`, `{"generatedAt":null,"note":"ok"}`} {
+		code, raw := confirmSheet(fixture.handler, fixture.sheet, body)
+		if code != http.StatusBadRequest || !strings.Contains(raw, "generated_at_required") {
+			t.Errorf("confirming with %q -> %d: %s", body, code, raw)
+		}
+	}
+	if sheet := readSheetAs(t, fixture.handler, fixture.sheet, "admin", "").Sheet; sheet.Confirmation != nil {
+		t.Fatalf("a confirmation that named no version was recorded: %+v", sheet.Confirmation)
+	}
+}
+
+// regeneratingSheets judges the day again inside the confirming write, where a
+// regeneration that lands between the reader's read and that write does. The
+// hook fires once and runs before the write, so the race is deterministic and
+// needs no sleep.
+type regeneratingSheets struct {
+	judgementSheets
+	regenerate func()
+	once       sync.Once
+}
+
+func (s *regeneratingSheets) ConfirmJudgementSheet(ctx context.Context, date string, generatedAt time.Time, confirmation domain.JudgementConfirmation) error {
+	s.once.Do(s.regenerate)
+	return s.judgementSheets.ConfirmJudgementSheet(ctx, date, generatedAt, confirmation)
+}
+
+// The version is read before the write and bound into the write itself, so a
+// regeneration landing between the two is refused rather than signed by a
+// reader who never saw it.
+func TestADayJudgedAgainDuringTheWriteIsNotSigned(t *testing.T) {
+	fixture := newJudgementFixture(t)
+	code, read, raw := postSheet(t, fixture.handler, fixture.sheet)
+	if code != http.StatusCreated {
+		t.Fatalf("generating -> %d: %s", code, raw)
+	}
+	kept := fixture.server.sheets
+	fixture.server.WithJudgementSheets(&regeneratingSheets{judgementSheets: kept, regenerate: func() {
+		sheet, found, err := kept.JudgementSheet(context.Background(), fixture.sheet)
+		if err != nil || !found {
+			t.Errorf("the day to judge again could not be read: %v", err)
+			return
+		}
+		sheet.GeneratedAt = sheet.GeneratedAt.Add(time.Second)
+		if err := kept.SaveJudgementSheet(context.Background(), sheet); err != nil {
+			t.Errorf("the day could not be judged again: %v", err)
+		}
+	}})
+
+	code, raw = confirmSheet(fixture.handler, fixture.sheet, confirmBody(t, read.GeneratedAt, "야간 점검 확인"))
+	if code != http.StatusConflict || !strings.Contains(raw, "sheet_changed") {
+		t.Fatalf("confirming a day judged again during the write -> %d: %s", code, raw)
+	}
+	sheet := readSheetAs(t, fixture.handler, fixture.sheet, "admin", "").Sheet
+	if sheet.Confirmation != nil {
+		t.Fatalf("a version nobody read was signed off: %+v", sheet.Confirmation)
+	}
+	if sheet.GeneratedAt.Equal(read.GeneratedAt) {
+		t.Fatal("the day was never judged again, so the test proves nothing")
+	}
+}
+
 // Confirmation stands behind every row of the stored day, not just the rows
 // the person signing it off happens to see. A reader whose scope covers one
 // rack would otherwise sign off the whole site's inspection day, sight unseen.
@@ -95,7 +220,8 @@ func TestConfirmingADayNeedsEveryRowInScope(t *testing.T) {
 
 	// Signing off a day they can only partly see is refused, and named.
 	code, raw := send(fixture.handler, asSubject(http.MethodPost,
-		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "duty-production", "production", `{"note":"내 랙만 확인"}`))
+		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "duty-production", "production",
+		confirmBody(t, partial.Sheet.GeneratedAt, "내 랙만 확인")))
 	if code != http.StatusForbidden || !strings.Contains(raw, "sheet_not_fully_visible") {
 		t.Fatalf("confirming a part of a day -> %d: %s", code, raw)
 	}
@@ -110,7 +236,8 @@ func TestConfirmingADayNeedsEveryRowInScope(t *testing.T) {
 		t.Errorf("an unrestricted reader is told the day is only part of itself")
 	}
 	code, raw = send(fixture.handler, asSubject(http.MethodPost,
-		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "admin", "", `{"note":"전체 확인"}`))
+		"/api/v1/judgement-sheets/"+fixture.sheet+"/confirm", "admin", "",
+		confirmBody(t, whole.Sheet.GeneratedAt, "전체 확인")))
 	if code != http.StatusOK {
 		t.Fatalf("confirming the whole day -> %d: %s", code, raw)
 	}
@@ -151,8 +278,8 @@ func newFailedDayFixture(t *testing.T) (http.Handler, string) {
 // it off would make it immutable, and the day could never be judged again.
 func TestAFailedDayCannotBeConfirmed(t *testing.T) {
 	handler, date := newFailedDayFixture(t)
-	code, raw := send(handler, asSubject(http.MethodPost,
-		"/api/v1/judgement-sheets/"+date+"/confirm", "admin", "", `{"note":"ok"}`))
+	failed := readSheetAs(t, handler, date, "admin", "").Sheet
+	code, raw := confirmSheet(handler, date, confirmBody(t, failed.GeneratedAt, "ok"))
 	if code != http.StatusConflict || !strings.Contains(raw, "sheet_failed_not_confirmable") {
 		t.Fatalf("confirming a failed day -> %d: %s", code, raw)
 	}

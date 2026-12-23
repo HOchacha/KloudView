@@ -2008,6 +2008,11 @@ export const ko = {
   "What was checked, and what was done about it": "무엇을 점검했고 어떤 조치를 했는지",
   "A confirmed day is the signed record of that day: it cannot be confirmed or generated again.":
     "확인된 날짜는 그날의 서명된 기록이므로 다시 확인하거나 생성할 수 없습니다.",
+  // A confirmation signs the version of the day that was read, so a day judged
+  // again while it was open is refused and read again.
+  "The sheet changed": "판정표가 변경되었습니다",
+  "This day was judged again while it was open. The sheet has been read again; read it and confirm.":
+    "이 날짜는 열려 있는 동안 다시 판정되었습니다. 판정표를 다시 불러왔으니 내용을 읽고 다시 확인하세요.",
   "Judgement sheets refresh failed": "판정표 목록 갱신 실패",
   "Judgement sheet not found": "판정표를 찾을 수 없음",
   "Judgement sheet lookup failed": "판정표 조회 실패",
