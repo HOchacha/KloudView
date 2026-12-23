@@ -99,7 +99,7 @@ func (s *Server) buildOneSheet(ctx context.Context, date string, now time.Time) 
 			return
 		}
 		slog.Error("judgement sheet could not be built", "date", date, "error", err)
-		sheet.Status, sheet.FailureReason, sheet.Rows = domain.SheetFailed, err.Error(), []domain.JudgementRow{}
+		sheet.Status, sheet.FailureReason, sheet.Rows = domain.SheetFailed, sheetFailureReason(err), []domain.JudgementRow{}
 	}
 	if err := s.sheets.SaveJudgementSheet(ctx, sheet); err != nil {
 		if ctx.Err() == nil {

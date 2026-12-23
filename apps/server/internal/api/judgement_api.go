@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"strconv"
@@ -51,9 +52,12 @@ func (s *Server) sheetUnavailable(w http.ResponseWriter) bool {
 }
 
 // visibleSheet is the sheet as this reader may see it: only the rows for
-// resources their scope admits. A reader who may see no part of a day still
-// sees that the day was judged.
-func (s *Server) visibleSheet(r *http.Request, sheet domain.JudgementSheet) domain.JudgementSheet {
+// resources their scope admits, and whether that is the whole of the day. A
+// reader who may see no part of a day still sees that the day was judged.
+//
+// Whether it is whole decides who may sign the day off: confirmation stands
+// behind every stored row, so it is refused to a reader the day is partial to.
+func (s *Server) visibleSheet(r *http.Request, sheet domain.JudgementSheet) (domain.JudgementSheet, bool) {
 	allowed := s.resourceAuthorizer(r, "metrics", "read")
 	rows := make([]domain.JudgementRow, 0, len(sheet.Rows))
 	for _, row := range sheet.Rows {
@@ -61,8 +65,21 @@ func (s *Server) visibleSheet(r *http.Request, sheet domain.JudgementSheet) doma
 			rows = append(rows, row)
 		}
 	}
+	whole := len(rows) == len(sheet.Rows)
 	sheet.Rows = rows
-	return sheet
+	return sheet, whole
+}
+
+// sheetDate is the day named in the path, refused before it reaches the
+// database. A mistyped date is the request being wrong, and a date cast that
+// fails in Postgres answers 502, which reads as the sheets being unreadable.
+func (s *Server) sheetDate(w http.ResponseWriter, r *http.Request) (string, bool) {
+	date := r.PathValue("date")
+	if _, _, err := s.judgementPeriod(date); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_date", err.Error())
+		return "", false
+	}
+	return date, true
 }
 
 // listJudgementSheets is the days the site has judged, newest first.
@@ -153,7 +170,10 @@ func (s *Server) getJudgementSheet(w http.ResponseWriter, r *http.Request) {
 	if s.sheetUnavailable(w) {
 		return
 	}
-	date := r.PathValue("date")
+	date, ok := s.sheetDate(w, r)
+	if !ok {
+		return
+	}
 	sheet, ok, err := s.sheets.JudgementSheet(r.Context(), date)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "sheets_unreadable", "judgement sheets could not be read")
@@ -163,11 +183,12 @@ func (s *Server) getJudgementSheet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "no judgement sheet for "+date)
 		return
 	}
-	visible := s.visibleSheet(r, sheet)
+	visible, whole := s.visibleSheet(r, sheet)
 	switch r.URL.Query().Get("format") {
 	case "", "json":
 		writeJSON(w, http.StatusOK, map[string]any{
 			"sheet": visible, "counts": visible.VerdictCounts(),
+			"fullyVisible":         whole,
 			"coverageFloorPercent": judgementCoverageFloor * 100,
 		})
 	case "csv":
@@ -241,9 +262,12 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusBadRequest, "invalid_date", err.Error())
 			return
 		}
-		// The day could not be judged. The sheet says so, with the reason, so
-		// the list shows a failed day rather than no day at all.
-		sheet.Status, sheet.FailureReason, sheet.Rows = domain.SheetFailed, err.Error(), []domain.JudgementRow{}
+		// The day could not be judged. The sheet says which kind of failure it
+		// was, so the list shows a failed day rather than no day at all, and
+		// the error itself stays here in the log.
+		slog.Error("judgement sheet could not be built", "date", input.Date, "error", err)
+		reason := sheetFailureReason(err)
+		sheet.Status, sheet.FailureReason, sheet.Rows = domain.SheetFailed, reason, []domain.JudgementRow{}
 		if saveErr := s.sheets.SaveJudgementSheet(r.Context(), sheet); saveErr != nil {
 			writeError(w, http.StatusBadGateway, "sheet_not_saved", "the sheet could not be saved")
 			return
@@ -252,7 +276,7 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 		if errors.Is(err, store.ErrPeriodMetricsTimeout) {
 			status, code = http.StatusGatewayTimeout, "summary_timeout"
 		}
-		writeError(w, status, code, err.Error())
+		writeError(w, status, code, reason)
 		return
 	}
 	if err := s.sheets.SaveJudgementSheet(r.Context(), sheet); err != nil {
@@ -264,8 +288,8 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	s.recordSheetEvent(r, "generated", sheet.Date, map[string]string{"rows": strconv.Itoa(len(sheet.Rows))})
-	visible := s.visibleSheet(r, sheet)
-	writeJSON(w, http.StatusCreated, map[string]any{"sheet": visible, "counts": visible.VerdictCounts()})
+	visible, whole := s.visibleSheet(r, sheet)
+	writeJSON(w, http.StatusCreated, map[string]any{"sheet": visible, "counts": visible.VerdictCounts(), "fullyVisible": whole})
 }
 
 // confirmJudgementSheetRequest is what the person on duty writes when they
@@ -292,7 +316,28 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("note is longer than %d characters", confirmNoteLimit))
 		return
 	}
-	date := r.PathValue("date")
+	date, ok := s.sheetDate(w, r)
+	if !ok {
+		return
+	}
+	// Signing a day off stands behind every row the sheet stores, while the
+	// reader saw only the rows their scope admits. Confirming a day they
+	// cannot read whole would sign for resources they never saw, so the
+	// permission to confirm is not enough on its own.
+	stored, found, err := s.sheets.JudgementSheet(r.Context(), date)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "sheets_unreadable", "judgement sheets could not be read")
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "no judgement sheet for "+date)
+		return
+	}
+	if _, whole := s.visibleSheet(r, stored); !whole {
+		writeError(w, http.StatusForbidden, "sheet_not_fully_visible",
+			"the sheet for "+date+" judges resources outside your scope, and confirming it would sign for every row of it")
+		return
+	}
 	subject := s.subjectFromRequest(r)
 	confirmation := domain.JudgementConfirmation{By: subject, At: time.Now().UTC(), Note: input.Note}
 	switch err := s.sheets.ConfirmJudgementSheet(r.Context(), date, confirmation); {
@@ -301,6 +346,10 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrSheetConfirmed):
 		writeError(w, http.StatusConflict, "sheet_confirmed", "the sheet for "+date+" is already confirmed")
+		return
+	case errors.Is(err, store.ErrSheetFailed):
+		writeError(w, http.StatusConflict, "sheet_failed_not_confirmable",
+			"the sheet for "+date+" could not be judged, so there is nothing to sign off; generate the day again first")
 		return
 	case err != nil:
 		writeError(w, http.StatusBadGateway, "sheet_not_saved", "the confirmation could not be saved")
@@ -312,8 +361,8 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "sheets_unreadable", "judgement sheets could not be read")
 		return
 	}
-	visible := s.visibleSheet(r, sheet)
-	writeJSON(w, http.StatusOK, map[string]any{"sheet": visible, "counts": visible.VerdictCounts()})
+	visible, whole := s.visibleSheet(r, sheet)
+	writeJSON(w, http.StatusOK, map[string]any{"sheet": visible, "counts": visible.VerdictCounts(), "fullyVisible": whole})
 }
 
 // recordSheetEvent audits a change to a sheet. The scope is carried so the

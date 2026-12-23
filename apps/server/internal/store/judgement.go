@@ -43,6 +43,12 @@ var ErrSheetConfirmed = errors.New("the sheet is confirmed and cannot be rewritt
 // ErrSheetMissing is a sheet that has not been generated.
 var ErrSheetMissing = errors.New("no sheet for that date")
 
+// ErrSheetFailed is a confirmation refused because the day could not be
+// judged. A failed sheet holds no judgement to stand behind, and signing it
+// off would freeze the day as unjudgeable: nothing may rewrite a confirmed
+// sheet, so the day could never be judged again.
+var ErrSheetFailed = errors.New("the sheet failed to generate and cannot be confirmed")
+
 // PostgresSheets reads and writes the judgement sheets of a database.
 type PostgresSheets struct {
 	pool *pgxpool.Pool
@@ -171,25 +177,47 @@ func scanSheetSummary(row scanner) (JudgementSheetSummary, error) {
 	return summary, nil
 }
 
+// sheetConfirmSQL signs one day off and says what it found, in one statement.
+// Only a generated day that nobody has signed off may be confirmed, and both
+// conditions are in the UPDATE rather than read first and checked in Go: a
+// regeneration that turns the day into a failure runs against the same row,
+// and a check made beforehand would be stale by the time the write lands.
+//
+// The row the statement reports is the row the UPDATE tested, so the reason a
+// confirmation was refused is the reason the database refused it.
+const sheetConfirmSQL = `
+WITH existing AS (
+    SELECT status, confirmed_at IS NOT NULL AS confirmed
+    FROM judgement_sheets WHERE sheet_date = $1::date
+), signed AS (
+    UPDATE judgement_sheets SET confirmed_at = $2, confirmed_by = $3, confirm_note = $4, updated_at = now()
+    WHERE sheet_date = $1::date AND confirmed_at IS NULL AND status = $5
+    RETURNING sheet_date
+)
+SELECT existing.status, existing.confirmed, (SELECT count(*) FROM signed) = 1 FROM existing`
+
 // ConfirmJudgementSheet records the person on duty signing a sheet off. A
-// sheet already signed off is refused, and one that does not exist cannot be.
+// sheet already signed off is refused, one that could not be judged holds
+// nothing to sign, and one that does not exist cannot be signed at all.
 func (p *PostgresSheets) ConfirmJudgementSheet(ctx context.Context, date string, confirmation domain.JudgementConfirmation) error {
-	tag, err := p.pool.Exec(ctx, `
-UPDATE judgement_sheets SET confirmed_at = $2, confirmed_by = $3, confirm_note = $4, updated_at = now()
-WHERE sheet_date = $1::date AND confirmed_at IS NULL`, date, confirmation.At, confirmation.By, confirmation.Note)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 1 {
-		return nil
-	}
-	var confirmed bool
-	switch err := p.pool.QueryRow(ctx, `SELECT confirmed_at IS NOT NULL FROM judgement_sheets WHERE sheet_date = $1::date`, date).Scan(&confirmed); {
+	var status string
+	var confirmed, signed bool
+	switch err := p.pool.QueryRow(ctx, sheetConfirmSQL,
+		date, confirmation.At, confirmation.By, confirmation.Note, domain.SheetGenerated,
+	).Scan(&status, &confirmed, &signed); {
 	case errors.Is(err, pgx.ErrNoRows):
 		return ErrSheetMissing
 	case err != nil:
 		return err
+	case signed:
+		return nil
+	case confirmed:
+		return ErrSheetConfirmed
+	case status != domain.SheetGenerated:
+		return ErrSheetFailed
 	default:
+		// The day was there to sign and the write still did not take it, so
+		// another confirmation won the row between the read and the lock.
 		return ErrSheetConfirmed
 	}
 }

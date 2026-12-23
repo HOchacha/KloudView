@@ -35,8 +35,31 @@ type judgementSheets interface {
 	ConfirmJudgementSheet(ctx context.Context, date string, confirmation domain.JudgementConfirmation) error
 }
 
-// ErrSheetConfirmed is a write to a sheet someone has already signed off.
-var ErrSheetConfirmed = errors.New("the sheet is confirmed and cannot be rewritten")
+// What a failed day tells its readers, one line per class of failure. Every
+// reader with metrics:read sees a failed sheet, and the error behind it names
+// hosts, ports and connection strings, so the sheet records the class and the
+// server's log keeps the error. The console holds a Korean entry for each.
+const (
+	sheetFailureHistory  = "the metric history could not be read"
+	sheetFailureTimeout  = "the day took too long to read"
+	sheetFailureInternal = "the day could not be judged"
+)
+
+// errSheetHistory marks a failure that came out of the database rather than
+// out of judging: the period read, or the sheet for the day before.
+var errSheetHistory = errors.New("read from the metric history")
+
+// sheetFailureReason is the line a failed day carries for a build error.
+func sheetFailureReason(err error) string {
+	switch {
+	case errors.Is(err, store.ErrPeriodMetricsTimeout), errors.Is(err, context.DeadlineExceeded):
+		return sheetFailureTimeout
+	case errors.Is(err, errSheetHistory):
+		return sheetFailureHistory
+	default:
+		return sheetFailureInternal
+	}
+}
 
 // WithJudgementSheets supplies the store judgement sheets are kept in.
 // Without it the sheet endpoints answer 503: a sheet read from memory would be
@@ -172,7 +195,7 @@ func (s *Server) buildJudgementSheet(ctx context.Context, date string, now time.
 	}
 	data, err := s.periodMetrics(ctx, ids, from, to, summaryReadings(rules))
 	if err != nil {
-		return sheet, err
+		return sheet, fmt.Errorf("%w: %w", errSheetHistory, err)
 	}
 	// The day before, as its own sheet recorded it: two days of failed
 	// collection in a row is 이상. A sheet that is simply not there is the
@@ -183,7 +206,7 @@ func (s *Server) buildJudgementSheet(ctx context.Context, date string, now time.
 	failedBefore := map[string]bool{}
 	previous, ok, err := s.sheets.JudgementSheet(ctx, previousJudgementDate(date))
 	if err != nil {
-		return sheet, fmt.Errorf("the sheet for the day before could not be read: %w", err)
+		return sheet, fmt.Errorf("%w: the sheet for the day before: %w", errSheetHistory, err)
 	}
 	if ok {
 		for _, row := range previous.Rows {
