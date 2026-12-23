@@ -175,10 +175,17 @@ func (s *Server) buildJudgementSheet(ctx context.Context, date string, now time.
 		return sheet, err
 	}
 	// The day before, as its own sheet recorded it: two days of failed
-	// collection in a row is 이상. Without that sheet the chain cannot reach
-	// back, and today's failure stands alone as 판정 대기.
+	// collection in a row is 이상. A sheet that is simply not there is the
+	// ordinary case at the start of a site's history, and today's failure then
+	// stands alone as 판정 대기. A sheet that cannot be read is not: judging
+	// the day on a chain that broke would report 판정 대기 for what may be
+	// 이상, so the day is not judged at all.
 	failedBefore := map[string]bool{}
-	if previous, ok, err := s.sheets.JudgementSheet(ctx, previousJudgementDate(date)); err == nil && ok {
+	previous, ok, err := s.sheets.JudgementSheet(ctx, previousJudgementDate(date))
+	if err != nil {
+		return sheet, fmt.Errorf("the sheet for the day before could not be read: %w", err)
+	}
+	if ok {
 		for _, row := range previous.Rows {
 			if row.Check == domain.CollectionCheck && row.CollectionFailed {
 				failedBefore[row.ResourceID] = true

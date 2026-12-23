@@ -20,8 +20,8 @@ const (
 	sheetListMax     = 180
 )
 
-// confirmNoteLimit is how much the person on duty may write when signing a
-// sheet off.
+// confirmNoteLimit bounds the note the person on duty leaves when signing a
+// sheet off, in bytes, as a silence's reason is bounded.
 const confirmNoteLimit = 1000
 
 // sheetListEntry is one day on the list screen: enough to choose a day and to
@@ -283,7 +283,7 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Note = strings.TrimSpace(input.Note)
 	if len(input.Note) > confirmNoteLimit {
-		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("note may be at most %d characters", confirmNoteLimit))
+		writeError(w, http.StatusBadRequest, "invalid_request", fmt.Sprintf("note is longer than %d characters", confirmNoteLimit))
 		return
 	}
 	date := r.PathValue("date")
