@@ -135,16 +135,16 @@ func roundMinutes(minutes float64) float64 {
 }
 
 // parseSummaryQuery reads an export query whose defaults are the inspection
-// day: the zone is the server's own, and the period the last full day from
-// 09:00 to 09:00 in it.
-func parseSummaryQuery(r *http.Request, now time.Time) (exportQuery, error) {
+// day: the zone is the site's, and the period the last full day from 09:00 to
+// 09:00 in it.
+func parseSummaryQuery(r *http.Request, now time.Time, site *time.Location) (exportQuery, error) {
 	query, err := parseExportQuery(r, now)
 	if err != nil {
 		return query, err
 	}
 	values := r.URL.Query()
 	if values.Get("tz") == "" {
-		query.location = time.Local
+		query.location = site
 	}
 	if values.Get("to") == "" {
 		local := now.In(query.location)
@@ -168,17 +168,56 @@ func parseSummaryQuery(r *http.Request, now time.Time) (exportQuery, error) {
 	return query, nil
 }
 
-// summaryRules are the rules a summary judges against: enabled metric rules
-// that compare a sample's reading with a threshold, and that the caller may
-// read. Log counts are not in samples, and a counter's rise is a container's.
+// judgeable says whether a summary can judge a rule: an enabled metric rule
+// that compares a sample's reading with a threshold. Log counts are not in
+// samples, and a counter's rise is a container's.
+func judgeable(rule domain.AlertRule) bool {
+	return rule.Enabled && rule.IsMetric() && !logCountRule(rule) && rule.Operator != domain.OperatorIncreased
+}
+
+// summaryRules are the rules a summary judges against: the judgeable ones the
+// caller may read.
 func (s *Server) summaryRules(r *http.Request) []domain.AlertRule {
 	rules := []domain.AlertRule{}
 	for _, rule := range s.store.ListAlertRules() {
-		if rule.Enabled && rule.IsMetric() && !logCountRule(rule) && rule.Operator != domain.OperatorIncreased && s.mayReadAlertRule(r, rule) {
+		if judgeable(rule) && s.mayReadAlertRule(r, rule) {
 			rules = append(rules, rule)
 		}
 	}
 	return rules
+}
+
+// summaryReadings are the named readings the rules need from each sample. The
+// five a sample has fields for are always there and are not asked for.
+func summaryReadings(rules []domain.AlertRule) []string {
+	readings := []string{}
+	for _, rule := range rules {
+		switch rule.Metric {
+		case "cpu", "memory", "disk", "network_rx_rate", "network_tx_rate":
+		default:
+			if !slices.Contains(readings, rule.Metric) {
+				readings = append(readings, rule.Metric)
+			}
+		}
+	}
+	return readings
+}
+
+// summaryNodes are the nodes and hypervisors a period is summarised for: the
+// ones allowed tells apart that still existed when the period began.
+func (s *Server) summaryNodes(allowed func(string) bool, from time.Time) ([]domain.Resource, []string) {
+	nodes, ids := []domain.Resource{}, []string{}
+	for _, resource := range s.store.ListResources() {
+		if resource.Type != domain.ResourceNode && resource.Type != domain.ResourceHypervisor {
+			continue
+		}
+		if resource.TerminatedAt != nil && !resource.TerminatedAt.After(from) || !allowed(resource.ID) {
+			continue
+		}
+		nodes = append(nodes, resource)
+		ids = append(ids, resource.ID)
+	}
+	return nodes, ids
 }
 
 // summaryReading says whether a reading belongs in a node's summary: one the
@@ -193,7 +232,7 @@ func summaryReading(name string) (domain.MetricReading, bool) {
 // no samples arrived.
 func (s *Server) exportDailySummary(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
-	query, err := parseSummaryQuery(r, now)
+	query, err := parseSummaryQuery(r, now, s.siteLocation())
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_export", err.Error())
 		return
@@ -210,31 +249,9 @@ func (s *Server) exportDailySummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, "summary_busy", "a daily summary is already being read")
 		return
 	}
-	allowed := s.resourceAuthorizer(r, "metrics", "read")
-	nodes := []domain.Resource{}
-	ids := []string{}
-	for _, resource := range s.store.ListResources() {
-		if resource.Type != domain.ResourceNode && resource.Type != domain.ResourceHypervisor {
-			continue
-		}
-		if resource.TerminatedAt != nil && !resource.TerminatedAt.After(query.from) || !allowed(resource.ID) {
-			continue
-		}
-		nodes = append(nodes, resource)
-		ids = append(ids, resource.ID)
-	}
+	nodes, ids := s.summaryNodes(s.resourceAuthorizer(r, "metrics", "read"), query.from)
 	rules := s.summaryRules(r)
-	readings := []string{}
-	for _, rule := range rules {
-		switch rule.Metric {
-		case "cpu", "memory", "disk", "network_rx_rate", "network_tx_rate":
-		default:
-			if !slices.Contains(readings, rule.Metric) {
-				readings = append(readings, rule.Metric)
-			}
-		}
-	}
-	data, err := s.periodMetrics(r.Context(), ids, query.from, query.to, readings)
+	data, err := s.periodMetrics(r.Context(), ids, query.from, query.to, summaryReadings(rules))
 	if errors.Is(err, store.ErrBeforeRawWindow) {
 		writeError(w, http.StatusBadRequest, "invalid_export", err.Error())
 		return
@@ -355,11 +372,8 @@ func summarizeNode(query exportQuery, end time.Time, node domain.Resource, data 
 				continue
 			}
 			judged := ruleSummary{RuleID: rule.ID, Rule: rule.Name, Severity: rule.Severity, Operator: rule.Operator, Threshold: rule.Threshold, Duration: rule.Duration, Over: []overInterval{}}
-			hold, _ := time.ParseDuration(rule.Duration)
-			for _, run := range overRuns(rule, samples) {
-				if run.to.Sub(run.from) >= hold {
-					judged.Over = append(judged.Over, overInterval{summaryInterval: interval(run.from, run.to), Worst: run.worst})
-				}
+			for _, run := range breaches(rule, samples) {
+				judged.Over = append(judged.Over, overInterval{summaryInterval: interval(run.from, run.to), Worst: run.worst})
 			}
 			metric.Rules = append(metric.Rules, judged)
 		}
@@ -416,6 +430,21 @@ func readingAt(name string, samples []domain.MetricSample, index int) (float64, 
 type overRun struct {
 	from, to time.Time
 	worst    float64
+}
+
+// breaches are the runs of a rule's condition that lasted at least the rule's
+// duration: a breach as the inspection rules mean one. The judgement sheet
+// reads them from here too, so a sheet and the daily summary never disagree
+// about what counts.
+func breaches(rule domain.AlertRule, samples []domain.MetricSample) []overRun {
+	hold, _ := time.ParseDuration(rule.Duration)
+	held := []overRun{}
+	for _, run := range overRuns(rule, samples) {
+		if run.to.Sub(run.from) >= hold {
+			held = append(held, run)
+		}
+	}
+	return held
 }
 
 // overRuns finds where a rule's condition held without a break. A run is

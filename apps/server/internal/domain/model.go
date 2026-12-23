@@ -674,6 +674,10 @@ const (
 // because an import changes many rules in one request.
 const AuditAlertRule = "alert-rule"
 
+// AuditJudgementSheet is the action of an event that records a judgement sheet
+// being generated or signed off. The date it is about is in the metadata.
+const AuditJudgementSheet = "judgement-sheet"
+
 // AuditAttemptedUser is the metadata key for the username a refused sign-in
 // gave. The actor stays anonymous: nobody proved that name.
 const AuditAttemptedUser = "attemptedUser"
@@ -793,4 +797,19 @@ func (s AlertSilence) Overlaps(alert Alert) bool {
 // ActiveAt reports whether the silence window contains the moment.
 func (s AlertSilence) ActiveAt(now time.Time) bool {
 	return !now.Before(s.StartsAt) && now.Before(s.EndsAt)
+}
+
+// Intersect is the part of from..to that falls inside the silence window, and
+// whether any of it does. A judgement sheet asks this of a past breach: a
+// stretch the window covered whole is held for review rather than called
+// abnormal, so a point test at one end would answer the wrong question for a
+// breach that straddles the window's edge.
+func (s AlertSilence) Intersect(from, to time.Time) (time.Time, time.Time, bool) {
+	if from.Before(s.StartsAt) {
+		from = s.StartsAt
+	}
+	if to.After(s.EndsAt) {
+		to = s.EndsAt
+	}
+	return from, to, from.Before(to)
 }

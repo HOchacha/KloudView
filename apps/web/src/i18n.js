@@ -1936,6 +1936,83 @@ export const ko = {
   "New alerts will no longer be sent through this route.":
     "새 알림은 더 이상 이 경로를 통해 전송되지 않습니다.",
 
+  // Judgement sheets (정기 판정표): the day list, one day's sheet, and the
+  // dialogs that generate and confirm a day.
+  "Judgement sheets": "판정표",
+  "Judgement sheet": "판정표",
+  "The daily inspection record: every resource against every check item that applies to it":
+    "일일 점검 기록입니다. 모든 리소스를 해당되는 모든 점검 항목에 대해 판정합니다.",
+  "+ Generate sheet": "+ 판정표 생성",
+  "Inspection days": "점검일 목록",
+  "Inspection day": "점검일",
+  "Click a day to read its sheet": "날짜를 누르면 그날의 판정표를 봅니다",
+  "No day has been judged yet": "아직 판정된 날짜가 없습니다",
+  "Judged rows": "판정 항목 수",
+  Generation: "생성",
+  Confirmation: "확인 여부",
+  Generated: "생성됨",
+  "Generation failed": "생성 실패",
+  Confirmed: "확인됨",
+  "Awaiting confirmation": "확인 대기",
+  "Reading this day's sheet": "이 날짜의 판정표를 읽는 중입니다",
+  "Reading this day's sheet…": "이 날짜의 판정표를 읽는 중…",
+  "This day could not be judged, so it carries no rows. Generate it again once the reason below is dealt with.":
+    "이 날짜는 판정할 수 없어 항목이 없습니다. 아래 사유를 해결한 뒤 다시 생성하세요.",
+  "Download CSV": "CSV 내려받기",
+  "Confirm sheet": "판정표 확인",
+  "Confirmed by": "확인자",
+  "Confirmed at": "확인 시각",
+  "This day has not been confirmed yet": "이 날짜는 아직 확인되지 않았습니다",
+  "This day judges resources outside your scope, so it cannot be signed off here":
+    "이 날짜에는 권한 범위 밖의 리소스가 포함되어 있어 여기서 확인할 수 없습니다",
+  "This day could not be judged, so there is nothing to sign off":
+    "이 날짜는 판정하지 못해 확인할 내용이 없습니다",
+  // Why a day could not be judged: one fixed line per class of failure, as the
+  // server records it. The error behind it stays in the server's log.
+  "the metric history could not be read": "메트릭 이력을 읽지 못했습니다",
+  "the day took too long to read": "점검 기간을 읽는 데 시간이 너무 오래 걸렸습니다",
+  "the day could not be judged": "이 날짜를 판정하지 못했습니다",
+  "No row holds this verdict": "이 판정에 해당하는 항목이 없습니다",
+  "This day was judged with no rows": "이 날짜는 판정 항목 없이 생성되었습니다",
+  // The four verdicts and the check item every node carries beside its rules.
+  Abnormal: "이상",
+  "Pending judgement": "판정 대기",
+  "No status": "상태 없음",
+  Collection: "수집",
+  "Check item": "점검 항목",
+  Verdict: "판정",
+  Peak: "최고값",
+  Collected: "수집률",
+  Uncollected: "미수집 시간",
+  Evidence: "근거",
+  // Why a row was judged the way it was.
+  "Over the threshold for its duration": "지속 시간 동안 임계값 초과",
+  "Breach was inside a silence window": "임계값 초과가 무음 기간 안에 있었음",
+  "Collection failed on this day and the one before": "이 날짜와 전날 모두 수집 실패",
+  "Collection failed on this day": "이 날짜에 수집 실패",
+  "The reading never arrived": "측정값이 수집되지 않음",
+  "Within the threshold all period": "점검 기간 내내 임계값 이내",
+  "Of those, inside a silence window": "그중 무음 기간에 포함된 구간",
+  "Whether the period was collected at all": "점검 기간이 수집되었는지 여부",
+  "Failed on this day and the one before": "이 날짜와 전날 모두 실패",
+  "Failed on this day": "이 날짜에 실패",
+  None: "없음",
+  Show: "보기",
+  Hide: "접기",
+  "Generate judgement sheet": "판정표 생성",
+  "INSPECTION DAY": "점검일",
+  "The period runs from 09:00 the day before to 09:00 on the day chosen. A day whose period has not ended yet is refused, and a day already confirmed is never rewritten.":
+    "점검 기간은 전날 09:00부터 선택한 날 09:00까지입니다. 기간이 끝나지 않은 날짜는 거부되며, 이미 확인된 날짜는 다시 쓰이지 않습니다.",
+  Generate: "생성",
+  "Confirm judgement sheet": "판정표 확인",
+  "What was checked, and what was done about it": "무엇을 점검했고 어떤 조치를 했는지",
+  "A confirmed day is the signed record of that day: it cannot be confirmed or generated again.":
+    "확인된 날짜는 그날의 서명된 기록이므로 다시 확인하거나 생성할 수 없습니다.",
+  "Judgement sheets refresh failed": "판정표 목록 갱신 실패",
+  "Judgement sheet not found": "판정표를 찾을 수 없음",
+  "Judgement sheet lookup failed": "판정표 조회 실패",
+  "Download failed": "다운로드 실패",
+
   // Fragments split across inline <b>/<span> tags (each is its own text node)
   "healthy ·": "정상 ·",
   "warn ·": "경고 ·",
@@ -2231,6 +2308,13 @@ const patterns = [
   // A workload's disk and network cells say what their one figure adds up.
   [/^Read (.+) · written (.+) since start$/, (m) => `시작 이후 읽기 ${m[1]} · 쓰기 ${m[2]}`],
   [/^RX (.+) · TX (.+)$/, (m) => `수신 ${m[1]} · 송신 ${m[2]}`],
+  // A judgement sheet's footnote: the coverage floor a day has to clear, and
+  // when the day was judged.
+  [
+    /^A day with less than (\d+(?:\.\d+)?)% of its period collected counts as a failed collection\.$/,
+    (m) => `점검 기간의 ${m[1]}% 미만만 수집된 날짜는 수집 실패로 봅니다.`,
+  ],
+  [/^Generated (.+)\.$/, (m) => `생성 시각 ${m[1]}`],
 ];
 
 // Resolve the Korean form of a trimmed English text node: exact dictionary

@@ -114,6 +114,7 @@ it; the Agents page leads with the same count.
 | `KLOUDVIEW_METRIC_ROLLUP_DAYS` | `400` | Days of rolled-up samples to keep, for kinds without their own retention |
 | `KLOUDVIEW_METRIC_ROLLUP_SECONDS` | `60` | Rollup bucket size. After a change, the next daily rollup sweep summarises the whole raw window at the new size once |
 | `KLOUDVIEW_METRIC_RETENTION` | `process=14/0,vm=30/90,container=30/90` | Per-kind raw/rollup days; a kind not named takes the two settings above. See docs/postgresql.md |
+| `KLOUDVIEW_SITE_TIMEZONE` | the server's `TZ` | IANA zone the site counts its inspection day in, such as `Asia/Seoul`. It sets the 09:00 boundaries of the judgement sheet and the daily summary's default period. An unknown name stops the server rather than judging the wrong 24 hours |
 | `KLOUDVIEW_LOG_RETENTION_DAYS` | `14` | Days streamed log lines and per-minute log counts are kept in PostgreSQL. Without a database they are held in memory for a day |
 | `KLOUDVIEW_AUDIT_RETENTION_DAYS` | `365` | Days an audit event is kept, at most 3650 |
 | `KLOUDVIEW_AUDIT_MAX_EVENTS` | `25000` | Without a database, the most of people's audit events kept. With one, people's events are kept for the full retention and this bounds only events waiting to be written. Refused sign-ins are kept apart, the newest 2000 |

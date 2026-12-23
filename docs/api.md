@@ -505,7 +505,7 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 ## Inspection exports
 
-Four exports hand an inspection its evidence. Each is a GET that answers JSON by default or CSV with `format=csv`, and is sent as a download (`Content-Disposition: attachment`). Times are written to the minute with their offset, for example `2026-12-01T18:05+09:00`, in the zone `tz` names (an IANA name such as `Asia/Seoul`; UTC when omitted). Exports with a period take `from` and `to` as RFC 3339 times; `to` defaults to now and `from` to 30 days before `to`. A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it rather than runs it.
+These exports hand an inspection its evidence. Each is a GET that answers JSON by default or CSV with `format=csv`, and is sent as a download (`Content-Disposition: attachment`). Times are written to the minute with their offset, for example `2026-12-01T18:05+09:00`, in the zone `tz` names (an IANA name such as `Asia/Seoul`; UTC when omitted). Exports with a period take `from` and `to` as RFC 3339 times; `to` defaults to now and `from` to 30 days before `to`. A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it rather than runs it.
 
 | Endpoint | Permission | Rows |
 | --- | --- | --- |
@@ -514,6 +514,7 @@ Four exports hand an inspection its evidence. Each is a GET that answers JSON by
 | `GET /api/v1/agents/coverage` | `resources:read`, filtered per node | Every agent: `hostname`, `agentId`, `status` (`online`, `offline`, `missing`), `version`, `lastSeenAt`, `capabilities`, `expected`. |
 | `GET /api/v1/alert-config/export` | `alert-rules:read`, filtered per scope | JSON only: rules, silences, inhibitions, notification channels and routes. |
 | `GET /api/v1/metrics/daily-summary` | `metrics:read`, filtered per node; rules filtered by `alert-rules:read` | Each node's inspection day: every reading's peak, where a rule's condition held for its duration, and where nothing was collected. See [Daily summary](#daily-summary). |
+| `GET /api/v1/judgement-sheets/{date}` | `metrics:read`, filtered per node | One inspection day judged: a verdict and its evidence for every node and check item. See [Judgement sheets](#judgement-sheets). |
 | `GET /api/v1/alert-rule-changes` | `alert-rules:read`, filtered per rule scope | Every recorded change to an alert rule in the period, oldest first, one row per changed field: `at` (to the second), `actor`, `ruleId`, `ruleName`, `change`, `field`, `from`, `to`, `reason`. See [Rule change history](#rule-change-history). |
 
 An alert ends when it resolves, or when it is deleted while still open. An open alert or ongoing outage has no end time, and its duration runs to the moment of the export.
@@ -524,9 +525,9 @@ Exports are audited although they are reads, because they are data leaving the s
 
 ### Daily summary
 
-`GET /api/v1/metrics/daily-summary` is the input of the daily inspection sheet. It covers nodes and hypervisors only. Its defaults differ from the other exports: without `tz` times are in the server's own zone (the `TZ` environment variable; UTC when unset), and without `from` and `to` the period is the last full inspection day, 09:00 the day before to 09:00 on the day, in that zone. A period may be up to 7 days long, must start in the past, and must start within the raw sample retention of nodes (30 days by default); older periods get `400 invalid_export`. A server without a database answers `503 history_unavailable`.
+`GET /api/v1/metrics/daily-summary` is the input of the daily inspection sheet. It covers nodes and hypervisors only. Its defaults differ from the other exports: without `tz` times are in the site's zone (`KLOUDVIEW_SITE_TIMEZONE`, falling back to the server's own `TZ`, which is UTC in the image), and without `from` and `to` the period is the last full inspection day, 09:00 the day before to 09:00 on the day, in that zone. A period may be up to 7 days long, must start in the past, and must start within the raw sample retention of nodes (30 days by default); older periods get `400 invalid_export`. A server without a database answers `503 history_unavailable`.
 
-Without `tz` the default period uses the server's `TZ`, which is UTC in the image: pass `tz=Asia/Seoul` to get 09:00 KST boundaries.
+Set `KLOUDVIEW_SITE_TIMEZONE=Asia/Seoul` so the default period has 09:00 KST boundaries; a request may still name its own `tz`, and that wins.
 
 One summary reads at a time per server, because a week of it holds the database for tens of seconds. A request while one is reading gets `429 summary_busy` at once with `Retry-After: 30`, about how long a week's read takes. Each statement of the read stops after 120 seconds; a read cut off that way gets `504 summary_timeout`. Ask for a shorter period. A 502 `history_unavailable` is a read that failed for another reason.
 
@@ -553,6 +554,73 @@ JSON has one item per node:
 Peaks come from the minute rollups, which keep each minute's highest value. Runs, gaps and the network rates come from the raw samples, as the alerts see them. Both are read for the period alone, by node.
 
 The CSV has one line per node, reading and rule, and one line per reading no rule names: `node`, `nodeId`, `type`, `metric`, `unit`, `max`, `maxAt`, `ruleId`, `rule`, `severity`, `operator`, `threshold`, `duration`, `overCount`, `overMinutes`, `over`, `samples`, `collectionGap`, `gapMinutes`, `gaps`. `over` and `gaps` are ISO 8601 intervals (`2026-12-15T11:00+09:00/2026-12-15T11:06+09:00`) separated by spaces. A node with no readings at all has one line with its collection columns.
+
+### Judgement sheets
+
+A judgement sheet (정기 판정표) is one inspection day judged: a verdict for every node and hypervisor against every check item that reaches it, with the evidence the verdict was read from. Sheets are built and kept inside KloudView and are never deleted; they are small. The judgement is read from the [Daily summary](#daily-summary) computation, so the two never disagree about what a breach or a gap is.
+
+A sheet's `date` is the date its period **ends** on, in the site's zone: the sheet dated `2026-12-23` covers 09:00 on 2026-12-22 to 09:00 on 2026-12-23. The zone is `KLOUDVIEW_SITE_TIMEZONE`.
+
+| Endpoint | Permission | What it does |
+| --- | --- | --- |
+| `GET /api/v1/judgement-sheets` | `metrics:read` | The days judged, newest first. `limit` defaults to 30 and is capped at 180. |
+| `GET /api/v1/judgement-sheets/{date}` | `metrics:read` | One day, with its rows. `format=csv` downloads the spreadsheet. |
+| `POST /api/v1/judgement-sheets` | `judgement-sheets:create` | Judges a day now. Body `{"date": "2026-12-23"}`; without a date, the last period to have ended. |
+| `POST /api/v1/judgement-sheets/{date}/confirm` | `judgement-sheets:confirm` | The person on duty signs the day off. Body `{"note": "..."}`, at most 1000 characters. |
+
+`judgement-sheets` is its own permission resource so that signing a day off can be granted to the person on duty alone, as `operations:approve` is. Reading a sheet needs only `metrics:read`, and a reader sees the rows for the resources their scope admits; the counts are of what they can see. The stored sheet always holds the whole site, so a reader with wider scope later still finds the day whole.
+
+**Confirming needs the whole day.** A confirmation applies to every row the sheet stores, not to the rows the confirmer happened to read, so `judgement-sheets:confirm` is not enough on its own: the caller must also pass `metrics:read` for every resource on the stored sheet. A reader the day is only partly visible to is refused with `403 sheet_not_fully_visible`, and nothing is written. The sheet read reports `fullyVisible` so the console can say why the day cannot be signed off rather than offering a button that fails.
+
+Each row is a resource and one check item. A check item is an enabled metric alert rule whose scope holds the resource, plus `collection` (수집), which every node carries.
+
+```json
+{"sheet": {"date": "2026-12-23", "from": "2026-12-22T09:00+09:00", "to": "2026-12-23T09:00+09:00",
+  "timezone": "Asia/Seoul", "generatedAt": "2026-12-23T00:05:00Z", "status": "generated",
+  "confirmation": {"by": "admin", "at": "2026-12-23T01:00:00Z", "note": "야간 점검 확인"},
+  "rows": [
+    {"resourceId": "hv-01", "resource": "hv-01", "resourceType": "hypervisor",
+     "check": "cpu-high", "metric": "cpu", "unit": "percent",
+     "rule": {"id": "cpu-high", "name": "CPU high", "metric": "cpu", "operator": ">", "threshold": 90, "duration": "5m", "severity": "warning"},
+     "verdict": "abnormal", "reason": "over_threshold",
+     "max": 95, "maxAt": "2026-12-22T11:03+09:00",
+     "over": [{"from": "2026-12-22T11:00+09:00", "to": "2026-12-22T11:06+09:00", "minutes": 6}],
+     "silenced": [], "gapMinutes": 0, "coveragePercent": 100,
+     "collectionFailed": false, "collectionFailedBefore": false}]},
+ "counts": {"abnormal": 1, "pending": 0, "no_status": 0, "normal": 0},
+ "fullyVisible": true, "coverageFloorPercent": 90}
+```
+
+The verdict is the first of these clauses that holds:
+
+| `verdict` | `reason` | When |
+| --- | --- | --- |
+| `abnormal` (이상) | `over_threshold` | The rule's condition held for its `duration` and no silence covered that stretch whole. |
+| `abnormal` (이상) | `collection_failed_two_days` | Collection failed on this day and on the day before it. |
+| `pending` (판정 대기) | `silenced_breach` | Every stretch the condition held for its duration fell inside a silence window. The breach is kept on the row, marked `silenced`, rather than counted as abnormal or dropped. |
+| `pending` (판정 대기) | `collection_failed` | Collection failed on this day only. |
+| `no_status` (상태 없음) | `never_reported` | The day was collected and the reading the rule names never arrived: an older agent, or a mount or device the host does not have. |
+| `normal` (정상) | `within_threshold` | The reading arrived and nothing met the condition. |
+
+A breach only partly covered by a silence is still a breach: part of it went unheld and nobody was told. Expired silences are kept, so a past day can still be judged against the windows that were in force then. Scope and tag matching for a silence is read from the resource as it stands now, not as it stood during the window, because KloudView keeps no history of tags or group membership.
+
+**Collection failure is an assumption the site can change.** A day counts as a collection failure when less than **90%** of the period has samples, counting gaps as the daily summary does (any stretch of more than a minute without one). At the agent's ten-second interval, a day at 90% coverage has lost about two and a half hours. The figure is the constant `judgementCoverageFloor` in `apps/server/internal/api/judgement_sheet.go` and is reported as `coverageFloorPercent`. A site that reboots its fleet during the inspection window may want it lower; one that expects an unbroken day may want it higher. Every row carries `gapMinutes` and `coveragePercent` as evidence whatever its verdict.
+
+The day-before half of `collection_failed_two_days` is read from the **previous date's own sheet**. Without that sheet the chain cannot reach back, and a failure on the day stands alone as `pending`; the first sheet a site ever generates therefore cannot report two days running. The background pass judges days oldest first for this reason.
+
+Each row keeps `rule` as the rule stood when the day was judged, so editing a threshold next month does not rewrite what last month was judged against.
+
+`status` is `generated`, or `failed` for a day that could not be judged, which carries `failureReason` and no rows. A day is never silently absent. `failureReason` is a fixed line naming the class of the failure, one of `the metric history could not be read`, `the day took too long to read` or `the day could not be judged`: a failed sheet is readable by everyone with `metrics:read`, and the error behind it names hosts, ports and connection strings. The error itself is logged by the server and goes no further.
+
+Generating replaces an unconfirmed sheet for the same date, so judging a day twice leaves one judgement of it. **A confirmed sheet never changes**: confirming again and regenerating both answer `409 sheet_confirmed`. Generating answers `400 invalid_date` for a date that is not `YYYY-MM-DD` or is before raw samples are kept, `400 period_not_ended` for a day whose 09:00 has not come, `429 summary_busy` while a daily summary is reading, `504 summary_timeout`, and `503` without a database. Reading and confirming answer `400 invalid_date` for a date that is not `YYYY-MM-DD`, and `404` for a day never judged. **A failed day cannot be confirmed**, because a confirmed sheet is never rewritten and the day could then never be judged at all: confirming one answers `409 sheet_failed_not_confirmable`. The status is part of the write itself, so a day that fails while somebody is signing it off is refused rather than frozen. Generating and confirming are both audited, as `judgement-sheet` events carrying the date and the note.
+
+A server with no database answers `503 sheets_unavailable` on every sheet endpoint: a sheet is a record of a day and has to outlive a restart.
+
+The background pass looks for an unjudged day on start and every 10 minutes after, and judges a day 5 minutes after its period ends, so a late sample is not read as a gap. It looks back 7 days, which is how long an outage can be before a missed day needs a `POST` of its own. It waits for the one period-read slot rather than giving up on it.
+
+The CSV has one line per row, leads with a UTF-8 byte order mark so a spreadsheet reads the Korean, and has the columns: `date`, `resource`, `resourceId`, `resourceType`, `check`, `checkName`, `metric`, `unit`, `verdict`, `reason`, `severity`, `operator`, `threshold`, `duration`, `max`, `maxAt`, `overCount`, `overMinutes`, `over`, `silencedCount`, `silenced`, `gapMinutes`, `coveragePercent`, `collectionFailed`, `collectionFailedBefore`. `over` and `silenced` are ISO 8601 intervals separated by spaces.
+
+**Not judged here.** A check item is a metric rule. Service, process, port, mount, sysctl and VM-state rules (`kind` other than `metric`), rules on log counts, and `increased` rules are not rows on a sheet: their evidence is in the alert history rather than in the samples a period read returns. Those checks stay on the alert history export for now.
 
 ### Alert history
 

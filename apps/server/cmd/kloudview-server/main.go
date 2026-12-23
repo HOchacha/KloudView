@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,6 +37,15 @@ func main() {
 	trustedProxies, proxiesErr := api.ParseTrustedProxies(os.Getenv("KLOUDVIEW_TRUSTED_PROXIES"))
 	if proxiesErr != nil {
 		slog.Error("invalid KLOUDVIEW_TRUSTED_PROXIES", "error", proxiesErr)
+		os.Exit(1)
+	}
+	// The zone the site counts its inspection day in: the 09:00 boundaries a
+	// judgement sheet covers, and the daily summary's default period. A wrong
+	// name would silently judge the wrong 24 hours, so it stops the server
+	// rather than falling back.
+	siteTimezone, timezoneErr := siteLocation(os.Getenv("KLOUDVIEW_SITE_TIMEZONE"))
+	if timezoneErr != nil {
+		slog.Error("invalid KLOUDVIEW_SITE_TIMEZONE", "error", timezoneErr)
 		os.Exit(1)
 	}
 	webRoot := os.Getenv("KLOUDVIEW_WEB_ROOT")
@@ -131,9 +141,10 @@ func main() {
 	}
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
-		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies)
+		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies).
+		WithSiteTimezone(siteTimezone)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets())
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -163,6 +174,7 @@ func main() {
 			defer close(logHistoryDone)
 			writeLogHistory(ctx, apiServer, memory, database)
 		}()
+		go apiServer.BuildJudgementSheets(ctx, judgementSheetInterval)
 	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
@@ -428,6 +440,12 @@ const (
 	alertPurgeBatch    = 1000
 )
 
+// judgementSheetInterval is how often the server looks for an inspection day
+// it has no judgement sheet for. The day it is waiting for ends at 09:00 site
+// time, so this is how late the sheet can be; every other pass finds the day
+// already judged and does nothing.
+const judgementSheetInterval = 10 * time.Minute
+
 func purgeAlertHistory(ctx context.Context, memory *store.Memory, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -552,4 +570,13 @@ func canarySoak() time.Duration {
 		return 0
 	}
 	return value
+}
+
+// siteLocation reads the site's zone. An empty name is the server's own zone,
+// which is what the exports used before the setting existed.
+func siteLocation(name string) (*time.Location, error) {
+	if strings.TrimSpace(name) == "" {
+		return time.Local, nil
+	}
+	return time.LoadLocation(strings.TrimSpace(name))
 }

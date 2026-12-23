@@ -147,6 +147,17 @@ export const state = {
   liveExecutions: [],
   liveTerminals: [],
   liveAudit: [],
+  // Judgement sheets (정기 판정표): the inspection days the server has judged,
+  // the day opened on its own page, and that day's sheet as the server sent it
+  // ({ sheet, counts, coverageFloorPercent }). A sheet is the record of a past
+  // day, so it is read when the day opens rather than on every refresh.
+  liveJudgementSheets: [],
+  judgementSheetDate: null,
+  judgementSheet: null,
+  judgementVerdict: "all",
+  // Rows whose evidence is unfolded, by "<resourceId>|<check>", so the periodic
+  // refresh redraws the page with them still open.
+  judgementExpanded: new Set(),
   auditTotal: 0,
   auditOffset: 0,
   auditActor: "people",

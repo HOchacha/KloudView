@@ -5,6 +5,7 @@ export const nav = [
   { label: "Issues" },
   { page: "alerts", icon: "alerting", name: "Alerts" },
   { page: "incidents", icon: "incidents", name: "Incidents" },
+  { page: "judgement-sheets", icon: "audit", name: "Judgement sheets" },
 
   { label: "Infrastructure" },
   { page: "infra-map", icon: "infra", name: "Infrastructure Map" },
@@ -66,6 +67,7 @@ const detailSections = [
   ["selectedIncidentId", "incidents"],
   ["selectedAgentId", "fleet"],
   ["selectedResourceId", "infrastructure"],
+  ["judgementSheetDate", "judgement-sheets"],
 ];
 
 // The sidebar page the current route belongs to.
