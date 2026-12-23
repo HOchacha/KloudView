@@ -113,6 +113,22 @@ func TestConfirmingSignsTheVersionThatWasRead(t *testing.T) {
 	if !sheet.GeneratedAt.Equal(regenerated.GeneratedAt) {
 		t.Errorf("the signed day reports %s, want the version that was signed, %s", sheet.GeneratedAt, regenerated.GeneratedAt)
 	}
+
+	// The audit log alone says which judgement was signed: one confirmation
+	// event, and it names the version that was signed, not the one refused.
+	var signed []domain.AuditEvent
+	for _, event := range fixture.memory.Audit() {
+		if event.Action == domain.AuditJudgementSheet && event.Metadata["change"] == "confirmed" {
+			signed = append(signed, event)
+		}
+	}
+	if len(signed) != 1 {
+		t.Fatalf("%d confirmation events, want 1: %+v", len(signed), signed)
+	}
+	version, err := time.Parse(time.RFC3339Nano, signed[0].Metadata["generatedAt"])
+	if err != nil || !version.Equal(regenerated.GeneratedAt) {
+		t.Errorf("the confirmation event names version %q, want %s", signed[0].Metadata["generatedAt"], regenerated.GeneratedAt)
+	}
 }
 
 // Without the version there is nothing to sign: a confirmation that named no
