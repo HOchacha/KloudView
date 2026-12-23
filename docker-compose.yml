@@ -68,6 +68,9 @@ services:
       # Per-kind metric retention; empty keeps the built-in table.
       KLOUDVIEW_METRIC_RETENTION: ${KLOUDVIEW_METRIC_RETENTION:-}
       # Days streamed log lines and their per-minute counts are kept.
+      # IANA zone the site counts its inspection day in: the 09:00 boundaries
+      # of the judgement sheet and the daily summary's default period.
+      KLOUDVIEW_SITE_TIMEZONE: ${KLOUDVIEW_SITE_TIMEZONE:-}
       KLOUDVIEW_LOG_RETENTION_DAYS: ${KLOUDVIEW_LOG_RETENTION_DAYS:-14}
       # Audit log: days kept, then the most kept of people's events and of
       # agents' and unauthenticated callers'. Empty keeps 365 / 25000 / 5000.

@@ -2621,6 +2621,203 @@
         ]
       }
     },
+    "/api/v1/judgement-sheets": {
+      "get": {
+        "tags": [
+          "judgement-sheets"
+        ],
+        "operationId": "getApiV1JudgementSheets",
+        "summary": "GET /api/v1/judgement-sheets",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "503": {
+            "description": "sheets_unavailable: the server keeps no database, and a sheet must outlive a restart"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "judgement-sheets"
+        ],
+        "operationId": "postApiV1JudgementSheets",
+        "summary": "POST /api/v1/judgement-sheets",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_date or period_not_ended: a date that is not YYYY-MM-DD, one before raw samples are kept, or one whose 09:00 has not come"
+          },
+          "409": {
+            "description": "sheet_confirmed: the day is signed off and is never rewritten"
+          },
+          "429": {
+            "description": "summary_busy: a daily summary is being read; retry after Retry-After seconds",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "sheets_unavailable or history_unavailable: the server keeps no database"
+          },
+          "504": {
+            "description": "summary_timeout: the period read ran past 120 seconds"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/judgement-sheets/{date}": {
+      "get": {
+        "tags": [
+          "judgement-sheets"
+        ],
+        "operationId": "getApiV1JudgementSheetsDate",
+        "summary": "GET /api/v1/judgement-sheets/{date}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "date",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_export: format must be csv or json"
+          },
+          "404": {
+            "description": "not_found: no sheet has been generated for that date"
+          },
+          "503": {
+            "description": "sheets_unavailable: the server keeps no database, and a sheet must outlive a restart"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/judgement-sheets/{date}/confirm": {
+      "post": {
+        "tags": [
+          "judgement-sheets"
+        ],
+        "operationId": "postApiV1JudgementSheetsDateConfirm",
+        "summary": "POST /api/v1/judgement-sheets/{date}/confirm",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "date",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "404": {
+            "description": "not_found: no sheet has been generated for that date"
+          },
+          "409": {
+            "description": "sheet_confirmed: the day is already signed off"
+          },
+          "503": {
+            "description": "sheets_unavailable: the server keeps no database"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/logs/counters": {
       "get": {
         "tags": [

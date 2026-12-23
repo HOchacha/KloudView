@@ -117,6 +117,26 @@ var documentedResponses = map[string]map[string]any{
 		"503": map[string]any{"description": "history_unavailable: the server keeps no metric database"},
 		"504": map[string]any{"description": "summary_timeout: a statement of the read ran past 120 seconds; ask for a shorter period"},
 	},
+	"get /api/v1/judgement-sheets": {
+		"503": map[string]any{"description": "sheets_unavailable: the server keeps no database, and a sheet must outlive a restart"},
+	},
+	"get /api/v1/judgement-sheets/{date}": {
+		"400": map[string]any{"description": "invalid_export: format must be csv or json"},
+		"404": map[string]any{"description": "not_found: no sheet has been generated for that date"},
+		"503": map[string]any{"description": "sheets_unavailable: the server keeps no database, and a sheet must outlive a restart"},
+	},
+	"post /api/v1/judgement-sheets": {
+		"400": map[string]any{"description": "invalid_date or period_not_ended: a date that is not YYYY-MM-DD, one before raw samples are kept, or one whose 09:00 has not come"},
+		"409": map[string]any{"description": "sheet_confirmed: the day is signed off and is never rewritten"},
+		"429": map[string]any{"description": "summary_busy: a daily summary is being read; retry after Retry-After seconds", "headers": map[string]any{"Retry-After": map[string]any{"schema": map[string]string{"type": "integer"}}}},
+		"503": map[string]any{"description": "sheets_unavailable or history_unavailable: the server keeps no database"},
+		"504": map[string]any{"description": "summary_timeout: the period read ran past 120 seconds"},
+	},
+	"post /api/v1/judgement-sheets/{date}/confirm": {
+		"404": map[string]any{"description": "not_found: no sheet has been generated for that date"},
+		"409": map[string]any{"description": "sheet_confirmed: the day is already signed off"},
+		"503": map[string]any{"description": "sheets_unavailable: the server keeps no database"},
+	},
 }
 
 func buildOperation(method, path string) operation {
