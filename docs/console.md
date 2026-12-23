@@ -27,6 +27,15 @@ pages are status filters. Ticking the alerts one outage is showing through decla
 them as a single incident, whose timeline carries what was done to its resources as
 well as what was written into it.
 
+**Judgement sheets** (정기 판정표) — one page per inspection day, the days listed
+newest first with their verdict counts and who signed each off. Opening a day shows
+one row per resource and check item, 이상 and 판정 대기 first, filterable by verdict.
+A row unfolds to the evidence its verdict was read from: the peak and when it was
+reached, each stretch the rule's condition held, which of those a silence covered,
+and how many minutes of the day went uncollected. Confirming a day takes a note and
+signs it off, after which the day never changes. The day downloads as a spreadsheet.
+See [Judgement sheets](api.md#judgement-sheets) for the verdict rules.
+
 **Infrastructure Map** — every node boxed by cluster, rack, or label and colored by
 load, with per-node CPU, memory, disk, and network. Expand a node for its VMs and
 containers. Filter by name or by load state.
