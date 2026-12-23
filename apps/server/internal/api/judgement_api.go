@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -257,7 +258,7 @@ func (s *Server) generateJudgementSheet(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadGateway, "sheet_not_saved", "the sheet could not be saved")
 		return
 	}
-	s.recordSheetEvent(r, "generated", sheet.Date, fmt.Sprintf("%d", len(sheet.Rows)))
+	s.recordSheetEvent(r, "generated", sheet.Date, map[string]string{"rows": strconv.Itoa(len(sheet.Rows))})
 	visible := s.visibleSheet(r, sheet)
 	writeJSON(w, http.StatusCreated, map[string]any{"sheet": visible, "counts": visible.VerdictCounts()})
 }
@@ -300,7 +301,7 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "sheet_not_saved", "the confirmation could not be saved")
 		return
 	}
-	s.recordSheetEvent(r, "confirmed", date, input.Note)
+	s.recordSheetEvent(r, "confirmed", date, map[string]string{"note": auditCut(input.Note, confirmNoteLimit)})
 	sheet, _, err := s.sheets.JudgementSheet(r.Context(), date)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "sheets_unreadable", "judgement sheets could not be read")
@@ -313,14 +314,13 @@ func (s *Server) confirmJudgementSheet(w http.ResponseWriter, r *http.Request) {
 // recordSheetEvent audits a change to a sheet. The scope is carried so the
 // event is readable by whoever may read that part of the site, as every other
 // domain event is.
-func (s *Server) recordSheetEvent(r *http.Request, change, date, detail string) {
+func (s *Server) recordSheetEvent(r *http.Request, change, date string, extra map[string]string) {
+	metadata := map[string]string{"scope": r.Header.Get("X-KloudView-Scope"), "date": date, "change": change}
+	maps.Copy(metadata, extra)
 	s.audit.AddAudit(domain.AuditEvent{
 		ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: time.Now().UTC(),
 		Actor: s.subjectFromRequest(r), Action: domain.AuditJudgementSheet,
 		Target: "/api/v1/judgement-sheets/" + date, Result: "succeeded", SourceIP: r.RemoteAddr,
-		Metadata: map[string]string{
-			"scope": r.Header.Get("X-KloudView-Scope"), "date": date, "change": change,
-			"detail": auditCut(detail, confirmNoteLimit),
-		},
+		Metadata: metadata,
 	})
 }
