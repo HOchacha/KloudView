@@ -133,7 +133,7 @@ func main() {
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
 		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithAuditLog(audit).WithLogHistory(database)
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database)
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
