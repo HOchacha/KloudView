@@ -33,8 +33,8 @@ type Interface struct {
 // physical port it ends up on.
 func (i Interface) Uplink() bool { return i.Kind == KindPhysical }
 
-// maxUplinkReadings bounds the per-NIC readings sent with each sample; the
-// server caps a sample at 64 named readings.
+// maxUplinkReadings bounds the NICs the per-NIC readings cover; the server
+// caps a sample at 64 named readings, and one NIC takes up to four of them.
 const maxUplinkReadings = 8
 
 const (
@@ -145,12 +145,26 @@ type interfaceReading struct {
 	at     time.Time
 }
 
-// uplinkRates is each uplink's throughput since the previous reading, in
-// bytes per second, as named readings: net_rx_<nic> and net_tx_<nic>. A NIC
-// seen for the first time, or whose counter went backwards (a driver reload),
-// waits for its next reading.
-func uplinkRates(items []Interface, previous map[string]interfaceReading, now time.Time) map[string]float64 {
-	values := map[string]float64{}
+// uplinkReadings is what each uplink carried since the previous reading and
+// what it is able to carry, as named readings: net_rx_<nic> and net_tx_<nic>
+// in bytes per second, net_util_<nic>, the share of the link in use, and
+// link_speed_<nic>, the link itself in bytes per second.
+//
+// Utilisation is the busier direction, never rx plus tx. A full-duplex link
+// carries its full speed each way at the same time, so adding the directions
+// reads up to twice the load the switch port is really under: a 1 Gb/s NIC
+// sending and receiving 500 Mb/s is at 50%, not saturated.
+//
+// A NIC seen for the first time, or whose counter went backwards (a driver
+// reload), waits for its next reading. A NIC with no carrier, or whose driver
+// does not report a speed, sends its throughput alone: there is no capacity to
+// measure it against, and a speed sysfs kept from before the cable came out
+// would read as headroom the port does not have.
+//
+// The readings come out NIC by NIC, throughput first, so the sample's cap cuts
+// whole NICs off the end rather than leaving a NIC a speed and no traffic.
+func uplinkReadings(sysNet string, items []Interface, previous map[string]interfaceReading, now time.Time) []reading {
+	var out []reading
 	sent := 0
 	for _, item := range items {
 		if !item.Uplink() {
@@ -166,9 +180,37 @@ func uplinkRates(items []Interface, previous map[string]interfaceReading, now ti
 			continue
 		}
 		name := readingName(item.Name)
-		values["net_rx_"+name] = float64(item.RxBytes-last.rx) / seconds
-		values["net_tx_"+name] = float64(item.TxBytes-last.tx) / seconds
+		rx := float64(item.RxBytes-last.rx) / seconds
+		tx := float64(item.TxBytes-last.tx) / seconds
+		out = append(out, reading{"net_rx_" + name, rx}, reading{"net_tx_" + name, tx})
+		dir := filepath.Join(sysNet, item.Name)
+		if up, _ := readCarrier(dir); up {
+			if speed, ok := linkSpeedBytes(dir); ok {
+				// A reading is a share, so it stops at 100: a rate a hair over
+				// the nominal speed is framing overhead, not 103% of a port.
+				out = append(out,
+					reading{"net_util_" + name, min(max(rx, tx)/speed*100, 100)},
+					reading{"link_speed_" + name, speed})
+			}
+		}
 		sent++
 	}
-	return values
+	return out
+}
+
+// linkSpeedBytes is a NIC's negotiated link speed, in bytes per second. sysfs
+// reports it in Mb/s, and -1 or 0 for a NIC whose driver does not know it; a
+// NIC that is down refuses the read outright.
+func linkSpeedBytes(dir string) (float64, bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "speed"))
+	if err != nil {
+		return 0, false
+	}
+	mbit, err := strconv.ParseFloat(strings.TrimSpace(string(data)), 64)
+	if err != nil || mbit <= 0 {
+		return 0, false
+	}
+	// A megabit is a million bits, the way the NIC is sold: 1000 Mb/s of link
+	// is 125 MB/s of payload.
+	return mbit * 1e6 / 8, true
 }

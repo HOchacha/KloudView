@@ -38,8 +38,7 @@ func linkReadings(sysNet string, items []Interface, previous map[string]nicCount
 		}
 		dir := filepath.Join(sysNet, item.Name)
 		name := readingName(item.Name)
-		if carrier, err := os.ReadFile(filepath.Join(dir, "carrier")); err == nil {
-			up := strings.TrimSpace(string(carrier)) == "1"
+		if up, known := readCarrier(dir); known {
 			carriers = true
 			value := 1.0
 			if !up {
@@ -70,6 +69,16 @@ func linkReadings(sysNet string, items []Interface, previous map[string]nicCount
 		out.scalars = []reading{{"link_down", float64(down)}}
 	}
 	return out
+}
+
+// readCarrier reports whether a NIC has a carrier, and whether sysfs said at
+// all: a NIC that is administratively down has no carrier to read.
+func readCarrier(dir string) (up, known bool) {
+	data, err := os.ReadFile(filepath.Join(dir, "carrier"))
+	if err != nil {
+		return false, false
+	}
+	return strings.TrimSpace(string(data)) == "1", true
 }
 
 func readNICCounters(dir string) (nicCounters, bool) {
