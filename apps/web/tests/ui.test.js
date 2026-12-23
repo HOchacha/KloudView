@@ -25,10 +25,12 @@ import {
   resourceFact,
   guestTags,
   networkShares,
+  formatLinkSpeed,
+  formatUtilisation,
   percentAxisTop,
   percentDelta,
   rateTick,
-  uplinkRates,
+  uplinkReadings,
   usageTone,
   heatmapTier,
   PAGE_SIZE,
@@ -295,15 +297,46 @@ test("networkShares names the host, its busiest guests, and folds the rest", () 
   assert.deepEqual(networkShares({}, []), []);
 });
 
-test("uplinkRates pairs each NIC's readings, busiest first", () => {
+test("uplinkReadings pairs each NIC's readings, busiest first", () => {
   assert.deepEqual(
-    uplinkRates({ cpu_pressure: 3, net_rx_eno1: 100, net_tx_eno1: 50, net_rx_eno2: 900, net_tx_eno2: 1 }),
+    uplinkReadings({ cpu_pressure: 3, net_rx_eno1: 100, net_tx_eno1: 50, net_rx_eno2: 900, net_tx_eno2: 1 }),
     [
-      { name: "eno2", rx: 900, tx: 1 },
-      { name: "eno1", rx: 100, tx: 50 },
+      { name: "eno2", rx: 900, tx: 1, speed: null, utilisation: null },
+      { name: "eno1", rx: 100, tx: 50, speed: null, utilisation: null },
     ],
   );
-  assert.deepEqual(uplinkRates(undefined), []);
+  assert.deepEqual(uplinkReadings(undefined), []);
+});
+
+// A NIC is read against its own link. Unknown stays null, so the page can show
+// a dash instead of claiming an unmeasured 0%, and a NIC idle on a link the
+// agent did read says a measured 0.
+test("uplinkReadings carry each NIC's link speed and the share of it in use", () => {
+  assert.deepEqual(
+    uplinkReadings({
+      net_rx_eno1: 100, net_tx_eno1: 50, link_speed_eno1: 125_000_000, net_util_eno1: 0,
+      net_rx_eno2: 900, net_tx_eno2: 1,
+      // A speed with no throughput behind it names no uplink of its own.
+      link_speed_eno9: 125_000_000, net_util_eno9: 7,
+    }),
+    [
+      { name: "eno2", rx: 900, tx: 1, speed: null, utilisation: null },
+      { name: "eno1", rx: 100, tx: 50, speed: 125_000_000, utilisation: 0 },
+    ],
+  );
+});
+
+// An operator reads a port as the 1 Gb/s it was ordered as, not as 119.2 MB/s.
+test("a link speed reads in bits, the way the NIC is sold", () => {
+  assert.equal(formatLinkSpeed(125_000_000), "1 Gb/s");
+  assert.equal(formatLinkSpeed(1_250_000_000), "10 Gb/s");
+  assert.equal(formatLinkSpeed(12_500_000), "100 Mb/s");
+  assert.equal(formatLinkSpeed(312_500_000), "2.5 Gb/s");
+  // An agent that reported no speed measured nothing.
+  for (const unknown of [null, undefined, 0, -1]) assert.equal(formatLinkSpeed(unknown), "—");
+  assert.equal(formatUtilisation(null), "—");
+  assert.equal(formatUtilisation(0), "0.0%");
+  assert.equal(formatUtilisation(83.25), "83.3%");
 });
 
 // A slice of the server's catalog, in its shape.
@@ -314,6 +347,8 @@ const catalog = [
   { name: "fs_", family: true, unit: "percent", label: "Filesystem used, per mount" },
   { name: "link_", family: true, unit: "bool", label: "NIC link, per NIC" },
   { name: "net_rx_", family: true, unit: "rate", label: "Inbound throughput, per NIC" },
+  // Listed after link_, as the server lists it: the longer prefix still wins.
+  { name: "link_speed_", family: true, unit: "rate", label: "Link speed, per NIC" },
 ];
 
 test("metricReading reads a name the way the server does", () => {
@@ -323,8 +358,12 @@ test("metricReading reads a name the way the server does", () => {
   // A fixed name wins over the family it also starts with.
   assert.equal(metricReading(catalog, "link_down").unit, "count");
   assert.equal(metricReading(catalog, "link_eth0").unit, "bool");
-  // A bare prefix names no mount or NIC.
+  // The longest family prefix wins, whatever order the catalog lists them in:
+  // link_speed_eth0 is a rate, not the carrier of a NIC called "speed_eth0".
+  assert.equal(metricReading(catalog, "link_speed_eth0").name, "link_speed_");
+  // A bare prefix names no mount or NIC, its own family included.
   assert.equal(metricReading(catalog, "fs_"), undefined);
+  assert.equal(metricReading(catalog, "link_speed_"), undefined);
   assert.equal(metricReading(catalog, "foo"), undefined);
 });
 

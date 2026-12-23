@@ -60,11 +60,14 @@ Past the last hour, memory holds one sample per host every 5 minutes. A 5-minute
 | Console metric | Computed from | Bucket |
 |---|---|---|
 | Heatmap cell (CPU, Memory, Disk) | The resource's latest sample | none |
-| Heatmap cell (Network) | Receive plus transmit, between the resource's last two samples | none |
+| Heatmap cell (Throughput (RX+TX)) | Receive plus transmit, between the resource's last two samples | none |
 | Resource Trend: CPU, Memory, Disk | The resource's own samples. **Live** is the in-memory 24 hours. **24h**, **7d** and **30d** read PostgreSQL, using raw samples inside the raw retention and per-minute peaks past it. | Cut to at most 240 points. Each point keeps the highest value in its slice. |
-| Resource Trend: Network | Receive plus transmit, as the counter change between consecutive points divided by the time between them | as above |
+| Resource Trend: Throughput | Receive plus transmit, as the counter change between consecutive points divided by the time between them | as above |
+| Uplinks card: Link speed, Link used | The `link_speed_<nic>` and `net_util_<nic>` readings of the latest sample, as the agent measured them. Link used is the busier direction against that NIC's own link, never RX plus TX: a full-duplex link carries each direction at its full speed. A NIC whose agent reported no speed reads as a dash, not 0%. | none |
 
-A VM, container or process has no Disk line, because nothing reads a disk share for it. A process has no Network line.
+A VM, container or process has no Disk line, because nothing reads a disk share for it. A process has no Throughput line.
+
+Every figure labelled Throughput (RX+TX) adds the two directions, which is traffic moved and not load against a link. The only figure that is a share of capacity is Link used, on the Uplinks card and in the network view, where each NIC is divided by its own speed. A group has none: its hosts' NICs are on different switch ports, so there is no single link to be a share of.
 
 ## Agents older than this server
 

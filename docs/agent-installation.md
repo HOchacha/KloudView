@@ -312,6 +312,8 @@ and the kernel clock, as the unprivileged `kloudview` user.
 | `ntp_synced` | 1 or 0 | 1 when a time daemon (timesyncd, chrony or ntpd) has the kernel clock synchronised. |
 | `ntp_maxerror_ms` | ms | The kernel's upper bound on the clock error. The real error is at most this, and usually far less, so an alert on it fires early rather than late. |
 | `net_rx_<nic>`, `net_tx_<nic>` | bytes per second | Throughput on a physical NIC, for up to 8 NICs. |
+| `link_speed_<nic>` | bytes per second | The link a physical NIC negotiated, from `/sys/class/net/<nic>/speed`. 1 Gb/s is 125000000. Not sent while the NIC has no carrier or its driver reports `-1` or `0`. |
+| `net_util_<nic>` | % | The busier direction's share of that link. Receive and transmit are not added: a full-duplex link carries each at its full speed, so a 1 Gb/s NIC at 500 Mb/s each way is at 50%, not saturated. Sent with `link_speed_<nic>` and on the same terms. |
 
 Mount, disk and NIC names become part of the reading name. `/` is `root`,
 `/var/lib/mysql` is `var_lib_mysql`, and any character other than a letter or a digit
@@ -350,6 +352,9 @@ an 8-character hash of the full path.
   `dm-N` number can change at boot.
 - A NIC that is administratively down has no carrier to read. It has no `link_<nic>`
   reading and does not count in `link_down`.
+- A NIC with no carrier has no link to be a share of, so it sends no `link_speed_<nic>`
+  and no `net_util_<nic>`: sysfs can keep the speed the port had before the cable came
+  out, and reporting it would show headroom that is not there.
 - A rate needs two samples. A counter that goes backwards, after a driver reload for
   example, skips one sample.
 
@@ -362,6 +367,8 @@ readings in this order, last first, and the same readings every time:
 3. `fs_<mount>` and `inode_<mount>` for each local mount, then `nfs_<mount>`.
 4. `link_<nic>`, `nic_errors_<nic>`, `nic_drops_<nic>` and `nic_crc_<nic>`.
 5. `disk_util_<disk>`.
+6. `net_util_<nic>` and `link_speed_<nic>`, NIC by NIC. They came last, so a host
+   that is short of room loses these and keeps every reading it sent before.
 
 A host with more mounts than fit still reports `fs_max` and `inode_max` over all of
 them, so a rule on those covers every mount.

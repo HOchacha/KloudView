@@ -45,6 +45,8 @@ import {
   heatmapTier,
   incidentTitleFor,
   formatBytes,
+  formatLinkSpeed,
+  formatUtilisation,
   guestTags,
   hostUsage,
   keyValues,
@@ -56,7 +58,7 @@ import {
   setHTML,
   statusClass,
   terminalDockView,
-  uplinkRates,
+  uplinkReadings,
   PAGE_SIZE,
   pageOf,
   usageTone,
@@ -209,7 +211,7 @@ function heatmap(tier) {
     state.metric === "health"
       ? '<span class="legend-item" style="--c:var(--green)">Healthy</span><span class="legend-item" style="--c:var(--amber)">Warning</span><span class="legend-item" style="--c:var(--red)">Critical</span><span class="legend-item" style="--c:#4e5a68">Unknown</span>'
       : state.metric === "network"
-        ? '<span class="legend-item" style="--c:#28666a">Absolute throughput</span><span class="legend-item" style="--c:#4e5a68">Stale / idle</span>'
+        ? '<span class="legend-item" style="--c:#28666a">Throughput (RX+TX)</span><span class="legend-item" style="--c:#4e5a68">Stale / idle</span>'
         : '<span class="legend-item" style="--c:#28666a">Below 75%</span><span class="legend-item" style="--c:var(--amber)">75–90%</span><span class="legend-item" style="--c:var(--red)">90%+</span><span class="legend-item" style="--c:#4e5a68">Stale</span>';
   let cellHTML = (cell) => {
     let value = Number(cell[state.metric] || 0),
@@ -684,16 +686,17 @@ function liveResourceDetailPage() {
   const trendSection = resourceTrend(state.resourceMetrics, resource);
   // A node's physical NICs, from the last sample. Guest and bridge traffic is
   // not here: it is counted where it leaves the machine.
-  const uplinks = uplinkRates((state.resourceMetrics || []).at(-1)?.values);
+  const uplinks = uplinkReadings((state.resourceMetrics || []).at(-1)?.values);
   const uplinkCard = uplinks.length
     ? `<div style="height:12px"></div>${card(
         "Uplinks",
-        `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${uplinks
+        `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th><th class="num">Link speed</th><th class="num">Link used</th></tr></thead><tbody>${uplinks
           .map(
             (nic) =>
-              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${formatBytes(nic.rx)}/s</td><td class="mono num">${formatBytes(nic.tx)}/s</td></tr>`,
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${formatBytes(nic.rx)}/s</td><td class="mono num">${formatBytes(nic.tx)}/s</td><td class="mono num" data-i18n-skip>${formatLinkSpeed(nic.speed)}</td><td class="mono num ${nic.utilisation == null ? "" : usageTone(nic.utilisation)}" data-i18n-skip>${formatUtilisation(nic.utilisation)}</td></tr>`,
           )
           .join("")}</tbody></table></div>`,
+        `<span class="muted">Link used is the busier direction against the NIC's own speed, not RX plus TX</span>`,
       )}`
     : "";
   const overviewTab =
@@ -832,7 +835,7 @@ function liveResourceDetailPage() {
     `${escapeHTML(resource.type)} · ${escapeHTML(groupName)} · ${escapeHTML(resource.id)}`,
     `${maintenanceWindows(state.liveAlertSilences, resource.id).length ? `<button class="btn" data-action="end-maintenance" data-resource-id="${escapeHTML(resource.id)}" data-target-name="${escapeHTML(resource.name || "")}">End maintenance</button>` : `<button class="btn" data-action="resource-maintenance" data-resource-id="${escapeHTML(resource.id)}">Maintenance…</button>`}${resource.agentId && ["node", "hypervisor"].includes(resource.type) ? '<button class="btn btn-primary" data-action="connect-terminal">Open terminal</button>' : ""}`,
     true,
-  )}<div class="grid kpis">${kpi("CPU", pct(metric.cpu), isProcess || isContainer ? "Share of all cores" : isGuest ? (guestCores ? `Share of ${guestCores} vCPU` : "Share of its own cores") : ofTotal(shareOf(cap?.cores, metric.cpu), cap?.cores, "cores") || "Share of all cores", band(metric.cpu), "", metric.cpu)}${kpi("MEMORY", pct(metric.memory), isProcess ? ofTotal(guestMemoryUsed, hostMemoryOf(resource)) || "Share of installed memory" : isGuest ? ofTotal(guestMemoryUsed, guestMemory) || (isContainer ? "Share of installed memory" : "Share of assigned memory") : ofTotal(shareOf(cap?.memoryBytes, metric.memory), cap?.memoryBytes) || "Share of installed memory", band(metric.memory), "", metric.memory)}${isGuest ? "" : kpi("DISK", pct(metric.disk), ofTotal((diskTotal * Number(metric.disk || 0)) / 100, diskTotal) || "Share of disk capacity", band(metric.disk), "", metric.disk)}${isProcess ? kpi("THREADS", escapeHTML(resource.attributes?.threads || "—"), "Running now") : kpi("NETWORK", rates ? `<span class="kpi-split"><span>↓ ${formatBytes(rates.rx)}/s</span><span>↑ ${formatBytes(rates.tx)}/s</span></span>` : formatBytes(metric.network || 0) + "/s", rates ? "Receive / transmit" : "Receive and transmit")}</div>${tabBar}${body}`;
+  )}<div class="grid kpis">${kpi("CPU", pct(metric.cpu), isProcess || isContainer ? "Share of all cores" : isGuest ? (guestCores ? `Share of ${guestCores} vCPU` : "Share of its own cores") : ofTotal(shareOf(cap?.cores, metric.cpu), cap?.cores, "cores") || "Share of all cores", band(metric.cpu), "", metric.cpu)}${kpi("MEMORY", pct(metric.memory), isProcess ? ofTotal(guestMemoryUsed, hostMemoryOf(resource)) || "Share of installed memory" : isGuest ? ofTotal(guestMemoryUsed, guestMemory) || (isContainer ? "Share of installed memory" : "Share of assigned memory") : ofTotal(shareOf(cap?.memoryBytes, metric.memory), cap?.memoryBytes) || "Share of installed memory", band(metric.memory), "", metric.memory)}${isGuest ? "" : kpi("DISK", pct(metric.disk), ofTotal((diskTotal * Number(metric.disk || 0)) / 100, diskTotal) || "Share of disk capacity", band(metric.disk), "", metric.disk)}${isProcess ? kpi("THREADS", escapeHTML(resource.attributes?.threads || "—"), "Running now") : kpi("NETWORK", rates ? `<span class="kpi-split"><span>↓ ${formatBytes(rates.rx)}/s</span><span>↑ ${formatBytes(rates.tx)}/s</span></span>` : formatBytes(metric.network || 0) + "/s", rates ? "Receive / transmit" : "Throughput (RX+TX)")}</div>${tabBar}${body}`;
 }
 
 // One incident can be the reason for several alerts.
@@ -945,7 +948,7 @@ function utilizationPage() {
     { key: "memory", label: "Memory", num: true, value: (n) => n.memory },
     { key: "disk", label: "Disk", num: true, value: (n) => n.disk },
     { key: "cores", label: "Cores used", num: true, value: (n) => (n.cores ? n.coresUsed : null) },
-    { key: "network", label: "Network", num: true, value: (n) => n.network },
+    { key: "network", label: "Throughput (RX+TX)", num: true, value: (n) => n.network },
   ]);
   const nodePage = pagedList(nodeTable.rows, "utilNodes");
   const nodeRows = filtered.length
@@ -1049,7 +1052,7 @@ function utilizationPage() {
   };
   const trendChart =
     series.length >= 2
-      ? `<div class="card-body"><div class="mini-trend-grid">${miniTrend("cpu", "CPU", "#629cf6", true)}${miniTrend("memory", "Memory", "#9d85f5", true)}${miniTrend("disk", "Disk", "#f2b84b", true)}${miniTrend("network", "Network", "#45d49b", false)}</div><div class="muted mono" style="margin-top:8px">last ${series.length}h · headroom line ${forecastThresholdPct}% (CPU / Memory / Disk)</div></div>`
+      ? `<div class="card-body"><div class="mini-trend-grid">${miniTrend("cpu", "CPU", "#629cf6", true)}${miniTrend("memory", "Memory", "#9d85f5", true)}${miniTrend("disk", "Disk", "#f2b84b", true)}${miniTrend("network", "Throughput", "#45d49b", false)}</div><div class="muted mono" style="margin-top:8px">last ${series.length}h · headroom line ${forecastThresholdPct}% (CPU / Memory / Disk)</div></div>`
       : `<div class="card-body"><div class="empty">Not enough history yet for a trend</div></div>`;
   const forecast = (u.forecast || []).length
     ? '<div class="section-label">Trends & Forecast</div>' +
@@ -1180,10 +1183,10 @@ function networkTab() {
     ? nodePage.slice
         .map((n) => {
           const nic = (n.uplinks || [])[0];
-          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num">${n.guestCount ? `${escapeHTML(n.guestCount)} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
+          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num ${n.peakUtilisation == null ? "" : usageTone(n.peakUtilisation)}" data-i18n-skip>${formatUtilisation(n.peakUtilisation)}</td><td class="mono num">${n.guestCount ? `${escapeHTML(n.guestCount)} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
         })
         .join("")
-    : '<tr><td colspan="7"><div class="empty">No hosts report network</div></td></tr>';
+    : '<tr><td colspan="8"><div class="empty">No hosts report network</div></td></tr>';
 
   const focus = state.netFocus && (data.nodes || []).find((n) => n.id === state.netFocus);
   let detail = "";
@@ -1208,12 +1211,12 @@ function networkTab() {
       ? `<div class="muted" style="margin-top:8px">${escapeHTML(`At least ${rate(total(focus.local))} went between guests on this host without reaching an uplink.`)}</div>`
       : "";
     const uplinks = (focus.uplinks || []).length
-      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${focus.uplinks
+      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th><th class="num">Link speed</th><th class="num">Link used</th></tr></thead><tbody>${focus.uplinks
           .map(
             (nic) =>
-              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${rate(nic.rx)}</td><td class="mono num">${rate(nic.tx)}</td></tr>`,
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${rate(nic.rx)}</td><td class="mono num">${rate(nic.tx)}</td><td class="mono num" data-i18n-skip>${formatLinkSpeed(nic.speed)}</td><td class="mono num ${nic.utilisation == null ? "" : usageTone(nic.utilisation)}" data-i18n-skip>${formatUtilisation(nic.utilisation)}</td></tr>`,
           )
-          .join("")}</tbody></table></div>`
+          .join("")}</tbody></table></div><div class="muted" style="margin-top:8px">Link used is the busier direction against that NIC's own speed, never RX plus TX. A NIC whose agent reports no speed reads as a dash.</div>`
       : '<div class="empty">This agent reports no per-NIC rates</div>';
     const guestRows = guests.length
       ? `<div class="table-wrap"><table class="table"><thead><tr><th>Guest</th><th>Type</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${guests
@@ -1252,7 +1255,7 @@ function networkTab() {
     '<div style="height:12px"></div>' +
     card(
       groupName ? `<span>Hosts in</span> <span class="verbatim" data-i18n-skip>${escapeHTML(groupName)}</span>` : "Hosts by throughput",
-      `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">RX</th><th class="num">TX</th><th></th><th>Busiest NIC</th><th class="num">Guests</th><th class="num">Host itself</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
+      `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">RX</th><th class="num">TX</th><th></th><th>Busiest NIC</th><th class="num">Fullest link</th><th class="num">Guests</th><th class="num">Host itself</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
       `<span class="muted">Uplink traffic: what left or reached each machine</span>`,
     ) +
     detail +
@@ -1344,7 +1347,7 @@ const WORKLOAD_COLUMNS = [
   { key: "memoryUsed", label: "Memory used", num: true, value: (w) => w.memoryBytes || null },
   { key: "limit", label: "Limit", num: true, value: (w) => w.memoryLimitBytes || null },
   { key: "disk", label: "Disk I/O", num: true, value: (w) => (w.hasDisk ? w.diskRead + w.diskWrite : null) },
-  { key: "network", label: "Network", num: true, value: (w) => w.network },
+  { key: "network", label: "Throughput (RX+TX)", num: true, value: (w) => w.network },
   { key: "processes", label: "Processes", num: true, value: (w) => w.processes || null },
 ];
 
@@ -7810,7 +7813,7 @@ function resourceTrend(samples, resource) {
   const series =
     type === "process"
       ? `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}`
-      : `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}${type === "vm" || type === "container" ? "" : spark("disk", "Disk", "#f2b84b", true)}${spark("network", "Network", "#45d49b", false)}`;
+      : `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}${type === "vm" || type === "container" ? "" : spark("disk", "Disk", "#f2b84b", true)}${spark("network", "Throughput", "#45d49b", false)}`;
   return card(
     "Trend",
     `<div class="card-body">${metricHelpPanel("trend")}<div class="mini-trend-grid">${series}</div></div>`,

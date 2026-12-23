@@ -72,7 +72,7 @@ func newCollector(root string, statfs statfsFunc, nfsTimeout time.Duration) *Col
 	}
 	now := time.Now()
 	interfaces := readInterfaces(c.path(procNetDev), c.path(sysClassNet))
-	uplinkRates(interfaces, c.interfaces, now)
+	uplinkReadings(c.path(sysClassNet), interfaces, c.interfaces, now)
 	linkReadings(c.path(sysClassNet), interfaces, c.nics, now)
 	c.disks = diskUtilisation(root, diskTicks{}, now).next
 	return c
@@ -96,10 +96,10 @@ func (c *Collector) Collect() Sample {
 	disks := diskUtilisation(c.root, c.disks, now)
 	c.disks = disks.next
 	links := linkReadings(c.path(sysClassNet), interfaces, c.nics, now)
-	uplinks := sortedReadings(uplinkRates(interfaces, c.interfaces, now))
+	uplinks := uplinkReadings(c.path(sysClassNet), interfaces, c.interfaces, now)
 	values := keepReadings(
 		swapReading(meminfo), iowait, filesystems.scalars, disks.scalars, links.scalars, clockReadings(),
-		uplinks, filesystems.mounts, links.nics, disks.devices,
+		uplinks.rates, filesystems.mounts, links.nics, disks.devices, uplinks.capacity,
 	)
 	if len(values) > 0 {
 		sample.Values = values
@@ -127,15 +127,6 @@ func (s *Sample) Add(values map[string]float64) {
 			s.Values[name] = values[name]
 		}
 	}
-}
-
-func sortedReadings(values map[string]float64) []reading {
-	out := make([]reading, 0, len(values))
-	for name, value := range values {
-		out = append(out, reading{name, value})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
-	return out
 }
 
 // cpuTimes is the aggregate line of /proc/stat: every column summed, idle,
