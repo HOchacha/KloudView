@@ -2950,7 +2950,7 @@ function judgementSheetsPage() {
   // has to be visible as such rather than absent.
   const generation = (day) =>
     day.status === "failed"
-      ? `<td><span class="status-pill critical">Generation failed</span><div class="muted" data-i18n-skip>${escapeHTML(day.failureReason || "")}</div></td>`
+      ? `<td><span class="status-pill critical">Generation failed</span><div class="muted">${escapeHTML(day.failureReason || "")}</div></td>`
       : `<td><span class="status-pill">Generated</span><div class="mono muted">${formatWhen(day.generatedAt)}</div></td>`;
   const confirmation = (day) =>
     day.confirmation
@@ -3028,11 +3028,25 @@ function judgementSheetPage() {
       card("Judgement sheet", `<div class="card-body"><div class="empty">Reading this day's sheet…</div></div>`)
     );
   const confirmed = sheet.confirmation;
+  // Two days the server will not sign off, so the console says why rather than
+  // offering a button that fails when it is pressed. A confirmation stands
+  // behind every row the day holds, including the rows this reader's scope
+  // keeps off their screen; and a day that could not be judged holds no
+  // judgement to stand behind, and signing it off would freeze it unjudged.
+  const refusal =
+    loaded.fullyVisible === false
+      ? "This day judges resources outside your scope, so it cannot be signed off here"
+      : sheet.status === "failed"
+        ? "This day could not be judged, so there is nothing to sign off"
+        : "";
+  const confirmButton = refusal
+    ? `<button class="btn" disabled title="${refusal}">Confirm sheet</button>`
+    : `<button class="btn btn-primary" data-action="confirm-judgement-sheet">Confirm sheet</button>`;
   const head = pageHead(
     escapeHTML(date || ""),
     `<span data-i18n-skip>${sheetMinute(sheet.from)} → ${sheetMinute(sheet.to)} · ${escapeHTML(sheet.timezone || "")}</span>`,
     `<button class="btn" data-action="export-judgement-sheet">${icon("download")}Download CSV</button>${
-      confirmed ? "" : `<button class="btn btn-primary" data-action="confirm-judgement-sheet">Confirm sheet</button>`
+      confirmed ? "" : confirmButton
     }`,
     true,
   );
@@ -3044,17 +3058,21 @@ function judgementSheetPage() {
             ? `<div class="card-body"><div class="muted" data-i18n-skip>${escapeHTML(confirmed.note)}</div></div>`
             : ""
         }`
-      : `<div class="card-body"><div class="empty">This day has not been confirmed yet</div></div>`,
+      : `<div class="card-body"><div class="empty">This day has not been confirmed yet</div>${
+          refusal ? `<div class="field-hint">${refusal}</div>` : ""
+        }</div>`,
     confirmed ? `<span class="status-pill ok">Confirmed</span>` : `<span class="status-pill warn">Awaiting confirmation</span>`,
   );
-  // A failed day has no rows to judge, so it shows why it failed instead.
+  // A failed day has no rows to judge, so it shows why it failed instead. The
+  // reason is one of a fixed set of lines, so it is translated like any other
+  // text the console shows.
   if (sheet.status === "failed")
     return (
       crumb +
       head +
       card(
         "Generation failed",
-        `<div class="card-body"><p>This day could not be judged, so it carries no rows. Generate it again once the reason below is dealt with.</p><pre class="wrap-any mono muted" data-i18n-skip>${escapeHTML(sheet.failureReason || "")}</pre></div>`,
+        `<div class="card-body"><p>This day could not be judged, so it carries no rows. Generate it again once the reason below is dealt with.</p><pre class="wrap-any mono muted">${escapeHTML(sheet.failureReason || "")}</pre></div>`,
       ) +
       `<div style="height:12px"></div>` +
       confirmationCard

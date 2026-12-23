@@ -66,7 +66,7 @@ function drawDays(days) {
   return judgementSheetsPage();
 }
 
-function drawSheet(rows, sheetFields = {}, { verdict = "all", expanded = [] } = {}) {
+function drawSheet(rows, sheetFields = {}, { verdict = "all", expanded = [], fullyVisible } = {}) {
   const sheet = {
     ...day(),
     rows,
@@ -85,6 +85,7 @@ function drawSheet(rows, sheetFields = {}, { verdict = "all", expanded = [] } = 
       no_status: rows.filter((r) => r.verdict === "no_status").length,
       normal: rows.filter((r) => r.verdict === "normal").length,
     },
+    ...(fullyVisible === undefined ? {} : { fullyVisible }),
     coverageFloorPercent: 90,
   };
   return judgementSheetPage();
@@ -209,6 +210,67 @@ test("a confirmed sheet names who confirmed it and drops the confirm button", ()
   assert.match(confirmed, /야간 점검 완료/);
   // The spreadsheet of the day stays available after it is signed off.
   assert.match(confirmed, /data-action="export-judgement-sheet"/);
+});
+
+// Signing a day off stands behind every row the sheet holds, including the
+// rows this reader's scope keeps off their screen. The server refuses such a
+// confirmation, so the console says why rather than offering a button that
+// fails when it is pressed.
+test("a day the reader sees only part of cannot be confirmed from the console", () => {
+  const rows = [row({ verdict: "abnormal", reason: "over_threshold" })];
+  const reason = "This day judges resources outside your scope, so it cannot be signed off here";
+  const partial = drawSheet(rows, {}, { fullyVisible: false });
+  assert.doesNotMatch(partial, /data-action="confirm-judgement-sheet"/);
+  assert.match(partial, new RegExp(`<button class="btn" disabled title="${reason}">Confirm sheet</button>`));
+  // And the confirmation card gives the reason, not just a dead button.
+  assert.match(partial, new RegExp(`<div class="field-hint">${reason}</div>`));
+  // A reader who sees the whole day signs it off as before.
+  const whole = drawSheet(rows, {}, { fullyVisible: true });
+  assert.match(whole, /data-action="confirm-judgement-sheet"/);
+  assert.doesNotMatch(whole, /disabled/);
+  setLang("ko");
+  try {
+    assert.equal(
+      translateLive(reason),
+      "이 날짜에는 권한 범위 밖의 리소스가 포함되어 있어 여기서 확인할 수 없습니다",
+    );
+  } finally {
+    setLang("en");
+  }
+});
+
+// A day that could not be judged holds no judgement to stand behind, and the
+// server refuses to sign one off: signing it would freeze the day unjudged.
+test("a failed day offers no way to confirm it", () => {
+  const failed = drawSheet([], { status: "failed", failureReason: "the metric history could not be read" });
+  assert.doesNotMatch(failed, /data-action="confirm-judgement-sheet"/);
+  assert.match(failed, /disabled title="This day could not be judged, so there is nothing to sign off"/);
+  setLang("ko");
+  try {
+    assert.equal(
+      translateLive("This day could not be judged, so there is nothing to sign off"),
+      "이 날짜는 판정하지 못해 확인할 내용이 없습니다",
+    );
+  } finally {
+    setLang("en");
+  }
+});
+
+// A failed day reports the class of its failure, which the console reads in
+// either language. The error behind it never leaves the server's log.
+test("a failed day's reason is written as text the console can translate", () => {
+  const html = drawDays([
+    day({ status: "failed", failureReason: "the metric history could not be read", rows: 0, counts: { abnormal: 0, pending: 0, no_status: 0, normal: 0 } }),
+  ]);
+  assert.match(dayRow(html, "2026-12-23"), /<div class="muted">the metric history could not be read<\/div>/);
+  setLang("ko");
+  try {
+    assert.equal(translateLive("the metric history could not be read"), "메트릭 이력을 읽지 못했습니다");
+    assert.equal(translateLive("the day took too long to read"), "점검 기간을 읽는 데 시간이 너무 오래 걸렸습니다");
+    assert.equal(translateLive("the day could not be judged"), "이 날짜를 판정하지 못했습니다");
+  } finally {
+    setLang("en");
+  }
 });
 
 // A resource names itself to the agent, a rule is named by an operator and the

@@ -1963,6 +1963,15 @@ export const ko = {
   "Confirmed by": "확인자",
   "Confirmed at": "확인 시각",
   "This day has not been confirmed yet": "이 날짜는 아직 확인되지 않았습니다",
+  "This day judges resources outside your scope, so it cannot be signed off here":
+    "이 날짜에는 권한 범위 밖의 리소스가 포함되어 있어 여기서 확인할 수 없습니다",
+  "This day could not be judged, so there is nothing to sign off":
+    "이 날짜는 판정하지 못해 확인할 내용이 없습니다",
+  // Why a day could not be judged: one fixed line per class of failure, as the
+  // server records it. The error behind it stays in the server's log.
+  "the metric history could not be read": "메트릭 이력을 읽지 못했습니다",
+  "the day took too long to read": "점검 기간을 읽는 데 시간이 너무 오래 걸렸습니다",
+  "the day could not be judged": "이 날짜를 판정하지 못했습니다",
   "No row holds this verdict": "이 판정에 해당하는 항목이 없습니다",
   "This day was judged with no rows": "이 날짜는 판정 항목 없이 생성되었습니다",
   // The four verdicts and the check item every node carries beside its rules.
