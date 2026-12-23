@@ -6919,20 +6919,30 @@ async function action(a, el) {
     );
   } else if (a === "confirm-judgement-sheet") {
     const date = state.judgementSheetDate;
+    // The version on screen, taken when the dialog opens. A day judged again
+    // between here and the write is a day this reader has not read.
+    const generatedAt = state.judgementSheet?.sheet?.generatedAt;
     modal(
       "Confirm judgement sheet",
       `<div class="form-row"><label>NOTE</label><textarea id="judgement-note" maxlength="1000" placeholder="What was checked, and what was done about it"></textarea><div class="field-hint">A confirmed day is the signed record of that day: it cannot be confirmed or generated again.</div></div>`,
       "Confirm",
       false,
       async () => {
-        const result = await api(`/api/v1/judgement-sheets/${encodeURIComponent(date)}/confirm`, {
-          method: "POST",
-          body: JSON.stringify({ note: $("#judgement-note").value }),
-        });
-        if (state.judgementSheetDate === date)
-          state.judgementSheet = { ...state.judgementSheet, ...result };
+        const step = await stepJudgementConfirm(date, generatedAt, $("#judgement-note").value);
+        if (state.judgementSheetDate === date && step.confirmed)
+          state.judgementSheet = { ...state.judgementSheet, ...step.confirmed };
         await loadJudgementSheets();
+        if (step.changed) {
+          // The day on screen is now the day as it was judged again. It is
+          // behind the dialog, so the dialog goes and the reader reads it.
+          closeModal();
+          toast(
+            "The sheet changed",
+            "This day was judged again while it was open. The sheet has been read again; read it and confirm.",
+          );
+        }
         render();
+        return step.changed === true;
       },
     );
   } else if (a === "export-judgement-sheet") {
@@ -8587,6 +8597,25 @@ async function loadJudgementSheet(date) {
   } catch (error) {
     if (ticket === sheetAsked) state.judgementSheet = null;
     throw error;
+  }
+}
+
+// stepJudgementConfirm signs off the version of a day that was read, naming it
+// by the generatedAt the sheet carried. A day judged again since then is a day
+// this reader has not read: the server refuses it, and the console reads the
+// day again so what is on screen is what a second press would sign.
+async function stepJudgementConfirm(date, generatedAt, note) {
+  try {
+    return {
+      confirmed: await api(`/api/v1/judgement-sheets/${encodeURIComponent(date)}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ generatedAt, note }),
+      }),
+    };
+  } catch (error) {
+    if (error.code !== "sheet_changed") throw error;
+    await loadJudgementSheet(date);
+    return { changed: true };
   }
 }
 

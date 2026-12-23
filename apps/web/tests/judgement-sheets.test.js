@@ -3,13 +3,15 @@ import test from "node:test";
 
 import { loadApp } from "./app-harness.js";
 
-const { judgementSheetsPage, judgementSheetPage, setLang, state, translateLive } = await loadApp([
-  "judgementSheetsPage",
-  "judgementSheetPage",
-  "setLang",
-  "state",
-  "translateLive",
-]);
+const { judgementSheetsPage, judgementSheetPage, setLang, state, stepJudgementConfirm, translateLive } =
+  await loadApp([
+    "judgementSheetsPage",
+    "judgementSheetPage",
+    "setLang",
+    "state",
+    "stepJudgementConfirm",
+    "translateLive",
+  ]);
 
 // A judged day as the list sends it: the counts are of the rows this reader
 // may see, and `confirmation` is absent until somebody signs the day off.
@@ -271,6 +273,78 @@ test("a failed day's reason is written as text the console can translate", () =>
   } finally {
     setLang("en");
   }
+});
+
+// Stands in for the server: answers each request with the next reply in turn
+// and records what was sent.
+function server(...replies) {
+  const sent = [];
+  globalThis.fetch = async (path, options) => {
+    sent.push({ path, body: options?.body });
+    const [status, payload] = replies.shift();
+    return { ok: status < 400, status, json: async () => payload };
+  };
+  return sent;
+}
+
+// A confirmation stands behind one judgement of a day, so the console sends the
+// version it had on screen rather than signing whatever the day holds now.
+test("confirming sends the version of the day the console read", async () => {
+  const sheet = { ...day(), rows: [row()] };
+  const sent = server([200, { sheet, counts: {}, fullyVisible: true }]);
+  const step = await stepJudgementConfirm("2026-12-23", sheet.generatedAt, "야간 점검 확인");
+  assert.equal(step.changed, undefined);
+  assert.equal(step.confirmed.sheet.date, "2026-12-23");
+  assert.equal(sent[0].path, "/api/v1/judgement-sheets/2026-12-23/confirm");
+  assert.deepEqual(JSON.parse(sent[0].body), {
+    generatedAt: "2026-12-23T00:05:00Z",
+    note: "야간 점검 확인",
+  });
+});
+
+// A day judged again while it was open holds rows this reader never checked.
+// The server refuses it, and the console reads the day again so that what is on
+// screen is what a second press would sign.
+test("a day judged again since it was read is read again, not signed", async () => {
+  const judgedAgain = { ...day(), generatedAt: "2026-12-23T02:30:00Z", rows: [row()] };
+  const sent = server(
+    [409, { error: { code: "sheet_changed", message: "the sheet changed; read it again and confirm" } }],
+    [200, { sheet: judgedAgain, counts: {}, fullyVisible: true }],
+  );
+  state.judgementSheetDate = "2026-12-23";
+  const step = await stepJudgementConfirm("2026-12-23", "2026-12-23T00:05:00Z", "야간 점검 확인");
+  assert.equal(step.changed, true);
+  assert.equal(step.confirmed, undefined);
+  assert.deepEqual(
+    sent.map((request) => request.path),
+    ["/api/v1/judgement-sheets/2026-12-23/confirm", "/api/v1/judgement-sheets/2026-12-23"],
+  );
+  // The version now on screen is the one that was judged again.
+  assert.equal(state.judgementSheet.sheet.generatedAt, "2026-12-23T02:30:00Z");
+  // And the reader is told, in either language, what happened and what to do.
+  const title = "The sheet changed";
+  const detail =
+    "This day was judged again while it was open. The sheet has been read again; read it and confirm.";
+  setLang("ko");
+  try {
+    assert.equal(translateLive(title), "판정표가 변경되었습니다");
+    assert.equal(
+      translateLive(detail),
+      "이 날짜는 열려 있는 동안 다시 판정되었습니다. 판정표를 다시 불러왔으니 내용을 읽고 다시 확인하세요.",
+    );
+  } finally {
+    setLang("en");
+  }
+});
+
+// Any other refusal is the reader's to see, not something to swallow as a
+// version that moved.
+test("a confirmation refused for another reason is raised", async () => {
+  server([409, { error: { code: "sheet_confirmed", message: "the sheet for 2026-12-23 is already confirmed" } }]);
+  await assert.rejects(
+    stepJudgementConfirm("2026-12-23", "2026-12-23T00:05:00Z", ""),
+    /already confirmed/,
+  );
 });
 
 // A resource names itself to the agent, a rule is named by an operator and the
