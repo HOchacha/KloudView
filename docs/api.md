@@ -171,7 +171,8 @@ The fleet's figures are the same computation everywhere: `/metrics/summary` with
 - `groups[]`: each group's `rx`/`tx`, summed over its hosts.
 - `nodes[]`: each node or hypervisor:
   - `rx`/`tx`: what crossed its uplinks.
-  - `uplinks[]`: its per-NIC rates, from the `net_rx_<nic>`/`net_tx_<nic>` readings.
+  - `uplinks[]`: its per-NIC rates, from the `net_rx_<nic>`/`net_tx_<nic>` readings. Each also carries `speed`, the NIC's link in bytes/s, and `utilisation`, the busier direction's share of it as a percent. Both are left out, rather than sent as 0, when the agent reported no speed for that NIC: an agent older than this field, a NIC with no carrier, or a driver that does not know its speed.
+  - `peakUtilisation`: the busiest NIC's `utilisation`, which is how close this host is to filling a switch port. Left out while none of its NICs reported one. Groups have no equivalent: their hosts' NICs sit on different ports, so there is no single link to divide a group's throughput by.
   - `guests` and `guestCount`: the VMs and containers it `hosts` or `runs`.
   - `hostOwn`: uplink traffic no guest accounts for.
   - `local`: guest traffic beyond the uplinks, which is a lower bound on traffic between guests on that host.
@@ -179,6 +180,8 @@ The fleet's figures are the same computation everywhere: `/metrics/summary` with
 - With `nodeId`, the response also lists every guest of that node in `guests[]`.
 
 A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs only, the interfaces sysfs does not list under `/sys/devices/virtual/net`. Bridges, bonds, VLANs, taps and veths are left out, because traffic crossing them is counted again on the NIC it leaves by. An agent that sees no physical NIC reports every non-loopback interface instead. The agent also sends each physical NIC's current rate in bytes/s as the named readings `net_rx_<nic>` and `net_tx_<nic>`, for up to 8 NICs. The NIC name is lowercased, and anything other than a letter or digit becomes `_`.
+
+A NIC whose link the agent could read also sends `link_speed_<nic>`, what it negotiated in bytes/s, and `net_util_<nic>`, the share of that link in use. Utilisation is the busier direction, never `rx` plus `tx`: a full-duplex link carries its full speed each way at once, so a 1 Gb/s NIC sending and receiving 500 Mb/s is at 50%, and adding the directions would read it as saturated. A NIC with no carrier, or whose driver reports `-1` or `0` for its speed, sends neither reading rather than a stale or guessed capacity.
 
 `GET /api/v1/resources/{id}/metrics` returns the live in-memory series: the last hour raw and the 23 before it in 5-minute buckets. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 
@@ -330,6 +333,8 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
 | `nic_crc_<nic>` | count | Received frames with a bad checksum per second since the previous sample, so `> 0` means rising. A driver without `rx_crc_errors` sends none. CRC errors are also inside `nic_errors_<nic>` |
 | `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+| `link_speed_<nic>` | rate | One NIC's negotiated link speed, bytes/sec. 1 Gb/s is 125000000. None while the NIC has no carrier or its driver reports no speed |
+| `net_util_<nic>` | percent | The busier direction's share of one NIC's link speed. Receive and transmit are not added: a full-duplex link carries each at its full speed. None while the NIC has no carrier or its driver reports no speed |
 | `ping_loss_<target>` | percent | Share of 5 ICMP echoes to the rule's probe target that got no reply. A target that answers nothing reads 100. See Ping rules |
 | `ping_rtt_<target>` | ms | Mean reply time of the echoes that came back. None when none came back |
 | `log_emerg`, `log_alert`, `log_crit`, `log_err`, `log_warning`, `log_notice`, `log_info`, `log_debug` | count | Entries the node's own journal logged at that priority within the rule's duration; container output is not counted |
