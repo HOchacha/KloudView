@@ -2232,6 +2232,18 @@ type readinessMutation struct {
 	// reading the definite failure as the better-informed answer is correct.
 	// Pairs that share a key are not compared.
 	touches string
+	// adverse marks a mutation that records a bad fact rather than taking a
+	// good one away: a standby reported disconnected, a copy the tool called
+	// failed, an error written against a repository.
+	//
+	// The distinction matters in one direction only. Taking evidence away can
+	// never make this product more certain, so an item reading "unknown"
+	// before a removal must read "unknown" after it -- anything else is
+	// inferring from absence. Recording a bad fact is the opposite: it is new
+	// information, and it is allowed and expected to resolve an open question
+	// into a definite one. So the unknown-persistence assertion runs on
+	// removals and this flag is what keeps the adverse ones out of it.
+	adverse bool
 }
 
 // readinessMutations is one thing taken away or aged, once for each thing.
@@ -2476,6 +2488,42 @@ func readinessMutations() []readinessMutation {
 		}
 	})
 
+	for _, name := range []string{
+		"disconnect the upstream",
+		"turn archiving off",
+		"write a result word nobody reads",
+		"record an error against the copy",
+		"pause the standby's replay",
+		"fail the copy",
+		"state that the copy restores somewhere else",
+		"age the verification past a year",
+		"let the result file go stale",
+		"report the standby as still catching up",
+		"record an error against the newest copy only",
+		"age the copy past the objective",
+		"change the standby's identity",
+		"zero a size",
+		// A report that is still "read" and lists no copies is the tool
+		// asserting the repository is empty, not the tool declining to say.
+		// integrity.no-copies and freshness.no-usable-copy are definite
+		// findings off a definite fact, which is why this belongs here and not
+		// with the mutations that withhold.
+		"drop a copy",
+		"archive nothing for three weeks",
+		"error the repository beside its copies",
+		"fail the read-back",
+		"date the backup's reading in the future",
+	} {
+		found := false
+		for i := range mutations {
+			if mutations[i].name == name {
+				mutations[i].adverse, found = true, true
+			}
+		}
+		if !found {
+			panic("readinessMutations: no mutation named " + name)
+		}
+	}
 	// Where two mutations write one field, they are alternatives rather than
 	// things that can both be true, so the pairwise property skips the pair.
 	for key, names := range map[string][]string{
@@ -2549,6 +2597,12 @@ func TestReadinessTakingEvidenceAwayNeverImprovesAVerdict(t *testing.T) {
 					}
 				}
 			}
+			// Recording a bad fact is new information and is allowed to resolve
+			// an open question into a definite one. Only removals are held to
+			// the comparison.
+			if second.adverse {
+				continue
+			}
 			if improved(base.Verdict, after.Verdict) {
 				t.Fatalf("%s improved the group from %s to %s", name, base.Verdict, after.Verdict)
 			}
@@ -2575,29 +2629,32 @@ func TestReadinessTakingEvidenceAwayNeverImprovesAVerdict(t *testing.T) {
 }
 
 // improved is a verdict getting better on strictly less evidence, which is the
-// thing that must never happen -- among verdicts that are answers.
+// thing that must never happen.
 //
-// "unknown" is incomparable here, and that is a property of this product's
-// ordering rather than a hole in the test. Unknown ranks worse than needs-work
-// and misses-target on purpose: a bank can act on "this needs work" and cannot
-// act on "we could not tell". The consequence is that resolving a question
-// always raises the rank, whichever direction the site moved -- telling the
-// engine a standby is cut off turns "nobody can vouch for its position" into
-// "it is cut off", and taking the date off a copy turns "we may be missing the
-// sizes to compare" into "this copy has no date", because the question stops
-// arising. Both read as improvements and neither is one.
+// It permits exactly one move, and only in one direction: into "unknown". An
+// answer becoming unknown on less evidence is the engine declining to claim a
+// gap it can no longer see -- a source read and empty says there is no copy,
+// the same source unreadable says nothing at all, and calling the second an
+// improvement would force it to keep asserting the first. "unknown" ranks worse
+// than needs-work on purpose, since a bank can act on one and not the other, so
+// that move shows up as a rank increase while describing a site nobody can
+// vouch for.
 //
-// So this compares answers to answers, and two things carry the rest:
-//   - the absolute rule, checked on every pair including the unknown ones: no
-//     pair ever reads ready.
-//   - TestReadinessReplicaEvidenceNeverChangesTheDataDamageAnswer, for the one
-//     class that hides inside the permitted move: evidence that was never
-//     germane to the question going missing and softening the answer anyway.
+// The other direction is a fault and is checked: unknown becoming an answer on
+// less evidence means something inferred from absence. Taking evidence away
+// cannot make this product more certain. (unknown becoming not-recoverable is
+// not that -- it is a rank decrease, the engine learning something definite and
+// worse -- so it is not caught here and should not be.)
+//
+// What remains outside this is the class where evidence that was never germane
+// goes missing and softens the answer anyway, which lands inside the permitted
+// move. TestReadinessReplicaEvidenceNeverChangesTheDataDamageAnswer holds that
+// one directly rather than this pretending to.
 func improved(before, after ReadinessVerdict) bool {
-	if before == ReadinessUnknown || after == ReadinessUnknown {
+	if after.Rank() <= before.Rank() {
 		return false
 	}
-	return after.Rank() > before.Rank()
+	return after != ReadinessUnknown
 }
 
 // Data damage is judged on copies alone. A replica holds the current state of

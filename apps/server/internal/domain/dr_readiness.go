@@ -692,7 +692,7 @@ var ReadinessRules = []ReadinessRule{
 	},
 	{
 		Code: "integrity.size-history-truncated", Item: ItemIntegrity, Verdict: ReadinessUnknown,
-		Summary:  "this source holds more copies than the agent reported, so the earlier sizes needed to judge the newest one may be among those left out",
+		Summary:  "this source holds more copies than the agent reported, so its full history was not seen and the newest copy cannot be compared against the ones before it",
 		NextStep: "Reduce the retention this source reports, or read the repository directly, if you need the size comparison. This is a limit of what was read, not a finding about the repository.",
 		Basis:    []ReadinessBasis{productRule()},
 	},
@@ -2649,6 +2649,30 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 // the earlier copies of its source, which is evidence that something stopped
 // being copied.
 func (e *readinessEval) judgeSizeDrop(source readinessSource) {
+	// A truncated list is not a short one. Where the agent cut the copies off,
+	// the earlier copies this needs may be the ones it dropped, so "not enough
+	// history to judge" would be a statement about our own reading rather than
+	// about the repository.
+	//
+	// It is reported the same way however the comparison was prevented. Keying
+	// it to one of the three ways meant that a truncated list with a dated,
+	// sized copy said so while a truncated list with no usable copy stayed
+	// silent -- the same un-runnable check, reported two ways, and the
+	// difference turned on something it does not depend on.
+	ran := false
+	defer func() {
+		if source.backup.CopiesTruncated && !ran {
+			e.add("integrity.size-history-truncated", source.subject(),
+				fmt.Sprintf("%s holds more copies than the agent reported, so this product has not seen its full history and cannot compare the newest copy against the ones before it",
+					source.source.Name),
+				nil, []ReadinessEvidence{{
+					Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
+					Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
+					Detail: "the copy list was truncated",
+				}})
+		}
+	}()
+
 	newest, found := newestUsableCopy(source.usable)
 	if !found {
 		return
@@ -2676,22 +2700,9 @@ func (e *readinessEval) judgeSizeDrop(source readinessSource) {
 		earlier = append(earlier, *copied.SizeBytes)
 	}
 	if len(earlier) < ReadinessSizeDropMinCopies {
-		// A truncated list is not a short one. Where the agent cut the copies
-		// off, the earlier copies this needs may be the ones it dropped, so
-		// "not enough history to judge" would be a statement about our own
-		// reading rather than about the repository.
-		if source.backup.CopiesTruncated {
-			e.add("integrity.size-history-truncated", source.subject(),
-				fmt.Sprintf("%s lists more copies than the agent reported, so the earlier sizes this check needs may be among the ones it left out",
-					source.source.Name),
-				nil, []ReadinessEvidence{{
-					Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
-					Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
-					Detail: "the copy list was truncated",
-				}})
-		}
 		return
 	}
+	ran = true
 	middle := medianOf(earlier)
 	if *newest.SizeBytes*ReadinessSizeDropDenominator >= middle*ReadinessSizeDropNumerator {
 		return
