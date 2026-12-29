@@ -1,5 +1,12 @@
 // Package selfupdate replaces the running agent binary with a build offered by
-// the server, after verifying its checksum.
+// the server, after verifying that an offline release key signed it.
+//
+// The server is not trusted here. It names a version, a digest and a length,
+// and relays a signature it cannot produce; the agent rebuilds the signed
+// bytes from those fields, verifies them against a key committed in keys.go,
+// and only then fetches anything. So a server that is taken over can withhold
+// an update or push a genuine newer one early, but it cannot install a binary
+// of its own choosing.
 package selfupdate
 
 import (
@@ -9,7 +16,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 // Release is one build advertised by the server.
@@ -18,24 +24,16 @@ type Release struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 	URL    string `json:"url"`
+	// Signature is the offline release key's signature over this build, in
+	// standard base64. The server stores and relays it and holds no key, so it
+	// can neither make one nor check one. Empty means the build is unsigned,
+	// which the agent refuses.
+	Signature string `json:"signature,omitempty"`
 }
 
-// Plan reports the release to install, or false when the agent is already at
-// the target version, the target is unknown, or no build matches this machine.
-func Plan(currentVersion, targetVersion string, releases []Release) (Release, bool) {
-	if targetVersion == "" || currentVersion == targetVersion {
-		return Release{}, false
-	}
-	for _, release := range releases {
-		if release.Arch == runtime.GOARCH && release.SHA256 != "" {
-			return release, true
-		}
-	}
-	return Release{}, false
-}
-
-// Apply replaces the running binary with body. The caller exits afterwards so
-// the service manager starts the new build.
+// Apply replaces the running binary with body, which must be exactly the
+// release that was signed. The caller exits afterwards so the service manager
+// starts the new build.
 func Apply(release Release, body io.Reader) error {
 	executable, err := os.Executable()
 	if err != nil {
@@ -51,13 +49,22 @@ func Apply(release Release, body io.Reader) error {
 // applyTo stages the download beside the binary, verifies its size and digest,
 // and swaps it in, keeping the previous build for a manual revert.
 func applyTo(executable string, release Release, body io.Reader) error {
+	// The length is part of what was signed, so a build advertised without one
+	// cannot be fetched safely: there would be nothing to stop the read.
+	if release.Size <= 0 {
+		return &Refusal{Reason: ReasonMalformed, Detail: "the build was advertised with no size"}
+	}
 	staged := executable + ".new"
 	file, err := os.OpenFile(staged, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 	if err != nil {
 		return err
 	}
 	digest := sha256.New()
-	written, err := io.Copy(io.MultiWriter(file, digest), body)
+	// Bounded by the signed length plus the one byte that proves the body is
+	// longer than it. Without the bound a server answering this request with an
+	// endless stream fills /var/lib/kloudview, which is the one writable place
+	// the agent's sandbox leaves it.
+	written, err := io.Copy(io.MultiWriter(file, digest), io.LimitReader(body, release.Size+1))
 	closeErr := file.Close()
 	if err == nil {
 		err = closeErr
@@ -66,13 +73,13 @@ func applyTo(executable string, release Release, body io.Reader) error {
 		os.Remove(staged)
 		return err
 	}
-	if release.Size > 0 && written != release.Size {
+	if written != release.Size {
 		os.Remove(staged)
-		return fmt.Errorf("size mismatch: got %d, want %d", written, release.Size)
+		return &Refusal{Reason: ReasonSizeMismatch, Detail: fmt.Sprintf("got %d bytes, want %d", written, release.Size)}
 	}
 	if sum := hex.EncodeToString(digest.Sum(nil)); sum != release.SHA256 {
 		os.Remove(staged)
-		return fmt.Errorf("checksum mismatch: got %s, want %s", sum, release.SHA256)
+		return &Refusal{Reason: ReasonDigestMismatch, Detail: "got " + sum + ", want " + release.SHA256}
 	}
 	if err := os.Rename(executable, executable+".previous"); err != nil {
 		os.Remove(staged)
