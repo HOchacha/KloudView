@@ -3978,6 +3978,8 @@ const READINESS_REASONS = {
   "coverage.member-missing": "This group names a service the node does not report",
   "coverage.replica-only":
     "Only a replica covers this service, and a replica copies a deletion as fast as it copies anything else",
+  "coverage.replica-delayed-only":
+    "Only a deliberately delayed replica covers this service, which holds a deletion off for the length of its delay and is not a point anybody can restore to",
   "coverage.nothing-to-check":
     "No member of this group names a data path, a configuration path or a database, so there was nothing to check for cover",
   "coverage.source-other":
@@ -3998,6 +4000,10 @@ const READINESS_REASONS = {
     "This database's write-ahead log is failing to archive, so the moments between copies are being lost",
   "freshness.no-point-in-time":
     "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to",
+  "freshness.binary-log-off":
+    "This database's binary log is off, so between copies there is no moment to go back to",
+  "freshness.commit-not-durable":
+    "This database acknowledges commits it has not yet written to disk, so losing the host loses transactions the application was told had succeeded",
   "freshness.point-approximate":
     "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown",
   "freshness.rpo-zero-asynchronous":
@@ -4042,6 +4048,12 @@ const READINESS_REASONS = {
   "replica.absent": "The primary reports no standby by this name",
   "replica.point-unknown":
     "Nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known",
+  "replica.semisync-fallen-back":
+    "Semi-synchronous replication is switched on for this database and it is waiting for no replica, so a guarantee somebody configured is not being kept and nothing said so",
+  "replica.membership-unread":
+    "This database is in a Group Replication group or a Galera cluster and its membership could not be read, so what replicates it is not known",
+  "replica.membership-degraded":
+    "This database is a member of a group or cluster and is not in the state that group calls fully joined, so it is neither replicating normally nor absent from the group",
   "location.off-server-unknown":
     "Every usable copy of this service is on the server that runs it, and nothing says a copy is kept anywhere else",
   "location.member-site-unknown":
@@ -4089,6 +4101,8 @@ const READINESS_NEXT_STEPS = {
     "Check this service still exists on the node, or take it out of the group.",
   "coverage.replica-only":
     "Add a backup of this service, so there is a copy a deletion does not reach.",
+  "coverage.replica-delayed-only":
+    "Add a backup of this service. The delay buys time to notice a deletion and stop the replica before it applies one; it does not let anyone pick a moment to go back to, and once the delay has run out the deletion is applied like anything else.",
   "coverage.nothing-to-check":
     "Check that this group holds the members you meant it to, and that their services report their paths. An answer about cover means nothing until something is there to cover.",
   "coverage.source-other":
@@ -4106,6 +4120,10 @@ const READINESS_NEXT_STEPS = {
   "freshness.archive-failing": "Read the archive command's own error on the node, and fix it.",
   "freshness.no-point-in-time":
     "Check write-ahead log archiving is working on this database and is reported here.",
+  "freshness.binary-log-off":
+    "Turn log_bin on for this database, and keep a copy of the log where the backups are kept. Without it a deletion costs everything written since the last copy, and no replica can be built from this server either.",
+  "freshness.commit-not-durable":
+    "Set sync_binlog=1 and innodb_flush_log_at_trx_commit=1 on this database. MariaDB ships sync_binlog=0, so this is the default rather than a choice somebody made, and it means an acknowledged commit can go with the machine.",
   "freshness.point-approximate":
     "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.",
   "freshness.rpo-zero-asynchronous":
@@ -4149,6 +4167,12 @@ const READINESS_NEXT_STEPS = {
     "Check this standby's name on the primary, and record it as the primary names it.",
   "replica.point-unknown":
     "Read the primary's own replay lag for this standby. A byte distance is not a recovery point, and a standby's own figures cannot show it is receiving late: it has applied everything it received either way.",
+  "replica.semisync-fallen-back":
+    "Read this database's own error log for the line where it fell back. A source whose replicas stop answering inside the timeout reverts to asynchronous replication by itself, goes on accepting commits, and keeps reporting semi-synchronous replication as enabled for as long as it runs.",
+  "replica.membership-unread":
+    "Grant the monitoring account the reading its membership needs. A member of either is replicated whether or not it has a replica thread, so a reading that found no replica thread must not be taken for a database nobody replicates.",
+  "replica.membership-degraded":
+    "Read this member's own state on the node. A member that is recovering, donating or partitioned holds some of the data and serves none of it, and rejoining it is a different operation from failing over to it.",
   "location.off-server-unknown": "Keep a copy off this server, and record where it is kept.",
   "location.member-site-unknown":
     "Record the site of this member's node, and the group's primary site. Until one of them is known, a copy that names its own site cannot be compared against anything.",
@@ -4175,22 +4199,44 @@ const READINESS_UNCHECKED = {
     "Whether the failover itself works — addresses, DNS, routing — is not read yet.",
 };
 
-// The numbers a reason is about, named. A figure this console has no label for
-// is left out: a bare number nobody can read is worse than no number.
-const READINESS_FIGURES = {
-  ageMinutes: "Age of the newest recovery point",
-  rpoMinutes: "Recovery point objective",
-  limitMinutes: "Limit",
-  sizeBytes: "Size of the newest copy",
-  earlierSizeBytes: "Usual size of the earlier copies",
-};
-const READINESS_FIGURE_ORDER = [
-  "ageMinutes",
-  "rpoMinutes",
-  "limitMinutes",
-  "sizeBytes",
-  "earlierSizeBytes",
+// The numbers a reason is about, in the order they are shown: the name the
+// server sends them under, the words beside them, and the unit they are in. A
+// figure this console has no row for is left out: a bare number nobody can
+// read is worse than no number.
+//
+// The unit is written down here rather than worked out in the renderer,
+// because a figure added without one fell through to minutes, which is how a
+// byte count or a server setting came to be shown as a length of time.
+const READINESS_FIGURES = [
+  ["ageMinutes", "Age of the newest recovery point", "minutes"],
+  ["rpoMinutes", "Recovery point objective", "minutes"],
+  ["limitMinutes", "Limit", "minutes"],
+  ["sizeBytes", "Size of the newest copy", "bytes"],
+  ["earlierSizeBytes", "Usual size of the earlier copies", "bytes"],
+  ["delaySeconds", "Deliberate delay of this replica", "seconds"],
+  // How far a replica is behind, in the unit its engine measures it in. MySQL
+  // and MariaDB count transactions, because nothing in either engine says how
+  // many bytes lie between two global transaction identifiers. The two are
+  // never converted into one another, so each has a row of its own and words
+  // of its own; a reading that gives both shows both.
+  ["behindBytes", "Distance behind its primary", "bytes"],
+  ["behindTransactions", "Distance behind its source", "transactions"],
+  // A server's own setting, under the name the server knows it by. An
+  // identifier reads the same in both languages, so it is not translated; the
+  // sentence above it and the next step below it carry what it means.
+  ["syncBinlog", "sync_binlog", "setting"],
+  ["innodbFlushLogAtTrxCommit", "innodb_flush_log_at_trx_commit", "setting"],
 ];
+
+// How a figure of each unit is written. A setting is a value the server was
+// given rather than a quantity of anything, so it is shown as the number it is.
+const READINESS_FIGURE_UNITS = {
+  minutes: durationWords,
+  seconds: formatSpan,
+  bytes: formatBytes,
+  transactions: (value) => countedUnit(value, "transaction"),
+  setting: String,
+};
 // What one piece of evidence was read from.
 const READINESS_EVIDENCE_KINDS = {
   "protection-report": "Protection report",
@@ -4230,14 +4276,14 @@ const readinessEventVerdict = (group, name) => {
 };
 
 const readinessFigureRows = (figures = {}) =>
-  READINESS_FIGURE_ORDER.filter((name) => figures[name] != null)
+  READINESS_FIGURES.filter(([name]) => figures[name] != null)
     .map(
-      (name) =>
-        `<div class="muted"><span>${READINESS_FIGURES[name]}</span> <span class="mono">${
-          name === "sizeBytes" || name === "earlierSizeBytes"
-            ? formatBytes(Number(figures[name]))
-            : durationWords(Number(figures[name]))
-        }</span></div>`,
+      ([name, label, unit]) =>
+        `<div class="muted"><span${
+          unit === "setting" ? ` class="mono" data-i18n-skip` : ""
+        }>${label}</span> <span class="mono">${READINESS_FIGURE_UNITS[unit](
+          Number(figures[name]),
+        )}</span></div>`,
     )
     .join("");
 
@@ -4581,9 +4627,17 @@ function protectionMemberItems(group) {
 
 // The kinds a source may carry, in the order the server offers them. The
 // tools are named as their makers name them.
+//
+// Two kinds name a pair of tools, because the server stores one kind for each
+// pair: MySQL and MariaDB replicate by the same arrangement, and Percona
+// XtraBackup and mariabackup write the same files. Both names are offered so
+// an operator picks the row their own tool is in, rather than having to know
+// which fork answers to the other one's name.
 const PROTECTION_SOURCE_KINDS = [
   ["postgresql-replication", "PostgreSQL replication"],
+  ["mysql-replication", "MySQL or MariaDB replication"],
   ["pgbackrest", "pgBackRest"],
+  ["xtrabackup", "XtraBackup or mariabackup"],
   ["restic", "restic"],
   ["result-file", "Result file"],
   ["other", "Outside KloudView"],

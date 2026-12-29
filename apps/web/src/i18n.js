@@ -1406,8 +1406,13 @@ export const ko = {
   "Start order": "시작 순서",
   "No tier": "등급 없음",
   // What protects a group's data. The tools are named as their makers name
-  // them; the two that are words are translated.
+  // them, and the words around a tool's name are translated. Two kinds name a
+  // pair of tools, because one kind covers both forks: an operator picks the
+  // row their own tool is in rather than learning which fork answers to the
+  // other one's name.
   "PostgreSQL replication": "PostgreSQL 복제",
+  "MySQL or MariaDB replication": "MySQL 또는 MariaDB 복제",
+  "XtraBackup or mariabackup": "XtraBackup 또는 mariabackup",
   "Result file": "결과 파일",
   "Outside KloudView": "KloudView 밖의 수단",
 
@@ -2266,6 +2271,12 @@ export const ko = {
   "Recovery point objective": "복구 목표 시점",
   "Size of the newest copy": "최신 사본 크기",
   "Usual size of the earlier copies": "이전 사본들의 통상 크기",
+  "Deliberate delay of this replica": "이 복제본에 설정된 의도적 지연",
+  // The two units a replica's distance is measured in, never converted into
+  // one another: PostgreSQL reports bytes behind its primary, MySQL and
+  // MariaDB transactions behind their source.
+  "Distance behind its primary": "주 서버보다 뒤처진 양",
+  "Distance behind its source": "소스 서버보다 뒤처진 양",
   // What one piece of evidence was read from.
   "Protection report": "보호 보고",
   "Backup copy": "백업 사본",
@@ -2311,6 +2322,10 @@ export const ko = {
     "이 그룹이 적어 둔 서비스를 노드가 보고하지 않습니다",
   "Only a replica covers this service, and a replica copies a deletion as fast as it copies anything else":
     "이 서비스를 덮는 것이 복제본뿐입니다. 복제본은 삭제도 다른 변경과 똑같이 그대로 따라 지웁니다",
+  "Only a deliberately delayed replica covers this service, which holds a deletion off for the length of its delay and is not a point anybody can restore to":
+    "이 서비스를 덮는 것이 의도적으로 지연시킨 복제본뿐입니다. 이 복제본은 지연 시간만큼 삭제를 늦출 뿐, 누군가 되돌아갈 수 있는 시점은 아닙니다",
+  "Add a backup of this service. The delay buys time to notice a deletion and stop the replica before it applies one; it does not let anyone pick a moment to go back to, and once the delay has run out the deletion is applied like anything else.":
+    "이 서비스의 백업을 추가하십시오. 지연은 삭제를 알아차리고 복제본이 적용하기 전에 멈출 시간을 벌어 줄 뿐, 되돌아갈 시점을 고르게 해 주지는 않습니다. 지연 시간이 지나면 삭제도 다른 변경과 똑같이 적용됩니다.",
   "The only thing covering this service is outside KloudView, so nothing here can read whether it worked":
     "이 서비스를 덮는 것이 KloudView 밖의 수단뿐이어서, 제대로 동작했는지 여기서 읽을 수 없습니다",
   "This group has not said how much recent data a recovery may lose, so there is nothing to judge the newest copy against":
@@ -2325,6 +2340,16 @@ export const ko = {
     "이 데이터베이스의 WAL 보관이 실패하고 있어, 사본 사이의 시점들이 사라지고 있습니다",
   "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to":
     "이 데이터베이스의 WAL이 보관되고 있다는 근거가 없어, 되돌릴 수 있는 시점은 최신 사본뿐입니다",
+  // MySQL and MariaDB: the binary log is this engine's own point-in-time
+  // record, so it is named as the engine names it rather than as WAL.
+  "This database's binary log is off, so between copies there is no moment to go back to":
+    "이 데이터베이스의 바이너리 로그가 꺼져 있어, 사본과 사본 사이로 되돌릴 시점이 없습니다",
+  "Turn log_bin on for this database, and keep a copy of the log where the backups are kept. Without it a deletion costs everything written since the last copy, and no replica can be built from this server either.":
+    "이 데이터베이스에서 log_bin 을 켜고, 그 로그의 사본을 백업과 같은 곳에 보관하십시오. 이것이 없으면 삭제 한 번에 마지막 사본 이후 기록된 모든 것을 잃으며, 이 서버로부터 복제본을 구성할 수도 없습니다.",
+  "This database acknowledges commits it has not yet written to disk, so losing the host loses transactions the application was told had succeeded":
+    "이 데이터베이스가 아직 디스크에 기록하지 않은 커밋을 성공으로 응답하고 있어, 호스트를 잃으면 애플리케이션이 성공했다고 전달받은 트랜잭션까지 함께 잃습니다",
+  "Set sync_binlog=1 and innodb_flush_log_at_trx_commit=1 on this database. MariaDB ships sync_binlog=0, so this is the default rather than a choice somebody made, and it means an acknowledged commit can go with the machine.":
+    "이 데이터베이스에 sync_binlog=1 과 innodb_flush_log_at_trx_commit=1 을 설정하십시오. MariaDB 는 sync_binlog=0 으로 배포되므로 이것은 누군가 선택한 값이 아니라 기본값이며, 성공으로 응답한 커밋이 장비와 함께 사라질 수 있다는 뜻입니다.",
   "No copy of this source has been checked against what it holds":
     "이 보호 수단의 사본 가운데 내용이 검증된 것이 없습니다",
   "The newest copy of this source that was read back was read back longer ago than a copy should go unverified":
@@ -2410,6 +2435,18 @@ export const ko = {
   "This standby is a copy of a different database from the one it is meant to protect":
     "이 대기 서버는 지켜야 할 데이터베이스가 아닌, 다른 데이터베이스의 사본입니다",
   "The primary reports no standby by this name": "주 서버는 이 이름의 대기 서버를 보고하지 않습니다",
+  "Semi-synchronous replication is switched on for this database and it is waiting for no replica, so a guarantee somebody configured is not being kept and nothing said so":
+    "이 데이터베이스에 반동기 복제가 켜져 있으나 어떤 복제본도 기다리지 않고 있어, 누군가 설정해 둔 보장이 지켜지지 않고 있으며 그 사실을 알린 것도 없습니다",
+  "Read this database's own error log for the line where it fell back. A source whose replicas stop answering inside the timeout reverts to asynchronous replication by itself, goes on accepting commits, and keeps reporting semi-synchronous replication as enabled for as long as it runs.":
+    "이 데이터베이스 자체 오류 로그에서 반동기 복제가 해제된 줄을 확인하십시오. 제한 시간 안에 복제본이 응답하지 않으면 소스 서버는 스스로 비동기 복제로 되돌아가고, 커밋은 계속 받아들이며, 실행되는 내내 반동기 복제가 켜져 있다고 보고합니다.",
+  "This database is in a Group Replication group or a Galera cluster and its membership could not be read, so what replicates it is not known":
+    "이 데이터베이스는 Group Replication 그룹 또는 Galera 클러스터에 속해 있으나 그 구성원 정보를 읽지 못해, 무엇이 이 데이터베이스를 복제하는지 알 수 없습니다",
+  "Grant the monitoring account the reading its membership needs. A member of either is replicated whether or not it has a replica thread, so a reading that found no replica thread must not be taken for a database nobody replicates.":
+    "모니터링 계정에 구성원 정보를 읽는 데 필요한 권한을 부여하십시오. 둘 중 어느 쪽의 구성원이든 복제 스레드가 있든 없든 복제되고 있으므로, 복제 스레드를 찾지 못한 측정값을 아무도 복제하지 않는 데이터베이스로 읽어서는 안 됩니다.",
+  "This database is a member of a group or cluster and is not in the state that group calls fully joined, so it is neither replicating normally nor absent from the group":
+    "이 데이터베이스는 그룹 또는 클러스터의 구성원이면서 그 그룹이 완전히 합류했다고 부르는 상태가 아니어서, 정상적으로 복제되고 있지도 않고 그룹에서 빠져 있지도 않습니다",
+  "Read this member's own state on the node. A member that is recovering, donating or partitioned holds some of the data and serves none of it, and rejoining it is a different operation from failing over to it.":
+    "노드에서 이 구성원 자신의 상태를 확인하십시오. 복구 중이거나 데이터를 넘겨주는 중이거나 분리된 구성원은 데이터의 일부만 가지고 있으면서 어떤 요청도 처리하지 않으며, 다시 합류시키는 것은 이쪽으로 전환하는 것과 다른 작업입니다.",
   "Every usable copy of this service is on the server that runs it, and nothing says a copy is kept anywhere else":
     "이 서비스의 쓸 수 있는 사본이 모두 서비스가 도는 서버 안에 있고, 다른 곳에 사본을 둔다는 기록이 없습니다",
   "Nothing says a copy of this service is kept at another site":
@@ -2964,6 +3001,10 @@ const patterns = [
     /^(\d+) (minute|minutes|hour|hours|day|days)$/,
     (m) => `${m[1]}${DURATION_WORDS[m[2]]}`,
   ],
+  // How far a MySQL or MariaDB replica is behind its source. The unit is
+  // transactions and stays transactions: nothing in either engine says how
+  // many bytes lie between two global transaction identifiers.
+  [/^(\d+) transactions?$/, (m) => `트랜잭션 ${m[1]}개`],
 ];
 
 // The units a recovery target is written in, in both numbers.
