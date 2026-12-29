@@ -2,6 +2,8 @@ package api
 
 import (
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -190,4 +192,50 @@ func (s *Server) deliverReadinessAlert(alert domain.Alert, event string, members
 		}
 		return false
 	})
+}
+
+// readinessAlertGroup is the protection group one alert is about, where it is a
+// readiness alert at all. The id carries the group because the open alert has to
+// be found again after a restart, and that is what makes this readable without
+// a map to keep in step.
+func readinessAlertGroup(alert domain.Alert) (string, bool) {
+	groupID, found := strings.CutPrefix(alert.ID, readinessAlertPrefix)
+	if !found || groupID == "" {
+		return "", false
+	}
+	return groupID, true
+}
+
+// alertAuthorizer is whether one reader may be shown one alert.
+//
+// Every other alert is about a resource, and resource scope answers it. A
+// readiness alert is about a protection group, which is not a resource: it
+// carries no resource id at all, so resource scope passed it to anybody who may
+// read alerts, and its summary names the group in words. A reader who may not
+// read a group by its tags may not be told its name and its verdict here either.
+//
+// The group list is read once, and only once a readiness alert is actually in
+// the list, so a fleet with none pays nothing for this.
+func (s *Server) alertAuthorizer(r *http.Request) func(domain.Alert) bool {
+	allowed := s.resourceAuthorizer(r, "alerts", "read")
+	var readable map[string]bool
+	return func(alert domain.Alert) bool {
+		if !allowed(alert.ResourceID) {
+			return false
+		}
+		groupID, about := readinessAlertGroup(alert)
+		if !about {
+			return true
+		}
+		if readable == nil {
+			readable = map[string]bool{}
+			for _, group := range s.readableGroups(r) {
+				readable[group.ID] = true
+			}
+		}
+		// A group that is gone is a group whose tags nobody can be judged
+		// against. Deleting a group closes its alert, so this is the window
+		// between the two and not a state to leave readable.
+		return readable[groupID]
+	}
 }

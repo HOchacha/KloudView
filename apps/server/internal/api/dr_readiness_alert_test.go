@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
@@ -220,5 +221,61 @@ func TestANotificationRouteHearsAboutAGroupHoldingOneOfItsNodes(t *testing.T) {
 	f.server.readinessAlert(group, seoulOnly, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
 	if bodies := f.delivered(500 * time.Millisecond); len(bodies) != 0 {
 		t.Fatalf("the Busan route heard %v about a group holding no Busan node", bodies)
+	}
+}
+
+// A readiness alert names its group, its verdict and what to do about it, and
+// the alert carries no resource at all. Resource scope therefore answered
+// nothing about it and it went to everybody who may read alerts, which told a
+// reader scoped out of a group that the group exists and that its recovery is
+// broken.
+func TestAReadinessAlertIsShownOnlyToAReaderOfItsGroup(t *testing.T) {
+	f := newProtectionFixture(t)
+	group := f.create(f.coreGroup())
+	f.judge()
+
+	// Two readers who may both read the whole fleet's alerts, and who may read
+	// protection groups in different regions. The group this alert is about is
+	// tagged region=kr. It is the ordinary shape of a site operator: alerts
+	// everywhere, and the recovery plans of their own region.
+	f.server.access.PutRole(access.Role{ID: "role-alerts", Name: "Alerts",
+		Permissions: []access.Permission{{Resource: "alerts", Action: "read"}}})
+	f.server.access.PutRole(access.Role{ID: "role-groups", Name: "Groups",
+		Permissions: []access.Permission{{Resource: "protection-groups", Action: "read"}}})
+	f.server.access.PutScope(access.Scope{ID: "scope-fleet", Name: "fleet", Paths: []string{"*"}})
+	f.server.access.PutScope(access.Scope{ID: "scope-kr", Name: "kr", Paths: []string{"*"},
+		Tags: map[string]string{"region": "kr"}})
+	f.server.access.PutScope(access.Scope{ID: "scope-jp", Name: "jp", Paths: []string{"*"},
+		Tags: map[string]string{"region": "jp"}})
+	for _, subject := range []string{"park", "song"} {
+		f.server.access.PutBinding(access.Binding{ID: "b-alerts-" + subject, SubjectID: subject,
+			RoleID: "role-alerts", ScopeID: "scope-fleet"})
+	}
+	f.server.access.PutBinding(access.Binding{ID: "b-park", SubjectID: "park", RoleID: "role-groups", ScopeID: "scope-kr"})
+	f.server.access.PutBinding(access.Binding{ID: "b-song", SubjectID: "song", RoleID: "role-groups", ScopeID: "scope-jp"})
+
+	// An alert about nothing in particular, which is every other alert that
+	// carries no resource: its behaviour must not change.
+	now := time.Now().UTC()
+	f.memory.PutAlert(domain.Alert{ID: "alert-fleet", Name: "Fleet", Severity: "warning",
+		Status: "firing", Summary: "a fleet-wide alert about no resource",
+		StartedAt: now, UpdatedAt: now})
+
+	reader := f.as("park", http.MethodGet, "/api/v1/alerts", "").Body.String()
+	if !strings.Contains(reader, readinessAlertPrefix+group.ID) {
+		t.Fatalf("a reader of the group is not shown its readiness alert:\n%s", reader)
+	}
+	outsider := f.as("song", http.MethodGet, "/api/v1/alerts", "").Body.String()
+	if strings.Contains(outsider, readinessAlertPrefix+group.ID) || strings.Contains(outsider, "Core banking") {
+		t.Fatalf("a reader scoped out of the group is shown its readiness alert, group name and all:\n%s", outsider)
+	}
+	if !strings.Contains(outsider, "alert-fleet") {
+		t.Fatalf("an ordinary alert about no resource stopped being shown:\n%s", outsider)
+	}
+	// And the export of the same list follows it, because an export a reader
+	// cannot be shown on screen is the same disclosure in a file.
+	export := f.as("song", http.MethodGet, "/api/v1/alerts/export?format=csv&range=7d", "").Body.String()
+	if strings.Contains(export, "Core banking") {
+		t.Fatalf("the alert export shows a group the reader may not read:\n%s", export)
 	}
 }

@@ -1906,9 +1906,9 @@ func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request) {
 	items := []domain.Alert{}
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	status, severity := r.URL.Query().Get("status"), r.URL.Query().Get("severity")
-	allowed := s.resourceAuthorizer(r, "alerts", "read")
+	allowed := s.alertAuthorizer(r)
 	for _, alert := range s.store.ListAlerts() {
-		if allowed(alert.ResourceID) &&
+		if allowed(alert) &&
 			(query == "" || strings.Contains(strings.ToLower(alert.Name+" "+alert.ResourceID+" "+alert.Summary), query)) &&
 			(status == "" || alert.Status == status) && (severity == "" || alert.Severity == severity) {
 			items = append(items, alert)
@@ -2471,10 +2471,10 @@ func (s *Server) listSilenceAlerts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "alert silence not found")
 		return
 	}
-	allowed := s.resourceAuthorizer(r, "alerts", "read")
+	allowed := s.alertAuthorizer(r)
 	items := []domain.Alert{}
 	for _, alert := range s.store.ListAlerts() {
-		if silence.Overlaps(alert) && allowed(alert.ResourceID) && s.silenceCovers(silence, alert.ResourceID) {
+		if silence.Overlaps(alert) && allowed(alert) && s.silenceCovers(silence, alert.ResourceID) {
 			items = append(items, alert)
 		}
 	}
