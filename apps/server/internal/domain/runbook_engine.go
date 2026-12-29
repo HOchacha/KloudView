@@ -848,6 +848,14 @@ type RunbookRunStep struct {
 	OperationID    string `json:"operationId,omitempty"`
 	Evidence       string `json:"evidence,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// BehindSeconds is how far behind the recovery side's copy was, where this
+	// step read it. Only the standby position check sets it. It is a field of
+	// its own rather than a number inside the evidence sentence because the
+	// record reports it against the group's recovery point objective, and a
+	// figure parsed back out of a sentence is a figure that gets parsed wrong
+	// one day. Nil is "this step placed no figure", which on a disaster day is
+	// the ordinary answer and never means nought.
+	BehindSeconds *int `json:"behindSeconds,omitempty"`
 	// Decision is what the engine did next and why, in plain words.
 	Decision string `json:"decision,omitempty"`
 	// Reruns is how many times a person has looked at the host and sent this

@@ -111,6 +111,15 @@ func validateRole(role access.Role) error {
 		// outside to settle whether it moved. Separate from changing where the
 		// traffic is to go, which is declare-authority.
 		"switch-traffic": true,
+		// Declaring that a group's site or server is lost, and taking a
+		// declaration back. Separate from declare-authority, which decides who
+		// may declare: being able to say who the two people are is not being
+		// one of them.
+		"declare": true,
+		// Being the second of those two people. Separate from approve, which
+		// signs off a step of a procedure somebody has already authorised:
+		// agreeing that a step may run is not agreeing that a site is lost.
+		"approve-declaration": true,
 	}
 	seen := map[string]bool{}
 	for _, permission := range role.Permissions {

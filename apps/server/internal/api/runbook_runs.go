@@ -310,6 +310,21 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	limits := s.runLimitsOf()
 	refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, input.GroupID, now)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
+		"steps":    s.planSteps(runbook, input.TargetIDs),
+		"refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
+	})
+}
+
+// planSteps is each step of a procedure as a dry run reports it: what it would
+// do, where, what it would check and how long it has.
+//
+// It is one function because a group's failover plan is read through the same
+// screens a hand-written procedure is, and a second copy of this loop would be
+// a second answer to "what would this do".
+func (s *Server) planSteps(runbook domain.Runbook, targetIDs []string) []runPlanStep {
+	limits := s.runLimitsOf()
 	steps := make([]runPlanStep, 0, len(runbook.Steps))
 	for index, step := range runbook.Steps {
 		timeout := int(limits.StepTimeout.Seconds())
@@ -318,7 +333,12 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		}
 		plan := runPlanStep{
 			Index: index, Name: step.Name, Kind: domain.RunStepKind(step), Operation: step.Operation,
-			TargetIDs: input.TargetIDs, OnFailure: domain.RunStepFailurePolicy(step), TimeoutSeconds: timeout,
+			// The nodes this step would act on, which is the step's own node
+			// where it names one. A failover fences one server and promotes
+			// another, so a dry run that reported every step against every node
+			// would be describing a procedure nobody wrote.
+			TargetIDs: domain.StepTargets(step, targetIDs),
+			OnFailure: domain.RunStepFailurePolicy(step), TimeoutSeconds: timeout,
 		}
 		switch plan.Kind {
 		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
@@ -331,10 +351,7 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		}
 		steps = append(steps, plan)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
-		"steps": steps, "refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
-	})
+	return steps
 }
 
 // actionBefore reports whether any step before this one touches the host. A

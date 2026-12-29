@@ -1,0 +1,499 @@
+package domain
+
+import (
+	"fmt"
+	"sort"
+	"time"
+)
+
+// The record of one failover.
+//
+// This is the page an examiner reads a year later and the page a bank's own
+// audit reads the next morning. What it has to answer is fixed by the
+// regulations the product cites elsewhere, and one clause decides the whole
+// shape of it:
+//
+//	행정기관 및 공공기관 정보시스템 안정성 고시 제18조제4항
+//	재해복구시스템의 복구시간목표(RTO)는 재해 선포한 시점부터 재해복구시스템을
+//	가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다.
+//
+// The recovery time is measured from the moment the disaster was DECLARED to
+// the moment the core function was CONFIRMED NORMAL. Not from when the service
+// went down, and not to when the database was promoted. That is why a
+// declaration is a record with a timestamp of its own and why the last step of
+// every generated plan asks the service, from outside every host, whether it
+// answers: those two steps are the two ends of the measurement the regulation
+// defines, and without both of them there is no figure to report.
+//
+// 전자금융감독규정 제23조제9항 sets the figure the measurement is held against
+// for a financial core business function, and 제23조제10항 and 제24조제1항 are
+// the yearly obligations a drill is recorded against. Those articles are cited
+// from the group's own criteria profile rather than repeated here, so there is
+// one place a figure lives.
+
+// FailoverRecordArticle is the clause that defines how the time is measured,
+// quoted where the record reports it. A figure with no clause beside it is a
+// number somebody has to go and look up.
+const FailoverRecordArticle = "행정안전부고시 제18조제4항"
+
+// FailoverRecordArticleText is the clause itself.
+const FailoverRecordArticleText = "재해복구시스템의 복구시간목표(RTO)는 재해 선포한 시점부터 재해복구시스템을 " +
+	"가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다."
+
+// FailoverRecordArticleEnglish is the same clause in English, because the
+// record is read by people who do not read Korean and the measurement must mean
+// the same thing to both.
+const FailoverRecordArticleEnglish = "The recovery time objective of a recovery system runs from the moment the " +
+	"disaster is declared to the moment the core function is confirmed normal after the recovery system has been " +
+	"started."
+
+// FenceAccount is how one server that could have been writing was settled.
+type FenceAccount struct {
+	NodeID string `json:"nodeId"`
+	Name   string `json:"name"`
+	// How is SettledProven, SettledAttested, SettledHeld, or empty where
+	// nothing settled it. The three are kept apart here exactly as they are
+	// kept apart everywhere else: a reader of this record must never have to
+	// guess whether a server was measured off or vouched for.
+	How string `json:"how"`
+	// Words is the sentence a person reads, and Evidence what the step
+	// recorded.
+	Words    string `json:"words"`
+	Evidence string `json:"evidence,omitempty"`
+	// At is when it was settled.
+	At *time.Time `json:"at,omitempty"`
+	// Step is the name of the step that settled it, empty where nothing did.
+	Step string `json:"step,omitempty"`
+}
+
+// FailoverTiming is the measured time, against what was committed.
+type FailoverTiming struct {
+	// DeclaredAt is when the clock started, which the clause above makes the
+	// declaration and nothing else.
+	DeclaredAt *time.Time `json:"declaredAt,omitempty"`
+	// ApprovedAt and StartedAt are on the record because an examiner asks how
+	// long the second person took, and because the gap between the approval
+	// and the start is the gap the evidence recheck exists for.
+	ApprovedAt *time.Time `json:"approvedAt,omitempty"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	// FirstFenceAt is when the first server was settled, PromotedAt when the
+	// recovery side first accepted writes, and ProvenAt when the service was
+	// confirmed to answer from outside every host.
+	FirstFenceAt *time.Time `json:"firstFenceAt,omitempty"`
+	PromotedAt   *time.Time `json:"promotedAt,omitempty"`
+	ProvenAt     *time.Time `json:"provenAt,omitempty"`
+	// Seconds is the measured recovery time: declaration to confirmed normal.
+	// Nil where either end is missing, and a record with no figure says which
+	// end it has not got rather than reporting a number from one.
+	Seconds *int `json:"seconds,omitempty"`
+	// RTOMinutes is what this group committed to, and WithinRTO whether the
+	// measurement is inside it. Both nil where the group committed to nothing.
+	RTOMinutes *int  `json:"rtoMinutes,omitempty"`
+	WithinRTO  *bool `json:"withinRto,omitempty"`
+	// Words is the sentence, with the clause it is measured by.
+	Words string `json:"words"`
+}
+
+// FailoverRecord is the whole account of one failover.
+type FailoverRecord struct {
+	RunID     string `json:"runId"`
+	GroupID   string `json:"groupId"`
+	GroupName string `json:"groupName"`
+	// Drill and DrillWords mark a practice. Every screen, message and export
+	// reads DrillWords, so a drill cannot be mistaken for the real thing in a
+	// record somebody opens a year later.
+	Drill      bool   `json:"drill"`
+	DrillWords string `json:"drillWords"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+
+	// DeclarationID, DeclaredBy, ApprovedBy and their words are who decided
+	// this. A recovery with one name on it is a recovery that went round the
+	// rule, and the record says so rather than leaving the second name blank.
+	DeclarationID string `json:"declarationId,omitempty"`
+	DeclaredBy    string `json:"declaredBy,omitempty"`
+	Observed      string `json:"observed,omitempty"`
+	Why           string `json:"why,omitempty"`
+	ApprovedBy    string `json:"approvedBy,omitempty"`
+	ApprovalWhy   string `json:"approvalWhy,omitempty"`
+	// TwoPeople is whether two different accounts decided this, which is the
+	// single question an examiner asks first.
+	TwoPeople bool `json:"twoPeople"`
+
+	Timing FailoverTiming `json:"timing"`
+
+	// Fences is every server that could have been writing, and how each was
+	// settled. Proven and Attested are the counts, kept apart.
+	Fences   []FenceAccount `json:"fences"`
+	Proven   int            `json:"proven"`
+	Attested int            `json:"attested"`
+	// Unsettled is every server in FenceRequired that nothing settled. It
+	// should be empty on a finished failover, and a record that shows one is
+	// the most important thing on the page.
+	Unsettled []string `json:"unsettled"`
+
+	// Loss is what the declaration said would be lost, and Measured what the
+	// position check read just before the promote. The second is the figure
+	// that is reported against the recovery point objective, because it is the
+	// one taken at the moment it mattered.
+	Loss              ExpectedLoss `json:"loss"`
+	MeasuredLoss      *int         `json:"measuredLossSeconds,omitempty"`
+	MeasuredLossWords string       `json:"measuredLossWords"`
+	RPOMinutes        *int         `json:"rpoMinutes,omitempty"`
+	WithinRPO         *bool        `json:"withinRpo,omitempty"`
+
+	// Steps is every step with its outcome and evidence, in order.
+	Steps []FailoverRecordStep `json:"steps"`
+	// Unknowns is everything this record cannot say, gathered in one list. It
+	// is never empty: a recovery with nothing unknown has not been looked at
+	// closely enough, and the one thing a record must not do is read as
+	// complete when it is not.
+	Unknowns []string `json:"unknowns"`
+	// Obligations are the yearly obligations this run counts towards, cited
+	// from the group's own criteria profile.
+	Obligations []FailoverObligation `json:"obligations"`
+
+	// Article, ArticleText and ArticleEnglish are the clause the recovery time
+	// is measured by, carried on the record so an export needs nothing else.
+	Article        string    `json:"article"`
+	ArticleText    string    `json:"articleText"`
+	ArticleEnglish string    `json:"articleEnglish"`
+	GeneratedAt    time.Time `json:"generatedAt"`
+}
+
+// FailoverRecordStep is one step as the record reports it.
+type FailoverRecordStep struct {
+	Index      int        `json:"index"`
+	Name       string     `json:"name"`
+	Kind       string     `json:"kind"`
+	Operation  string     `json:"operation,omitempty"`
+	TargetID   string     `json:"targetId,omitempty"`
+	Status     string     `json:"status"`
+	StartedAt  *time.Time `json:"startedAt,omitempty"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	// Seconds is how long this step took, which is the figure somebody reads
+	// when they want to know where the recovery time went.
+	Seconds  *int   `json:"seconds,omitempty"`
+	Evidence string `json:"evidence,omitempty"`
+	Error    string `json:"error,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	// Person is true where a person had to answer this step, because the
+	// minutes a recovery spends waiting for a person are the minutes an
+	// examiner asks about.
+	Person bool `json:"person"`
+}
+
+// FailoverObligation is one yearly obligation this run counts towards.
+type FailoverObligation struct {
+	Code     string `json:"code"`
+	Text     string `json:"text"`
+	Document string `json:"document"`
+	Article  string `json:"article"`
+	// Counts is whether this run counts towards it. A drill counts towards a
+	// drill obligation; a real failover is not a drill and says so, because a
+	// company that reported its disaster as its yearly exercise would be
+	// reporting something it did not choose to do.
+	Counts bool   `json:"counts"`
+	Reason string `json:"reason"`
+}
+
+// RecordInput is everything the record is read from.
+type RecordInput struct {
+	Run         RunbookRun
+	Declaration *DisasterDeclaration
+	Group       ProtectionGroup
+	Kind        string
+	// NodeNames is what an operator calls each node.
+	NodeNames map[string]string
+	// Profile is the group's criteria profile, for the obligations it cites.
+	Profile      CriteriaProfile
+	ProfileKnown bool
+	Now          time.Time
+}
+
+// BuildFailoverRecord is the whole account.
+func BuildFailoverRecord(input RecordInput) FailoverRecord {
+	run := input.Run
+	record := FailoverRecord{
+		RunID: run.ID, GroupID: run.GroupID, GroupName: input.Group.Name,
+		Drill: run.Drill, DrillWords: DrillWords(run.Drill), Kind: input.Kind, Status: run.Status,
+		DeclarationID: run.DeclarationID, Fences: []FenceAccount{}, Unsettled: []string{},
+		Steps: []FailoverRecordStep{}, Unknowns: []string{}, Obligations: []FailoverObligation{},
+		RPOMinutes: input.Group.RPOMinutes,
+		Article:    FailoverRecordArticle, ArticleText: FailoverRecordArticleText,
+		ArticleEnglish: FailoverRecordArticleEnglish, GeneratedAt: input.Now,
+	}
+	if record.GroupName == "" {
+		record.GroupName = run.GroupID
+	}
+	if declaration := input.Declaration; declaration != nil {
+		record.DeclaredBy, record.Observed, record.Why = declaration.DeclaredBy, declaration.Observed, declaration.Why
+		record.ApprovedBy, record.ApprovalWhy = declaration.ApprovedBy, declaration.ApprovalWhy
+		record.Loss = declaration.Loss
+		record.TwoPeople = declaration.DeclaredBy != "" && declaration.ApprovedBy != "" &&
+			declaration.DeclaredBy != declaration.ApprovedBy
+		record.Timing.DeclaredAt = timeOrNil(declaration.DeclaredAt)
+		record.Timing.ApprovedAt = declaration.ApprovedAt
+	}
+	record.Timing.StartedAt = timeOrNil(run.CreatedAt)
+	record.Timing.RTOMinutes = input.Group.RTOMinutes
+
+	record.Steps = recordSteps(run)
+	record.Fences, record.Proven, record.Attested, record.Unsettled = recordFences(run, input.NodeNames)
+	record.Timing = recordTiming(record.Timing, run)
+	record.MeasuredLoss, record.MeasuredLossWords = recordMeasuredLoss(run)
+	if record.MeasuredLoss != nil && record.RPOMinutes != nil {
+		within := *record.MeasuredLoss <= *record.RPOMinutes*60
+		record.WithinRPO = &within
+	}
+	record.Obligations = recordObligations(input)
+	record.Unknowns = recordUnknowns(record, run)
+	return record
+}
+
+// recordSteps is every step with its outcome, in order.
+func recordSteps(run RunbookRun) []FailoverRecordStep {
+	steps := make([]FailoverRecordStep, 0, len(run.Steps))
+	for _, step := range run.Steps {
+		account := FailoverRecordStep{
+			Index: step.Index, Name: step.Name, Kind: step.Kind, Operation: step.Operation,
+			Status: step.Status, StartedAt: step.StartedAt, FinishedAt: step.FinishedAt,
+			Evidence: step.Evidence, Error: step.Error, Decision: step.Decision,
+			Person: step.Kind == RunStepApproval || step.Decision != "" || step.Status == RunStepUnknown,
+		}
+		if step.Index < len(run.Procedure) {
+			account.TargetID = run.Procedure[step.Index].TargetID
+		}
+		if step.StartedAt != nil && step.FinishedAt != nil {
+			seconds := int(step.FinishedAt.Sub(*step.StartedAt).Round(time.Second).Seconds())
+			account.Seconds = &seconds
+		}
+		steps = append(steps, account)
+	}
+	return steps
+}
+
+// recordFences is how every server that could have been writing was settled,
+// and which of them nothing settled.
+func recordFences(run RunbookRun, names map[string]string) ([]FenceAccount, int, int, []string) {
+	settled := map[string]FenceSettlement{}
+	for _, settlement := range SettledFences(run) {
+		// The first settlement of a node is the one that stands: a server held
+		// down and then powered off was already settled by the hold, and the
+		// record says what actually stopped it writing.
+		if _, already := settled[settlement.NodeID]; !already {
+			settled[settlement.NodeID] = settlement
+		}
+	}
+	accounts := []FenceAccount{}
+	proven, attested := 0, 0
+	unsettled := []string{}
+	required := append([]string{}, run.FenceRequired...)
+	sort.Strings(required)
+	for _, node := range required {
+		name := node
+		if known, ok := names[node]; ok && known != "" {
+			name = known
+		}
+		settlement, found := settled[node]
+		if !found {
+			unsettled = append(unsettled, node)
+			accounts = append(accounts, FenceAccount{NodeID: node, Name: name,
+				Words: fmt.Sprintf("nothing in this run settled %s. It could have been writing this group's data "+
+					"for the whole of it, and this is the first thing to read on this page", name)})
+			continue
+		}
+		account := FenceAccount{NodeID: node, Name: name, How: settlement.How, Step: settlement.Step}
+		for _, step := range run.Steps {
+			if step.Name == settlement.Step {
+				account.Evidence, account.At = step.Evidence, step.FinishedAt
+				break
+			}
+		}
+		switch settlement.How {
+		case SettledProven:
+			proven++
+			account.Words = fmt.Sprintf("%s's power was cut and read back off. This was measured, not reported", name)
+		case SettledAttested:
+			attested++
+			account.Words = fmt.Sprintf("two people each put their name to %s being off or cut off. This is "+
+				"attested and never proven: nothing measured it, and if they were looking at the wrong rack "+
+				"nothing here would know", name)
+		case SettledHeld:
+			proven++
+			account.Words = fmt.Sprintf("%s's services were held down by its own actuator, and the hold was "+
+				"proven on the host: the unit is inactive, the hold is in place, no process is left and the "+
+				"ports are closed", name)
+		default:
+			account.Words = fmt.Sprintf("%s was settled as %s", name, settlement.How)
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts, proven, attested, unsettled
+}
+
+// recordTiming measures the recovery, by the clause at the top of this file.
+func recordTiming(timing FailoverTiming, run RunbookRun) FailoverTiming {
+	for _, step := range run.Steps {
+		if step.Status != RunStepSucceeded || step.FinishedAt == nil {
+			continue
+		}
+		declared := RunbookStep{}
+		if step.Index < len(run.Procedure) {
+			declared = run.Procedure[step.Index]
+		}
+		switch {
+		case FenceProvingStep(declared) && timing.FirstFenceAt == nil:
+			timing.FirstFenceAt = step.FinishedAt
+		case step.Operation == "postgres.promote" && timing.PromotedAt == nil:
+			timing.PromotedAt = step.FinishedAt
+		case step.Operation == ServerStepServiceProve:
+			// The last one, not the first: the clause says the moment the core
+			// function was confirmed normal, and if it was asked twice the
+			// confirmation is the one that stands.
+			timing.ProvenAt = step.FinishedAt
+		}
+	}
+	switch {
+	case timing.DeclaredAt == nil:
+		timing.Words = "there is no declaration behind this run, so the recovery time cannot be measured: the " +
+			"clause measures it from the moment a disaster was declared, and nothing here declared one"
+	case timing.ProvenAt == nil:
+		timing.Words = "the service was never confirmed to answer from outside its hosts, so the recovery time " +
+			"has no end to measure to. The clause ends the measurement at the moment the core function is " +
+			"confirmed normal, and that moment has not happened"
+	default:
+		seconds := int(timing.ProvenAt.Sub(*timing.DeclaredAt).Round(time.Second).Seconds())
+		timing.Seconds = &seconds
+		timing.Words = fmt.Sprintf("%s from the declaration to the service being confirmed to answer (%s)",
+			durationWords(seconds), FailoverRecordArticle)
+		if timing.RTOMinutes != nil {
+			within := seconds <= *timing.RTOMinutes*60
+			timing.WithinRTO = &within
+			if within {
+				timing.Words += fmt.Sprintf(", inside this group's objective of %d minutes", *timing.RTOMinutes)
+			} else {
+				timing.Words += fmt.Sprintf(", OUTSIDE this group's objective of %d minutes", *timing.RTOMinutes)
+			}
+		}
+	}
+	return timing
+}
+
+// recordMeasuredLoss is what the position check read just before the promote,
+// which is the figure reported against the recovery point objective because it
+// is the one taken at the moment it mattered.
+func recordMeasuredLoss(run RunbookRun) (*int, string) {
+	for _, step := range run.Steps {
+		if step.Operation != ServerStepStandbyPosition {
+			continue
+		}
+		if step.Status != RunStepSucceeded {
+			return nil, fmt.Sprintf("the position check did not settle (%s), so how far behind the copy was at "+
+				"the moment of the promote was never read. %s", step.Status, step.Error)
+		}
+		if step.BehindSeconds != nil {
+			return step.BehindSeconds, fmt.Sprintf("the copy was %s behind at the moment it was promoted",
+				durationWords(*step.BehindSeconds))
+		}
+		return nil, "the position check ran and placed no figure: " + step.Evidence
+	}
+	return nil, "this run has no position check, so nothing read how far behind the copy was before it was promoted"
+}
+
+// recordObligations is the yearly obligations this run counts towards, cited
+// from the group's own profile.
+func recordObligations(input RecordInput) []FailoverObligation {
+	obligations := []FailoverObligation{}
+	if !input.ProfileKnown {
+		return obligations
+	}
+	for _, requirement := range input.Profile.Requirements {
+		if requirement.Every != "year" {
+			continue
+		}
+		obligation := FailoverObligation{
+			Code: requirement.Code, Text: requirement.Text,
+			Document: requirement.Source.Document, Article: requirement.Source.Article,
+		}
+		switch {
+		case !input.Run.Drill:
+			// A real disaster is not an exercise. A company that reported its
+			// worst night as its yearly drill would be reporting something it
+			// did not choose to do, at a moment it could not control, and an
+			// examiner reading that would be right to ask why.
+			obligation.Reason = "this was a real failover and not a drill. It is not reported as the year's " +
+				"exercise: an exercise is something chosen and planned, and this was neither"
+		case input.Run.Status != RunSucceeded:
+			obligation.Reason = fmt.Sprintf("this drill ended %s rather than finishing, so it does not show the "+
+				"recovery objective was met", input.Run.Status)
+		default:
+			obligation.Counts, obligation.Reason = true, "this drill was declared, approved, carried out and the "+
+				"service was confirmed to answer, so it is a real cutover exercise"
+		}
+		obligations = append(obligations, obligation)
+	}
+	return obligations
+}
+
+// recordUnknowns is everything this record cannot say, in one list.
+func recordUnknowns(record FailoverRecord, run RunbookRun) []string {
+	unknowns := []string{}
+	for _, node := range record.Unsettled {
+		unknowns = append(unknowns, fmt.Sprintf("nothing settled %s, so this record cannot say that only one "+
+			"server could write during this failover", node))
+	}
+	if record.Attested > 0 {
+		unknowns = append(unknowns, fmt.Sprintf("%d of the servers were attested rather than proven: a person's "+
+			"word that a server was off, which nothing measured", record.Attested))
+	}
+	for _, step := range record.Steps {
+		if step.Status == RunStepUnknown {
+			unknowns = append(unknowns, fmt.Sprintf("step %d, %s, never said what happened: %s",
+				step.Index+1, step.Name, step.Error))
+		}
+	}
+	if record.Timing.Seconds == nil {
+		unknowns = append(unknowns, record.Timing.Words)
+	}
+	if record.MeasuredLoss == nil {
+		unknowns = append(unknowns, record.MeasuredLossWords)
+	}
+	unknowns = append(unknowns, record.Loss.Unknowns...)
+	if !record.TwoPeople {
+		unknowns = append(unknowns, "this record does not show two different people behind this failover. Read "+
+			"who declared it and who approved it before anything else on this page")
+	}
+	// Never empty. A page that could read as complete is a page somebody
+	// signs without looking.
+	unknowns = append(unknowns, "a recovery point read from a standby is what reached the standby. What the old "+
+		"primary had and never sent is not in any figure here, and cannot be, until that server is read directly")
+	if !run.Drill {
+		unknowns = append(unknowns, "whether every customer reached the recovery side is not something this "+
+			"product reads. The traffic step records what it was told and the service check records what "+
+			"answered this server")
+	}
+	return unknowns
+}
+
+// durationWords is a number of seconds a person under pressure can read.
+func durationWords(seconds int) string {
+	switch {
+	case seconds < 0:
+		return "no time at all"
+	case seconds < 60:
+		return fmt.Sprintf("%d seconds", seconds)
+	case seconds < 3600:
+		return fmt.Sprintf("%d minutes %d seconds", seconds/60, seconds%60)
+	default:
+		return fmt.Sprintf("%d hours %d minutes", seconds/3600, (seconds%3600)/60)
+	}
+}
+
+func timeOrNil(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	copied := at
+	return &copied
+}

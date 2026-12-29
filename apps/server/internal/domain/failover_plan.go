@@ -72,6 +72,7 @@ const (
 	GapTrafficUnset         = "traffic-unset"
 	GapNoServiceCheck       = "no-service-check"
 	GapEngineHasNoPromotion = "engine-has-no-promotion"
+	GapRebuildRequired      = "rebuild-required"
 	GapCapacityUnknown      = "capacity-unknown"
 	GapKloudViewOnThisSite  = "kloudview-on-this-site"
 )
@@ -489,6 +490,30 @@ func planPromoteGaps(input PlanInput, starting []string) []FailoverGap {
 		}
 		standby, connected, found := standbyStanding(input.Reports, source)
 		switch {
+		case !found && input.Kind == PlanFailback:
+			// The honest half of a failback. Going home is not a rewind: the
+			// old primary has to become a standby of the side that took over,
+			// and getting it there means either pg_rewind or a fresh base
+			// backup. Both of those destroy what is on it, which is the only
+			// remaining copy of whatever was lost in the failover.
+			//
+			// This product does not do that. Not because it would be hard, but
+			// because the one command that would make a failback automatic is
+			// the one command that destroys the evidence of what the failover
+			// cost, and a product that ran it would be deciding, on its own,
+			// that nobody needs to look at the old primary again. Handing it to
+			// a DBA is slower and is the right answer.
+			gaps = append(gaps, FailoverGap{
+				Code: GapRebuildRequired, Severity: GapBlocking, Subject: source.NodeID + "/" + source.Name,
+				Problem: "this cluster is not a standby of the side the group is on now, so there is nothing here to " +
+					"catch up and switch back to. A failback is not a rewind of the failover: the old primary has to be " +
+					"rebuilt as a standby of the new one first, and KloudView does not do that",
+				Close: "have your DBA rebuild it, with pg_rewind or a fresh base backup, and keep a copy of its data " +
+					"directory first. Both of those throw away whatever this server had that the new primary does not, " +
+					"which is the only record of what the failover cost. When it is a standby and connected, come back " +
+					"here: from that point this plan is the whole of the way home",
+			})
+			continue
 		case !found:
 			gaps = append(gaps, FailoverGap{
 				Code: GapNoStandby, Severity: GapBlocking, Subject: source.NodeID + "/" + source.Name,
@@ -673,9 +698,31 @@ func buildProcedure(input PlanInput, stopping, starting []string) []RunbookStep 
 	// Every server that could still write, stopped first, in the reverse of
 	// the order they start in: what depends on the database goes down before
 	// the database does.
+	//
+	// Each server's block ends where the next server's begins, and only the
+	// last one jumps to the position check. Getting that wrong is how a plan
+	// fences one server, finds it held, and walks straight past the second
+	// server that is still writing -- so the blocks are built first and wired
+	// afterwards, from the name of the block that actually follows, rather than
+	// from a name written out twice.
 	fenceJoin := "Read how far behind the copy is"
+	blocks := [][]RunbookStep{}
 	for _, node := range fenceOrder(input, stopping) {
-		steps = append(steps, fenceSteps(input, node, fenceJoin)...)
+		if block := fenceSteps(input, node); len(block) > 0 {
+			blocks = append(blocks, block)
+		}
+	}
+	for index, block := range blocks {
+		join := fenceJoin
+		if index+1 < len(blocks) {
+			join = blocks[index+1][0].Name
+		}
+		for position := range block {
+			if block[position].Branch != nil {
+				block[position].Branch.OnTrue = join
+			}
+		}
+		steps = append(steps, block...)
 	}
 
 	steps = append(steps, RunbookStep{
@@ -765,7 +812,7 @@ func buildProcedure(input PlanInput, stopping, starting []string) []RunbookStep 
 // word is the last way and the only one that works when neither does. A
 // failed or unproven fence hands the run to a person, who reads what was
 // found and decides whether to go on to the next way.
-func fenceSteps(input PlanInput, node string, join string) []RunbookStep {
+func fenceSteps(input PlanInput, node string) []RunbookStep {
 	steps := []RunbookStep{}
 	name := input.name(node)
 	declaration, reported := input.Actuators[node]
@@ -790,7 +837,7 @@ func fenceSteps(input PlanInput, node string, join string) []RunbookStep {
 			Name:      "Is " + name + " held down",
 			Kind:      RunStepBranch,
 			OnFailure: OnFailureHandover,
-			Branch:    &RunbookBranch{OnTrue: join},
+			Branch:    &RunbookBranch{},
 		})
 	}
 	if controller := input.Controllers[node]; controller.Recorded {
@@ -804,7 +851,7 @@ func fenceSteps(input PlanInput, node string, join string) []RunbookStep {
 			Name:      "Is " + name + "'s power off and proven",
 			Kind:      RunStepBranch,
 			OnFailure: OnFailureHandover,
-			Branch:    &RunbookBranch{OnTrue: join},
+			Branch:    &RunbookBranch{},
 		})
 	}
 	steps = append(steps, RunbookStep{

@@ -562,6 +562,14 @@ const DeclareAuthority = "declare-authority"
 // it cannot drift apart.
 const PowerFencingAttestGrant = "power-fencing:attest"
 
+// AuditDisasterDeclaration is the action of an event that records somebody
+// declaring that a group's site or server is lost, somebody else approving it,
+// or either of them taking it back. Who declared, who approved, when, in whose
+// words, against what evidence, and whether it was a drill is the first thing
+// an examiner asks about a recovery, so it is an action of its own rather than
+// a line in a general log.
+const AuditDisasterDeclaration = "disaster-declaration"
+
 // AuditFenceAttestation is the action of an event that records one person's
 // word that a server is off or isolated. It is an action of its own because it
 // is the one place a recovery rests on a person rather than on a reading, and

@@ -370,3 +370,191 @@ func procedureWords(steps []RunbookStep) string {
 	}
 	return strings.Join(parts, " | ")
 }
+
+func TestAFailbackRefusesToRewindAndSaysWhoRebuildsTheOldSide(t *testing.T) {
+	input := postgresPair()
+	input.Kind = PlanFailback
+	// The group is on the recovery side and the old primary has not been
+	// rebuilt: it still says it is a primary, with its own data on it.
+	input.Controllers[newPrimary] = ControllerStanding{Recorded: true, Proven: true, CredentialReadable: true}
+	plan := BuildFailoverPlan(input)
+	gap, ok := gapNamed(plan.Gaps, GapRebuildRequired)
+	if !ok || gap.Severity != GapBlocking {
+		t.Fatalf("a failback onto a server that is not a standby has to be refused: %+v", plan.Gaps)
+	}
+	if !strings.Contains(gap.Problem, "not a rewind") {
+		t.Fatalf("the refusal does not say what a failback is: %s", gap.Problem)
+	}
+	for _, want := range []string{"pg_rewind", "base backup", "copy of its data directory", "what the failover cost"} {
+		if !strings.Contains(gap.Close, want) {
+			t.Fatalf("the refusal does not say %q, and a rebuild destroys the only record of what was lost: %s", want, gap.Close)
+		}
+	}
+	if plan.Runnable {
+		t.Fatal("a failback was offered against a server that would have to be destroyed to take it")
+	}
+}
+
+func TestNoPlanUnfencesAnything(t *testing.T) {
+	// Unfence only what this product fenced. No generated plan writes an
+	// unfence at all: the only unfence this product ever sends is the undo of
+	// a fence in the same run, which by construction is a hold this run put on.
+	// A plan that unfenced by name could lift a hold somebody placed by hand.
+	for _, kind := range PlanKinds() {
+		input := postgresPair()
+		input.Kind = kind
+		if kind == PlanFailback {
+			report := input.Reports[oldPrimary]
+			report.Databases[0].Cluster.Role = "standby"
+			report.Databases[0].Cluster.Standby = &ProtectionStandby{Upstream: ProtectionUpstream{Configured: true, Connected: true}}
+			input.Reports[oldPrimary] = report
+			input.Controllers[newPrimary] = ControllerStanding{Recorded: true, Proven: true, CredentialReadable: true}
+		}
+		for _, step := range BuildFailoverPlan(input).Procedure {
+			if step.Operation == "service.unfence" || step.Operation == "vip.remove" {
+				t.Fatalf("a %s plan lifts a hold by name with %q", kind, step.Name)
+			}
+		}
+	}
+}
+
+func TestEveryPlanFitsInAProcedureSomebodyReads(t *testing.T) {
+	// The limit exists so a person can read the whole thing. A generated plan
+	// that did not fit would be refused when it was stored, which is a failure
+	// nobody could act on at three in the morning.
+	input := postgresPair()
+	// Eight services across the two nodes, which is a large group.
+	for order := 3; order <= 8; order++ {
+		for _, node := range []string{oldPrimary, newPrimary} {
+			service := "service-" + string(rune('a'+order)) + ".service"
+			input.Members = append(input.Members, ProtectionMember{NodeID: node, Service: service, StartOrder: order})
+			declaration := input.Actuators[node]
+			declaration.Services = append(declaration.Services, ActuatorService{
+				Unit: service, Verbs: []string{ActuatorVerbRestart, ActuatorVerbStart, ActuatorVerbFence}, Hold: "mask",
+			})
+			input.Actuators[node] = declaration
+		}
+	}
+	plan := BuildFailoverPlan(input)
+	if len(plan.Procedure) == 0 || len(plan.Procedure) > 60 {
+		t.Fatalf("a group of %d services generated %d steps", len(input.Members), len(plan.Procedure))
+	}
+	names := map[string]bool{}
+	for _, step := range plan.Procedure {
+		if names[step.Name] {
+			t.Fatalf("two steps are both called %q, and a branch names the step it goes to", step.Name)
+		}
+		names[step.Name] = true
+	}
+}
+
+// twoNodePrimary is a group whose primary side is two servers: the database on
+// one, the application on the other. Both could still be writing, so both have
+// to be stopped before anything is promoted.
+func twoNodePrimary() PlanInput {
+	input := postgresPair()
+	const secondOld = "node-r1n11"
+	input.PrimarySideNodes = []string{oldPrimary, secondOld}
+	input.NodeNames[secondOld] = "r1n11"
+	input.Members = []ProtectionMember{
+		{NodeID: oldPrimary, Service: "ledger-db.service", StartOrder: 1},
+		{NodeID: secondOld, Service: "core-banking-api.service", StartOrder: 2},
+		{NodeID: newPrimary, Service: "ledger-db.service", StartOrder: 1},
+		{NodeID: newPrimary, Service: "core-banking-api.service", StartOrder: 2},
+	}
+	input.Actuators[secondOld] = ActuatorDeclaration{
+		NodeID: secondOld, State: ActuatorDeclarationRead,
+		Services: []ActuatorService{{Unit: "core-banking-api.service",
+			Verbs: []string{ActuatorVerbRestart, ActuatorVerbStart, ActuatorVerbFence}, Hold: "mask"}},
+		Clusters: []string{}, Addresses: []string{}, ObservedAt: planTime(),
+	}
+	input.Agents[secondOld] = AgentStanding{Known: true, Online: true, LastSeen: planTime(),
+		HasActuator: true, HasRunbook: true}
+	input.Controllers[secondOld] = ControllerStanding{Recorded: true, Proven: true, CredentialReadable: true}
+	return input
+}
+
+func TestFencingOneServerDoesNotWalkPastTheOther(t *testing.T) {
+	plan := BuildFailoverPlan(twoNodePrimary())
+	if !plan.Runnable {
+		t.Fatalf("not runnable: %+v", plan.Blocking())
+	}
+	promote, _, ok := stepNamed(plan.Procedure, "postgres.promote")
+	if !ok {
+		t.Fatalf("no promote: %s", procedureWords(plan.Procedure))
+	}
+	// Walk every path the engine could take and check that each one settles
+	// both servers before it reaches the promote. A branch that jumped to the
+	// position check as soon as the first server was held would leave the
+	// second one writing, and the engine would refuse the promote at run time
+	// -- which is safe, and is also a plan nobody could finish.
+	reached := map[int]map[string]bool{0: {}}
+	for index := 0; index < len(plan.Procedure); index++ {
+		settled, seen := reached[index]
+		if !seen {
+			continue
+		}
+		step := plan.Procedure[index]
+		next := map[string]bool{}
+		for node := range settled {
+			next[node] = true
+		}
+		if FenceProvingStep(step) && step.TargetID != "" {
+			next[step.TargetID] = true
+		}
+		if index == promote {
+			for _, node := range plan.FenceRequired {
+				if !next[node] {
+					t.Fatalf("a path reaches the promote with %s unsettled: %s", node, procedureWords(plan.Procedure))
+				}
+			}
+		}
+		for _, successor := range StepSuccessors(plan.Procedure, index) {
+			held, already := reached[successor]
+			if !already {
+				reached[successor] = next
+				continue
+			}
+			// Where two paths meet, only what both of them settled is settled.
+			both := map[string]bool{}
+			for node := range held {
+				if next[node] {
+					both[node] = true
+				}
+			}
+			reached[successor] = both
+		}
+	}
+	if _, ok := reached[promote]; !ok {
+		t.Fatalf("no path reaches the promote at all: %s", procedureWords(plan.Procedure))
+	}
+}
+
+func TestEachServersFenceBlockLeadsIntoTheNext(t *testing.T) {
+	plan := BuildFailoverPlan(twoNodePrimary())
+	branches := 0
+	for _, step := range plan.Procedure {
+		if step.Branch == nil {
+			continue
+		}
+		branches++
+		if step.Branch.OnTrue == "" {
+			t.Fatalf("%q goes nowhere when it is true", step.Name)
+		}
+		if _, found := stepByName(plan.Procedure, step.Branch.OnTrue); !found {
+			t.Fatalf("%q goes to %q, which is not a step in this plan", step.Name, step.Branch.OnTrue)
+		}
+	}
+	if branches < 4 {
+		t.Fatalf("two servers with an actuator and a controller each give four branches, not %d", branches)
+	}
+}
+
+func stepByName(steps []RunbookStep, name string) (int, bool) {
+	for index, step := range steps {
+		if step.Name == name {
+			return index, true
+		}
+	}
+	return 0, false
+}
