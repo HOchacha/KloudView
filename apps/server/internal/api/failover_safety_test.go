@@ -3,7 +3,12 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -397,5 +402,97 @@ func TestEveryServerStepGrantNamesARealResourceAndAction(t *testing.T) {
 		if domain.GroupServerStep(operation) && !grant.OfTheGroup {
 			t.Errorf("%s is a group's step and is held against a node's scope", operation)
 		}
+	}
+}
+
+// Every way a procedure is stored goes through validateRunbook, which is what
+// calls validateRunbookSafety.
+//
+// This is the first of the three places never two writers is held, and it is
+// the one a future change breaks silently: a new route, an import, a seeder or
+// a migration that called PutRunbook directly would store a procedure that
+// promotes without a fence, and nothing would say so until the night somebody
+// ran it. The engine would still refuse the write -- that is why there are
+// three places -- but the operator would have been told their procedure was
+// saved and fine.
+func TestEveryWayAProcedureIsStoredIsValidatedFirst(t *testing.T) {
+	set := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := map[string][]string{}
+	validators := map[string]bool{}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(set, filepath.Join(".", name), nil, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		ast.Inspect(file, func(node ast.Node) bool {
+			function, ok := node.(*ast.FuncDecl)
+			if !ok {
+				return true
+			}
+			ast.Inspect(function.Body, func(inner ast.Node) bool {
+				call, ok := inner.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				switch fun := call.Fun.(type) {
+				case *ast.SelectorExpr:
+					if fun.Sel.Name == "PutRunbook" {
+						stores[function.Name.Name] = append(stores[function.Name.Name],
+							fmt.Sprintf("%s in %s", function.Name.Name, name))
+					}
+				case *ast.Ident:
+					if fun.Name == "validateRunbook" {
+						validators[function.Name.Name] = true
+					}
+				}
+				return true
+			})
+			return true
+		})
+	}
+	if len(stores) == 0 {
+		t.Fatal("no caller of PutRunbook was found at all; this test is reading the wrong thing")
+	}
+	for caller, places := range stores {
+		if !validators[caller] {
+			t.Errorf("%s stores a procedure without calling validateRunbook: %v. A procedure that promotes "+
+				"without a fence must not be storable, whatever road it arrives by", caller, places)
+		}
+	}
+}
+
+// And validateRunbook really does hold the safety rule, rather than the rule
+// living somewhere only the failover route reaches.
+func TestValidatingAProcedureHoldsTheFenceRule(t *testing.T) {
+	fenced := domain.Runbook{
+		Name: "Fence and then promote", Risk: "high",
+		Steps: []domain.RunbookStep{
+			{Name: "Approve this", Kind: domain.RunStepApproval},
+			{Name: "Hold it down", Operation: "service.fence", Parameters: map[string]string{"service": "postgresql"}},
+			{Name: "Promote", Operation: "postgres.promote",
+				Parameters: map[string]string{"cluster": "main", "systemIdentifier": "7724791250820840301"}},
+		},
+	}
+	if err := validateRunbook(fenced); err != nil {
+		t.Fatalf("a procedure that fences before it promotes was refused, so this test proves nothing: %v", err)
+	}
+	// The same procedure with the fence taken out, and nothing else changed.
+	unfenced := fenced
+	unfenced.Name = "Promote without fencing anything"
+	unfenced.Steps = []domain.RunbookStep{fenced.Steps[0], fenced.Steps[2]}
+	err := validateRunbook(unfenced)
+	if err == nil {
+		t.Fatal("a hand-written procedure that promotes with no fence was accepted")
+	}
+	if !strings.Contains(err.Error(), "fence") {
+		t.Fatalf("the refusal does not say what is missing: %v", err)
 	}
 }

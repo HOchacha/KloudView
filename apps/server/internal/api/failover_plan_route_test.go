@@ -146,3 +146,62 @@ func containsSaying(lines []string, want string) bool {
 	}
 	return false
 }
+
+// The plan answers whether THIS reader may start it, so the console never
+// offers a button the server would refuse.
+//
+// Somebody holding runbook-runs:create and not power-fencing:fence could press
+// start and be refused, which is the opposite of one clear next step on the
+// page somebody reads at three in the morning.
+func TestThePlanSaysWhetherThisReaderMayStartIt(t *testing.T) {
+	f := newDRFixture(t)
+	f.approved(f.declared())
+
+	// The account that can actually do it.
+	ready := f.plan(drApprover, "")
+	if !ready.MayStart {
+		t.Fatalf("the account that may start it was told it may not: %s", ready.StartRefusal)
+	}
+	if ready.StartRefusal != "" {
+		t.Fatalf("a reader who may start it was given a reason not to: %s", ready.StartRefusal)
+	}
+
+	// An account with the run grant and not the fence grant. The procedure
+	// carries a power fence, so the server would refuse the start.
+	withoutFence := f.plan(drNoFence, "")
+	if withoutFence.MayStart {
+		t.Fatal("a reader without the fence grant was offered the start, and the server would refuse it")
+	}
+	if !strings.Contains(withoutFence.StartRefusal, powerFencingResource) {
+		t.Fatalf("the reason does not name the grant that is missing: %s", withoutFence.StartRefusal)
+	}
+
+	// A reader who may only read.
+	readOnly := f.plan(drReader, "")
+	if readOnly.MayStart {
+		t.Fatal("a reader who may only read was offered the start")
+	}
+	if readOnly.StartRefusal == "" {
+		t.Fatal("a reader who may not start it was given no reason")
+	}
+}
+
+// And the plan carries the fingerprint the start demands back, because nothing
+// outside this server can work it out.
+func TestThePlanCarriesTheFingerprintTheStartDemands(t *testing.T) {
+	f := newDRFixture(t)
+	plan := f.plan(drApprover, "")
+	if plan.PlanFingerprint == "" {
+		t.Fatal("the plan carries no fingerprint, so a console can only send nothing and the start's own check " +
+			"that it is running the procedure somebody read is skipped")
+	}
+	if plan.PlanFingerprint != domain.StepsFingerprint(plan.Procedure) {
+		t.Fatalf("the fingerprint is not of this procedure: %s", plan.PlanFingerprint)
+	}
+	// Reading it twice gives the same answer, or a console would be told the
+	// plan had changed every time it looked.
+	if again := f.plan(drApprover, ""); again.PlanFingerprint != plan.PlanFingerprint {
+		t.Fatalf("two reads of one plan gave two fingerprints: %s and %s", plan.PlanFingerprint,
+			again.PlanFingerprint)
+	}
+}

@@ -43,6 +43,20 @@ type failoverPlanBody struct {
 	// that is skipped. A failover that silently ran a different procedure from
 	// the one on somebody's screen is the one mistake this route must not make.
 	PlanFingerprint string `json:"planFingerprint"`
+	// MayStart and StartRefusal are whether THIS reader may start this
+	// failover, and why not.
+	//
+	// Without them a console can only gate its button on runbook-runs:create,
+	// and the start additionally needs the grant for every server step the
+	// procedure carries -- the power fence, the traffic switch -- which no
+	// reader can work out from the outside. A button that looks available and
+	// is refused is the opposite of one clear next step, and this is the page
+	// somebody reads at three in the morning.
+	//
+	// It answers for the reader and not for the group, the same way the
+	// declaration answers mayApprove and mayStart.
+	MayStart     bool   `json:"mayStart"`
+	StartRefusal string `json:"startRefusal,omitempty"`
 }
 
 func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
@@ -95,7 +109,55 @@ func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
 		declaration := s.declarationBody(r, *live, facts.evidence, now)
 		body.Declaration = &declaration
 	}
+	body.MayStart, body.StartRefusal = s.mayStartFailover(r, group, plan, live, now)
 	writeJSON(w, http.StatusOK, body)
+}
+
+// runbookRunsResource is the resource a run is authorised against.
+const runbookRunsResource = "runbook-runs"
+
+// mayStartFailover is whether this reader could start this failover now, and
+// why not. It asks the same questions the start route asks, in the same order,
+// so the page and the button agree.
+//
+// It never acts and never writes. A reader who holds nothing gets the whole
+// list of what is in the way, which is what they need in order to go and find
+// whoever does hold it.
+func (s *Server) mayStartFailover(r *http.Request, group domain.ProtectionGroup, plan domain.FailoverPlan,
+	live *domain.DisasterDeclaration, now time.Time) (bool, string) {
+	if !plan.Fenceable {
+		return false, plan.NotFenceable
+	}
+	if blocking := plan.Blocking(); len(blocking) > 0 {
+		return false, fmt.Sprintf("%s. Close that first", blocking[0].Problem)
+	}
+	if !s.authorizeConfiguredScope(r, runbookRunsResource, "create", "", group.Tags) {
+		return false, fmt.Sprintf("starting a failover needs the %s:create grant, and on every server it touches",
+			runbookRunsResource)
+	}
+	runbook := domain.Runbook{Name: planWordsFor(plan.Kind, group.Name), Steps: plan.Procedure}
+	if refusal := s.serverStepsRefused(r, runbook, plan.TargetIDs, group); refusal != "" {
+		return false, refusal
+	}
+	if !s.authorizeAllTargets(r, runbookRunsResource, "create", plan.TargetIDs) {
+		return false, fmt.Sprintf("starting this failover needs the %s:create grant on %s, and this plan touches "+
+			"every one of them", runbookRunsResource, s.resourceNames(plan.TargetIDs))
+	}
+	switch {
+	case live == nil:
+		return false, "nobody has declared a disaster for this group. A failover takes one declaration and one " +
+			"approval, and they are two people"
+	case live.GroupID != group.ID:
+		return false, "the declaration on this page is for another group"
+	}
+	if refusal := live.MayStart(now); refusal != "" {
+		return false, refusal
+	}
+	if plan.Kind != planKindFor(live.Event) {
+		return false, fmt.Sprintf("the declaration is for %s, which this product carries out as a %s, and this is "+
+			"the %s plan", live.Event, planKindFor(live.Event), plan.Kind)
+	}
+	return true, ""
 }
 
 // planKindAllowed reports whether a kind is one of the three.
