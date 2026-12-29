@@ -173,9 +173,23 @@ path fetches the installer and the binary **from the server**, which is the thin
 signing stops trusting. So the first signing-aware build `vS` arrives out of band,
 once. After that the fleet checks its own updates.
 
-1. Turn auto-update off everywhere first, with `deploy/ansible/kv-agent-lockdown.yml`.
-   A host that still trusts a leaked or absent key and takes updates is the hole this
-   step closes.
+1. Turn auto-update off across the whole fleet first. An agent that predates this code
+   installs whatever digest the heartbeat names, so until the hop reaches a host, the
+   server is still able to put a binary on it:
+
+   ```sh
+   ansible kloudview_agents -b -m lineinfile -a \
+     "path=/etc/kloudview/agent.env regexp=^KLOUDVIEW_AUTO_UPDATE= \
+      line=KLOUDVIEW_AUTO_UPDATE=false owner=root group=kloudview mode=0640 backup=yes" \
+     --check --diff            # drop --check once the diff is read
+   ansible kloudview_agents -b -m systemd_service -a "name=kloudview-agent state=restarted"
+   ansible kloudview_agents -b -m shell -a \
+     'tr "\0" "\n" </proc/$(systemctl show -p MainPID --value kloudview-agent)/environ |
+      grep -E "^KLOUDVIEW_AUTO_UPDATE="'
+   ```
+
+   Set `kloudview_agent_options: ['--no-auto-update']` in the out-of-repo
+   `inventory/group_vars/all` as well, or rerunning the installer puts it back.
 2. Verify `vS` on an admin machine, as above.
 3. Install it with `deploy/ansible/agent-binary.yml`. It verifies the signature on the
    machine it is run from, before any host is touched, then stages the binary with
@@ -190,8 +204,9 @@ the binary from the server.
 
 ## Revocation (key1 leaked)
 
-1. Delete the `AGENT_RELEASE_KEY` secret, and run `kv-agent-lockdown.yml` so no host
-   takes an update. This comes first, and the reason is below.
+1. Delete the `AGENT_RELEASE_KEY` secret, and turn auto-update off across the fleet
+   (step 1 of [the first hop](#the-first-hop)) so no host takes an update. This comes
+   first, and the reason is below.
 2. Generate key3 offline. Sign release `N` with **key2**; `N` embeds `{key2, key3}`.
 3. Roll `N` out, then put key3 offline as the new standby.
 

@@ -7,8 +7,8 @@
 #  So the first signing-aware build has to arrive out of band, once, and after
 #  that the fleet can check its own updates.
 #
-#  Before running it, with auto-update already off everywhere
-#  (kv-agent-lockdown.yml):
+#  Before running it, with auto-update already off across the whole fleet (see
+#  docs/release-signing.md, "The first hop", step 1):
 #
 #    gh release download vS -D /tmp/vS
 #    (cd /tmp/vS && sha256sum -c SHA256SUMS)
