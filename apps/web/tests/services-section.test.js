@@ -306,6 +306,12 @@ test("a service that lost its description keeps its state, and a missing one say
   const gone = servicesSection({}, lost({ statefulReason: "missing", missing: true, state: "absent", sub: "" }), "node-1");
   assert.match(gone, /<span>Verdict unknown<\/span>/);
   assert.equal(gone.match(/missing/gi).length, 1);
+
+  // An unknown verdict with no reason given is a plain unknown, never missing:
+  // the envelope's status is what says why, and the pill is what says missing.
+  const bare = servicesSection({}, lost({ statefulReason: "" }), "node-1");
+  assert.match(bare, /<span>Verdict unknown<\/span>/);
+  assert.doesNotMatch(bare, /Missing/);
 });
 
 test("a confirmed service no report ever placed shows no kind and who confirmed it", async () => {
