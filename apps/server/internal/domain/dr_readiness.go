@@ -384,6 +384,18 @@ const (
 	// before a drop means anything. Two is not a trend.
 	ReadinessSizeDropMinCopies = 3
 
+	// ReadinessArchiveIdleLimit is how long a primary with archiving on may
+	// record no archived segment before this product stops reading archiving as
+	// working, for a group that names no recovery point objective to measure
+	// against instead.
+	//
+	// Unlike the year above, this figure is ours. Nothing in the references
+	// quantifies it, and a day is a working guess at the point past which an
+	// archiver that has produced nothing is more likely broken than idle. The
+	// rule it feeds reads "unknown" and not "broken" precisely because the
+	// figure carries no authority.
+	ReadinessArchiveIdleLimit = 24 * time.Hour
+
 	// ReadinessVerificationMaxAge is how long a copy may go unverified before
 	// this product stops reading the last verification as evidence that the
 	// source restores.
@@ -498,6 +510,12 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{productRule()},
 	},
 	{
+		Code: "evidence.source-errored", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
+		Summary:  "the tool listed this source's copies and reported an error about the repository itself alongside them",
+		NextStep: "Read the error the tool reported. A repository that lists copies and reports a problem is reporting a problem: the list is not an answer to it.",
+		Basis:    []ReadinessBasis{nist209("RA-SS-R8"), productRule()},
+	},
+	{
 		Code: "evidence.source-unreadable", Item: ItemCoverage, Verdict: ReadinessUnknown,
 		Summary:  "a source this group declares could not be read, and the reason travels with the finding",
 		NextStep: "Read the reason on the evidence and fix it there. An unreadable source and an unprotected one must never look the same.",
@@ -517,6 +535,12 @@ var ReadinessRules = []ReadinessRule{
 	},
 
 	// --- coverage: is anything declared to protect this? -------------------
+	{
+		Code: "coverage.nothing-to-check", Item: ItemCoverage, Verdict: ReadinessUnknown,
+		Summary:  "no member of this group names a data path, a configuration path or a database, so there was nothing to check for cover",
+		NextStep: "Check that this group holds the members you meant it to, and that their services report their paths. An answer about cover means nothing until something is there to cover.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
 	{
 		Code: "coverage.no-sources", Item: ItemCoverage, Verdict: ReadinessNotRecoverable,
 		Summary:  "the group holds data and declares nothing that protects it",
@@ -585,6 +609,12 @@ var ReadinessRules = []ReadinessRule{
 		Basis: []ReadinessBasis{nist209("RA-SS-R1"), generalRule("제19조제3항"), productRule()},
 	},
 	{
+		Code: "freshness.point-in-future", Item: ItemFreshness, Verdict: ReadinessUnknown,
+		Summary:  "the newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is",
+		NextStep: "Fix the clock on the node that wrote this copy, or on this server. A recovery point dated ahead of now is inside every objective by arithmetic and tells you nothing.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
 		Code: "freshness.over-rpo", Item: ItemFreshness, Verdict: ReadinessMissesTarget,
 		Summary:  "the newest recovery point for this member is older than the group's recovery point objective",
 		NextStep: "Copy more often, or change the objective to one this group can meet. A target nobody meets is not a target.",
@@ -597,6 +627,13 @@ var ReadinessRules = []ReadinessRule{
 		Summary:  "a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
 		NextStep: "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
 		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
+		Code: "freshness.archive-stalled", Events: []RecoveryEvent{EventDataDamage},
+		Item: ItemFreshness, Verdict: ReadinessUnknown,
+		Summary:  "WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike",
+		NextStep: "Check that archive_command still completes, and compare against whether anything has been written to this database. Setting archive_timeout makes an idle primary archive anyway, which is what tells the two apart.",
+		Basis:    []ReadinessBasis{productRule(), nist53("CP-9")},
 	},
 	{
 		Code: "freshness.archive-off", Events: []RecoveryEvent{EventDataDamage},
@@ -642,6 +679,30 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{nist209("RA-SS-R8"), generalRule("제19조제4항"), financeRule("제13조제1항제7호")},
 	},
 	{
+		Code: "integrity.no-copies", Item: ItemIntegrity, Verdict: ReadinessUnknown,
+		Summary:  "this source was read and holds no copies at all, so there is nothing whose soundness could be checked",
+		NextStep: "Find out why this repository is empty. Whether its copies would restore is a question with no answer here, and the freshness of this group says what the emptiness costs.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
+		Code: "integrity.size-unknown", Item: ItemIntegrity, Verdict: ReadinessUnknown,
+		Summary:  "the newest usable copy of this source reports no size, so nothing says whether it holds as much as the copies before it",
+		NextStep: "Check why the tool reports no size for this copy. A copy of unknown size cannot be compared against the ones before it, which is how a backup that silently stopped including something is caught.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
+		Code: "integrity.size-history-truncated", Item: ItemIntegrity, Verdict: ReadinessUnknown,
+		Summary:  "this source holds more copies than the agent reported, so the earlier sizes needed to judge the newest one may be among those left out",
+		NextStep: "Reduce the retention this source reports, or read the repository directly, if you need the size comparison. This is a limit of what was read, not a finding about the repository.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
+		Code: "integrity.verification-failed", Item: ItemIntegrity, Verdict: ReadinessNotRecoverable,
+		Summary:  "a copy of this source was read back, the read-back failed, and no copy of it has ever been read back successfully",
+		NextStep: "Treat this repository as holding nothing you can restore until a read-back of it passes. A failed verification is the tool telling you the copy does not restore, which is worse news than never having tried.",
+		Basis:    []ReadinessBasis{nist209("RA-SS-R8"), nist53("CP-9(1)"), generalRule("제19조제4항"), financeRule("제13조제1항제7호")},
+	},
+	{
 		Code: "integrity.size-drop", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
 		Summary:  "the newest copy is under half the median of the earlier copies of its source, which is evidence that something stopped being copied",
 		NextStep: "Compare what this copy holds against the earlier ones. Compression and a quiet day move a backup by tens of percent; a halving does not.",
@@ -671,12 +732,12 @@ var ReadinessRules = []ReadinessRule{
 		Code: "copy.errored", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
 		Summary:  "the tool recorded an error against this copy, whatever it recorded as its result",
 		NextStep: "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.",
-		Basis:    []ReadinessBasis{productRule()},
+		Basis:    []ReadinessBasis{nist209("RA-SS-R8"), productRule()},
 	},
 	{
 		Code: "copy.result-unrecognised", Item: ItemIntegrity, Verdict: ReadinessUnknown,
 		Summary:  "a copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
-		NextStep: "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. A backup tool's own word is yours to choose, and this product reads these.",
+		NextStep: "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, canceled, timeout or timed-out for one that did not. A backup tool's own word is yours to choose, and this product reads these.",
 		Basis:    []ReadinessBasis{productRule()},
 	},
 	{
@@ -733,6 +794,13 @@ var ReadinessRules = []ReadinessRule{
 		Summary:  "nothing says this member's cover is anywhere but the member's own node",
 		NextStep: "Record a location on the copies of this source, or keep a cover on another node. A repository on a mount and one on the node's own disk read identically from the node.",
 		Basis:    []ReadinessBasis{nist53("CP-9(3)"), productRule()},
+	},
+	{
+		Code: "location.member-site-unknown", Events: []RecoveryEvent{EventSiteDisaster},
+		Item: ItemLocation, Verdict: ReadinessUnknown,
+		Summary:  "nothing records which site this member is at, so nothing can say any copy of it is kept at another one",
+		NextStep: "Record the site of this member's node, and the group's primary site. Until one of them is known, a copy that names its own site cannot be compared against anything.",
+		Basis:    []ReadinessBasis{productRule(), nist53("CP-9(3)")},
 	},
 	{
 		Code: "location.off-site-unknown", Events: []RecoveryEvent{EventSiteDisaster},
@@ -1341,6 +1409,18 @@ func (e *readinessEval) readBackupSource(read readinessSource, state readinessNo
 		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
 		return read
 	}
+	// A tool that answered with an error and still listed copies is reporting a
+	// problem about the repository, and the copy list is not an answer to it.
+	// This is copy.errored one level up: the error was being dropped on the
+	// floor whenever the tool managed to list anything at all, which is the
+	// common case -- pgBackRest reports a missing WAL segment beside a perfectly
+	// good list of full backups.
+	if found.ToolError != "" {
+		e.add("evidence.source-errored", read.subject(),
+			fmt.Sprintf("%s on %s listed its copies and reported an error about the repository: %s",
+				read.source.Name, state.subject(), found.ToolError),
+			nil, evidence)
+	}
 	read.read = true
 	read.usable = e.usableCopies(read, found, report)
 	// What the source's own result file says about its timing. The operator
@@ -1400,8 +1480,16 @@ func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBac
 	// the reading that found it. The observation's own time is preferred so
 	// that a round which took minutes does not read as a wrong clock.
 	observedAt := report.ObservedAt
-	if backup.ObservedAt.After(observedAt) {
+	// Never past the point where the reading itself is a wrong clock. The
+	// report's own stamp is gated by evidence.clock-skew; this per-observation
+	// stamp was not, so a backup stamped ten days ahead raised the bound with
+	// it and every copy dated inside those ten days passed as timely.
+	skewLimit := e.in.Now.Add(ReadinessClockSkewLimit)
+	if backup.ObservedAt.After(observedAt) && !backup.ObservedAt.After(skewLimit) {
 		observedAt = backup.ObservedAt
+	}
+	if observedAt.After(skewLimit) {
+		observedAt = skewLimit
 	}
 	for _, copied := range backup.Copies {
 		subject := e.copySubject(read, copied)
@@ -1544,14 +1632,25 @@ func (e *readinessEval) readReplicationSource(read readinessSource, state readin
 	}
 	observed := timePointer(report.ObservedAt)
 	if found == nil {
-		e.add("evidence.source-not-reported", read.subject(),
-			fmt.Sprintf("%s declares the replication source %q and no report from %s mentions it",
-				e.groupSubject(), read.source.Name, state.subject()),
-			nil, []ReadinessEvidence{{
-				Kind: EvidenceNone, NodeID: read.nodeID, Name: read.source.Name,
-				ObservedAt: observed, Detail: "no cluster of this name in the node's newest report",
-			}})
-		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+		// Not for data damage. A replication source could never have answered
+		// that question -- a replica holds the current state of the data and
+		// the current state is what the damage is -- so hearing nothing about
+		// one leaves the deletion question exactly as well answered as before.
+		// Reporting it there told an operator the question was open when the
+		// answer was in, which is the same softening as blocking freshness on
+		// an unreadable standby position, one door along.
+		for _, event := range []RecoveryEvent{EventServerFailure, EventSiteDisaster} {
+			e.addForEvent(event, "evidence.source-not-reported", read.subject(),
+				fmt.Sprintf("%s declares the replication source %q and no report from %s mentions it",
+					e.groupSubject(), read.source.Name, state.subject()),
+				nil, []ReadinessEvidence{{
+					Kind: EvidenceNone, NodeID: read.nodeID, Name: read.source.Name,
+					ObservedAt: observed, Detail: "no cluster of this name in the node's newest report",
+				}})
+			e.blockFor(event, ItemFreshness)
+			e.blockFor(event, ItemIntegrity)
+			e.blockFor(event, ItemLocation)
+		}
 		return read
 	}
 	evidence := []ReadinessEvidence{{
@@ -1940,16 +2039,40 @@ func (e *readinessEval) judgeCoverage(members []readinessMember, sources []readi
 		}
 		return
 	}
+	checked := 0
 	for _, member := range members {
 		if !member.judgeable {
 			continue
 		}
-		e.judgeMemberCoverage(member, sources)
+		if e.judgeMemberCoverage(member, sources) {
+			checked++
+		}
+	}
+	// A pass obtained by having nothing to check is the one thing this product
+	// must never do. A group with no judgeable member, or one whose only member
+	// declares no data path, no configuration path and no database, raised
+	// nothing above and read "ready" for it. The event verdict came out right
+	// anyway today, by way of freshness -- which is exactly the kind of accident
+	// that survives until a refactor leans on it.
+	if checked == 0 {
+		e.add("coverage.nothing-to-check", e.groupSubject(),
+			fmt.Sprintf("nothing in %s could be checked for cover: no member of it names a data path, a configuration path or a database",
+				e.groupSubject()),
+			nil, []ReadinessEvidence{{Kind: EvidenceGroup, Name: e.in.Group.Name,
+				Detail: "no member of this group names anything that could be covered"}})
 	}
 }
 
-func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []readinessSource) {
+// judgeMemberCoverage reports whether it found anything to ask about at all.
+// A member naming no path and raising no question about where its data lives
+// was examined in name only, and judgeCoverage says so rather than letting the
+// item read as passed.
+func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []readinessSource) bool {
+	checked := len(member.dataPaths) + len(member.configPaths)
 	if member.stateful == StatefulUnknown || member.service.DatabaseDataUnknown {
+		// Not knowing where the data lives is itself an answer about cover, so
+		// this counts as having asked.
+		checked++
 		e.add("coverage.data-directory-unknown", member.subject(),
 			e.dataDirectoryReason(member), nil, member.evidence())
 	}
@@ -1977,7 +2100,7 @@ func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []re
 	// outside this product, are both questions about the data.
 	covering := e.dataCoveringSources(member, sources)
 	if len(covering) == 0 {
-		return
+		return checked > 0
 	}
 	replicationOnly, otherOnly := true, true
 	for _, source := range covering {
@@ -2000,6 +2123,7 @@ func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []re
 				member.subject()),
 			nil, member.evidence())
 	}
+	return checked > 0
 }
 
 func (e *readinessEval) dataDirectoryReason(member readinessMember) string {
@@ -2053,7 +2177,7 @@ func (e *readinessEval) judgeFreshness(members []readinessMember, sources []read
 func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []readinessSource, event RecoveryEvent) {
 	point, evidence, found := e.recoveryPoint(member, covering, event)
 	if !found {
-		if e.coverIncomplete(covering) {
+		if e.coverIncomplete(covering, event) {
 			// Something declared to cover this could not be read. "No usable
 			// copy" would read as not recoverable, and the honest answer is
 			// that nobody knows: the evidence rules have already said which
@@ -2070,9 +2194,24 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 	if e.in.Group.RPOMinutes == nil {
 		return
 	}
-	age := int64(e.in.Now.Sub(point) / time.Minute)
-	limit := int64(*e.in.Group.RPOMinutes)
-	if age <= limit {
+	// Exactly, not in whole minutes: truncating let a recovery point up to 59
+	// seconds past the objective read as inside it, and the objective is a
+	// number this product is sold on.
+	//
+	// A point in the future is past no objective by arithmetic and is not a
+	// recovery point at all. The copy filter should have excluded it, and this
+	// is the second lock on the same door rather than the first.
+	elapsed := e.in.Now.Sub(point)
+	limit := time.Duration(*e.in.Group.RPOMinutes) * time.Minute
+	if elapsed >= 0 && elapsed <= limit {
+		return
+	}
+	age := int64(elapsed / time.Minute)
+	if elapsed < 0 {
+		e.addForEvent(event, "freshness.point-in-future", member.subject(),
+			fmt.Sprintf("the newest recovery point for %s against %s is dated %s from now, so nothing says how old the newest real one is",
+				member.subject(), readinessEventWords(event), Duration(int(-age))),
+			nil, append(evidence, member.evidence()...))
 		return
 	}
 	// The copy or replica the recovery point was read from leads, because it is
@@ -2081,8 +2220,8 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 	// filters a reader's scope on.
 	e.addForEvent(event, "freshness.over-rpo", member.subject(),
 		fmt.Sprintf("the newest recovery point for %s against %s is %s old, past the %s this group allows",
-			member.subject(), readinessEventWords(event), Duration(int(age)), Duration(int(limit))),
-		map[string]int64{"ageMinutes": age, "rpoMinutes": limit},
+			member.subject(), readinessEventWords(event), Duration(int(age)), Duration(int(limit/time.Minute))),
+		map[string]int64{"ageMinutes": age, "rpoMinutes": int64(limit / time.Minute)},
 		append(evidence, member.evidence()...))
 }
 
@@ -2123,11 +2262,30 @@ func (e *readinessEval) recoveryPoint(member readinessMember, covering []readine
 	return newest, evidence, found
 }
 
-// coverIncomplete reports whether anything declared to cover a member could not
-// be read. A source whose evidence is missing is a question, never a gap.
-func (e *readinessEval) coverIncomplete(covering []readinessSource) bool {
+// coverIncomplete reports whether anything that could have answered this event's
+// question could not be read. A source whose evidence is missing is a question,
+// never a gap.
+//
+// It takes the event because a replica is not an answer to every question. A
+// standby whose position nobody could read is a real unknown for losing the
+// server, and for data damage it is nothing at all: recoveryPoint will not look
+// at a replica for that event, because the current state of the data is what
+// the damage is. Softening "no usable copy" to "could not tell" on the strength
+// of a figure about a replica told a bank with no usable ledger backup that the
+// question was open when the answer was in.
+func (e *readinessEval) coverIncomplete(covering []readinessSource, event RecoveryEvent) bool {
 	for _, source := range covering {
 		if !source.source.Kind.ReportsEvidence() {
+			continue
+		}
+		// A replication source holds no copies, only a position, so for data
+		// damage it could never have answered this question whether it was read
+		// or not. One skip covers both ways it can fail to answer -- an
+		// unreadable position and an observation that never arrived -- because
+		// a replica is only ever parsed from a source of this kind. Scoping the
+		// position check by event as well read as if it were doing work of its
+		// own, and it was not.
+		if event == EventDataDamage && source.source.Kind == SourcePostgreSQLReplication {
 			continue
 		}
 		if !source.read {
@@ -2167,7 +2325,7 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 	if member.service.Database == "" {
 		return
 	}
-	archive, nodeID, nodeName, known := e.archiveOf(covering)
+	archive, nodeID, nodeName, known := e.archiveOf(member, covering)
 	if known {
 		evidence := []ReadinessEvidence{{
 			Kind: EvidenceArchive, NodeID: nodeID, Name: nodeName,
@@ -2190,6 +2348,12 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 				fmt.Sprintf("WAL archiving is on for %s and has archived nothing, so the newest copy is the only point to go back to",
 					member.subject()),
 				nil, evidence)
+		case e.archiveIdle(archive):
+			e.add("freshness.archive-stalled", member.subject(),
+				fmt.Sprintf("WAL archiving is on for %s and has recorded no archived segment for %s, and this product cannot tell a hung archiver from a database nobody has written to",
+					member.subject(), Duration(int(e.in.Now.Sub(*archive.LastArchivedAt)/time.Minute))),
+				map[string]int64{"idleMinutes": int64(e.in.Now.Sub(*archive.LastArchivedAt) / time.Minute)},
+				evidence)
 		}
 		return
 	}
@@ -2197,7 +2361,7 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 	// that copy is the only point to go back to and nothing proves otherwise.
 	// Where a source was declared and could not be read, the evidence rules
 	// have already said so and nothing is concluded here.
-	if e.coverIncomplete(covering) || !e.anyUsableCopy(member, covering) {
+	if e.coverIncomplete(covering, EventDataDamage) || !e.anyUsableCopy(member, covering) {
 		return
 	}
 	e.add("freshness.no-point-in-time", member.subject(),
@@ -2209,25 +2373,57 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 		}})
 }
 
-// archiveOf is the archiver of a primary this group protects. It reads every
-// node the group touches rather than only the sources covering the member,
-// because the primary whose WAL matters is often a node the group holds and
-// declares no source on: the source is the standby or the repository beside it.
-func (e *readinessEval) archiveOf(covering []readinessSource) (ProtectionArchive, string, string, bool) {
-	for _, id := range e.nodeIDs() {
-		state := e.nodeStateFor(id)
-		report := state.report()
-		if report == nil {
+// archiveOf is the archiver of the primary holding this member's data.
+//
+// The member's own node comes first, then the nodes of the sources covering it,
+// and only then the group at large -- because the primary whose WAL matters is
+// often a node the group holds and declares no source on: the source is the
+// standby or the repository beside it. That last fallback is why the group is
+// read at all, and it only applies where the group runs exactly one primary.
+// Where two nodes each run one, there is no saying from here which holds this
+// member's data, and taking whichever came first in node order let a healthy
+// archiver on one node silence a finding about the other.
+func (e *readinessEval) archiveOf(member readinessMember,
+	covering []readinessSource) (ProtectionArchive, string, string, bool) {
+	if archive, name, found := e.primaryArchiveOn(member.member.NodeID); found {
+		return archive, member.member.NodeID, name, true
+	}
+	for _, source := range covering {
+		if source.nodeID == "" {
 			continue
 		}
-		for _, database := range report.Databases {
-			if database.State == ProtectionRead && database.Cluster != nil &&
-				database.Cluster.Role == ProtectionRolePrimary && database.Cluster.Primary != nil {
-				return database.Cluster.Primary.Archive, id, state.subject(), true
-			}
+		if archive, name, found := e.primaryArchiveOn(source.nodeID); found {
+			return archive, source.nodeID, name, true
 		}
 	}
-	return ProtectionArchive{}, "", "", false
+	archive, nodeID, nodeName, count := ProtectionArchive{}, "", "", 0
+	for _, id := range e.nodeIDs() {
+		if found, name, ok := e.primaryArchiveOn(id); ok {
+			archive, nodeID, nodeName, count = found, id, name, count+1
+		}
+	}
+	if count != 1 {
+		return ProtectionArchive{}, "", "", false
+	}
+	return archive, nodeID, nodeName, true
+}
+
+func (e *readinessEval) primaryArchiveOn(nodeID string) (ProtectionArchive, string, bool) {
+	if nodeID == "" {
+		return ProtectionArchive{}, "", false
+	}
+	state := e.nodeStateFor(nodeID)
+	report := state.report()
+	if report == nil {
+		return ProtectionArchive{}, "", false
+	}
+	for _, database := range report.Databases {
+		if database.State == ProtectionRead && database.Cluster != nil &&
+			database.Cluster.Role == ProtectionRolePrimary && database.Cluster.Primary != nil {
+			return database.Cluster.Primary.Archive, state.subject(), true
+		}
+	}
+	return ProtectionArchive{}, "", false
 }
 
 func (e *readinessEval) anyUsableCopy(member readinessMember, covering []readinessSource) bool {
@@ -2237,6 +2433,33 @@ func (e *readinessEval) anyUsableCopy(member readinessMember, covering []readine
 		}
 	}
 	return false
+}
+
+// archiveIdle is archiving that has succeeded before and has recorded nothing
+// since, for longer than the group's own recovery point objective allows.
+//
+// This one is genuinely ambiguous and the rule says so rather than picking a
+// side. An archive_command that hangs or writes nowhere increments neither
+// counter, so the last archived time is the only evidence it left -- but a
+// database nobody has written to archives nothing either, and with
+// archive_timeout unset it will not archive a partial segment to prove it is
+// alive. That is the same trap LastTransactionReplayAt sets for a standby, and
+// the answer is the same: report the figure, say which two things it cannot
+// tell apart, and never read it as working.
+//
+// The window is the group's recovery point objective where it names one, which
+// is not a figure invented here: archiving that has produced nothing for longer
+// than the objective cannot deliver a point inside the objective. Where the
+// group names none, the fallback constant is ours and says so.
+func (e *readinessEval) archiveIdle(archive ProtectionArchive) bool {
+	if archive.LastArchivedAt == nil || archive.ArchivedCount == 0 {
+		return false
+	}
+	window := ReadinessArchiveIdleLimit
+	if e.in.Group.RPOMinutes != nil {
+		window = time.Duration(*e.in.Group.RPOMinutes) * time.Minute
+	}
+	return e.in.Now.Sub(*archive.LastArchivedAt) > window
 }
 
 // archiveFailing is archiving that is on and has not succeeded since its last
@@ -2304,9 +2527,28 @@ func (e *readinessEval) blockFor(event RecoveryEvent, item ReadinessItem) {
 
 func (e *readinessEval) judgeIntegrity(sources []readinessSource) {
 	for _, source := range sources {
-		if !source.read || source.backup == nil || len(source.backup.Copies) == 0 {
-			// Replication produces no copies, and a source with none is a
-			// freshness question rather than an integrity one.
+		if !source.read {
+			continue
+		}
+		// Replication produces no copies by nature, so it is a freshness
+		// question and never an integrity one.
+		if source.backup == nil || source.source.Kind == SourcePostgreSQLReplication {
+			continue
+		}
+		// A repository that was read and holds nothing is a different thing
+		// from one that produces nothing. Skipping both together let an empty
+		// pgBackRest repository read "ready" for integrity, which is a pass
+		// obtained by having nothing to check: the question of whether these
+		// copies restore has no answer, and no answer is not a good one.
+		if len(source.backup.Copies) == 0 {
+			e.add("integrity.no-copies", source.subject(),
+				fmt.Sprintf("%s was read and holds no copies at all, so there is nothing whose soundness could be checked",
+					source.source.Name),
+				nil, []ReadinessEvidence{{
+					Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
+					Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
+					Detail: "the tool listed no copies in this repository",
+				}})
 			continue
 		}
 		e.judgeSourceIntegrity(source)
@@ -2321,17 +2563,42 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 	}}
 	// Never verified and verified too long ago are different news with
 	// different next steps, so they are never the same finding.
-	verified, newestPass := false, time.Time{}
-	for _, copied := range copies {
-		if copied.Verification == nil || copied.Verification.Result != "passed" {
-			continue
+	// Asymmetrically, and on purpose.
+	//
+	// A pass counts only for a copy the filter kept: a verification on a copy
+	// that was thrown out is evidence about a copy nobody can restore from,
+	// and it was reading as evidence that the repository restores.
+	//
+	// A failure counts whichever list the copy ended up in. Bad news does not
+	// stop being true because the copy also turned out to be unusable for some
+	// other reason -- reading failures from the kept list only meant that
+	// zeroing a copy's size deleted the record that its read-back had failed,
+	// turning not-recoverable into needs-work on strictly less evidence. This
+	// is the same asymmetry integrity.latest-failed already runs on.
+	verified, failed, newestPass := false, false, time.Time{}
+	for _, copied := range source.usable {
+		if copied.Verification != nil && copied.Verification.Result == "passed" {
+			verified = true
+			if at := copied.Verification.At; at != nil && at.After(newestPass) {
+				newestPass = *at
+			}
 		}
-		verified = true
-		if at := copied.Verification.At; at != nil && at.After(newestPass) {
-			newestPass = *at
+	}
+	for _, copied := range copies {
+		if copied.Verification != nil && copied.Verification.Result == "failed" {
+			failed = true
 		}
 	}
 	switch {
+	case failed && !verified:
+		// A copy that was read back and failed is affirmative evidence of a bad
+		// copy, which is not the same news as never having looked, and must not
+		// share its sentence. A failure beside a pass is left to the copy rules:
+		// what this case is about is a repository whose only read-back failed.
+		e.add("integrity.verification-failed", source.subject(),
+			fmt.Sprintf("a copy of %s was read back and the read-back failed, and no copy of it has ever been read back successfully",
+				source.source.Name),
+			nil, evidence)
 	case !verified:
 		e.add("integrity.none-verified", source.subject(),
 			fmt.Sprintf("no copy of %s carries a verification that passed, so it is not known to restore",
@@ -2383,7 +2650,19 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 // being copied.
 func (e *readinessEval) judgeSizeDrop(source readinessSource) {
 	newest, found := newestUsableCopy(source.usable)
-	if !found || newest.SizeBytes == nil {
+	if !found {
+		return
+	}
+	if newest.SizeBytes == nil {
+		// The one copy whose size would answer the question does not report
+		// one, so the question goes unanswered rather than unasked.
+		e.add("integrity.size-unknown", e.copySubject(source, newest),
+			fmt.Sprintf("copy %s of %s reports no size, so nothing says whether it holds as much as the copies before it",
+				newest.ID, source.source.Name),
+			nil, []ReadinessEvidence{{
+				Kind: EvidenceCopy, NodeID: source.nodeID, Name: newest.ID,
+				Source: newest.Repository, ObservedAt: newest.FinishedAt,
+			}})
 		return
 	}
 	earlier := []int64{}
@@ -2397,6 +2676,20 @@ func (e *readinessEval) judgeSizeDrop(source readinessSource) {
 		earlier = append(earlier, *copied.SizeBytes)
 	}
 	if len(earlier) < ReadinessSizeDropMinCopies {
+		// A truncated list is not a short one. Where the agent cut the copies
+		// off, the earlier copies this needs may be the ones it dropped, so
+		// "not enough history to judge" would be a statement about our own
+		// reading rather than about the repository.
+		if source.backup.CopiesTruncated {
+			e.add("integrity.size-history-truncated", source.subject(),
+				fmt.Sprintf("%s lists more copies than the agent reported, so the earlier sizes this check needs may be among the ones it left out",
+					source.source.Name),
+				nil, []ReadinessEvidence{{
+					Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
+					Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
+					Detail: "the copy list was truncated",
+				}})
+		}
 		return
 	}
 	middle := medianOf(earlier)
@@ -2455,7 +2748,11 @@ func (e *readinessEval) judgeLocation(members []readinessMember, sources []readi
 			continue
 		}
 		covering := e.dataCoveringSources(member, sources)
-		if e.coverIncomplete(covering) {
+		// Location is judged once for both events that ask it, and a standby
+		// on another node is one of the things that places a member's data
+		// elsewhere. So the replica counts here, as it does for losing the
+		// server, and an unreadable standby position blocks the item.
+		if e.coverIncomplete(covering, EventServerFailure) {
 			e.block(ItemLocation)
 			continue
 		}
@@ -2472,7 +2769,12 @@ func (e *readinessEval) judgeOffServer(member readinessMember, covering []readin
 			source.replica.nodeID != "" && source.replica.nodeID != ownNode {
 			return
 		}
-		if source.nodeID != "" && source.nodeID != ownNode {
+		// Being declared on another node is not being kept there. A source
+		// that was never read, or that was read and holds nothing usable for
+		// this member, places no copy anywhere, and judgeOffSite has always
+		// been strict about exactly this. The two read the same evidence now.
+		if source.nodeID != "" && source.nodeID != ownNode &&
+			len(e.usableForMember(source, member)) > 0 {
 			return
 		}
 		for _, copied := range e.usableForMember(source, member) {
@@ -2490,7 +2792,21 @@ func (e *readinessEval) judgeOffServer(member readinessMember, covering []readin
 func (e *readinessEval) judgeOffSite(member readinessMember, covering []readinessSource) {
 	ownSite := member.node.SiteID
 	if ownSite == "" {
+		// The group's primary site is a different fact from this member's own
+		// node's site, and it is the closest thing to it on the record.
 		ownSite = e.in.Group.PrimarySiteID
+	}
+	if ownSite == "" {
+		// Nothing says where the member is, so nothing can say a copy is
+		// somewhere else. This used to pass the item: the loop below returned
+		// on the first located copy without writing anything, which turned a
+		// missing fact into a guess of "fine" -- the one direction this file
+		// says it never guesses in.
+		e.add("location.member-site-unknown", member.subject(),
+			fmt.Sprintf("nothing records which site %s is at, so nothing can say any copy of it is kept at another one",
+				member.subject()),
+			nil, append(member.evidence(), e.locationEvidence(member, covering)...))
+		return
 	}
 	placed := false
 	for _, source := range covering {
@@ -2503,7 +2819,7 @@ func (e *readinessEval) judgeOffSite(member readinessMember, covering []readines
 				continue
 			}
 			placed = true
-			if ownSite == "" || copied.Location.Site != ownSite {
+			if copied.Location.Site != ownSite {
 				return
 			}
 		}

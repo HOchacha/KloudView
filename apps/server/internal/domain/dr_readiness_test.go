@@ -1967,7 +1967,7 @@ func TestReadinessTwoSourcesWhereOneIsGoodAndOneIsNot(t *testing.T) {
 // docs page and the console render from, and a code nothing defines carries no
 // verdict, no basis and no next step.
 func TestReadinessEveryCodeAFindingCarriesResolvesInTheRules(t *testing.T) {
-	for _, in := range readinessMutations(healthyReadiness()) {
+	for _, in := range readinessMutations() {
 		result := EvaluateReadiness(in.input)
 		for _, finding := range readinessFindings(result) {
 			rule, ok := ReadinessRuleFor(finding.Code)
@@ -1996,7 +1996,7 @@ func TestReadinessEveryCodeAFindingCarriesResolvesInTheRules(t *testing.T) {
 // about in a field rather than in its prose.
 func TestReadinessEveryFindingNamesTheNodeItIsAbout(t *testing.T) {
 	names := map[string]string{"r1n10": readyPrimary, "r1n20": readyBackup}
-	for _, in := range readinessMutations(healthyReadiness()) {
+	for _, in := range readinessMutations() {
 		for _, finding := range readinessFindings(EvaluateReadiness(in.input)) {
 			for name, id := range names {
 				if !strings.Contains(finding.Subject, name) && !strings.Contains(finding.Reason, name) {
@@ -2199,38 +2199,89 @@ func TestReadinessTheWorseOfTwoVerdictsIsTheWorseOne(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 type readinessMutation struct {
-	name  string
-	input ReadinessInput
+	name string
+	// change is kept as a function so mutations compose. The property test
+	// applies one on top of another, which is the only way to compare two
+	// inputs that both already hold less than the healthy fixture.
+	change func(in *ReadinessInput)
+	input  ReadinessInput
+	// premise marks a mutation that changes what is being asked rather than
+	// what is known about it: the group's own declaration, not the evidence
+	// gathered against it.
+	//
+	// Losing the service list means nothing says whether this member holds
+	// data at all, so "nothing usable covers its data" stops being a sentence
+	// with a subject. Dropping a declared source is the same move one step
+	// out: a group that no longer claims a standby has no unanswered question
+	// about that standby, so "could not read it" correctly stops being the
+	// answer -- the group is protected worse and described completely, and
+	// those are different axes.
+	//
+	// Monotonicity is a statement about evidence, so it does not apply to
+	// these pairs and they are never used as the second of a pair. They are
+	// still used as the first, where the question they pose is the fixed one.
+	premise bool
+	// replicaOnly marks a mutation that touches nothing but a standby's own
+	// reported position. Data damage must be blind to every one of them.
+	replicaOnly bool
+	// touches names the one piece of evidence a mutation writes, where more
+	// than one mutation writes it. Two mutations of the same field are
+	// alternatives and not a composition: the second simply overwrites the
+	// first, so the pair holds no less evidence than either -- a copy recorded
+	// as "failed" says more than one recorded with a word nobody reads, and
+	// reading the definite failure as the better-informed answer is correct.
+	// Pairs that share a key are not compared.
+	touches string
 }
 
-// readinessMutations is the healthy input with one thing taken away or aged,
-// once for each thing. Each is a real way evidence goes missing at a site.
-func readinessMutations(healthy ReadinessInput) []readinessMutation {
-	mutations := []readinessMutation{{name: "nothing changed", input: healthy}}
+// readinessMutations is one thing taken away or aged, once for each thing.
+// Each is a real way evidence goes missing at a site.
+func readinessMutations() []readinessMutation {
+	mutations := []readinessMutation{{
+		name: "nothing changed", change: func(*ReadinessInput) {}, input: healthyReadiness(),
+	}}
 	add := func(name string, change func(in *ReadinessInput)) {
 		in := healthyReadiness()
 		change(&in)
-		mutations = append(mutations, readinessMutation{name: name, input: in})
+		mutations = append(mutations, readinessMutation{name: name, change: change, input: in})
+	}
+	addPremise := func(name string, change func(in *ReadinessInput)) {
+		add(name, change)
+		mutations[len(mutations)-1].premise = true
+	}
+	addReplica := func(name string, change func(in *ReadinessInput)) {
+		add(name, change)
+		mutations[len(mutations)-1].replicaOnly = true
+	}
+	// In place, on whatever report the input already holds, so that two
+	// mutations of the same report compose instead of the second discarding
+	// the first. Status and Online are left as they are for the same reason.
+	withReport := func(in *ReadinessInput, nodeID string, fresh func(time.Time) *StoredProtectionReport,
+		change func(report *StoredProtectionReport)) {
+		evidence := in.Evidence[nodeID]
+		if evidence.Report == nil {
+			evidence.Report = fresh(in.Now)
+		}
+		change(evidence.Report)
+		in.Evidence[nodeID] = evidence
 	}
 	withBackup := func(in *ReadinessInput, change func(report *StoredProtectionReport)) {
-		report := readyBackupReport(in.Now)
-		change(report)
-		in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+		withReport(in, readyBackup, readyBackupReport, change)
 	}
 	withPrimary := func(in *ReadinessInput, change func(report *StoredProtectionReport)) {
-		report := readyPrimaryReport(in.Now)
-		change(report)
-		in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+		withReport(in, readyPrimary, readyPrimaryReport, change)
 	}
 
 	add("drop a copy", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) { report.Report.Backups[0].Copies = nil })
 	})
-	add("drop a source", func(in *ReadinessInput) {
+	addPremise("drop a source", func(in *ReadinessInput) {
 		in.Group.Sources = in.Group.Sources[:1]
 	})
-	add("drop every source", func(in *ReadinessInput) { in.Group.Sources = nil })
-	add("drop a replica", func(in *ReadinessInput) {
+	addPremise("drop every source", func(in *ReadinessInput) { in.Group.Sources = nil })
+	addReplica("drop a replica", func(in *ReadinessInput) {
+		// Only the standby's observation: this node's backups are a separate
+		// list and are left alone, so data damage must not notice.
 		withBackup(in, func(report *StoredProtectionReport) { report.Report.Databases = nil })
 	})
 	add("age the report past the limit", func(in *ReadinessInput) {
@@ -2259,7 +2310,7 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 			report.Report.Backups[0].Copies[0].SizeBytes = bytesOf(0)
 		})
 	})
-	add("disconnect the upstream", func(in *ReadinessInput) {
+	addReplica("disconnect the upstream", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
 			report.Report.Databases[0].Cluster.Standby.Upstream.Connected = false
 		})
@@ -2274,7 +2325,7 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 		in.ProfileKnown = false
 		in.Profile = CriteriaProfile{}
 	})
-	add("lose the service list", func(in *ReadinessInput) {
+	addPremise("lose the service list", func(in *ReadinessInput) {
 		node := in.Nodes[readyPrimary]
 		node.ServicesReadable = false
 		in.Nodes[readyPrimary] = node
@@ -2292,7 +2343,7 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 			report.Report.Backups[0].Copies[0].Error = "pgbackrest recorded an error in this backup"
 		})
 	})
-	add("pause the standby's replay", func(in *ReadinessInput) {
+	addReplica("pause the standby's replay", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
 			report.Report.Databases[0].Cluster.Standby.ReplayPaused = true
 		})
@@ -2327,7 +2378,7 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 			}
 		})
 	})
-	add("report the standby as still catching up", func(in *ReadinessInput) {
+	addReplica("report the standby as still catching up", func(in *ReadinessInput) {
 		withPrimary(in, func(report *StoredProtectionReport) {
 			report.Report.Databases[0].Cluster.Primary.Standbys[0].State = "catchup"
 		})
@@ -2348,7 +2399,7 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 			report.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(-10 * time.Hour))
 		})
 	})
-	add("change the standby's identity", func(in *ReadinessInput) {
+	addReplica("change the standby's identity", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
 			report.Report.Databases[0].Cluster.SystemIdentifier = "7180000000000000999"
 		})
@@ -2360,9 +2411,93 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 			report.Report.Backups[0].Copies = nil
 		})
 	})
-	add("forget the member", func(in *ReadinessInput) {
+	addPremise("forget the member", func(in *ReadinessInput) {
 		delete(in.Services, ProtectionMemberKey(readyPrimary, readyService))
 	})
+	addPremise("forget the member's site", func(in *ReadinessInput) {
+		node := in.Nodes[readyPrimary]
+		node.SiteID, node.SiteName = "", ""
+		in.Nodes[readyPrimary] = node
+	})
+	addPremise("forget the group's primary site", func(in *ReadinessInput) {
+		in.Group.PrimarySiteID = ""
+	})
+	addPremise("forget which node a source is on", func(in *ReadinessInput) {
+		in.Group.Sources[0].NodeID = ""
+	})
+	addReplica("blank the standby's position", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Databases[0].Cluster.Standby.PendingReplayBytes = nil
+		})
+	})
+	add("date the backup's reading in the future", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].ObservedAt = in.Now.Add(10 * 24 * time.Hour)
+		})
+	})
+	add("truncate the copy list", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].CopiesTruncated = true
+		})
+	})
+	add("leave the node awaiting its first report", func(in *ReadinessInput) {
+		evidence := in.Evidence[readyBackup]
+		evidence.Status, evidence.Report = "awaiting-report", nil
+		in.Evidence[readyBackup] = evidence
+	})
+	add("leave the node not reporting", func(in *ReadinessInput) {
+		evidence := in.Evidence[readyBackup]
+		evidence.Status, evidence.Report = "not-reported", nil
+		in.Evidence[readyBackup] = evidence
+	})
+	add("archive nothing for three weeks", func(in *ReadinessInput) {
+		withPrimary(in, func(report *StoredProtectionReport) {
+			archive := &report.Report.Databases[0].Cluster.Primary.Archive
+			archive.ArchivedCount, archive.FailedCount = 1024, 0
+			archive.LastArchivedAt = timeOf(in.Now.Add(-21 * 24 * time.Hour))
+		})
+	})
+	add("error the repository beside its copies", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].ToolError = "WAL segment 000000010000000000000042 is missing from the repository"
+		})
+	})
+	add("fail the read-back", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Verification = &ProtectionVerification{
+				Result: "failed", At: timeOf(in.Now.Add(-25 * time.Minute)),
+			}
+		})
+	})
+	addPremise("take every path off the member", func(in *ReadinessInput) {
+		in.Services[ProtectionMemberKey(readyPrimary, readyService)] = NodeService{
+			Name: readyService, Kind: ServiceUnit,
+			StatefulCandidate: StatefulYes, StatefulReason: "postgres-data",
+		}
+	})
+
+	// Where two mutations write one field, they are alternatives rather than
+	// things that can both be true, so the pairwise property skips the pair.
+	for key, names := range map[string][]string{
+		"copy result":      {"write a result word nobody reads", "fail the copy"},
+		"copy finish time": {"undate the copy", "age the copy past the objective"},
+		"copy verification": {"blank a verification", "age the verification past a year",
+			"take the date off the verification", "fail the read-back"},
+		"backup reading": {"date the backup's reading in the future", "make the source unreadable"},
+		"copy error":     {"record an error against the copy", "record an error against the newest copy only"},
+	} {
+		for _, name := range names {
+			found := false
+			for i := range mutations {
+				if mutations[i].name == name {
+					mutations[i].touches, found = key, true
+				}
+			}
+			if !found {
+				panic("readinessMutations: no mutation named " + name)
+			}
+		}
+	}
 	return mutations
 }
 
@@ -2371,49 +2506,162 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 // missing evidence reads better than the truth, and a false "ready" is the
 // worst thing this product can do.
 func TestReadinessTakingEvidenceAwayNeverImprovesAVerdict(t *testing.T) {
-	healthy := EvaluateReadiness(healthyReadiness())
-	for _, mutation := range readinessMutations(healthyReadiness()) {
-		if mutation.name == "nothing changed" {
-			continue
-		}
-		after := EvaluateReadiness(mutation.input)
-		if after.Verdict.Rank() > healthy.Verdict.Rank() {
-			t.Fatalf("%s improved the group from %s to %s",
-				mutation.name, healthy.Verdict, after.Verdict)
-		}
-		if WorseOf(healthy.Verdict, after.Verdict) != after.Verdict {
-			t.Fatalf("%s left the group at %s, which is better than %s",
-				mutation.name, after.Verdict, healthy.Verdict)
-		}
-		for _, event := range RecoveryEvents {
-			before := readinessEventOf(t, healthy, event)
-			now := readinessEventOf(t, after, event)
-			if now.Verdict.Rank() > before.Verdict.Rank() {
-				t.Fatalf("%s improved %s from %s to %s",
-					mutation.name, event, before.Verdict, now.Verdict)
+	// Pairwise, not against the healthy fixture.
+	//
+	// Anchoring this at healthyReadiness() made it vacuous: that fixture raises
+	// nothing but the fencing rule, so eleven of its fourteen items sit at
+	// "ready" and the other three are the fence, a constant. "Improved" is
+	// unrepresentable at the maximum. The only assertion that could still fire
+	// was "lost its item altogether", and the non-monotonicity this engine
+	// actually had lived in the interior -- an unreadable replica position
+	// softening data damage from not-recoverable to unknown, which is two
+	// mutations deep and invisible from the top.
+	//
+	// So each mutation is applied on top of each other mutation, and the pair
+	// is compared against the first alone. Less evidence, never a better
+	// answer, from wherever you start.
+	mutations := readinessMutations()
+	for _, first := range mutations {
+		base := EvaluateReadiness(first.input)
+		for _, second := range mutations {
+			if second.name == "nothing changed" || second.premise {
+				continue
 			}
-			for _, item := range before.Items {
-				found, ok := now.Item(item.Item)
-				if !ok {
-					t.Fatalf("%s: %s lost its %s item altogether", mutation.name, event, item.Item)
-				}
-				if found.Verdict.Rank() > item.Verdict.Rank() {
-					t.Fatalf("%s improved %s/%s from %s to %s",
-						mutation.name, event, item.Item, item.Verdict, found.Verdict)
+			if first.touches != "" && first.touches == second.touches {
+				continue
+			}
+			in, buildable := composeReadiness(first, second)
+			if !buildable {
+				// The pair cannot be built -- the second mutation needs
+				// something the first removed. Not a counterexample.
+				continue
+			}
+			name := first.name + ", then " + second.name
+			after := EvaluateReadiness(in)
+			// The absolute rule binds every pair, comparable or not.
+			if after.Verdict == ReadinessReady {
+				t.Fatalf("%s reads ready", name)
+			}
+			for _, event := range after.Events {
+				for _, item := range event.Items {
+					if item.Verdict == ReadinessReady && item.Item == ItemRestoreTest {
+						t.Fatalf("%s reads ready for %s/%s", name, event.Event, item.Item)
+					}
 				}
 			}
-		}
-		if after.Verdict == ReadinessReady {
-			t.Fatalf("%s reads ready", mutation.name)
+			if improved(base.Verdict, after.Verdict) {
+				t.Fatalf("%s improved the group from %s to %s", name, base.Verdict, after.Verdict)
+			}
+			for _, event := range RecoveryEvents {
+				before := readinessEventOf(t, base, event)
+				now := readinessEventOf(t, after, event)
+				if improved(before.Verdict, now.Verdict) {
+					t.Fatalf("%s improved %s from %s to %s",
+						name, event, before.Verdict, now.Verdict)
+				}
+				for _, item := range before.Items {
+					found, ok := now.Item(item.Item)
+					if !ok {
+						t.Fatalf("%s: %s lost its %s item altogether", name, event, item.Item)
+					}
+					if improved(item.Verdict, found.Verdict) {
+						t.Fatalf("%s improved %s/%s from %s to %s",
+							name, event, item.Item, item.Verdict, found.Verdict)
+					}
+				}
+			}
 		}
 	}
+}
+
+// improved is a verdict getting better on strictly less evidence, which is the
+// thing that must never happen -- among verdicts that are answers.
+//
+// "unknown" is incomparable here, and that is a property of this product's
+// ordering rather than a hole in the test. Unknown ranks worse than needs-work
+// and misses-target on purpose: a bank can act on "this needs work" and cannot
+// act on "we could not tell". The consequence is that resolving a question
+// always raises the rank, whichever direction the site moved -- telling the
+// engine a standby is cut off turns "nobody can vouch for its position" into
+// "it is cut off", and taking the date off a copy turns "we may be missing the
+// sizes to compare" into "this copy has no date", because the question stops
+// arising. Both read as improvements and neither is one.
+//
+// So this compares answers to answers, and two things carry the rest:
+//   - the absolute rule, checked on every pair including the unknown ones: no
+//     pair ever reads ready.
+//   - TestReadinessReplicaEvidenceNeverChangesTheDataDamageAnswer, for the one
+//     class that hides inside the permitted move: evidence that was never
+//     germane to the question going missing and softening the answer anyway.
+func improved(before, after ReadinessVerdict) bool {
+	if before == ReadinessUnknown || after == ReadinessUnknown {
+		return false
+	}
+	return after.Rank() > before.Rank()
+}
+
+// Data damage is judged on copies alone. A replica holds the current state of
+// the data, and the current state of the data is what the damage is, so no
+// figure about a standby may move that answer in either direction -- which is
+// the general form of the fault where an unreadable standby position softened
+// a group with no usable ledger backup from not-recoverable to unknown.
+func TestReadinessReplicaEvidenceNeverChangesTheDataDamageAnswer(t *testing.T) {
+	baseline := readinessEventOf(t, EvaluateReadiness(healthyReadiness()), EventDataDamage)
+	for _, mutation := range readinessMutations() {
+		if !mutation.replicaOnly {
+			continue
+		}
+		for _, other := range readinessMutations() {
+			if other.replicaOnly || other.premise {
+				continue
+			}
+			with, ok := composeReadiness(other, mutation)
+			if !ok {
+				continue
+			}
+			without, ok := composeReadiness(other, readinessMutation{
+				name: "nothing changed", change: func(*ReadinessInput) {},
+			})
+			if !ok {
+				continue
+			}
+			name := other.name + ", then " + mutation.name
+			got := readinessEventOf(t, EvaluateReadiness(with), EventDataDamage)
+			want := readinessEventOf(t, EvaluateReadiness(without), EventDataDamage)
+			if got.Verdict != want.Verdict {
+				t.Fatalf("%s moved the data damage answer from %s to %s on replica evidence alone",
+					name, want.Verdict, got.Verdict)
+			}
+		}
+	}
+	if baseline.Verdict == "" {
+		t.Fatal("the healthy group has no data damage answer to compare against")
+	}
+}
+
+// composeReadiness applies two mutations in order to one healthy input. It
+// reports false where building the pair panics, which happens when the second
+// mutation reaches for evidence the first took away -- that is a test fixture
+// that cannot exist, not a property violation. A panic inside
+// EvaluateReadiness is never swallowed here: this recovers only around the
+// construction.
+func composeReadiness(first, second readinessMutation) (in ReadinessInput, buildable bool) {
+	defer func() {
+		if recover() != nil {
+			buildable = false
+		}
+	}()
+	in = healthyReadiness()
+	first.change(&in)
+	second.change(&in)
+	return in, true
 }
 
 // The answer is the same every time it is asked of the same evidence. The
 // store writes a change row when the signature moves, so an answer that
 // shuffled would read as a group whose readiness changed every minute.
 func TestReadinessTheSameEvidenceIsJudgedTheSameWayTwice(t *testing.T) {
-	for _, mutation := range readinessMutations(healthyReadiness()) {
+	for _, mutation := range readinessMutations() {
 		first := readinessCodes(EvaluateReadiness(mutation.input))
 		for attempt := 0; attempt < 3; attempt++ {
 			if again := readinessCodes(EvaluateReadiness(mutation.input)); strings.Join(again, "\n") != strings.Join(first, "\n") {
@@ -2470,5 +2718,229 @@ func TestReadinessAGroupWithNoMembersIsStillFenced(t *testing.T) {
 	}
 	if !readinessHas(result, EventServerFailure, "restore-test.not-recorded") {
 		t.Fatal("the fence does not apply to a group with no members")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Probes written from an independent audit's measured repros. Each names the
+// verdict it got and the verdict it wanted.
+// ---------------------------------------------------------------------------
+
+// A replica can never be a recovery point for data damage, so an unreadable
+// replica position is not a reason to soften the data-damage answer. Removing
+// the standby's position must not improve the verdict.
+func TestReadinessAnUnreadableReplicaPositionDoesNotSoftenDataDamage(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies[0].Result = "failed"
+	backup.Report.Databases[0].Cluster.Standby.PendingReplayBytes = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if got := readinessEventOf(t, result, EventDataDamage).Verdict; got != ReadinessNotRecoverable {
+		t.Fatalf("data damage reads %q, want not-recoverable: the only copy of the ledger failed and no replica could answer this question anyway\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+	if !readinessHas(result, EventDataDamage, "freshness.no-usable-copy") {
+		t.Fatal("a group with no usable copy of its data was not told so")
+	}
+	// And it is the same answer with the position present, which is what makes
+	// the absent one a monotonicity violation rather than a judgement call.
+	withPosition := healthyReadiness()
+	report := readyBackupReport(withPosition.Now)
+	report.Report.Backups[0].Copies[0].Result = "failed"
+	report.Report.Databases[0].Cluster.Standby.PendingReplayBytes = bytesOf(0)
+	withPosition.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	if got := readinessEventOf(t, EvaluateReadiness(withPosition), EventDataDamage).Verdict; got != ReadinessNotRecoverable {
+		t.Fatalf("the control case reads %q, want not-recoverable", got)
+	}
+}
+
+// A source declared on another node places nothing until it is read and yields
+// something. Where it was read and holds no copies, nothing covering this
+// member is anywhere but the member's own server.
+func TestReadinessASourceOnAnotherNodeThatHoldsNoCopiesPlacesNothing(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-main", Kind: SourcePgBackRest, NodeID: readyBackup, Name: "main",
+			Paths: []string{readyDataPath}, Database: "ledger", RetentionDays: 28},
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{readyDataPath}},
+	}
+	primary := readyPrimaryReport(in.Now)
+	primary.Report.Backups = []ProtectionBackup{{
+		ProtectionObservation: ProtectionObservation{
+			Name: "files", Source: "restic snapshots", ObservedAt: in.Now.Add(-time.Minute),
+			State: ProtectionRead,
+		},
+		Tool: "restic", Repository: "local",
+		Copies: []ProtectionCopy{{
+			ID: "snap-1", Type: "snapshot", FinishedAt: timeOf(in.Now.Add(-20 * time.Minute)),
+			SizeBytes: bytesOf(500 << 30), Result: "succeeded",
+		}},
+	}}
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: primary}
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Copies = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if got := readinessItemOf(t, result, EventServerFailure, ItemLocation).Verdict; got == ReadinessReady {
+		t.Fatalf("the location item reads %q off a repository on another node that holds no copies at all\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+	if !readinessHas(result, EventServerFailure, "location.off-server-unknown") {
+		t.Fatal("nothing told the operator that every cover read is on the member's own server")
+	}
+}
+
+// Where nothing records which site the member is at, nothing can say a copy is
+// at another one. The missing fact must not produce a guess of "fine".
+func TestReadinessACopyElsewhereProvesNothingWhenTheMembersSiteIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.PrimarySiteID = ""
+	in.Nodes[readyPrimary] = ReadinessNode{ID: readyPrimary, Name: "r1n10", ServicesReadable: true}
+
+	result := EvaluateReadiness(in)
+	if got := readinessItemOf(t, result, EventSiteDisaster, ItemLocation).Verdict; got == ReadinessReady {
+		t.Fatalf("the location item reads %q when nothing says which site the member is at, so nothing can say the copy is at another one\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+	if !readinessHas(result, EventSiteDisaster, "location.member-site-unknown") {
+		t.Fatal("nothing told the operator that the member's own site is unrecorded")
+	}
+}
+
+// The agent's per-observation stamp bounds a copy's finish time, and a stamp
+// from the future must not raise that bound past the reading of a wrong clock.
+func TestReadinessAFutureDatedObservationDoesNotShieldAFutureDatedCopy(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].ObservedAt = in.Now.Add(10 * 24 * time.Hour)
+	backup.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(9 * 24 * time.Hour))
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if !readinessHas(result, EventDataDamage, "copy.future-dated") {
+		t.Fatalf("a copy finishing nine days from now was accepted as the newest recovery point\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if got := readinessItemOf(t, result, EventDataDamage, ItemFreshness).Verdict; got == ReadinessReady {
+		t.Fatalf("freshness reads %q off a recovery point in the future, which satisfies any objective by arithmetic", got)
+	}
+}
+
+// Every other integrity judgement reads the copies the filter kept. A
+// verification on a copy it threw out is not evidence the source restores.
+func TestReadinessAVerificationOnAnUnusableCopyIsNotEvidence(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies = []ProtectionCopy{{
+		ID: "20270105-110000F", Type: "full",
+		FinishedAt: timeOf(in.Now.Add(7 * 24 * time.Hour)),
+		SizeBytes:  bytesOf(800 << 30), Result: "succeeded",
+		Covers:       ProtectionCovers{Paths: []string{readyDataPath}, Database: "ledger"},
+		Location:     ProtectionLocation{Site: readyBusan, Medium: "nfs"},
+		Verification: &ProtectionVerification{Result: "passed", At: timeOf(in.Now.Add(-25 * time.Minute))},
+	}}
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if got := readinessItemOf(t, result, EventDataDamage, ItemIntegrity).Verdict; got == ReadinessReady {
+		t.Fatalf("integrity reads %q for a repository in which no copy is usable, off a verification on the copy that was thrown out\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// An archive_command that hangs or writes nowhere increments neither counter,
+// so the last archived time is the only evidence that archiving still runs.
+func TestReadinessAnArchiverThatHasArchivedNothingInWeeksIsNotWorking(t *testing.T) {
+	in := healthyReadiness()
+	primary := readyPrimaryReport(in.Now)
+	archive := &primary.Report.Databases[0].Cluster.Primary.Archive
+	archive.Mode = "on"
+	archive.ArchivedCount = 1024
+	archive.FailedCount = 0
+	archive.LastArchivedAt = timeOf(in.Now.Add(-21 * 24 * time.Hour))
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: primary}
+
+	result := EvaluateReadiness(in)
+	if !readinessHas(result, EventDataDamage, "freshness.archive-stalled") {
+		t.Fatalf("archiving that last succeeded three weeks ago raised nothing, so point-in-time recovery reads as working\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// A tool that answers with an error about the repository is reporting a problem
+// whether or not it still manages to list copies.
+func TestReadinessARepositoryErrorIsReportedEvenWhenCopiesAreListed(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].ToolError = "WAL segment 000000010000000000000042 is missing from the repository"
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if !readinessHas(result, EventDataDamage, "evidence.source-errored") {
+		t.Fatalf("a repository reporting a missing WAL segment raised nothing at all\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// A failed read-back is affirmative evidence of a bad copy. Silence and a
+// failed restore are not the same news and must not share a sentence.
+func TestReadinessAFailedReadBackIsNotTheSameNewsAsNoReadBack(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies[0].Verification = &ProtectionVerification{
+		Result: "failed", At: timeOf(in.Now.Add(-25 * time.Minute)),
+	}
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if readinessHas(result, EventDataDamage, "integrity.none-verified") {
+		t.Fatal("a copy that was read back and failed was reported as one that was never read back")
+	}
+	finding := readinessFindingOf(t, result, EventDataDamage, "integrity.verification-failed")
+	if finding.Verdict.Rank() >= ReadinessNeedsWork.Rank() {
+		t.Fatalf("a failed read-back is %q, want worse than needs-work", finding.Verdict)
+	}
+}
+
+// A pass obtained by having nothing to check is the thing this product must
+// never do.
+func TestReadinessCoverageWithNothingToCheckIsNotReady(t *testing.T) {
+	bare := healthyReadiness()
+	bare.Members = nil
+	bare.Services = map[string]NodeService{}
+	if got := readinessItemOf(t, EvaluateReadiness(bare), EventServerFailure, ItemCoverage).Verdict; got == ReadinessReady {
+		t.Fatalf("coverage reads %q for a group with no members at all", got)
+	}
+
+	empty := healthyReadiness()
+	empty.Services[ProtectionMemberKey(readyPrimary, readyService)] = NodeService{
+		Name: readyService, Kind: ServiceUnit,
+		StatefulCandidate: StatefulYes, StatefulReason: "postgres-data",
+	}
+	result := EvaluateReadiness(empty)
+	if got := readinessItemOf(t, result, EventServerFailure, ItemCoverage).Verdict; got == ReadinessReady {
+		t.Fatalf("coverage reads %q for a stateful member with no data path, no config path and no database\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// The recovery point objective is a number this product is sold on, so it is
+// compared exactly rather than in whole minutes.
+func TestReadinessTheRecoveryPointIsComparedAgainstTheObjectiveExactly(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.RPOMinutes = minutes(60)
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(-(60*time.Minute + 59*time.Second)))
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	standby := in.Evidence[readyBackup].Report
+	standby.Report.Databases[0].Cluster.Standby.Upstream.Connected = false
+
+	if !readinessHas(EvaluateReadiness(in), EventDataDamage, "freshness.over-rpo") {
+		t.Fatal("a recovery point 60m59s old read as inside a 60 minute objective")
 	}
 }
