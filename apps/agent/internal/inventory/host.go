@@ -31,9 +31,13 @@ type Host struct {
 	Disks       []Disk             `json:"disks"`
 	Interfaces  []NetworkInterface `json:"interfaces"`
 	Services    []Service          `json:"services"`
-	VMs         []VirtualMachine   `json:"vms"`
-	Containers  []Container        `json:"containers"`
-	Processes   []Process          `json:"processes"`
+	// ServicesTruncated says more units could have been described than the
+	// agent asked systemctl about, so a service here with no discovery may
+	// still hold data. Every unit is listed either way.
+	ServicesTruncated bool             `json:"servicesTruncated,omitempty"`
+	VMs               []VirtualMachine `json:"vms"`
+	Containers        []Container      `json:"containers"`
+	Processes         []Process        `json:"processes"`
 	// ProcessesTruncated says the table stopped at processLimit, so a process
 	// missing from it may still run.
 	ProcessesTruncated bool       `json:"processesTruncated,omitempty"`
@@ -98,12 +102,6 @@ type NetworkInterface struct {
 	MTU       int      `json:"mtu"`
 	Flags     string   `json:"flags"`
 }
-type Service struct {
-	Name   string `json:"name"`
-	Load   string `json:"load"`
-	Active string `json:"active"`
-	Sub    string `json:"sub"`
-}
 
 // VirtualMachine holds the hypervisor's view of a guest. MemoryBytes is what
 // the host assigned; MemoryUsedBytes is what the guest reports through the
@@ -165,7 +163,9 @@ func Collect() Host {
 		unreadable, unreadableTruncated = capped(metrics.UnreadableMounts(procRoot))
 	}
 	machineID := readTrimmed("/etc/machine-id")
-	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
+	running := containers()
+	service, servicesTruncated := discoverServices(commandOutput, table, running)
+	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, VMs: virtualMachines(), Containers: running, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 
 func osName() string {
@@ -321,32 +321,6 @@ func reportCommandFailure(name string, err error) {
 	if !seen {
 		slog.Warn("collection command failed; what it reads will look empty", "command", name, "error", detail)
 	}
-}
-
-func services() []Service {
-	output := commandOutput("systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain")
-	items := []Service{}
-	for _, line := range strings.Split(output, "\n") {
-		if service, ok := parseServiceLine(line); ok {
-			items = append(items, service)
-		}
-	}
-	return items
-}
-
-// parseServiceLine reads one list-units row. systemctl marks failed and
-// not-found units with a leading glyph, which shifts every column and leaves
-// the unit nameless -- exactly the units worth reading. --plain suppresses it;
-// this drops it too, for systemd versions that lack the flag.
-func parseServiceLine(line string) (Service, bool) {
-	fields := strings.Fields(line)
-	if len(fields) > 0 && !strings.Contains(fields[0], ".") {
-		fields = fields[1:]
-	}
-	if len(fields) < 4 {
-		return Service{}, false
-	}
-	return Service{Name: fields[0], Load: fields[1], Active: fields[2], Sub: fields[3]}, true
 }
 
 func virtualMachines() []VirtualMachine {
