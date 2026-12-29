@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
@@ -346,5 +347,147 @@ func TestARestartInTheMiddleOfAServerStepReadsBothRecordsAgain(t *testing.T) {
 	f.server.ResumeRunbookRuns(context.Background())
 	if after := f.read(run.ID); after.Status != domain.RunSucceeded {
 		t.Fatalf("run = %s", after.Status)
+	}
+}
+
+// A procedure is not a way round a grant. Somebody refused at the fencing route
+// must not be able to cut the same server's power by starting a run that
+// carries a fence step -- which would make the separate grant worth nothing,
+// and is the more dangerous road of the two because it needs no approval and
+// works at any risk level.
+func TestAProcedureIsNotAWayRoundTheFenceGrant(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	engine := f.server.access
+	// Somebody who may start procedures and read the fleet, and who may not cut
+	// a server's power.
+	role := engine.PutRole(access.Role{ID: "role-runner-only", Name: "Runner", Permissions: []access.Permission{
+		{Resource: "runbooks", Action: "read"}, {Resource: "runbook-runs", Action: "create"},
+		{Resource: "runbook-runs", Action: "read"}, {Resource: "resources", Action: "read"},
+		{Resource: powerFencingResource, Action: powerFencingRead},
+	}})
+	engine.PutBinding(access.Binding{ID: "binding-runner-only", SubjectID: "erin", RoleID: role.ID, ScopeID: "scope-global"})
+
+	// The direct road is refused, as it always was.
+	if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/power-controllers/"+engineNode+"/fence", "erin", "", `{"reason":"it does not answer"}`)); code != http.StatusForbidden {
+		t.Fatalf("the direct fence = %d %s", code, raw)
+	}
+	// And so is the road through a procedure, before the run is created.
+	procedure := f.procedure("low", stepFence)
+	code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "erin", "",
+		fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q],"reason":"it does not answer"}`, procedure, engineNode)))
+	if code != http.StatusForbidden {
+		t.Fatalf("a run carrying a fence step was accepted from somebody who may not fence: %d %s", code, raw)
+	}
+	if !strings.Contains(raw, powerFencingFence) {
+		t.Fatalf("the refusal does not name the grant that is missing: %s", raw)
+	}
+	// Nothing was sent to the controller and no run exists.
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+	// Somebody who does hold the grant may still start it.
+	if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "alice", "",
+		fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q],"reason":"it does not answer"}`, procedure, engineNode))); code != http.StatusCreated {
+		t.Fatalf("somebody who may fence could not start the procedure: %d %s", code, raw)
+	}
+}
+
+// The same guard inside the step, for a run that reached the engine by another
+// road -- a sweep on a restarted server, a run created before the grant was
+// taken away. The power going is not something to find out about afterwards.
+func TestTheFenceStepChecksTheGrantAgainWhenItRuns(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	// An approval before the fence, so the run is resting when the grant
+	// changes rather than already done. This is the shape of the real case: a
+	// recovery asked for, a person's sign-off waited on, and the grant taken
+	// away in between.
+	run := f.start(f.procedure("high", stepApproval, stepFence), "alice")
+	// alice's grant to cut power is taken away between the run being asked for
+	// and the step being carried out. She keeps everything else, so what the
+	// step refuses is the fence and not the whole run.
+	engine := f.server.access
+	reader := engine.PutRole(access.Role{ID: "role-alice-after", Name: "Alice after", Permissions: []access.Permission{
+		{Resource: "runbook-runs", Action: "*"}, {Resource: "runbooks", Action: "*"},
+		{Resource: "resources", Action: "read"}, {Resource: powerFencingResource, Action: powerFencingRead},
+	}})
+	engine.PutBinding(access.Binding{ID: "binding-0", SubjectID: "alice", RoleID: reader.ID, ScopeID: "scope-global"})
+	// Somebody else signs it off, and the procedure reaches the fence.
+	if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/approve", "bob", "", `{"reason":"I checked"}`)); code != http.StatusOK {
+		t.Fatalf("approve = %d %s", code, raw)
+	}
+	f.server.advanceRun(context.Background(), run.ID)
+
+	after := f.read(run.ID)
+	fence := after.Steps[1]
+	if fence.Status != domain.RunStepUnknown {
+		t.Fatalf("step = %s; a fence went ahead for somebody who no longer holds the grant", fence.Status)
+	}
+	if !strings.Contains(fence.Error, powerFencingFence) {
+		t.Fatalf("error = %q", fence.Error)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+}
+
+// A procedure that asks for the power to be off, where somebody said
+// "isolated" an hour ago and two people have since said "off". The stale word
+// is history, not a veto: reading it as one left a recovery stuck behind a
+// word that had already run out, which on a disaster day is a procedure that
+// will not move and nobody can see why.
+func TestAWordThatHasRunOutDoesNotBlockTwoThatAreGood(t *testing.T) {
+	f := newServerStepFixture(t)
+	run := f.start(f.procedure("high", `{"name":"Two people look","kind":"server","operation":"fence.attested","parameters":{"state":"off"}}`), "alice")
+
+	// An hour ago somebody said the server was merely cut off from its storage.
+	stale := domain.FenceAttestation{
+		ID: "attest-stale", RunID: run.ID, NodeID: engineNode,
+		State: domain.AttestStateIsolated, Method: domain.AttestSwitchPort, Checked: "both uplinks were shut",
+		By: "carol", At: time.Now().UTC().Add(-2 * domain.FenceAttestationValidity),
+	}
+	stale.ExpiresAt = stale.At.Add(domain.FenceAttestationValidity)
+	f.memory.PutFenceAttestation(stale)
+
+	// Since then two people have been to the rack and found the power off.
+	for _, who := range []string{"alice", "bob"} {
+		body := fmt.Sprintf(`{"nodeId":%q,"state":"off","method":"at-the-rack","checked":"the chassis lights are out"}`, engineNode)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	f.server.advanceRun(context.Background(), run.ID)
+
+	after := f.read(run.ID)
+	if after.Steps[0].Status != domain.RunStepSucceeded {
+		t.Fatalf("step = %s, evidence %q; a word that ran out blocked two that are good", after.Steps[0].Status, after.Steps[0].Evidence)
+	}
+	// And the record still says what it rests on, and that it is not proof.
+	if !strings.Contains(after.Steps[0].Decision, "not proven") {
+		t.Fatalf("decision = %q", after.Steps[0].Decision)
+	}
+}
+
+// The same shape with a correction rather than an expiry: somebody says
+// "isolated" and then goes to the rack and says "off". Their corrected word is
+// the one that counts, and their first must not veto the procedure.
+func TestACorrectedWordDoesNotBlockTheProcedureEither(t *testing.T) {
+	f := newServerStepFixture(t)
+	run := f.start(f.procedure("high", `{"name":"Two people look","kind":"server","operation":"fence.attested","parameters":{"state":"off"}}`), "alice")
+	post := func(who, state, method, checked string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"nodeId":%q,"state":%q,"method":%q,"checked":%q}`, engineNode, state, method, checked)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	post("alice", "isolated", "switch-port", "both uplinks are shut")
+	post("alice", "off", "at-the-rack", "and now the chassis lights are out too")
+	post("bob", "off", "pdu", "outlet 14 reads 0 W")
+	f.server.advanceRun(context.Background(), run.ID)
+
+	if after := f.read(run.ID); after.Steps[0].Status != domain.RunStepSucceeded {
+		t.Fatalf("step = %s, evidence %q", after.Steps[0].Status, after.Steps[0].Evidence)
 	}
 }

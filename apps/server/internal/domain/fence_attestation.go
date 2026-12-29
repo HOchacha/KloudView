@@ -95,6 +95,12 @@ type FenceAttestationVerdict struct {
 	Proven bool `json:"proven"`
 	// Words is the whole sentence a screen and a record both show.
 	Words string `json:"words"`
+	// Counted is the words this verdict rests on: the live, newest word from
+	// each person, and nothing else. It exists so that "which words count" has
+	// one answer, decided here where expiry and one-person-twice are already
+	// decided. A caller that reads the whole list instead will count a word
+	// that ran out an hour ago, or somebody's corrected first attempt.
+	Counted []FenceAttestation
 	// By is who has attested, in order, and Expired whose word has run out.
 	By      []string `json:"by"`
 	Expired []string `json:"expired,omitempty"`
@@ -131,6 +137,7 @@ func ReadFenceAttestations(items []FenceAttestation, runID, nodeID string, now t
 		said = append(said, item)
 	}
 	sort.Slice(said, func(i, j int) bool { return said[i].By < said[j].By })
+	verdict.Counted = said
 	for _, item := range said {
 		verdict.By = append(verdict.By, item.By)
 		if verdict.ExpiresAt.IsZero() || item.ExpiresAt.Before(verdict.ExpiresAt) {

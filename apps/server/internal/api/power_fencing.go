@@ -124,10 +124,31 @@ func splitControllerAddress(address string) (string, string, error) {
 		return "", "", fmt.Errorf("a controller address is at most %d characters", controllerNameLimit)
 	}
 	host, port := address, "443"
-	if strings.Count(address, ":") == 1 || strings.HasSuffix(address, "]") || strings.Contains(address, "]:") {
-		if split, number, err := net.SplitHostPort(address); err == nil {
-			host, port = split, number
+	switch {
+	case strings.Contains(address, "]:"):
+		// An address in brackets with a port: [2001:db8::1]:443.
+		split, number, err := net.SplitHostPort(address)
+		if err != nil {
+			return "", "", fmt.Errorf("%q does not name a host and a port", address)
 		}
+		host, port = split, number
+	case strings.HasPrefix(address, "[") && strings.HasSuffix(address, "]"):
+		// An address in brackets with no port. The brackets are how a URL
+		// carries one and are not part of the address: keeping them made a
+		// host that no dial and no certificate check could ever match, and the
+		// mistake only showed up at the moment the power was wanted.
+		host = strings.TrimSuffix(strings.TrimPrefix(address, "["), "]")
+	case strings.Count(address, ":") == 1:
+		split, number, err := net.SplitHostPort(address)
+		if err != nil {
+			return "", "", fmt.Errorf("%q does not name a host and a port", address)
+		}
+		host, port = split, number
+	case strings.Count(address, ":") > 1:
+		// A bare IPv6 address, which is allowed and takes the default port.
+	}
+	if strings.ContainsAny(host, "[]") {
+		return "", "", fmt.Errorf("%q is not a controller address: write an address with a colon in it as [2001:db8::1] or [2001:db8::1]:443", address)
 	}
 	if host == "" {
 		return "", "", fmt.Errorf("%q names a port and no host", address)
@@ -272,7 +293,7 @@ func (s *Server) powerAttempt(ctx context.Context, resource domain.Resource, con
 	case domain.PowerActionRead:
 		return s.settleRead(attempt, system.PowerState)
 	case domain.PowerActionOn:
-		return s.settleOn(exchange, client, controller, attempt, system)
+		return s.settleOn(ctx, exchange, client, controller, attempt, system)
 	default:
 		return s.settleOff(ctx, exchange, client, controller, attempt, resource, system)
 	}
@@ -301,9 +322,9 @@ func (s *Server) settleRead(attempt domain.FenceAttempt, state string) domain.Fe
 
 // settleOn switches a server back on, which is a failback and a decision of its
 // own. It is never part of a fence and a fence never ends here.
-func (s *Server) settleOn(ctx context.Context, client *redfishClient, controller domain.PowerController, attempt domain.FenceAttempt, system redfishSystem) domain.FenceAttempt {
+func (s *Server) settleOn(ctx, exchange context.Context, client *redfishClient, controller domain.PowerController, attempt domain.FenceAttempt, system redfishSystem) domain.FenceAttempt {
 	attempt.Proven = append(attempt.Proven, "the controller belongs to this server: "+attempt.Identity.Evidence)
-	if err := client.reset(ctx, system, domain.PowerActionOn); err != nil {
+	if err := client.reset(exchange, system, domain.PowerActionOn); err != nil {
 		attempt.Outcome = domain.FenceUnknown
 		attempt.Unproven = append(attempt.Unproven, "the controller did not take the request to switch the server on: "+err.Error())
 		attempt.FinishedAt = time.Now().UTC()
@@ -311,7 +332,14 @@ func (s *Server) settleOn(ctx context.Context, client *redfishClient, controller
 	}
 	attempt.Proven = append(attempt.Proven, "the controller took the request to switch the server on")
 	time.Sleep(s.fenceSettleWait())
-	state, err := client.powerState(ctx, controller.SystemID)
+	// A deadline of its own, for the same reason the fence's second reading has
+	// one: the first exchange may have spent most of its time waiting on a slow
+	// controller, and a reading taken through a context that has already run
+	// out would report "it did not answer" about this server's clock. A server
+	// that did start, reported as unknown, is a failback somebody repeats.
+	second, cancel := context.WithTimeout(ctx, s.fenceTimeoutOf())
+	defer cancel()
+	state, err := client.powerState(second, controller.SystemID)
 	attempt.Reads = append(attempt.Reads, domain.PowerRead{At: time.Now().UTC(), State: state, Error: errorWords(err)})
 	attempt.FinishedAt = time.Now().UTC()
 	switch {

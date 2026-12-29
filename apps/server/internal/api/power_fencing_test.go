@@ -599,3 +599,60 @@ func grant(t *testing.T, server *Server, subject, resource, action string) {
 	}})
 	server.access.PutBinding(access.Binding{ID: "binding-" + id, SubjectID: subject, RoleID: role.ID, ScopeID: "scope-global"})
 }
+
+// An address with a colon in it, written every way an operator might write one.
+// A bracketed address that kept its brackets produced a host no dial and no
+// certificate check could ever match, and nothing noticed until the moment the
+// power was wanted.
+func TestAnAddressWithAColonInItIsReadTheWayAnOperatorWroteIt(t *testing.T) {
+	for _, row := range []struct{ address, host, port string }{
+		{"192.0.2.10", "192.0.2.10", "443"},
+		{"192.0.2.10:8443", "192.0.2.10", "8443"},
+		{"bmc.example.com", "bmc.example.com", "443"},
+		{"bmc.example.com:8443", "bmc.example.com", "8443"},
+		{"[2001:db8::1]", "2001:db8::1", "443"},
+		{"[2001:db8::1]:8443", "2001:db8::1", "8443"},
+		{"2001:db8::1", "2001:db8::1", "443"},
+	} {
+		host, port, err := splitControllerAddress(row.address)
+		if err != nil {
+			t.Errorf("%q was refused: %v", row.address, err)
+			continue
+		}
+		if host != row.host || port != row.port {
+			t.Errorf("%q read as host %q port %q, want %q and %q", row.address, host, port, row.host, row.port)
+		}
+	}
+	// And the ways nobody can act on.
+	for _, address := range []string{"[2001:db8::1", "2001:db8::1]", "[]", "[2001:db8::1]:", "192.0.2.10:", ":443"} {
+		if host, port, err := splitControllerAddress(address); err == nil {
+			t.Errorf("%q was accepted as host %q port %q", address, host, port)
+		}
+	}
+}
+
+// Switching a server back on takes its second reading on a deadline of its own.
+// A server that did start, reported as unknown because the first exchange had
+// spent the whole limit, is a failback somebody repeats.
+func TestTheSecondReadingOfAFailbackHasATimeLimitOfItsOwn(t *testing.T) {
+	f := newFenceFixture(t)
+	// A controller that answers promptly, and a wait before the second reading
+	// that is longer than one exchange is allowed to take. Nothing here is
+	// slow: what used to fail is only that the second reading was taken
+	// through the first request's deadline, which the wait had outlived.
+	f.server.fenceTimeout = 300 * time.Millisecond
+	f.server.fenceSettle = 450 * time.Millisecond
+
+	got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/power-on", `{"reason":"failback after the primary came back"}`)
+	if got.Code != http.StatusOK {
+		t.Fatalf("power on = %d %s", got.Code, got.Body.String())
+	}
+	var attempt domain.FenceAttempt
+	if err := json.Unmarshal(got.Body.Bytes(), &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if attempt.Outcome != domain.FencePoweredOn {
+		t.Fatalf("outcome = %s, want %s; the second reading ran on a limit the first had already spent\nproven %v\nunproven %v",
+			attempt.Outcome, domain.FencePoweredOn, attempt.Proven, attempt.Unproven)
+	}
+}

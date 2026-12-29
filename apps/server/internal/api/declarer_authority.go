@@ -128,6 +128,35 @@ func userActive(user domain.User) bool {
 	return user.Status == "" || user.Status == "active"
 }
 
+// signedInUser is the account behind a request. It exists because the two are
+// not the same string and reading them as though they were is how this whole
+// control came to be worth nothing: a session carries a username, and a
+// declarer list names accounts by id, which for an account made through the API
+// is "user-" and a timestamp. Comparing one with the other, the rule that
+// nobody adds themselves never fired, and the check at the moment of a
+// declaration would have refused everybody.
+//
+// Every comparison between a person and a principal goes through here.
+func (s *Server) signedInUser(r *http.Request) (domain.User, bool) {
+	return s.userNamed(s.subjectFromRequest(r))
+}
+
+// userNamed resolves whatever a caller is known by -- a username, or an id --
+// to the account itself. Both are accepted because a subject reaches this
+// product as a session username, while the seeded administrator and this
+// product's own tests have historically used the id, and a control that
+// silently fails for one of them is the fault this function was written to fix.
+func (s *Server) userNamed(subject string) (domain.User, bool) {
+	subject = strings.TrimSpace(subject)
+	if subject == "" {
+		return domain.User{}, false
+	}
+	if user, ok := s.store.UserByUsername(subject); ok {
+		return user, true
+	}
+	return s.store.User(subject)
+}
+
 // mayDeclare is the check the moment a declaration is made: is this person
 // still on this group's list, and are they still working here. It is exported
 // to the rest of the package rather than to the API, because the declaration
@@ -136,7 +165,7 @@ func (s *Server) mayDeclare(group domain.ProtectionGroup, subject string) (bool,
 	if strings.TrimSpace(subject) == "" {
 		return false, "nobody is signed in"
 	}
-	user, ok := s.store.User(subject)
+	user, ok := s.userNamed(subject)
 	if !ok {
 		return false, fmt.Sprintf("%s is no longer an account in KloudView", subject)
 	}
@@ -144,21 +173,38 @@ func (s *Server) mayDeclare(group domain.ProtectionGroup, subject string) (bool,
 		return false, fmt.Sprintf("%s is disabled", subject)
 	}
 	for _, declarer := range group.Declarers {
-		if s.principalCovers(declarer, subject) {
+		if s.principalCovers(declarer, user.ID) {
 			return true, ""
 		}
 	}
 	return false, fmt.Sprintf("%s is not on %s's list of people who may declare a disaster", subject, group.Name)
 }
 
-// principalCovers reports whether a principal speaks for one person: the person
-// themselves, or a team they are a member of.
-func (s *Server) principalCovers(principal domain.Principal, subject string) bool {
+// principalCoversRequester reports whether a principal speaks for the person
+// making this request, under either identity they are known by.
+func (s *Server) principalCoversRequester(principal domain.Principal, r *http.Request) bool {
+	subject := s.subjectFromRequest(r)
+	if subject != "" && s.principalCovers(principal, subject) {
+		return true
+	}
+	if user, ok := s.userNamed(subject); ok {
+		return s.principalCovers(principal, user.ID)
+	}
+	return false
+}
+
+// principalCovers reports whether a principal speaks for one account: the
+// account itself, or a team it is a member of. userID is an account id, never a
+// username -- see signedInUser for why that distinction is load-bearing.
+func (s *Server) principalCovers(principal domain.Principal, userID string) bool {
+	if userID == "" {
+		return false
+	}
 	if principal.Kind == domain.PrincipalTeam {
 		team, ok := s.store.Team(principal.ID)
-		return ok && slices.Contains(team.MemberIDs, subject)
+		return ok && slices.Contains(team.MemberIDs, userID)
 	}
-	return principal.ID == subject
+	return principal.ID == userID
 }
 
 // ---- the gate on a write ----
@@ -180,9 +226,18 @@ func (s *Server) declarerChangeRefused(r *http.Request, before, after []domain.P
 		return fmt.Sprintf("changing who may declare a disaster needs the %s grant on %s, which is separate from editing the group",
 			domain.DeclareAuthority, protectionGroupResource)
 	}
-	subject := s.subjectFromRequest(r)
+	// Every identity this request could be on the list under: the name it
+	// signed in with, and the id of the account behind that name, which a
+	// declarer list is written in and which for an account made through the API
+	// is "user-" and a timestamp. Matching only one of the two is how this rule
+	// came to never fire.
+	//
+	// An unresolvable subject is not refused outright: it cannot be on a
+	// declarer list, which names accounts, and mayDeclare refuses it at the
+	// moment of a declaration for the same reason. There is no "add yourself
+	// and declare alone" for somebody who can never declare.
 	for _, principal := range added {
-		if !s.principalCovers(principal, subject) {
+		if !s.principalCoversRequester(principal, r) {
 			continue
 		}
 		if principal.Kind == domain.PrincipalTeam {

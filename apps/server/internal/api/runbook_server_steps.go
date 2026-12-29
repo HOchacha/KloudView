@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
 
 // Carrying out a server step.
@@ -23,6 +25,55 @@ import (
 // power state, finds it off, sends nothing, and proves the fence from the
 // readings. There is no second power cut, which matters because by then
 // somebody may have brought the server back up on purpose.
+
+// serverStepGrants is the grant each server step needs of the person who asks
+// for the procedure. Without this a procedure is a way round every one of
+// them: somebody refused at /fence starts a run that carries a power.fence step
+// and the power goes anyway, which would make the separate grant worth nothing.
+//
+// It is checked where the run is asked for, so the refusal arrives before
+// anything has happened, and again inside the step, because a run reaching the
+// engine by any other road must not be the exception.
+var serverStepGrants = map[string]string{
+	ServerStepPowerFenceGrant: powerFencingFence,
+	ServerStepAttestedGrant:   powerFencingRead,
+}
+
+// The two keys above, named so the map reads as the pairing it is.
+const (
+	ServerStepPowerFenceGrant = domain.ServerStepPowerFence
+	ServerStepAttestedGrant   = domain.ServerStepFenceAttested
+)
+
+// serverStepsRefused is why a person may not ask for this procedure, empty
+// where they may. Every server step the procedure holds is checked against the
+// grant it needs, over the scope of the targets the run would act on.
+func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, targetIDs []string) string {
+	for _, step := range runbook.Steps {
+		if step.Kind != domain.RunStepServer {
+			continue
+		}
+		grant, ok := serverStepGrants[step.Operation]
+		if !ok {
+			continue
+		}
+		if !s.authorizeAllTargets(r, powerFencingResource, grant, targetIDs) {
+			return fmt.Sprintf(
+				"%q in this procedure needs the %s:%s grant on every server it would act on. A procedure is not a way round a grant: somebody who may not cut a server's power directly may not cut it by starting a run",
+				step.Name, powerFencingResource, grant)
+		}
+	}
+	return ""
+}
+
+// subjectHoldsGrant answers the same question authorizeResourceTarget answers,
+// for a person named on a record rather than a person holding a request. The
+// engine has no request: it is advancing a run a sweep picked up, possibly on a
+// server that has restarted since the run was asked for.
+func (s *Server) subjectHoldsGrant(subject, resourceName, action, targetID string) bool {
+	paths, tags, ok := s.store.ResourceAccessContext(targetID)
+	return s.authorizeWithContext(subject, resourceName, action, store.AccessContext{Paths: paths, Tags: tags}, ok)
+}
 
 // serverStepTarget is the server a server step is about: the run's target. A
 // procedure runs against one node, so there is nothing to choose and nothing
@@ -81,6 +132,15 @@ func (s *Server) pollServerStep(run *domain.RunbookRun, step *domain.RunbookRunS
 // It is not retried, because the next thing to happen is a person reading what
 // was proven and what was not and deciding whether the replacement may start.
 func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, node domain.Resource, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	// The person who asked for this recovery, checked again here. The run was
+	// refused at the door without this grant; a run that reached the engine by
+	// any other road is refused here, because the power going is not something
+	// to find out about afterwards.
+	if !s.subjectHoldsGrant(run.RequestedBy, powerFencingResource, powerFencingFence, node.ID) {
+		step.Error = fmt.Sprintf("%s does not hold the %s:%s grant on %s, so this procedure may not cut its power",
+			run.RequestedBy, powerFencingResource, powerFencingFence, node.DisplayName())
+		return s.unknownStep(run, step, now, step.Error), true
+	}
 	controller, ok := s.store.PowerController(node.ID)
 	if !ok {
 		step.Error = fmt.Sprintf("%s has no management controller recorded, so its power cannot be cut from here. Two people's word is the other way to settle this", node.DisplayName())
@@ -116,7 +176,10 @@ func (s *Server) attestedStep(run *domain.RunbookRun, step *domain.RunbookRunSte
 	step.Evidence = body.Words
 	wanted := declared.Parameters["state"]
 	if body.Attested && wanted != "" {
-		for _, attestation := range body.Attestations {
+		// Only the words the verdict rests on. Reading the whole history here
+		// let one word that had run out, or one somebody had already corrected,
+		// block two live words that said exactly what the procedure asked for.
+		for _, attestation := range body.Counted {
 			if attestation.State != wanted {
 				body.Attested = false
 				step.Evidence = fmt.Sprintf("this procedure asks for %q, and %s says %q: %s",

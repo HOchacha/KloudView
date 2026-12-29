@@ -25,11 +25,17 @@ func authorityFixture(t *testing.T) *protectionFixture {
 	// The administrator this fixture's unnamed calls are made as. The rule
 	// binds them like everybody else, so they have to be a real account for a
 	// test to show it.
-	f.memory.PutUser(domain.User{ID: "admin", Username: "admin", DisplayName: "Admin", Status: "active"})
-	f.memory.PutUser(domain.User{ID: "kim", Username: "kim", DisplayName: "Kim", Status: "active"})
-	f.memory.PutUser(domain.User{ID: "lee", Username: "lee", DisplayName: "Lee", Status: "active"})
-	f.memory.PutUser(domain.User{ID: "park", Username: "park", DisplayName: "Park", Status: "active"})
-	f.memory.PutTeam(domain.Team{ID: "team-dba", Name: "DBA", MemberIDs: []string{"kim"}})
+	// Every account here has an id that is NOT its username, because that is
+	// what an account made through the API looks like: "user-" and a timestamp,
+	// while the person signs in as "kim". Reading one as the other is how the
+	// rule that nobody adds themselves came to never fire at all, and how the
+	// check at the moment of a declaration would have refused everybody. A
+	// fixture whose ids and usernames match cannot see either fault.
+	f.memory.PutUser(domain.User{ID: "user-100", Username: "admin", DisplayName: "Admin", Status: "active"})
+	f.memory.PutUser(domain.User{ID: "user-101", Username: "han", DisplayName: "Han", Status: "active"})
+	f.memory.PutUser(domain.User{ID: "user-102", Username: "seo", DisplayName: "Seo", Status: "active"})
+	f.memory.PutUser(domain.User{ID: "user-103", Username: "oh", DisplayName: "Oh", Status: "active"})
+	f.memory.PutTeam(domain.Team{ID: "team-dba", Name: "DBA", MemberIDs: []string{"user-101"}})
 
 	engine := f.server.access
 	// Somebody who may edit a group in every other way.
@@ -37,13 +43,13 @@ func authorityFixture(t *testing.T) *protectionFixture {
 		{Resource: "protection-groups", Action: "read"}, {Resource: "protection-groups", Action: "create"},
 		{Resource: "protection-groups", Action: "update"}, {Resource: "resources", Action: "read"},
 	}})
-	engine.PutBinding(access.Binding{ID: "binding-group-editor", SubjectID: "lee", RoleID: editor.ID, ScopeID: "scope-global"})
+	engine.PutBinding(access.Binding{ID: "binding-group-editor", SubjectID: "seo", RoleID: editor.ID, ScopeID: "scope-global"})
 	// And somebody who may also change who declares.
 	authority := engine.PutRole(access.Role{ID: "role-authority", Name: "Declare authority", Permissions: []access.Permission{
 		{Resource: "protection-groups", Action: "read"}, {Resource: "protection-groups", Action: "update"},
 		{Resource: "protection-groups", Action: domain.DeclareAuthority}, {Resource: "resources", Action: "read"},
 	}})
-	engine.PutBinding(access.Binding{ID: "binding-authority", SubjectID: "park", RoleID: authority.ID, ScopeID: "scope-global"})
+	engine.PutBinding(access.Binding{ID: "binding-authority", SubjectID: "oh", RoleID: authority.ID, ScopeID: "scope-global"})
 	return f
 }
 
@@ -61,13 +67,13 @@ func groupWithDeclarers(f *protectionFixture, declarers string) string {
 // who may rewrite every other field of a group may not touch this one.
 func TestChangingWhoMayDeclareIsASeparateGrantFromEditingTheGroup(t *testing.T) {
 	f := authorityFixture(t)
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"}`))
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`))
 
-	// lee may edit the group, and may not change its declarers. The name being
+	// seo may edit the group, and may not change its declarers. The name being
 	// added is somebody else's, so what is refused is the change and not the
 	// self-addition rule.
-	edit := groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"user","id":"lee"}`)
-	got := f.as("lee", http.MethodPut, "/api/v1/protection-groups/"+group.ID, edit)
+	edit := groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-102"}`)
+	got := f.as("seo", http.MethodPut, "/api/v1/protection-groups/"+group.ID, edit)
 	if got.Code != http.StatusForbidden {
 		t.Fatalf("a group editor changed the declarers: %d %s", got.Code, got.Body.String())
 	}
@@ -75,14 +81,14 @@ func TestChangingWhoMayDeclareIsASeparateGrantFromEditingTheGroup(t *testing.T) 
 		t.Fatalf("the refusal does not name the grant that is missing: %s", got.Body.String())
 	}
 	// The same editor may still change everything else about the group.
-	same := strings.Replace(groupWithDeclarers(f, `{"kind":"user","id":"kim"}`), "deposits", "deposits", 1)
+	same := strings.Replace(groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`), "deposits", "deposits", 1)
 	same = strings.Replace(same, `"rtoMinutes":120`, `"rtoMinutes":90`, 1)
-	if got := f.as("lee", http.MethodPut, "/api/v1/protection-groups/"+group.ID, same); got.Code != http.StatusOK {
+	if got := f.as("seo", http.MethodPut, "/api/v1/protection-groups/"+group.ID, same); got.Code != http.StatusOK {
 		t.Fatalf("a group editor could not change the recovery time: %d %s", got.Code, got.Body.String())
 	}
-	// And park, who has the grant, may change the list.
-	if got := f.as("park", http.MethodPut, "/api/v1/protection-groups/"+group.ID, edit); got.Code != http.StatusOK {
-		t.Fatalf("the authority grant did not let park change the declarers: %d %s", got.Code, got.Body.String())
+	// And oh, who has the grant, may change the list.
+	if got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID, edit); got.Code != http.StatusOK {
+		t.Fatalf("the authority grant did not let oh change the declarers: %d %s", got.Code, got.Body.String())
 	}
 }
 
@@ -91,11 +97,11 @@ func TestChangingWhoMayDeclareIsASeparateGrantFromEditingTheGroup(t *testing.T) 
 // they hold.
 func TestNobodyMayPutThemselvesOnTheDeclarerList(t *testing.T) {
 	f := authorityFixture(t)
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"}`))
-	got := f.as("park", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
-		groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"user","id":"park"}`))
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`))
+	got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-103"}`))
 	if got.Code != http.StatusForbidden {
-		t.Fatalf("park added park: %d %s", got.Code, got.Body.String())
+		t.Fatalf("oh added oh: %d %s", got.Code, got.Body.String())
 	}
 	if !strings.Contains(got.Body.String(), "yourself") {
 		t.Fatalf("the refusal does not say why: %s", got.Body.String())
@@ -103,7 +109,7 @@ func TestNobodyMayPutThemselvesOnTheDeclarerList(t *testing.T) {
 	// An administrator is nobody's exception. The whole control is worth
 	// nothing if the account everybody uses on the day can walk round it.
 	if got := f.call(http.MethodPut, "/api/v1/protection-groups/"+group.ID,
-		groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"user","id":"admin"}`)); got.Code != http.StatusForbidden {
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-100"}`)); got.Code != http.StatusForbidden {
 		t.Fatalf("the administrator added the administrator: %d %s", got.Code, got.Body.String())
 	}
 }
@@ -112,21 +118,21 @@ func TestNobodyMayPutThemselvesOnTheDeclarerList(t *testing.T) {
 // are in is adding yourself.
 func TestAddingATeamYouAreInIsAddingYourself(t *testing.T) {
 	f := authorityFixture(t)
-	f.memory.PutTeam(domain.Team{ID: "team-oncall", Name: "On call", MemberIDs: []string{"park", "lee"}})
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"}`))
-	got := f.as("park", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
-		groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"team","id":"team-oncall"}`))
+	f.memory.PutTeam(domain.Team{ID: "team-oncall", Name: "On call", MemberIDs: []string{"user-103", "user-102"}})
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`))
+	got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"team","id":"team-oncall"}`))
 	if got.Code != http.StatusForbidden {
-		t.Fatalf("park added a team park is in: %d %s", got.Code, got.Body.String())
+		t.Fatalf("oh added a team oh is in: %d %s", got.Code, got.Body.String())
 	}
 	if !strings.Contains(got.Body.String(), "team-oncall") && !strings.Contains(got.Body.String(), "On call") {
 		t.Fatalf("the refusal does not name the team: %s", got.Body.String())
 	}
 	// A team they are not in is somebody else's list and is allowed.
-	f.memory.PutTeam(domain.Team{ID: "team-net", Name: "Network", MemberIDs: []string{"lee"}})
-	if got := f.as("park", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
-		groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"team","id":"team-net"}`)); got.Code != http.StatusOK {
-		t.Fatalf("park could not add a team park is not in: %d %s", got.Code, got.Body.String())
+	f.memory.PutTeam(domain.Team{ID: "team-net", Name: "Network", MemberIDs: []string{"user-102"}})
+	if got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"team","id":"team-net"}`)); got.Code != http.StatusOK {
+		t.Fatalf("oh could not add a team oh is not in: %d %s", got.Code, got.Body.String())
 	}
 }
 
@@ -134,10 +140,10 @@ func TestAddingATeamYouAreInIsAddingYourself(t *testing.T) {
 // on-call rota must not need a second person to let them.
 func TestTakingYourselfOffTheListIsAllowed(t *testing.T) {
 	f := authorityFixture(t)
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"user","id":"park"}`))
-	if got := f.as("park", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
-		groupWithDeclarers(f, `{"kind":"user","id":"kim"}`)); got.Code != http.StatusOK {
-		t.Fatalf("park could not take park off the list: %d %s", got.Code, got.Body.String())
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-103"}`))
+	if got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`)); got.Code != http.StatusOK {
+		t.Fatalf("oh could not take oh off the list: %d %s", got.Code, got.Body.String())
 	}
 }
 
@@ -146,14 +152,14 @@ func TestTakingYourselfOffTheListIsAllowed(t *testing.T) {
 // has to be about this moment and not about the day the list was written.
 func TestWhoMayDeclareIsReadBackWithEachPersonsStandingNow(t *testing.T) {
 	f := authorityFixture(t)
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"user","id":"lee"},{"kind":"team","id":"team-dba"}`))
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-102"},{"kind":"team","id":"team-dba"}`))
 
 	// Lee leaves.
-	lee, _ := f.memory.User("lee")
-	lee.Status = "disabled"
-	f.memory.PutUser(lee)
+	seo, _ := f.memory.User("user-102")
+	seo.Status = "disabled"
+	f.memory.PutUser(seo)
 	// And somebody who was on the list is deleted outright.
-	if err := f.memory.DeleteUser("kim"); err != nil {
+	if err := f.memory.DeleteUser("user-101"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -172,11 +178,11 @@ func TestWhoMayDeclareIsReadBackWithEachPersonsStandingNow(t *testing.T) {
 	for _, declarer := range body.Declarers {
 		standing[declarer.ID] = declarer
 	}
-	if standing["kim"].MayDeclare || !strings.Contains(standing["kim"].Reason, "no longer") {
-		t.Fatalf("a deleted user reads as %+v", standing["kim"])
+	if standing["user-101"].MayDeclare || !strings.Contains(standing["user-101"].Reason, "no longer") {
+		t.Fatalf("a deleted user reads as %+v", standing["user-101"])
 	}
-	if standing["lee"].MayDeclare || !strings.Contains(standing["lee"].Reason, "disabled") {
-		t.Fatalf("a disabled user reads as %+v", standing["lee"])
+	if standing["user-102"].MayDeclare || !strings.Contains(standing["user-102"].Reason, "disabled") {
+		t.Fatalf("a disabled user reads as %+v", standing["user-102"])
 	}
 	// The team's one member is the deleted user, so the team can field nobody.
 	if standing["team-dba"].MayDeclare {
@@ -188,23 +194,23 @@ func TestWhoMayDeclareIsReadBackWithEachPersonsStandingNow(t *testing.T) {
 // list is not a person who may declare.
 func TestWhetherSomebodyMayDeclareIsCheckedAtTheMoment(t *testing.T) {
 	f := authorityFixture(t)
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"team","id":"team-dba"}`))
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"team","id":"team-dba"}`))
 	stored, ok := f.memory.ProtectionGroup(group.ID)
 	if !ok {
 		t.Fatal("no group")
 	}
 
-	if allowed, reason := f.server.mayDeclare(stored, "kim"); !allowed {
-		t.Fatalf("kim may not declare: %s", reason)
+	if allowed, reason := f.server.mayDeclare(stored, "han"); !allowed {
+		t.Fatalf("han may not declare: %s", reason)
 	}
-	// kim is also in team-dba, so the team covers them too.
-	if allowed, _ := f.server.mayDeclare(stored, "park"); allowed {
-		t.Fatal("park, who is on no list, may declare")
+	// han is also in team-dba, so the team covers them too.
+	if allowed, _ := f.server.mayDeclare(stored, "oh"); allowed {
+		t.Fatal("oh, who is on no list, may declare")
 	}
-	kim, _ := f.memory.User("kim")
-	kim.Status = "disabled"
-	f.memory.PutUser(kim)
-	allowed, reason := f.server.mayDeclare(stored, "kim")
+	han, _ := f.memory.User("user-101")
+	han.Status = "disabled"
+	f.memory.PutUser(han)
+	allowed, reason := f.server.mayDeclare(stored, "han")
 	if allowed {
 		t.Fatal("a disabled user may still declare")
 	}
@@ -217,16 +223,16 @@ func TestWhetherSomebodyMayDeclareIsCheckedAtTheMoment(t *testing.T) {
 // what an examiner asks about first.
 func TestEveryChangeToTheDeclarerListIsAudited(t *testing.T) {
 	f := authorityFixture(t)
-	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"kim"}`))
-	if got := f.as("park", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
-		groupWithDeclarers(f, `{"kind":"user","id":"kim"},{"kind":"user","id":"lee"}`)); got.Code != http.StatusOK {
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`))
+	if got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-102"}`)); got.Code != http.StatusOK {
 		t.Fatalf("change = %d %s", got.Code, got.Body.String())
 	}
 	body := f.call(http.MethodGet, "/api/v1/audit-events?limit=200", "").Body.String()
 	if !strings.Contains(body, domain.AuditDeclareAuthority) {
 		t.Fatalf("no authority change in the audit log: %s", body)
 	}
-	if !strings.Contains(body, "declarers") || !strings.Contains(body, "lee") {
+	if !strings.Contains(body, "declarers") || !strings.Contains(body, "user-102") {
 		t.Fatalf("the audit record does not say what changed: %s", body)
 	}
 }
@@ -235,12 +241,12 @@ func TestEveryChangeToTheDeclarerListIsAudited(t *testing.T) {
 // list could be written on the way in and never changed again.
 func TestCreatingAGroupWithDeclarersNeedsTheGrant(t *testing.T) {
 	f := authorityFixture(t)
-	got := f.as("lee", http.MethodPost, "/api/v1/protection-groups", groupWithDeclarers(f, `{"kind":"user","id":"kim"}`))
+	got := f.as("seo", http.MethodPost, "/api/v1/protection-groups", groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`))
 	if got.Code != http.StatusForbidden {
 		t.Fatalf("a group editor created a group with declarers: %d %s", got.Code, got.Body.String())
 	}
 	// With no declarers it is an ordinary group, and an editor may create it.
-	if got := f.as("lee", http.MethodPost, "/api/v1/protection-groups", groupWithDeclarers(f, "")); got.Code != http.StatusCreated {
+	if got := f.as("seo", http.MethodPost, "/api/v1/protection-groups", groupWithDeclarers(f, "")); got.Code != http.StatusCreated {
 		t.Fatalf("a group editor could not create a group with no declarers: %d %s", got.Code, got.Body.String())
 	}
 }

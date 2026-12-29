@@ -57,9 +57,16 @@ type fenceAttestationBody struct {
 	// ExpiresAt is when the pair stops counting: the earlier of the two words,
 	// because a pair is only as fresh as its oldest half.
 	ExpiresAt time.Time `json:"expiresAt"`
-	// Attestations is the words themselves, so a later screen can show what
-	// each person checked and not only that somebody did.
+	// Attestations is every word given for this run and this server, so a later
+	// screen can show what each person checked and not only that somebody did.
+	// It includes words that have run out and ones somebody corrected: it is
+	// the history, not the verdict.
 	Attestations []domain.FenceAttestation `json:"attestations"`
+	// Counted is the subset this verdict rests on -- the live, newest word from
+	// each person. Anything deciding whether these words are enough reads this
+	// and never Attestations, or one word that ran out an hour ago will block
+	// two that are good.
+	Counted []domain.FenceAttestation `json:"counted"`
 	// Validity is how long one word counts for, so a console can say it
 	// without a number of its own.
 	ValiditySeconds int `json:"validitySeconds"`
@@ -169,6 +176,7 @@ func (s *Server) attestationBody(runID, nodeID string) fenceAttestationBody {
 		Attested: verdict.Attested, Proven: verdict.Proven, Words: verdict.Words,
 		By: by, Expired: verdict.Expired, ExpiresAt: verdict.ExpiresAt,
 		Attestations:    items,
+		Counted:         verdict.Counted,
 		ValiditySeconds: int(domain.FenceAttestationValidity / time.Second),
 		Wanted:          domain.FenceAttestationsWanted,
 	}
