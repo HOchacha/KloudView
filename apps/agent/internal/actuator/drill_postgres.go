@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/user"
 	"strconv"
 	"strings"
 	"time"
@@ -212,33 +211,23 @@ func orEmptyWord(value string) string {
 // something that is not this process -- the next start of this actuator, after
 // a host was killed mid-drill, is exactly that case.
 func (h *hostOps) startDrillCluster(ctx context.Context, drill DeclaredDrill) error {
-	if h.drills.systemdRun == "" {
-		return errors.New("this host has no systemd-run, so the restored cluster could not be held to the share of the host the drill declares")
-	}
-	account, err := user.Lookup(drill.Account)
+	args, err := h.drillLaunch(drill, drillUnitCluster, "cluster")
 	if err != nil {
-		return fmt.Errorf("there is no account called %q on this host: %w", clip(drill.Account), err)
+		return err
 	}
-	args := []string{
-		"--quiet", "--collect",
-		"--unit=" + h.drillClusterUnit(drill),
-		"--uid=" + account.Uid, "--gid=" + account.Gid,
+	args = append(args,
 		// A throwaway cluster is shut down the fast way. SIGQUIT is
 		// PostgreSQL's immediate shutdown, and nothing here needs the clean
-		// one: the whole data directory is removed a moment later. It is also
-		// why LimitCORE is in drillUnitProperties.
+		// one: the whole data directory is removed a moment later.
 		"--property=KillSignal=SIGQUIT",
 		"--property=TimeoutStopSec=60",
 		"--property=Restart=no",
-		// And it may not dump core. A service accepts the limit; a scope does
-		// not, which is why this is here and not in drillUnitProperties.
-		"--property=LimitCORE=0",
-	}
-	args = append(args, drillUnitProperties(drill.Limits)...)
-	args = append(args, "--", drill.PostgresBinary(), "-D", drill.DataDir())
+	)
+	program := []string{drill.PostgresBinary(), "-D", drill.DataDir()}
 	for _, setting := range drillSettings(drill) {
-		args = append(args, "-c", setting)
+		program = append(program, "-c", setting)
 	}
+	args = append(args, h.drillProgram(program[0], program[1:]...)...)
 	if _, err := h.run(ctx, h.drills.systemdRun, args...); err != nil {
 		return fmt.Errorf("the restored cluster would not start: %v", err)
 	}

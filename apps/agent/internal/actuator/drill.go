@@ -382,6 +382,13 @@ func drillDirectoryReady(drill DeclaredDrill) string {
 		return fmt.Sprintf("%s has %s free and the drill allows a restore of up to %s",
 			drill.Directory, bytesText(free), bytesText(drill.MaxBytes))
 	}
+	// The tool's own configuration, read at install time rather than found out
+	// during a restore: an option in it that could send the restore outside the
+	// drill directory is something an operator can still fix while they are
+	// writing the declaration.
+	if reason := refuseDrillConfiguration(drill); reason != "" {
+		return reason
+	}
 	if drill.Restores() {
 		for _, binary := range drillPostgresBinaries {
 			path := filepath.Join(drill.BinDir, binary)
@@ -457,55 +464,6 @@ func bytesText(bytes int64) string {
 		exponent++
 	}
 	return fmt.Sprintf("%.1f %s", value, []string{"B", "KiB", "MiB", "GiB", "TiB"}[exponent])
-}
-
-// runningDataDirectories are the data directories of the database servers
-// running on this host, read from each process's own command line. It is how
-// "not a mount production uses" is answered with something rather than with a
-// guess: a drill directory on the same filesystem as a live cluster's data is
-// a restore that can fill the disk production writes to.
-//
-// What it cannot see is said rather than left to be inferred: a server whose
-// data directory is not on its command line -- the usual case on a host that
-// sets PGDATA in the environment instead -- is not in this list, and a drill
-// beside it is not refused.
-func runningDataDirectories() []string {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil
-	}
-	found := []string{}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		if _, err := strconv.Atoi(entry.Name()); err != nil {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
-		if err != nil {
-			continue
-		}
-		argv := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
-		if len(argv) == 0 {
-			continue
-		}
-		switch filepath.Base(argv[0]) {
-		case "postgres", "postmaster", "mysqld", "mariadbd":
-		default:
-			continue
-		}
-		for i, arg := range argv {
-			switch {
-			case arg == "-D" && i+1 < len(argv):
-				found = appendUnique(found, argv[i+1])
-			case strings.HasPrefix(arg, "--datadir="):
-				found = appendUnique(found, strings.TrimPrefix(arg, "--datadir="))
-			}
-		}
-	}
-	slices.Sort(found)
-	return found
 }
 
 func appendUnique(list []string, value string) []string {

@@ -727,9 +727,22 @@ Before anything is written, the drill is refused unless all of this holds:
   reaches one by another name. A restore that filled production's disk would
   take production down. This is the check that caught a real neighbour while
   this feature was being built.
+- Every running database's data directory could be **determined**. Each
+  `postgres`, `postmaster`, `mysqld` and `mariadbd` is placed from the process
+  itself -- an absolute `-D` or `--datadir` off its command line, else an
+  absolute `PGDATA` out of its environment, else its working directory, and each
+  candidate has to prove itself by holding a `PG_VERSION` or an `ibdata1` before
+  it is believed. One that cannot be placed **refuses the drill** and says which
+  pid it was: an unplaceable database is a database this check looked at and did
+  not see, and a drill is not started beside one.
 - The directory is not one a declared cluster uses as its socket directory, and
   not another drill's. Those two are refused at declaration time, before the
   file is ever acted on.
+- The declared `configPath`, and any `conf.d/*.conf` beside it, set **none of
+  the restore options that can reach outside the drill directory** (next
+  section), and the file is not writable by anybody but its owner. A
+  configuration that can aim the restore is refused by name, file and line
+  rather than overridden quietly.
 - There is enough free space on that filesystem for the drill's own `maxBytes`.
 - This host is not holding any unit fenced. A host in the middle of an incident
   is not a host to start a restore on. Whether this group's copies are the only
@@ -739,17 +752,181 @@ Before anything is written, the drill is refused unless all of this holds:
   An unreadable reading does not refuse — a kernel without pressure accounting
   is not a kernel under pressure.
 
-While it runs: every stage runs in a transient unit with the declared
-`CPUQuota`, `IOWeight` and `MemoryMax`, as the declared unprivileged account.
-The restore stages run as scopes, the restored cluster as a service — a service
-outlives the request that started it and can be stopped by a later process,
-which is what makes the clean-up possible after a crash.
+While it runs: **every stage runs in a transient systemd service** with the
+declared `CPUQuota`, `IOWeight` and `MemoryMax`, as the declared unprivileged
+account. A service rather than a scope, for two reasons. It outlives the request
+that started it and can be stopped by a later process, which is what makes the
+clean-up possible after a crash. And systemd refuses every execution and
+sandboxing property on a scope — `Unknown assignment: ProtectSystem=strict` — so
+a stage that ran as one would have no filesystem protection at all, which is
+what the next section but one is about. `systemd-run --pipe --wait` keeps the
+program's output and its exit code, both of which the drill's record is built
+from.
+
+#### Every restore option that can reach outside the drill directory
+
+A declared `configPath` is often production's own file, and pgBackRest reads
+options out of it, out of `conf.d` beside it, and out of the environment. An
+option set there and not on the command line is an option production chose. So
+every option of `restore` that can write outside the target, delete something,
+start something or change recovery is **either set explicitly on the command
+line or refused in the configuration** — never left to a default and never left
+to a file. The table is in `drill_options.go`, the command line is built from
+it, and a test reads the tool's own option list back and fails on one the table
+does not name.
+
+Set on the command line, in this order:
+
+| Option | Set to | What it would do otherwise |
+|---|---|---|
+| `--config` | the declared `configPath`, or `/dev/null` | the tool's own default, `/etc/pgbackrest/pgbackrest.conf` |
+| `--config-path` | the drill directory | the base path the other configuration paths are derived from |
+| `--config-include-path` | `<dir>/conf.d` | `/etc/pgbackrest/conf.d`, read after the main file |
+| `--stanza` | the declared stanza | which cluster in the repository is restored |
+| `--pg1-path` | `<dir>/data` | where the data directory is written |
+| `--tablespace-map-all` | `<dir>/tblspc` | **every tablespace goes back to the path it had in production** |
+| `--link-all` | `n` | restores the data directory's symbolic links pointing at production's paths — the write-ahead log directory and the configuration files among them |
+| `--delta` | `n` | **overwrites and removes whatever is already at a path it restores to**, which is how a restore aimed at production replaces it |
+| `--force` | `n` | restores over a directory that already holds a cluster |
+| `--type` | `default` | `standby` makes the restored cluster a standby; `preserve` leaves production's own recovery settings in place |
+| `--archive-mode` | `off` | the tool's default is `preserve`, which leaves the restored cluster archiving into the live repository |
+| `--set` | the label the record names | which copy the record is about |
+| `--cmd` | the declared binary | the program written into the restored cluster's `restore_command`, which that cluster runs for every segment of log it fetches |
+| `--lock-path` | `<dir>/lock` | `/tmp/pgbackrest`, shared with production's own runs |
+| `--log-path` | `<dir>/log` | where the log naming every restored file is written |
+| `--allow-root` | `n` | the tool's own default allows running as root |
+| `--log-level-console`, `--log-level-file` | `detail` | what a failed drill's reason is made of |
+
+Refused in the configuration — a drill whose `configPath` or `conf.d` sets one
+of these is refused by option, file and line, with what it does and the
+suggestion to give the drill a configuration file of its own:
+
+| Option | What it does |
+|---|---|
+| `tablespace-map` | sends one named tablespace to a path of its own, and takes precedence over `tablespace-map-all` |
+| `link-map` | sends one named link to a path of its own |
+| `recovery-option` | writes any setting at all into the restored cluster's `postgresql.auto.conf`, `restore_command` and `archive_cleanup_command` included, each a program that cluster runs |
+| `target`, `target-action`, `target-exclusive`, `target-timeline` | where recovery stops, and what the cluster does when it gets there — `promote` included |
+| `db-include`, `db-exclude` | restore only some of the databases, so a drill could pass on a copy missing the one that matters |
+| `cmd-ssh` | names the program run to reach a repository on another host |
+| `repo-s3-process-cmd` | names a program run on this host to obtain the repository's credentials |
+| `pg-version-force` | restores the copy as a different major version from the one it was taken from |
+
+Named and neither set nor refused, because they run on the **repository** host
+and not this one: `repo-host-cmd`, `repo-host-config`, `repo-host-config-path`,
+`repo-host-config-include-path`. A repository host is not a host this drill
+restores onto; what runs there is that host's own business. They are in the
+table so that a reader of it sees the whole option list rather than a filtered
+one.
+
+Two more things that are configuration and do not look like it:
+
+- **The environment.** pgBackRest reads `PGBACKREST_<OPTION>` for every option
+  it has, and restic has no configuration file at all — its configuration *is*
+  the environment, and `RESTIC_PASSWORD_COMMAND` names a program it runs. A
+  transient service does not inherit the caller's environment, but it does
+  inherit the **service manager's** (`DefaultEnvironment=`, `systemctl
+  set-environment`), which is a thing an operator can set and forget. So every
+  program a drill runs is started through `env -i`, with `LC_ALL=C`, `LANG=C`
+  and `PATH=/usr/bin:/bin` and nothing else, and the drill is refused on a host
+  with no `env` to start it with. A test reads the whole argv back and fails if
+  any program is reached without it.
+- **Who can write the configuration file.** A `configPath` whose mode has the
+  group or other write bit set is refused. An option this product sets on the
+  command line is not an option somebody else can set in a file it reads.
+
+restic is held the same way: the repository and the key come from the declared
+files, `--no-cache`, `--no-lock` and an explicit `--cache-dir` inside the drill
+directory are on the command line, and the environment is the same `env -i`.
+Nothing about a restic restore is taken from a file the drill did not name.
+
+#### The barrier that does not depend on arguments
+
+Fixes to arguments and configuration are fixes to what the tool is *asked* to
+do. A restore program is a program running as a chosen account on a bank's
+data, and the last line is not an argument. Every stage — the repository read,
+the restore, the restored cluster, the probes — runs in a transient service
+carrying:
+
+| Property | What it means |
+|---|---|
+| `ProtectSystem=strict` | the **whole filesystem is read-only**, `/usr`, `/etc`, `/var` and everything else |
+| `ReadWritePaths=<dir>` | except the drill's own directory |
+| `InaccessiblePaths=-<data directory>` | and every data directory a database on this host is running out of is not merely read-only but **absent**, one property per directory |
+| `PrivateTmp=yes` | `/tmp` and `/var/tmp` are the unit's own and go when it does |
+| `PrivateDevices=yes` | no block device at all, so a raw write to the disk production is on is not available either |
+| `ProtectHome`, `ProtectProc=invisible`, `ProtectKernel{Tunables,Modules,Logs}`, `ProtectControlGroups`, `ProtectClock`, `ProtectHostname` | the rest of the host |
+| `NoNewPrivileges=yes`, `CapabilityBoundingSet=`, `RestrictSUIDSGID`, `RestrictNamespaces`, `RestrictRealtime`, `LockPersonality`, `RemoveIPC`, `KeyringMode=private` | no capability, and no way to acquire one |
+| `SystemCallFilter=~@mount @swap @reboot @module @debug @raw-io @obsolete` | no mounting its way out, no raw I/O |
+| `UMask=0077`, `LimitCORE=0` | what it writes, and what it may not dump |
+| `PrivateNetwork=yes`, `RestrictAddressFamilies=AF_UNIX` | **the restored cluster only**: a network namespace of its own with nothing in it |
+| `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `ProcSubset=pid` | **a tool only**: a repository can be on another host, so the three families that reach one stay and the rest go |
+| `StandardOutput=append:<dir>/log/cluster.log` | the restored cluster's log is about customer data, and the journal outlives the drill |
+
+`TestLiveDrillBarrierAloneKeepsARestoreOutOfProduction` is the proof that this
+holds on its own. It takes the argument list as it was **before** any of the
+above — `--pg1-path` and nothing else — adds production's own configuration
+with `delta=y`, `force=y`, `link-all=y` and two `recovery-option`s, and runs it
+inside the barrier. Measured: the restore stops at its first write outside the
+drill directory with `ERROR: [050]: unable to acquire lock on file
+'.../lock/ledger-restore-1.lock': Read-only file system`, production's
+tablespaces and write-ahead log directory are byte for byte what they were, and
+a probe in the same unit cannot list production's data directory (`Permission
+denied`) or write into its tablespace (`Read-only file system`).
+
+**What the barrier still allows**, and these are the reasons the argument and
+configuration work above is not redundant:
+
+- **Anything inside the drill directory.** That is where the copy of customer
+  data is, and `ReadWritePaths` has to include it.
+- **Reading the repository.** A tool keeps `AF_INET`, so a repository on
+  another host is reachable — and so is anything else that answers on a
+  network. A repository on a host that has been taken over is not a case this
+  stops.
+- **Reading the rest of the filesystem.** Read-only is not unreadable. A
+  restore tool can read `/etc`, and a configuration refused above is refused
+  because of that, not in spite of it.
+- **Running whatever the restored `postgresql.auto.conf` names**, inside the
+  sandbox. `restore_command` is a program; the barrier decides where it can
+  write, not whether it runs.
+- **Taking the host's CPU and I/O** up to the declared `CPUQuota`, `IOWeight`
+  and `MemoryMax`, which are limits and not an absence.
+- **A kernel without the properties.** systemd 229 or so is where most of these
+  arrived. This product does not check the version: a property systemd does not
+  know makes `systemd-run` fail, which fails the drill, which is the honest
+  answer rather than a drill that silently ran unprotected.
+
+#### Where a restore is allowed to put things, proved after it
+
+Setting the options above decides where the tool was *told* to put things. The
+`paths-inside-the-drill` check is read **after the restore and before the
+database is started**, and decides where it actually did.
+
+It walks the restored data directory and the drill's tablespace directory,
+resolves every symbolic link it finds — a relative one against the directory it
+is in — and reports any that resolves outside the drill directory. `pg_tblspc`
+is read directly as well as walked, because that is the one whose entries are
+links by construction and the one a tablespace map gets wrong. A link that
+leaves the drill **fails the drill at that point**: the cluster is never
+started, so nothing follows a link into production's tablespace and writes
+recovery into it. The check names up to eight offending links by their path
+relative to the drill directory and says how many there were in all.
+
+This is where the first of the five fixes lands. Before it, the restore named
+`--pg1-path` and nothing else, and pgBackRest did exactly what it is documented
+to do: `INFO: remap data directory to '<dir>/data'`, then `DETAIL: check
+'<production>/ts1/PG_17_202406281' exists` — every tablespace back at its
+production path. Measured against the fixture, that restore stopped only
+because the production tablespace was not empty (`ERROR: [040]: unable to
+restore to path ... because it contains files  HINT: try using --delta if this
+is what you intended`), and `delta=y` is in production's own configuration.
 
 The restored cluster is started from `<binDir>/postgres` with every setting on
 the command line, which beats the `postgresql.conf` the restore brought with it
 from production:
 
 ```
+data_directory=<dir>/data external_pid_file=
 listen_addresses=         ssl=off                unix_socket_directories=<dir>/sock
 unix_socket_group=        unix_socket_permissions=0700
 archive_mode=off          archive_command=       archive_cleanup_command=
@@ -758,7 +935,26 @@ shared_preload_libraries= session_preload_libraries= local_preload_libraries=
 max_logical_replication_workers=0                autovacuum=off
 recovery_target=immediate recovery_target_action=pause
 hba_file=<dir>/pg_hba.conf                       ident_file=<dir>/pg_ident.conf
+log_directory=<dir>/log   log_statement=none     log_min_duration_statement=-1
+recovery_target_timeline=current
 ```
+
+**`data_directory` is on that list and it matters more than it looks.**
+PostgreSQL lets `postgresql.conf` set `data_directory`, and a cluster started
+with `-D` on a file that sets it runs out of the directory the *file* names —
+that is the Debian and Ubuntu layout, where `postgresql.conf` lives in `/etc`
+and names `/var/lib/postgresql/...`. A restore brings production's
+`postgresql.conf` with it. Without `data_directory` on the command line, a
+drill on such a host would start the restored cluster **on production's data
+directory**. `external_pid_file` is there for the smaller version of the same
+thing: production's file names a path in `/run`, and a drill that wrote it
+would have production's own tooling reading a drill's pid.
+
+`archive_library` is deliberately **not** set. It is the newer form of
+`archive_command` and would close that gap on PostgreSQL 15 and later — but it
+does not exist on 13 and 14, where an unknown setting on the command line stops
+the postmaster from starting at all. `archive_mode=off` already stops the
+library being called, which is the whole of what setting it would buy.
 
 It is given its own `pg_hba.conf` holding one `local` line trusting the declared
 role, and an empty `ident_file`, so the production file's `host` lines reach
@@ -770,9 +966,9 @@ cluster fetches its log with into that file; a drill that rewrote or emptied it
 would leave a cluster that can never reach a consistent point, which would read
 as a failed restore of a sound backup. Whatever production put in that file —
 `primary_conninfo` included — is therefore still in the restored directory, and
-is beaten on the command line rather than removed, which is why the thirteen
-settings are read back out of the running cluster afterwards. Thirteen of those settings are then **read back out of the running
-cluster** and compared with what it was told; a cluster that is not what it was
+is beaten on the command line rather than removed, which is why they
+are read back out of the running cluster afterwards. **Seventeen of those
+settings are read back out of the running cluster** and compared with what it was told; a cluster that is not what it was
 told to be fails the drill before a single declared check is counted.
 
 **What is disabled, and what cannot be.**
@@ -795,14 +991,17 @@ process's memory into `/var/crash`. The clean-up read the drill directory back
 and correctly reported it empty; the restored data was outside it, in a file
 nothing in this product looks at and nothing in this product put there.
 
-The limit is in two places because it has to be, not because that reads
-neatest. The restored cluster is a transient **service** and carries
-`LimitCORE=0` itself. A stage runs in a transient **scope**, and systemd
-refuses an execution property on one — `Unknown assignment: LimitCORE=0` — so a
-scope inherits the actuator's own limit instead, which the drill sets to zero
-before anything of the copy is on the host. The record says which of those
-happened, under `disabled`. A host that will not take the limit does not lose
-its drill over it; what it means is said rather than hidden.
+`LimitCORE=0` is on every one of the drill's units, which it can be now that
+every stage is a transient **service**: systemd refuses an execution property
+on a scope — `Unknown assignment: LimitCORE=0` — which is one of the reasons
+nothing here runs as one any more. The drill also sets the actuator's own
+`RLIMIT_CORE` to zero before anything of the copy is on the host, so a child
+started some other way inherits it too. The record says what held, under
+`disabled`, along with the sentence naming the sandbox: *the restore and the
+cluster ran in transient services with every filesystem read-only except
+`<dir>`, /tmp and /var/tmp their own, no block device, no capability, and no
+access at all to `<each data directory>`; the cluster also had a network
+namespace of its own with nothing in it.*
 
 What **cannot** be disabled, and is a known limit:
 
@@ -821,15 +1020,19 @@ What **cannot** be disabled, and is a known limit:
 - **Scheduled jobs inside the database**, if any product puts them there
   (pg_cron keeps its schedule in a table and needs preloading, so it does not
   start here; something else might). Nothing proves the general case.
-- **A database started with a relative `-D`.** The filesystem check resolves
-  each data directory it read out of `/proc` to a device. A cluster started
-  with a relative path gives a relative answer, which cannot be resolved from
-  here — this process's working directory is not that one's — so **that cluster
-  is not compared at all**. A drill on the same filesystem as such a cluster
-  would not be refused. This is a real gap and not a safe failure: it is
-  narrow, because every packaged unit starts PostgreSQL with an absolute `-D`,
-  and a hand-started cluster on a bank's host is a thing to find for other
-  reasons too, but it is the one case where this check looks and does not see.
+- **A database this host cannot place at all.** A cluster started with a
+  relative `-D` used to be skipped by the filesystem check, which meant a drill
+  on the same filesystem as one was not refused: the check looked and did not
+  see. It is now read from the process itself — PostgreSQL's postmaster chdirs
+  into its data directory, so `/proc/<pid>/cwd` *is* the answer for a relative
+  `-D`, and an absolute `PGDATA` in `/proc/<pid>/environ` answers for a
+  `mysqld` — and each candidate has to hold a `PG_VERSION` or an `ibdata1`
+  before it is believed. What is left is a process this product can see is a
+  database and cannot place: a `/proc` entry it may not read, or a data
+  directory that holds neither marker. **That refuses the drill** and names the
+  pid. The limit that remains is the refusal itself: an operator with a
+  database this host cannot place has to start it with an absolute `-D` or stop
+  it before a drill will run.
 - **The data itself is real customer data.** It is restored with the account's
   own umask into a 0700 directory under a root-owned 0710 one, no copy is made
   of it, and nothing of its content is in the record, the logs or the console:
@@ -843,7 +1046,8 @@ What **cannot** be disabled, and is a known limit:
 |---|---|---|
 | `restore-succeeded` | The tool exited zero and wrote the files. | That the files are a working database. |
 | `cluster-started` | The restored cluster opened its own socket and answered. | That an application works against it. |
-| `isolated-from-production` | Thirteen settings read back out of the running cluster are what it was told. | That nothing was reachable before it started. |
+| `paths-inside-the-drill` | Every symbolic link in the restored data and in `pg_tblspc` resolves inside the drill directory. Read before the database is started. | That the copy is complete, or that the restore wrote nothing elsewhere on its way — only that what it left behind points nowhere else. |
+| `isolated-from-production` | Seventeen settings read back out of the running cluster are what it was told, `data_directory` and `external_pid_file` among them. | That nothing was reachable before it started. |
 | `answers-a-query` | The catalogue and the write-ahead log agree enough to answer. | That every table in it is sound. |
 | `system-identifier-matches` | This copy is of the cluster the drill is declared for. | That it is the newest copy of it. |
 | `recovery-finished` | Recovery reached its target and the cluster came out of it. | That no write-ahead log after that point exists. |
@@ -890,16 +1094,20 @@ data still live on the host.
 
 #### Proving a drill
 
-The live tests in `live_drill_test.go` are skipped unless `KV_DRILL_LIVE` names
-a fixture root and the test runs as root. The fixture is not product code. What
-it has to contain:
+The live tests in `live_drill_test.go`, `live_drill_isolation_test.go` and
+`live_drill_barrier_test.go` are skipped unless `KV_DRILL_LIVE` names a fixture
+root and the test runs as root. The fixture is not product code. What it has to
+contain:
 
 | Path under the root | What it is |
 |---|---|
-| `tools/bin` | `pgbackrest`, `restic`, `postgres`, `initdb`, `pg_ctl`, world-readable, with `tools/lib` for any libraries they need. |
-| `src` | A source PostgreSQL cluster, owned by the drill account, whose `postgresql.conf` looks like production's: archiving on, a real `archive_command`, an `archive_cleanup_command`, a `recovery_end_command`, its own port and socket directory. |
+| `tools/bin` | `pgbackrest`, `restic`, `postgres`, `initdb`, `pg_ctl`, world-readable, with `tools/lib` (including `lib/postgresql`, the module directory) and `tools/share` (`postgres.bki` and the rest) for what they need. |
+| `src` | A source PostgreSQL cluster, owned by the drill account, **running**, whose `postgresql.conf` looks like production's: archiving on, a real `archive_command`, an `archive_cleanup_command`, a `recovery_end_command`, `shared_preload_libraries`, `data_directory`, `external_pid_file`, `log_directory`, its own port and socket directory. |
+| `wal` | `src`'s write-ahead log directory, **outside** the data directory, reached by the `pg_wal` symlink `initdb -X` makes. |
+| `ts1`, `ts2` | Two tablespace directories of `src`, at the paths a restore would put them back at. These are the production paths a drill must not touch: the tests take a sha256 of every file under them and under `wal` before and after. |
 | `repo` | A pgBackRest repository with a full backup of `src`. |
 | `pgbackrest.conf` | Its configuration, with `lock-path`, `log-path` and `spool-path` the drill account can write, and `pg1-user=postgres`. |
+| `pgbackrest-prod.conf` | A second configuration shaped like production's: `delta=y`, `force=y`, `link-all=y`, `archive-mode=preserve`, a `tablespace-map` aimed at `ts1`, and a `[global:restore]` section with two `recovery-option`s and `target-action=promote`. Two tests use it: one that this product refuses it, one that the barrier holds a restore that carries it. |
 | `restic`, `restic-repository`, `restic-password`, `files` | A restic repository with a snapshot of `files`. |
 | `drill` | The drill directory, root-owned, 0700, **on a filesystem of its own** — a loop-mounted image stands in for the volume a real host gives it. |
 | `system-identifier` | What `pg_control_system()` said of `src`. |
@@ -907,6 +1115,16 @@ it has to contain:
 
 The account the tests restore as is `kv-drdrill-acct`, created as a system
 account with no home and no shell.
+
+What the live tests then prove, beyond the earlier cases: that a full drill
+leaves `ts1`, `ts2` and `wal` **byte for byte** as they were while production
+is running on them; that `pgbackrest-prod.conf` is refused by option, file and
+line; that the restored cluster reads back `data_directory`,
+`external_pid_file`, `log_directory`, `shared_preload_libraries`,
+`listen_addresses` and the rest as the drill's and not as production's file
+said, with production's own pid file untouched; and that the barrier alone,
+with the isolating arguments taken away, stops the restore at its first write
+outside the drill directory.
 
 ## What the DBA grants
 

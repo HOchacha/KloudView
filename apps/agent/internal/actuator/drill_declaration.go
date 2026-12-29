@@ -170,6 +170,30 @@ func (d DeclaredDrill) DataDir() string { return filepath.Join(d.Directory, "dat
 // statements about customer data.
 func (d DeclaredDrill) LogDir() string { return filepath.Join(d.Directory, "log") }
 
+// TablespaceDir is where every tablespace the copy carries is restored, one
+// directory per tablespace, named by the tool. A backup records the path each
+// tablespace had in production and the tool puts it back there unless it is
+// told otherwise, so this is the telling: it is inside the drill directory and
+// is removed with it.
+func (d DeclaredDrill) TablespaceDir() string { return filepath.Join(d.Directory, "tblspc") }
+
+// LockDir is where the restore tool keeps its own lock files. pgBackRest's own
+// default is /tmp/pgbackrest, which a drill does not write to.
+func (d DeclaredDrill) LockDir() string { return filepath.Join(d.Directory, "lock") }
+
+// ConfigIncludeDir is the directory the restore tool is told to read extra
+// configuration from. It is created empty and stays empty: the point of naming
+// it is that the tool's own default, /etc/pgbackrest/conf.d, is not read, so no
+// file an operator forgot about can put an option back.
+func (d DeclaredDrill) ConfigIncludeDir() string { return filepath.Join(d.Directory, "conf.d") }
+
+// DrillDirectories is every directory a drill makes inside its own, in the
+// order it makes them. One list, so a directory added here is created,
+// permissioned and removed without a second place to remember.
+func (d DeclaredDrill) DrillDirectories() []string {
+	return []string{d.DataDir(), d.SocketDir(), d.LogDir(), d.TablespaceDir(), d.LockDir(), d.ConfigIncludeDir()}
+}
+
 // PostgresBinary is the server this drill starts what it restored with. It
 // comes from the declaration's binDir because a backup restores under the
 // major version it was taken from and a host may hold several, so there is no

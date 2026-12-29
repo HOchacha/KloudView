@@ -46,8 +46,19 @@ const drillReadDataSubset = "5%"
 // customer data is a copy of something. It also means a drill does not need a
 // home directory at all, which an account that exists only to run drills
 // should not have.
+//
+// --no-lock is the restic half of "a drill does not write to the repository it
+// restores from". restic takes a lock on the repository for a read as well as
+// for a write -- `snapshots`, `ls`, `check` and `restore` all do -- and a lock
+// is a file written into the repository. The repository is a live backup
+// repository, and a drill that writes into it has reached outside its own
+// directory by the tool's own design. Measured: with the repository read-only,
+// a `restic snapshots` without this retried the lock write silently until it
+// was killed, which is how this was found at all. A drill reads a copy; it
+// never takes a lock on the thing production depends on, and because it never
+// writes, there is nothing for a lock to protect.
 func resticArguments(drill DeclaredDrill) []string {
-	args := []string{"--no-cache", "--repository-file=" + drill.RepositoryFile}
+	args := []string{"--no-cache", "--no-lock", "--repository-file=" + drill.RepositoryFile}
 	if drill.PasswordFile != "" {
 		args = append(args, "--password-file="+drill.PasswordFile)
 	}
@@ -72,7 +83,7 @@ func (h *hostOps) checkResticSample(ctx context.Context, drill DeclaredDrill, re
 
 	// The repository's own verification. A restore of a repository that does
 	// not verify is a restore of whatever the repository happens to hold.
-	if _, err := h.scoped(ctx, drill, "check", h.drills.restic,
+	if _, err := h.sandboxed(ctx, drill, drillUnitTool, "check", h.drills.restic,
 		append(slices.Clone(args), "check", "--read-data-subset="+drillReadDataSubset)...); err != nil {
 		record.Checks = append(record.Checks, DrillCheckOutcome{
 			Check: DrillCheckRepository, Target: record.Copy, Passed: false,
@@ -86,7 +97,7 @@ func (h *hostOps) checkResticSample(ctx context.Context, drill DeclaredDrill, re
 			"; that the share it read is sound, not that the rest of the repository is",
 	})
 
-	listed, err := h.scoped(ctx, drill, "list", h.drills.restic,
+	listed, err := h.sandboxed(ctx, drill, drillUnitTool, "list", h.drills.restic,
 		append(slices.Clone(args), "ls", "--json", record.Copy)...)
 	if err != nil {
 		return fmt.Errorf("restic would not list what %s holds: %v", record.Copy, err)

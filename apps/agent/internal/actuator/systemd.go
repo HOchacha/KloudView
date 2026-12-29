@@ -122,6 +122,7 @@ func newHostOps(fences *fenceStore, now func() time.Time) *hostOps {
 			pgBackRest: firstExisting(pgBackRestCandidates),
 			restic:     firstExisting(resticCandidates),
 			systemdRun: firstExisting(systemdRunCandidates),
+			env:        firstExisting(envCandidates),
 			unitPrefix: DrillUnitPrefix,
 			startWait:  drillStartWait,
 			// A restore of a real database replays as much write-ahead log as

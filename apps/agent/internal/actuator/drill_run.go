@@ -86,13 +86,36 @@ const drillPressureLimit = 20.0
 //	archive_cleanup_command          own configuration at the end of recovery
 //	hba_file, ident_file           the drill's own, narrower than the restore's
 //	autovacuum                     a read-only copy writes nothing
+//	data_directory                 the drill's own, and this one is the reason
+//	                               the list is read back at all
+//	external_pid_file              writes, and on shutdown removes, a file at a
+//	                               path production names
+//	log_directory, log_statement   nothing of the data is written or logged
+//	recovery_target_timeline         outside the drill directory
+//
+// data_directory is the one to read twice. `-D` names the directory
+// PostgreSQL reads its configuration from, and `data_directory` inside that
+// configuration names the directory it actually runs on. Debian and Ubuntu
+// packages set it -- `data_directory = '/var/lib/postgresql/17/main'` is in
+// every postgresql.conf they ship -- and a restore brings that file with it. A
+// drill that started the restored directory without overriding it would have
+// started a second postmaster on production's own data directory.
+//
+// archive_library is deliberately absent. It is PostgreSQL 15's replacement
+// for archive_command and a drill restoring a 13 or a 14 copy would be given a
+// parameter that version does not know, which is a cluster that will not start
+// at all. It needs no override: it does nothing while archive_mode is off, and
+// archive_mode is off here and read back.
 //
 // restore_command is deliberately absent: pgBackRest writes it into
 // postgresql.auto.conf and it is how the backup's own write-ahead log is
 // fetched out of the repository, which is a read of the repository and not a
-// write to it.
+// write to it. Which program that is, is pinned on pgBackRest's own command
+// line instead -- see the cmd option in drill_options.go.
 func drillSettings(drill DeclaredDrill) []string {
 	return []string{
+		"data_directory=" + drill.DataDir(),
+		"external_pid_file=",
 		"listen_addresses=",
 		"ssl=off",
 		"unix_socket_directories=" + drill.SocketDir(),
@@ -108,6 +131,7 @@ func drillSettings(drill DeclaredDrill) []string {
 		"hot_standby=on",
 		"recovery_target=immediate",
 		"recovery_target_action=pause",
+		"recovery_target_timeline=current",
 		"shared_preload_libraries=",
 		"session_preload_libraries=",
 		"local_preload_libraries=",
@@ -117,6 +141,9 @@ func drillSettings(drill DeclaredDrill) []string {
 		"autovacuum=off",
 		"logging_collector=off",
 		"log_destination=stderr",
+		"log_directory=" + drill.LogDir(),
+		"log_statement=none",
+		"log_min_duration_statement=-1",
 		"cluster_name=kloudview-drill",
 	}
 }
@@ -127,17 +154,22 @@ func drillSettings(drill DeclaredDrill) []string {
 // thing worse than a drill that did not work is a drill that worked on
 // production.
 var drillProvenSettings = []string{
+	"data_directory", "external_pid_file",
 	"listen_addresses", "ssl", "unix_socket_directories", "port",
 	"archive_mode", "primary_conninfo", "shared_preload_libraries",
 	"session_preload_libraries", "local_preload_libraries",
 	"max_logical_replication_workers", "recovery_end_command",
-	"archive_cleanup_command", "autovacuum",
+	"archive_cleanup_command", "autovacuum", "log_statement", "log_directory",
 }
 
 // drillWant is what each proven setting has to read back as. An empty string
 // is a setting that has to be empty.
 func drillWant(drill DeclaredDrill) map[string]string {
 	return map[string]string{
+		"data_directory":                  drill.DataDir(),
+		"external_pid_file":               "",
+		"log_statement":                   "none",
+		"log_directory":                   drill.LogDir(),
 		"listen_addresses":                "",
 		"ssl":                             "off",
 		"unix_socket_directories":         drill.SocketDir(),
@@ -187,6 +219,12 @@ type drillRunner struct {
 	pgBackRest string
 	restic     string
 	systemdRun string
+	// env is env(1), which every program a drill runs goes through so that it
+	// starts from no environment at all rather than from the service manager's.
+	// extraEnv is what a host needs added to this product's own list: a library
+	// path, where the tools are not installed from a package.
+	env        string
+	extraEnv   []string
 	unitPrefix string
 	// startWait is how long the restored cluster has to open and how long it
 	// has to come out of recovery once it is let out, and recoverWait how long
@@ -365,6 +403,13 @@ func (r *drillRunner) refuseDrill(h *hostOps, drill DeclaredDrill) error {
 		return refuse("%s is not empty (it holds %v), and a drill restores into an empty directory and nothing else; release the last drill, or empty it by hand once you know what is in it",
 			drill.Directory, holding)
 	}
+	// What the tool would be configured with, before it is run. An option in a
+	// configuration file that the command line cannot safely override is a
+	// refusal here rather than a restore that went somewhere else.
+	if reason := refuseDrillConfiguration(drill); reason != "" {
+		return refuse("the drill %s would be run with a configuration that can send the restore outside %s: %s",
+			drill.Name, drill.Directory, reason)
+	}
 	if reason := drillFilesystemShared(drill); reason != "" {
 		return refuse("%s", reason)
 	}
@@ -383,13 +428,23 @@ func drillFilesystemShared(drill DeclaredDrill) string {
 	if err != nil {
 		return fmt.Sprintf("the filesystem holding %s could not be read, so nothing says whether production writes to it", drill.Directory)
 	}
-	for _, data := range runningDataDirectories() {
-		other, err := deviceOf(data)
+	running, unknown := runningDatabases()
+	// A database whose data directory could not be settled is a database this
+	// comparison cannot make, so the drill is refused rather than allowed by an
+	// answer nobody took. It used to be allowed: a cluster started with a
+	// relative -D gave a relative path, which cannot be resolved from another
+	// process, and that cluster was left out of the comparison in silence.
+	if len(unknown) > 0 {
+		return fmt.Sprintf("this host is running %d database server(s) whose data directory could not be determined, so nothing says whether %s shares a filesystem with one of them: %s. Start each of them with an absolute -D, or stop it, and ask for the drill again",
+			len(unknown), drill.Directory, strings.Join(unknown, "; "))
+	}
+	for _, database := range running {
+		other, err := deviceOf(database.DataDir)
 		if err != nil || other != device {
 			continue
 		}
-		return fmt.Sprintf("%s is on the same filesystem as %s, which a database running on this host is writing to; a restore that filled it would take that database down",
-			drill.Directory, data)
+		return fmt.Sprintf("%s is on the same filesystem as %s, which a database running on this host is writing to (%s); a restore that filled it would take that database down",
+			drill.Directory, database.DataDir, database.How)
 	}
 	return ""
 }
@@ -502,6 +557,11 @@ func (h *hostOps) runDrill(ctx context.Context, drill DeclaredDrill, record Dril
 	} else {
 		record.Disabled = appendUnique(record.Disabled, "core dumps forbidden for this process and its children")
 	}
+	// The barrier, written down before it is relied on. What the units were
+	// held to does not depend on any argument this drill passes, so a reader of
+	// the record can check it against systemctl show while the drill is
+	// running, and read it afterwards against what the drill claimed.
+	record.Disabled = appendUnique(record.Disabled, drillSandboxSummary(drill, drillInaccessiblePaths()))
 	defer func() {
 		// A panic here would leave a restored database and its data on the
 		// host with nothing saying so. It is reported as a failed drill and
@@ -559,7 +619,7 @@ func (h *hostOps) runDrill(ctx context.Context, drill DeclaredDrill, record Dril
 	}
 }
 
-// drillPrepare makes the three directories a drill needs, owned by the drill
+// drillPrepare makes the directories a drill needs, owned by the drill
 // account, and writes the restored cluster's own authentication files. All of
 // it is inside the drill directory, so all of it goes when that is emptied.
 func (h *hostOps) drillPrepare(ctx context.Context, drill DeclaredDrill, record *DrillRecord) error {
@@ -585,7 +645,7 @@ func (h *hostOps) drillPrepare(ctx context.Context, drill DeclaredDrill, record 
 	if err := os.Chmod(drill.Directory, 0o710); err != nil {
 		return fmt.Errorf("%s could not be opened to %s: %w", drill.Directory, drill.Account, err)
 	}
-	for _, dir := range []string{drill.DataDir(), drill.SocketDir(), drill.LogDir()} {
+	for _, dir := range drill.DrillDirectories() {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return fmt.Errorf("%s could not be created: %w", dir, err)
 		}
@@ -624,31 +684,6 @@ func (h *hostOps) drillRestore(ctx context.Context, drill DeclaredDrill, record 
 		return h.restoreRestic(ctx, drill, record)
 	}
 	return fmt.Errorf("%q is not a tool this build restores with", clip(drill.Tool))
-}
-
-// scoped runs one program as the drill account, inside a transient systemd
-// scope carrying the declared share of the host. The scope is what makes the
-// limits real: measured on systemd 255 with cgroup v2, a scope asked for
-// CPUQuota=25%, IOWeight=10 and MemoryMax=512M reads back cpu.max "25000
-// 100000", io.weight "default 10" and memory.max 536870912 from inside itself.
-func (h *hostOps) scoped(ctx context.Context, drill DeclaredDrill, stage string, path string, args ...string) (string, error) {
-	if h.drills.systemdRun == "" {
-		return "", fmt.Errorf("this host has no systemd-run, so a restore could not be held to the share of the host the drill declares")
-	}
-	account, err := user.Lookup(drill.Account)
-	if err != nil {
-		return "", fmt.Errorf("there is no account called %q on this host: %w", clip(drill.Account), err)
-	}
-	limits := drill.Limits
-	scope := []string{
-		"--scope", "--quiet", "--collect",
-		"--unit=" + h.drills.unitPrefix + drill.Name + "-" + stage,
-		"--uid=" + account.Uid, "--gid=" + account.Gid,
-	}
-	scope = append(scope, drillUnitProperties(limits)...)
-	scope = append(scope, "--", path)
-	out, err := h.run(ctx, h.drills.systemdRun, append(scope, args...)...)
-	return out, drillToolError(err)
 }
 
 // drillToolError keeps the tool's own words and drops the command line.
@@ -725,25 +760,6 @@ func withoutPaths(line string) string {
 	return absolutePath.ReplaceAllString(line, "<path>")
 }
 
-// drillUnitProperties is the share of the host every unit a drill runs in is
-// held to, whether it is a stage's scope or the restored cluster's service. One
-// list, because a limit that is on one and not the other is a limit an
-// operator believes is everywhere.
-//
-// LimitCORE is deliberately not here: systemd refuses an execution property on
-// a scope ("Unknown assignment: LimitCORE=0"), and a drill that could not be
-// started at all would be a worse answer than one that could dump core. A
-// scope's processes inherit this process's own limit instead, which forbidCore
-// sets to zero, and the cluster's service carries the property itself.
-func drillUnitProperties(limits *DeclaredDrillLimits) []string {
-	return []string{
-		"--property=CPUQuota=" + strconv.Itoa(limits.CPUPercent) + "%",
-		"--property=IOWeight=" + strconv.Itoa(limits.IOWeight),
-		"--property=MemoryMax=" + strconv.FormatInt(limits.MemoryMaxBytes, 10),
-		"--property=TasksMax=512",
-	}
-}
-
 // forbidCore stops this process and everything it forks from dumping core.
 //
 // This is here because of something that happened. Stopping a restored cluster
@@ -761,32 +777,16 @@ func forbidCore() error {
 	return syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 0, Max: 0})
 }
 
-// drillScopeUnit is the transient scope a stage of a drill runs in, which is
-// also what stops it.
-func (h *hostOps) drillScopeUnit(drill DeclaredDrill, stage string) string {
-	return h.drills.unitPrefix + drill.Name + "-" + stage + ".scope"
-}
-
 func (h *hostOps) restorePgBackRest(ctx context.Context, drill DeclaredDrill, record *DrillRecord) error {
 	if h.drills.pgBackRest == "" {
 		return errors.New("pgbackrest is not installed on this host, so there is nothing to restore with")
 	}
-	// The log goes inside the drill directory and is removed with it, and the
-	// console says what went wrong: a drill whose reason is empty tells an
-	// operator nothing about a restore that did not work.
-	args := []string{
-		"--stanza=" + drill.Stanza,
-		"--log-path=" + drill.LogDir(),
-		"--log-level-console=detail",
-		"--log-level-file=detail",
-	}
-	if drill.ConfigPath != "" {
-		args = append(args, "--config="+drill.ConfigPath)
-	}
 	// What the repository holds, before anything is restored, so the record
 	// names the copy this drill was of and the size is checked against what
 	// the declaration allows.
-	info, err := h.scoped(ctx, drill, "info", h.drills.pgBackRest, append(slices.Clone(args), "--output=json", "info")...)
+	read := drillReadArguments(drill, h.drills.pgBackRest)
+	info, err := h.sandboxed(ctx, drill, drillUnitTool, "info", h.drills.pgBackRest,
+		append(slices.Clone(read), "--output=json", "info")...)
 	if err != nil {
 		return fmt.Errorf("pgbackrest would not say what the stanza %s holds: %v", drill.Stanza, err)
 	}
@@ -802,16 +802,40 @@ func (h *hostOps) restorePgBackRest(ctx context.Context, drill DeclaredDrill, re
 	if free, err := freeBytes(drill.Directory); err == nil && free < size {
 		return fmt.Errorf("%s has %s free and the copy to restore is %s", drill.Directory, bytesText(free), bytesText(size))
 	}
-	restore := append(slices.Clone(args), "--pg1-path="+drill.DataDir(), "restore")
-	if _, err := h.scoped(ctx, drill, "restore", h.drills.pgBackRest, restore...); err != nil {
+	// Every option of the restore that could write outside the drill, delete
+	// something, start a program or change recovery, on the command line, where
+	// it beats the configuration file the declaration named.
+	restore := append(drillRestoreArguments(drill, h.drills.pgBackRest, label), "restore")
+	if _, err := h.sandboxed(ctx, drill, drillUnitTool, "restore", h.drills.pgBackRest, restore...); err != nil {
 		return fmt.Errorf("the restore of %s failed: %v%s", drill.Stanza, err, drillLogFault(drill))
 	}
-	record.DataBytes = directoryBytes(drill.DataDir())
+	record.DataBytes = directoryBytes(drill.DataDir()) + directoryBytes(drill.TablespaceDir())
 	record.Checks = append(record.Checks, DrillCheckOutcome{
 		Check: DrillCheckRestore, Target: drill.Stanza, Passed: true,
 		Detail: "pgbackrest restored " + label + " and said it succeeded; that the files are there, not that they open",
 	})
-	return nil
+	// And every link in what it wrote points inside the drill directory. This
+	// is read back from the restored tree, after the restore and before
+	// anything is started from it, because a link out of pg_tblspc is a cluster
+	// that writes to production the moment it opens.
+	return h.proveDrillPathsInside(drill, record)
+}
+
+// jsonAfterWarnings is the document in a tool's output, with whatever the tool
+// said before it dropped.
+//
+// pgBackRest writes its warnings to standard output, beside the JSON it was
+// asked for, so a repository read with a configuration that earns one comes
+// back as `P00 WARN: configuration file contains command-line only option
+// 'force'` and then the document. Measured: the first version of this read the
+// whole of that as JSON and failed the drill with "pgbackrest's own account of
+// the repository could not be read: invalid character 'P'", which says nothing
+// about the warning and nothing about the repository.
+func jsonAfterWarnings(output string, opens byte) string {
+	if index := strings.IndexByte(output, opens); index > 0 {
+		return output[index:]
+	}
+	return output
 }
 
 // newestPgBackRestBackup is the label and the size of the copy a restore with
@@ -826,7 +850,7 @@ func newestPgBackRestBackup(output string) (string, int64, error) {
 			} `json:"info"`
 		} `json:"backup"`
 	}
-	if err := json.Unmarshal([]byte(output), &stanzas); err != nil {
+	if err := json.Unmarshal([]byte(jsonAfterWarnings(output, '[')), &stanzas); err != nil {
 		return "", 0, fmt.Errorf("pgbackrest's own account of the repository could not be read: %w", err)
 	}
 	for _, stanza := range stanzas {
@@ -844,7 +868,7 @@ func (h *hostOps) restoreRestic(ctx context.Context, drill DeclaredDrill, record
 		return errors.New("restic is not installed on this host, so there is nothing to restore with")
 	}
 	args := resticArguments(drill)
-	listing, err := h.scoped(ctx, drill, "snapshots", h.drills.restic,
+	listing, err := h.sandboxed(ctx, drill, drillUnitTool, "snapshots", h.drills.restic,
 		append(slices.Clone(args), "snapshots", "--json", "--latest", "1")...)
 	if err != nil {
 		return fmt.Errorf("restic would not say what the repository holds: %v", err)
@@ -858,7 +882,7 @@ func (h *hostOps) restoreRestic(ctx context.Context, drill DeclaredDrill, record
 	for _, path := range drill.Paths {
 		restore = append(restore, "--include", path)
 	}
-	if _, err := h.scoped(ctx, drill, "restore", h.drills.restic, restore...); err != nil {
+	if _, err := h.sandboxed(ctx, drill, drillUnitTool, "restore", h.drills.restic, restore...); err != nil {
 		return fmt.Errorf("the restore of %s failed: %v", snapshot, err)
 	}
 	record.DataBytes = directoryBytes(drill.DataDir())
@@ -869,14 +893,17 @@ func (h *hostOps) restoreRestic(ctx context.Context, drill DeclaredDrill, record
 		Check: DrillCheckRestore, Target: snapshot, Passed: true,
 		Detail: "restic restored " + snapshot + " and said it succeeded; that the files are there, not that an application reads them",
 	})
-	return nil
+	// A snapshot carries the modes and the links of what was backed up, so a
+	// file restore can put a link in the target as readily as a database
+	// restore can. The same read-back answers both.
+	return h.proveDrillPathsInside(drill, record)
 }
 
 func newestResticSnapshot(output string) (string, error) {
 	var snapshots []struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal([]byte(output), &snapshots); err != nil {
+	if err := json.Unmarshal([]byte(jsonAfterWarnings(output, '[')), &snapshots); err != nil {
 		return "", fmt.Errorf("restic's own account of the repository could not be read: %w", err)
 	}
 	if len(snapshots) == 0 {
@@ -939,19 +966,20 @@ func (h *hostOps) cleanUpDrill(ctx context.Context, drill DeclaredDrill, record 
 	}
 }
 
-// drillUnits is every transient unit a drill runs anything in. The cluster is
-// a service because it outlives the request that started it and something
-// that is not this process has to be able to stop it; each stage of the
-// restore is a scope because the request waits for it and wants its output.
+// drillUnits is every transient unit a drill runs anything in. All of them are
+// services: the cluster because it outlives the request that started it and
+// something that is not this process has to be able to stop it, and every
+// stage of the restore because only a service carries the file system the
+// restore is held inside.
 func (h *hostOps) drillUnits(drill DeclaredDrill) []string {
 	units := []string{h.drillClusterUnit(drill) + ".service"}
 	for _, stage := range drillStages {
-		units = append(units, h.drillScopeUnit(drill, stage))
+		units = append(units, h.drillUnitName(drill, stage))
 	}
 	return units
 }
 
-// drillStages are the named scopes a drill may have run a program in.
+// drillStages are the named units a drill may have run a program in.
 var drillStages = []string{"restore", "info", "snapshots", "check", "list", "probe"}
 
 // stopDrillUnits stops them and reads each one back. A unit that is not there

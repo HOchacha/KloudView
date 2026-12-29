@@ -82,13 +82,12 @@ func liveDrillHost(t *testing.T, root string) (*hostOps, string) {
 	// The fixture's pgbackrest is an extracted package rather than an
 	// installed one, so its libraries are not where the loader looks. A real
 	// host's package puts them on the default path and needs none of this.
-	libraries := filepath.Join(root, "tools/lib")
-	inner := host.run
-	host.run = func(ctx context.Context, path string, args ...string) (string, error) {
-		if path == host.drills.systemdRun {
-			args = append([]string{"--setenv=LD_LIBRARY_PATH=" + libraries}, args...)
-		}
-		return inner(ctx, path, args...)
+	// It goes through the runner's own env field, which is the seam the
+	// product has for exactly this: every program a drill runs is started with
+	// the environment this product chose and nothing else.
+	host.drills.extraEnv = []string{"LD_LIBRARY_PATH=" + filepath.Join(root, "tools/lib")}
+	if host.drills.env == "" {
+		t.Skipf("this host has no env in %v", envCandidates)
 	}
 	t.Cleanup(func() {
 		for _, stage := range []string{"restore", "info", "snapshots", "check", "list", "probe"} {
@@ -657,34 +656,34 @@ func TestLiveDrillHoldsItselfToTheDeclaredShareOfTheHost(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unit := host.drills.unitPrefix + drill.Name + "-probe"
-	// Read from the scope's own cgroup, which /proc/self/cgroup names. The
+	unit := host.drillUnitName(drill, "probe")
+	// Read from the unit's own cgroup, which /proc/self/cgroup names. The
 	// root of the hierarchy carries no limits and would read as if none had
 	// been asked for.
-	read, err := host.scoped(context.Background(), drill, "probe", "/bin/sh", "-c",
+	read, err := host.sandboxed(context.Background(), drill, drillUnitTool, "probe", "/bin/sh", "-c",
 		`g=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); `+
 			`cat "$g/cpu.max" "$g/memory.max" "$g/io.weight" 2>&1; id -u`)
 	if err != nil {
-		t.Fatalf("the scope would not run: %v (%s)", err, read)
+		t.Fatalf("the unit would not run: %v (%s)", err, read)
 	}
-	t.Logf("inside the scope %s:\n%s", unit, read)
+	t.Logf("inside the unit %s:\n%s", unit, read)
 	// systemd 255 reports CPUQuota as a period pair, and the product asks for
 	// a percentage of one cpu.
 	wantQuota := strconv.Itoa(drill.Limits.CPUPercent*1000) + " 100000"
 	if !strings.Contains(read, wantQuota) {
-		t.Errorf("cpu.max inside the scope is not %q:\n%s", wantQuota, read)
+		t.Errorf("cpu.max inside the unit is not %q:\n%s", wantQuota, read)
 	}
 	if !strings.Contains(read, strconv.FormatInt(drill.Limits.MemoryMaxBytes, 10)) {
-		t.Errorf("memory.max inside the scope is not %d:\n%s", drill.Limits.MemoryMaxBytes, read)
+		t.Errorf("memory.max inside the unit is not %d:\n%s", drill.Limits.MemoryMaxBytes, read)
 	}
 	if !strings.Contains(read, "default "+strconv.Itoa(drill.Limits.IOWeight)) {
-		t.Errorf("io.weight inside the scope is not %d:\n%s", drill.Limits.IOWeight, read)
+		t.Errorf("io.weight inside the unit is not %d:\n%s", drill.Limits.IOWeight, read)
 	}
 	if !strings.Contains(read, account.Uid) {
-		t.Errorf("the scope did not run as %s (uid %s):\n%s", liveDrillAccount, account.Uid, read)
+		t.Errorf("the unit did not run as %s (uid %s):\n%s", liveDrillAccount, account.Uid, read)
 	}
 	if strings.Contains(read, "\n0\n") {
-		t.Error("the scope ran as root")
+		t.Error("the unit ran as root")
 	}
 }
 
