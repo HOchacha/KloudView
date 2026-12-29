@@ -96,12 +96,7 @@ func listeners(procRoot string) ([]Listener, bool) {
 	return capped(out)
 }
 
-func capped[T any](list []T) ([]T, bool) {
-	if len(list) > watchListLimit {
-		return list[:watchListLimit], true
-	}
-	return list, false
-}
+func capped[T any](list []T) ([]T, bool) { return cappedAt(list, watchListLimit) }
 
 // socketAddress decodes a local_address field such as 0100007F:1F90. The
 // kernel prints the address as 32-bit words in host byte order and the port

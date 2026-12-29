@@ -96,7 +96,7 @@ func (c *Client) Credential() string {
 // capabilities is what the fleet view reports this agent is collecting, so it
 // names every collection that is running.
 func (c *Client) capabilities() []string {
-	capabilities := []string{"inventory", "metrics"}
+	capabilities := []string{"inventory", "metrics", "services"}
 	if c.terminalEnabled {
 		capabilities = append(capabilities, "terminal")
 	}

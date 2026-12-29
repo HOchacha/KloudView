@@ -44,6 +44,16 @@ See [Judgement sheets](api.md#judgement-sheets) for the verdict rules.
 load, with per-node CPU, memory, disk, and network. Expand a node for its VMs and
 containers. Filter by name or by load state.
 
+**Sites** — where nodes run, written down by an operator: a site's name, its role
+(primary, where the services run today, or recovery, where they are meant to come
+back) and the nodes assigned to it. A node belongs to at most one site, and a node
+another site already holds is refused by name rather than moved, so no site changes
+behind the back of whoever is looking at it. Sites never auto-populate from tags: a
+site says where recovery would go, which no selector can answer. A site lists the
+nodes its reader may see and counts the rest as nodes outside their scope: saving
+the form keeps those where they are, and the form says so, because the list it
+posts cannot name them.
+
 **Resources** — the inventory: type, health, group, agent, and last update. Search
 matches name, id, type, and tags on the server. A row opens the resource detail. The
 *Terminated* chip shows VMs, containers, and processes that stopped being reported;
@@ -61,9 +71,26 @@ four tabs:
   scope through the link; agent-discovered children are attached by their own
   inventory and cannot be detached
 - *Hardware* — disks and network interfaces
-- *Services* — systemd units, failed ones first, searchable and filterable by
-  state. Containers, VMs, and processes are resources with their own pages, so
-  they are not repeated here
+- *Services* — what runs on the node and which of it holds data a recovery would
+  have to bring along: name, kind, state, the stateful verdict in words, and each
+  candidate path with the signal that found it. Missing services sort first, then
+  failed ones. Filterable by state and by stateful, searchable. A row opens a
+  dialog to confirm or correct the verdict, the data paths and the health check;
+  the discovered facts stay on screen beside the correction and are never replaced
+  by it. Containers appear here as services of the node, because a recovery plan
+  needs them in one list; they remain resources with their own pages as well. VMs
+  and processes do not. When the agent is older than service discovery, or its
+  report is stale or unreadable, the tab says which of those it is and falls back
+  to the node's last unit list rather than drawing an empty table — only a report
+  that answered says the node runs nothing. A service running a database whose
+  data directory nothing found reads as holding data, with "database data
+  directory not found" and the program's name under the verdict: the packages
+  start mysqld, mariadbd and redis-server with no path on the command line, and
+  the operator is the one who can fill it in. A node whose container runtime is
+  installed and would not answer says its containers could not be read, and
+  names the runtime: its containers are missing from the table, so the table is
+  not the whole of what the node runs. A host with no runtime installed says
+  nothing of the sort
 
 **Utilization** — capacity-aware usage: headroom, idle and saturated nodes,
 rightsizing candidates, and a linear-regression capacity forecast. The *Workloads*

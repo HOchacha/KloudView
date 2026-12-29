@@ -1,6 +1,9 @@
 package inventory
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseFormattedContainers(t *testing.T) {
 	items := parseFormattedContainers("abc123\tapi\tregistry/app:1\trunning\n", "podman")
@@ -19,31 +22,103 @@ func TestExecutableFromCmdlineDropsArguments(t *testing.T) {
 	}
 }
 
-// systemctl marks failed and not-found units with a leading glyph. Parsing it
-// as the unit name shifts every column and loses the name of exactly the units
-// an operator is looking for.
-func TestParseServiceLineHandlesTheStatusGlyph(t *testing.T) {
-	cases := []struct {
-		line string
-		want Service
-	}{
-		{"apparmor.service loaded active exited Load AppArmor profiles",
-			Service{Name: "apparmor.service", Load: "loaded", Active: "active", Sub: "exited"}},
-		{"● auditd.service not-found inactive dead auditd.service",
-			Service{Name: "auditd.service", Load: "not-found", Active: "inactive", Sub: "dead"}},
-		{"● nginx.service loaded failed failed A high performance web server",
-			Service{Name: "nginx.service", Load: "loaded", Active: "failed", Sub: "failed"}},
+// containerReads answers the runtimes a test names and records what was asked.
+type containerReads struct {
+	answers map[string]struct {
+		output string
+		result commandResult
 	}
-	for _, test := range cases {
-		got, ok := parseServiceLine(test.line)
-		if !ok || got != test.want {
-			t.Errorf("parse(%q) = %+v (ok=%v), want %+v", test.line, got, ok, test.want)
-		}
+	asked []string
+}
+
+func (c *containerReads) read(report bool, name string, args ...string) (string, commandResult) {
+	c.asked = append(c.asked, name)
+	answer, known := c.answers[name]
+	if !known {
+		return "", commandMissing
 	}
-	if _, ok := parseServiceLine("   "); ok {
-		t.Error("a blank line produced a service")
+	return answer.output, answer.result
+}
+
+func answers(pairs map[string]commandResult, outputs map[string]string) *containerReads {
+	reads := &containerReads{answers: map[string]struct {
+		output string
+		result commandResult
+	}{}}
+	for name, result := range pairs {
+		reads.answers[name] = struct {
+			output string
+			result commandResult
+		}{output: outputs[name], result: result}
 	}
-	if _, ok := parseServiceLine("only.service loaded"); ok {
-		t.Error("a short line produced a service")
+	return reads
+}
+
+// A runtime that is installed and will not answer -- a daemon that is down, a
+// socket the agent is refused -- produces the same empty output as a host with
+// no runtime at all. Only one of those is a host with no containers, so the
+// refusal is reported and the other is not.
+func TestARefusedContainerRuntimeIsReportedRatherThanReadAsNoContainers(t *testing.T) {
+	reads := answers(
+		map[string]commandResult{"docker": commandFailed, "podman": commandRan, "nerdctl": commandMissing},
+		map[string]string{"podman": "abc123\tapi\tregistry/app:1\trunning\n"},
+	)
+	items, unreadable := containers(reads.read)
+	if len(unreadable) != 1 || unreadable[0] != "docker" {
+		t.Fatalf("unreadable runtimes = %v, want docker alone: podman answered and nerdctl is not installed", unreadable)
+	}
+	// What the runtime that did answer reported is still reported.
+	if len(items) != 1 || items[0].Runtime != "podman" {
+		t.Fatalf("containers = %+v", items)
+	}
+}
+
+// A host with no container runtime installed is a host without one, not a host
+// whose containers could not be read. Saying otherwise would put a warning on
+// every node in the fleet that runs none.
+func TestAHostWithNoContainerRuntimeReportsNothingUnreadable(t *testing.T) {
+	items, unreadable := containers(answers(map[string]commandResult{}, nil).read)
+	if len(unreadable) != 0 || len(items) != 0 {
+		t.Fatalf("a host with no runtime = %+v unreadable %v", items, unreadable)
+	}
+}
+
+// containerd is read through ctr only to catch what no higher-level runtime
+// reported, and its socket is root-owned with no group to join, so an
+// unprivileged agent is always refused there. That costs nothing where docker
+// has already listed the same containers, and is worth reporting only where it
+// leaves the agent with none at all.
+func TestContainerdIsReportedOnlyWhenNothingElseAnswered(t *testing.T) {
+	covered := answers(
+		map[string]commandResult{"docker": commandRan, "ctr": commandFailed},
+		map[string]string{"docker": "abc123\tapi\tregistry/app:1\trunning\n"},
+	)
+	if _, unreadable := containers(covered.read); len(unreadable) != 0 {
+		t.Fatalf("a refused ctr beside a working docker = %v, want nothing", unreadable)
+	}
+	alone := answers(map[string]commandResult{"ctr": commandFailed}, nil)
+	items, unreadable := containers(alone.read)
+	if len(unreadable) != 1 || unreadable[0] != "containerd" || len(items) != 0 {
+		t.Fatalf("a refused ctr and nothing else = %+v unreadable %v, want containerd", items, unreadable)
+	}
+}
+
+// The three outcomes a collection command has, read from real commands: one
+// that is not installed, one that is and fails, and one that answers. An empty
+// output is all three until something tells them apart.
+func TestACommandSaysWhetherItIsInstalledAndWhetherItRan(t *testing.T) {
+	reportedFailuresMu.Lock()
+	reportedFailures = map[string]bool{}
+	reportedFailuresMu.Unlock()
+
+	if _, result := runCommand(false, "kloudview-no-such-command"); result != commandMissing {
+		t.Errorf("a command the host does not have = %v, want commandMissing", result)
+	}
+	if _, result := runCommand(false, "false"); result != commandFailed {
+		t.Errorf("an installed command that fails = %v, want commandFailed", result)
+	}
+	output, result := runCommand(false, "echo", "hello")
+	if result != commandRan || strings.TrimSpace(output) != "hello" {
+		t.Errorf("a command that answers = %q %v", output, result)
 	}
 }

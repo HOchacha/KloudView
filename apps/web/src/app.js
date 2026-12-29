@@ -736,6 +736,11 @@ function liveResourceDetailPage() {
     state.resourceWatches.resourceId === resource.id ? state.resourceWatches : { items: [], observedAt: null };
   const watchesTab = watchesCard(watches);
 
+  // What this node runs, as its agent discovered it. Held per resource, so a
+  // reply for the node that was open a moment ago is not drawn on this one.
+  const services =
+    state.resourceServices.resourceId === resource.id ? state.resourceServices : {};
+
   const subTab = card(
     "Sub-resources",
     `${subFilterbar}<div class="table-wrap"><table class="table"><thead><tr>${subTable.head}</tr></thead><tbody>${subRows}</tbody></table></div>${subPage.bar}`,
@@ -751,7 +756,7 @@ function liveResourceDetailPage() {
     ...(hasSpecs
       ? [
           ["hardware", "Hardware", specCount(inventory, "hardware")],
-          ["runtime", "Services", specCount(inventory, "runtime")],
+          ["runtime", "Services", serviceSource(inventory, services).rows.length],
           ["watches", "Watched", watches.items.length],
         ]
       : []),
@@ -771,7 +776,7 @@ function liveResourceDetailPage() {
       : tab === "hardware"
         ? machineSpecs(inventory, "hardware")
         : tab === "runtime"
-          ? machineSpecs(inventory, "runtime")
+          ? servicesSection(inventory, services, resource.id)
           : tab === "watches"
             ? watchesTab
             : overviewTab;
@@ -1843,20 +1848,276 @@ const SPEC_ROW_CAP = 50;
 // the shared spec card cannot: 160 units truncated to 50 hid the failed ones.
 const SERVICE_FILTERS = [
   ["all", "All", () => true],
-  ["failed", "Failed", (x) => x.sub === "failed" || x.active === "failed"],
+  // A correction decides this one: a service the operator called stateful is
+  // stateful, whatever the agent concluded.
+  ["stateful", "Stateful", (x) => (x.operatorStateful || x.statefulCandidate) === "yes"],
+  ["failed", "Failed", (x) => x.sub === "failed" || x.state === "failed"],
   ["running", "Running", (x) => x.sub === "running"],
-  ["inactive", "Inactive", (x) => x.active !== "active"],
+  // Only what is known to be stopped. A container whose runtime said nothing,
+  // and a unit the node does not have, are found under All.
+  ["inactive", "Inactive", (x) => x.state === "inactive"],
 ];
 
 function serviceRank(item) {
-  if (item.sub === "failed" || item.active === "failed") return 0;
-  if (item.sub === "running") return 1;
-  if (item.active === "active") return 2;
-  return 3;
+  // A unit that was here and is gone leads: it is the one fact on this table
+  // nobody went looking for.
+  if (item.missing) return 0;
+  if (item.sub === "failed" || item.state === "failed") return 1;
+  if (item.sub === "running") return 2;
+  if (item.state === "active") return 3;
+  return 4;
 }
 
-function servicesSection(d) {
-  const all = [...(d.services || [])].sort(
+// The vocabulary a service report speaks. Every signal an agent may send is
+// here with the words an operator reads; one the console does not know is
+// shown as the agent wrote it.
+const SERVICE_SIGNALS = {
+  "state-directory": "State directory",
+  "logs-directory": "Logs directory",
+  "working-directory": "Working directory",
+  "writable-path": "Writable path",
+  "bind-mount": "Bind mount",
+  volume: "Volume",
+  "database-data-directory": "Database data directory",
+  "configuration-directory": "Configuration directory",
+  "unit-file": "Unit file",
+};
+const signalLabel = (signal) => SERVICE_SIGNALS[signal] || escapeHTML(signal);
+
+// A service confirmed on a node whose report never carried it has no kind, and
+// the server does not guess one.
+const SERVICE_KINDS = { unit: "Unit", container: "Container" };
+const kindLabel = (kind) => (kind ? SERVICE_KINDS[kind] || escapeHTML(kind) : "Unknown kind");
+
+// Why a verdict is unknown. An agent too old to look reads as it does on a
+// watched target: the fact is not reported, rather than absent. A service
+// whose only data path was dropped for being over-long is unknown too, never
+// a "no": a cut list is not an answer, and reading it as one would miss
+// exactly the data this feature exists to find. "missing" is left out on
+// purpose: the Missing pill beside the name already says it.
+const STATEFUL_UNKNOWN = {
+  "agent-update": "Not reported by this agent",
+  properties: "Unit properties unreadable",
+  mounts: "Container mounts unreadable",
+  truncated: "Path list truncated",
+  "not-described": "No longer described",
+};
+const statefulUnknown = (reason) => STATEFUL_UNKNOWN[reason] || "Verdict unknown";
+
+// What the agent concluded about this service, in words. An unknown verdict
+// says why rather than reading as a "no".
+function statefulLabel(x) {
+  if (x.statefulCandidate === "yes") return "Holds data";
+  if (x.statefulCandidate === "no") return "No data path found";
+  return statefulUnknown(x.statefulReason);
+}
+// A service running a database holds data wherever that data is, and the
+// packages start mysqld, mariadbd and redis-server from a config file with no
+// path on the command line. The verdict is then "holds data" with no path
+// under it, which would read as a contradiction, so the row says what the
+// server derived: the paths beside it are not the data, and the operator is
+// the one who can say where it is.
+const databaseNote = (x) =>
+  x.databaseDataUnknown
+    ? `<div class="muted"><span>Database data directory not found</span> <span class="mono" data-i18n-skip>${escapeHTML(x.database || "—")}</span></div>`
+    : "";
+
+// Why part of this service could not be read, kept visible where the verdict
+// is no longer unknown: a database settles the verdict, and what the runtime
+// would not say is still a thing an operator wants to know.
+const unreadableNote = (x) =>
+  x.unreadable && x.statefulCandidate !== "unknown"
+    ? `<div class="muted"><span>${statefulUnknown(x.unreadable)}</span></div>`
+    : "";
+
+const STATEFUL_TONES = { yes: "warn", no: "muted" };
+const statefulTone = (x) => STATEFUL_TONES[x.statefulCandidate] || "unknown";
+const OPERATOR_VERDICTS = { yes: "Holds data", no: "No data path found", unknown: "Verdict unknown" };
+
+// What a service's recovery check is to be once something runs it. Nothing
+// probes any of these in this phase, so it is recorded intent, not a result.
+const HEALTH_CHECKS = {
+  none: "No health check",
+  "listen-port": "Listening port",
+  http: "HTTP request",
+  "unit-active": "Unit active",
+};
+
+// systemd's own words for what a unit is doing, plus the one a container
+// runtime gives when it lists a container without saying: an absence of
+// information, not a problem, so it keeps the muted tone.
+const SERVICE_STATES = {
+  active: "Active",
+  failed: "Failed",
+  inactive: "Inactive",
+  absent: "Absent",
+  unknown: "Unknown",
+};
+
+// What a node's service report is, in one word from the server. Three
+// booleans could express states that must never happen, and the precedence
+// between them is the server's decision, not a chain every client
+// reimplements and one client gets wrong. Only "ok" is an answer.
+const SERVICE_STATUS_NOTES = {
+  "not-reported": "Not reported by this agent",
+  unreadable: "The agent could not read this node's services",
+  stale: "This report is out of date",
+};
+
+// A service as drawn from a node's last inventory rather than from a service
+// report: a name and a state, and no verdict anyone may act on.
+const inventoryService = (unit) => ({
+  name: unit.name || "",
+  kind: unit.kind || "unit",
+  state: unit.active || "",
+  sub: unit.sub || "",
+  statefulCandidate: "",
+  statefulReason: "",
+  dataPaths: [],
+  configPaths: [],
+  operatorDataPaths: [],
+  operatorStateful: "",
+  operatorNote: "",
+  confirmed: false,
+  missing: false,
+});
+
+// Where the services table's rows come from. Only an "ok" report is an answer;
+// for every other status the node's last inventory still holds its units, so
+// the list is not empty, and why the report is not an answer is said once for
+// the whole table. A read that failed or was refused carries no status at all,
+// and claims nothing.
+//
+// An "ok" report describes only the services worth recovering. The oneshot and
+// transient units it passes over are still in the inventory, and are listed
+// with no verdict, so a failed backup job does not vanish from its node.
+function serviceSource(inventory, services) {
+  const units = (inventory.services || []).map(inventoryService);
+  if (services.status === "ok") {
+    const described = new Set(services.items.map((x) => x.name));
+    return {
+      rows: [...services.items, ...units.filter((x) => !described.has(x.name))],
+      reported: true,
+      status: "ok",
+    };
+  }
+  return {
+    rows: units,
+    reported: false,
+    status: services.status || "",
+  };
+}
+
+// A discovered path and the signal that made it a candidate. The path is the
+// machine's own text; the signal is a word the console knows.
+const pathRows = (paths) =>
+  paths
+    .map(
+      (p) =>
+        `<div><span class="mono" data-i18n-skip>${escapeHTML(p.path)}</span> <span class="muted">${signalLabel(p.signal)}</span></div>`,
+    )
+    .join("");
+
+// The paths an operator wrote in place of the discovered ones; they carry no
+// signal, because nothing discovered them.
+const operatorPathRows = (paths) =>
+  paths.map((p) => `<div><span class="mono" data-i18n-skip>${escapeHTML(p)}</span></div>`).join("");
+
+function serviceNameCell(x) {
+  const image =
+    x.kind === "container" && (x.image || x.containerId)
+      ? `<div class="muted mono" data-i18n-skip>${escapeHTML(x.image || x.containerId)}</div>`
+      : "";
+  const check =
+    x.healthCheck?.type && x.healthCheck.type !== "none"
+      ? `<div class="muted"><span>Health check</span> · <span>${HEALTH_CHECKS[x.healthCheck.type] || escapeHTML(x.healthCheck.type)}</span>${x.healthCheck.port ? ` <span class="mono" data-i18n-skip>${escapeHTML(x.healthCheck.port)}</span>` : ""}</div>`
+      : "";
+  // A unit that stopped being reported is still listed; it disappearing is the
+  // very thing an operator planning a recovery has to see.
+  const missing = x.missing ? ' <span class="status-pill critical">Missing</span>' : "";
+  return `<td><span class="mono" data-i18n-skip>${escapeHTML(x.name || "—")}</span>${missing}${image}${check}</td>`;
+}
+
+// The discovered verdict, and the operator's correction under it. The
+// correction is labelled as theirs, so it is never read as a discovery.
+function statefulCell(x) {
+  if (!x.statefulCandidate) return '<td class="muted">—</td>';
+  const correction = x.operatorStateful
+    ? `<div><span class="status-pill warn">Corrected by operator</span> <span>${OPERATOR_VERDICTS[x.operatorStateful] || escapeHTML(x.operatorStateful)}</span></div>`
+    : "";
+  const confirmed = x.confirmed
+    ? `<div class="muted"><span>Confirmed by</span> <span class="mono" data-i18n-skip>${escapeHTML(x.confirmedBy || "—")}</span> <span class="mono">${formatWhen(x.confirmedAt)}</span></div>`
+    : "";
+  const note = x.operatorNote
+    ? `<div class="muted" data-i18n-skip>${escapeHTML(x.operatorNote)}</div>`
+    : "";
+  return `<td class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span>${databaseNote(x)}${unreadableNote(x)}${correction}${confirmed}${note}</td>`;
+}
+
+function servicePathsCell(x) {
+  const data = pathRows(x.dataPaths);
+  const config = x.configPaths.length
+    ? `<div class="muted"><span>Configuration</span></div>${pathRows(x.configPaths)}`
+    : "";
+  const operator = x.operatorDataPaths.length
+    ? `<div class="muted"><span>Operator paths</span></div>${operatorPathRows(x.operatorDataPaths)}`
+    : "";
+  const all = `${data}${config}${operator}`;
+  return `<td>${all || '<span class="muted">—</span>'}</td>`;
+}
+
+// The confirm-or-correct dialog. The discovered verdict is shown as read-only
+// fact; everything writable below it is the operator's own answer, kept apart
+// from the discovery so neither overwrites the other.
+function serviceCorrectionFields(x) {
+  const discovered = x.dataPaths?.length
+    ? pathRows(x.dataPaths)
+    : '<span class="muted">—</span>';
+  // The port the agent saw this service listening on. Shown because the
+  // health check below asks for one, and guessing at something the system
+  // already knows is not a question worth asking.
+  const listening = x.listenPort
+    ? `<div class="muted"><span>Listening on port</span> <span class="mono" data-i18n-skip>${escapeHTML(x.listenPort)}</span></div>`
+    : "";
+  const option = (value, label, current) =>
+    `<option value="${escapeHTML(value)}" ${current === value ? "selected" : ""}>${label}</option>`;
+  return (
+    `<div class="form-row"><label>SERVICE</label><div class="mono" data-i18n-skip>${escapeHTML(x.name || "")}</div></div>` +
+    `<div class="form-row"><label>DISCOVERED</label><div class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span></div>${databaseNote(x)}${unreadableNote(x)}${discovered}${listening}</div>` +
+    `<div class="form-row"><label>OPERATOR VERDICT</label><select id="service-stateful">${option("", "Keep the discovered verdict", x.operatorStateful || "")}${Object.entries(OPERATOR_VERDICTS)
+      .map(([value, label]) => option(value, label, x.operatorStateful || ""))
+      .join("")}</select><div class="field-hint">Keeping the discovered verdict also clears a correction already recorded.</div></div>` +
+    `<div class="form-row"><label>DATA PATHS</label><input id="service-paths" value="${escapeHTML((x.operatorDataPaths || []).join(", "))}" placeholder="/var/lib/mysql, /var/log/mysql"><div class="field-hint">Comma-separated absolute paths, kept apart from the discovered ones. Leave empty to rely on what was discovered.</div></div>` +
+    `<div class="form-row"><label>HEALTH CHECK</label><select id="service-health">${Object.entries(HEALTH_CHECKS)
+      .map(([value, label]) => option(value, label, x.healthCheck?.type || "none"))
+      .join("")}</select><div class="field-hint">Recorded for a later phase to run. Nothing probes it yet.</div></div>` +
+    `<div class="form-row"><label>HEALTH CHECK PORT</label><input id="service-health-port" type="number" min="0" max="65535" value="${escapeHTML(x.healthCheck?.port || x.listenPort || 0)}"></div>` +
+    `<div class="form-row"><label>NOTE</label><input id="service-note" value="${escapeHTML(x.operatorNote || "")}" placeholder="Why this verdict"></div>`
+  );
+}
+
+function servicePayload() {
+  // The port field is filled in with the port the agent saw, whatever check is
+  // chosen, and the server refuses a port on a check that does not read one.
+  const check = $("#service-health").value;
+  const readsPort = check === "listen-port" || check === "http";
+  return {
+    operatorStateful: $("#service-stateful").value,
+    operatorDataPaths: $("#service-paths")
+      .value.split(",")
+      .map((path) => path.trim())
+      .filter(Boolean),
+    operatorNote: $("#service-note").value,
+    healthCheck: {
+      type: check,
+      port: readsPort ? Number($("#service-health-port").value) || 0 : 0,
+    },
+  };
+}
+
+function servicesSection(inventory, services, resourceID = "") {
+  const source = serviceSource(inventory, services);
+  const all = [...source.rows].sort(
     (a, b) => serviceRank(a) - serviceRank(b) || String(a.name).localeCompare(String(b.name)),
   );
   const key = SERVICE_FILTERS.some(([k]) => k === state.serviceFilter)
@@ -1872,24 +2133,68 @@ function servicesSection(d) {
     `<button class="filter-chip ${key === k ? "active" : ""}" data-service-filter="${k}">${label} ${count(k)}</button>`;
   const page = pagedList(shown, "services");
   const tone = (x) =>
-    x.sub === "failed" || x.active === "failed"
+    x.sub === "failed" || x.state === "failed"
       ? "critical"
       : x.sub === "running"
         ? "ok"
         : "muted";
+  const stateCell = (x) =>
+    `<td class="${tone(x)}"><i class="dot"></i><span>${SERVICE_STATES[x.state] || escapeHTML(x.state || "—")}</span></td><td class="mono" data-i18n-skip>${escapeHTML(x.sub || "—")}</td>`;
+  // Confirming a verdict is a write against a service the server holds, so the
+  // button belongs only to a row a service report supplied.
+  const act = (x) =>
+    x.statefulCandidate
+      ? `<button class="btn btn-sm" data-action="confirm-service" data-resource-id="${escapeHTML(resourceID)}" data-service-name="${escapeHTML(x.name || "")}" data-target-name="${escapeHTML(x.name || "")}">Confirm or correct</button>`
+      : '<span class="muted">—</span>';
+  // Without a service report there is no verdict, no path and nothing to
+  // confirm, so those columns are left out rather than drawn empty. That is
+  // the table the agent inventory page has always shown.
+  const row = (x) =>
+    source.reported
+      ? `<tr>${serviceNameCell(x)}<td>${kindLabel(x.kind)}</td>${stateCell(x)}${statefulCell(x)}${servicePathsCell(x)}<td>${act(x)}</td></tr>`
+      : `<tr>${serviceNameCell(x)}${stateCell(x)}</tr>`;
+  const columns = source.reported
+    ? `<th>Service</th><th>Kind</th><th>State</th><th>Sub</th><th>Stateful candidate</th><th>Candidate paths</th><th>Actions</th>`
+    : `<th>Service</th><th>State</th><th>Sub</th>`;
+  // A whole report with nothing in it is the only case that may say this node
+  // runs nothing. Every other empty table is a filter, a cut list, a runtime
+  // that would not answer and left its containers out, or a non-answer.
+  const unreadableRuntimes = services.containerRuntimesUnreadable || [];
+  const empty =
+    source.reported && !services.truncated && !unreadableRuntimes.length && !all.length
+      ? "This node runs no service"
+      : "No service matches the current filters";
   const rows = shown.length
-    ? page.slice
-        .map(
-          (x) =>
-            `<tr><td class="mono">${escapeHTML(x.name || "—")}</td><td class="${tone(x)}"><i class="dot"></i>${escapeHTML(x.active || "—")}</td><td class="mono">${escapeHTML(x.sub || "—")}</td></tr>`,
-        )
-        .join("")
-    : '<tr><td colspan="3"><div class="empty">No service matches the current filters</div></td></tr>';
+    ? page.slice.map(row).join("")
+    : `<tr><td colspan="${source.reported ? 7 : 3}"><div class="empty">${empty}</div></td></tr>`;
+  // One line for the whole table rather than the same words on every row. A
+  // report that is not an answer says which kind of non-answer it is; a list
+  // the agent cut says so beside the time it was observed, so nobody reads a
+  // short table as the whole of what this node runs.
+  const observed = services.observedAt
+    ? `<span class="muted">Observed ${formatDateTime(services.observedAt)}</span>`
+    : "";
+  const containers = unreadableRuntimes.length
+    ? `<span class="muted"><span>This node's containers could not be read</span> <span class="mono" data-i18n-skip>${unreadableRuntimes.map(escapeHTML).join(", ")}</span></span>`
+    : "";
+  const note = [
+    !source.reported
+      ? source.status
+        ? `<span class="muted"><span>Service discovery</span> · <span>${SERVICE_STATUS_NOTES[source.status] || escapeHTML(source.status)}</span></span>`
+        : ""
+      : services.truncated
+        ? `<span class="muted">Only part of this node's services is shown</span>${observed ? ` · ${observed}` : ""}`
+        : observed,
+    containers,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     `<div class="filterbar"><input id="service-filter" placeholder="Filter services…" value="${escapeHTML(state.serviceQuery || "")}">${SERVICE_FILTERS.map(chip).join("")}<span class="result-count">${shown.length} of ${all.length}</span></div>` +
     card(
       "Services",
-      `<div class="table-wrap"><table class="table compact"><thead><tr><th>Service</th><th>Active</th><th>Sub</th></tr></thead><tbody data-i18n-skip>${rows}</tbody></table></div>${page.bar}`,
+      `<div class="table-wrap"><table class="table compact"><thead><tr>${columns}</tr></thead><tbody>${rows}</tbody></table></div>${page.bar}`,
+      note,
     )
   );
 }
@@ -1916,7 +2221,9 @@ function machineSpecs(d, section) {
   const sections = section
     ? SPEC_SECTIONS[section]
     : [...SPEC_SECTIONS.hardware, ...SPEC_SECTIONS.runtime];
-  if (section === "runtime") return servicesSection(d);
+  // An agent's own page shows the units in the report being read; a service's
+  // verdict belongs to a node, so it is drawn on the node's page.
+  if (section === "runtime") return servicesSection(d, {});
   return `<div class="inventory-grid">${sections.map((spec) => specCard(d, spec)).join("")}</div>`;
 }
 
@@ -3216,6 +3523,96 @@ function teamsPage() {
   );
 }
 
+// The two roles a site can have: where services run today, and where they are
+// meant to come back.
+const SITE_ROLE_LABELS = { primary: "Primary", recovery: "Recovery" };
+const SITE_ROLE_TONES = { primary: "ok", recovery: "warn" };
+
+// Only a machine can belong to a site; a VM or a container is wherever the
+// node that runs it is.
+const siteNodes = () =>
+  (state.liveResources || []).filter((x) => ["node", "hypervisor"].includes(x.type));
+
+function siteFields(site = {}) {
+  const assigned = new Set(site.nodeIds || []);
+  const role = site.role || "primary";
+  // The list this form posts holds only the nodes its reader may see, so the
+  // server keeps the rest where they are rather than reading their absence as
+  // a release. Saying so is the difference between a kept node and a surprise.
+  const hidden = site.hiddenNodes
+    ? `<div class="field-hint">Nodes outside your scope stay in this site when it is saved.</div>`
+    : "";
+  const offered = siteNodes().map((x) => [x.id, x.name || x.id]);
+  // An assigned node this page has not loaded is offered by its id. Left out,
+  // saving the form would quietly take it off the site.
+  const known = new Set(offered.map(([id]) => id));
+  const options = [...offered, ...[...assigned].filter((id) => !known.has(id)).map((id) => [id, id])];
+  return (
+    `<div class="form-row"><label>NAME</label><input id="site-name" value="${escapeHTML(site.name || "")}" placeholder="Seoul DC-1"></div>` +
+    `<div class="form-row"><label>ROLE</label><select id="site-role">${Object.entries(SITE_ROLE_LABELS).map(([value, label]) => `<option value="${value}" ${role === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>DESCRIPTION</label><input id="site-desc" value="${escapeHTML(site.description || "")}" placeholder="Primary rack room"></div>` +
+    `<div class="form-row"><label>NODES</label><select id="site-nodes" multiple size="8">${options
+      .map(
+        ([id, name]) =>
+          `<option value="${escapeHTML(id)}" ${assigned.has(id) ? "selected" : ""}>${escapeHTML(name)}</option>`,
+      )
+      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div>${hidden}</div>`
+  );
+}
+
+// The server stores the site as sent, so the tags this form does not edit are
+// sent back as they were: they decide who may see and change the site.
+function sitePayload(site = {}) {
+  return {
+    tags: site.tags || {},
+    name: $("#site-name").value,
+    role: $("#site-role").value,
+    description: $("#site-desc").value,
+    nodeIds: [...$("#site-nodes").selectedOptions].map((o) => o.value),
+  };
+}
+
+// What a site holds and its reader may not name. The server answers the nodes
+// in their scope and a count of the rest, because a filtered list with nothing
+// beside it reads as the whole of what the site holds.
+const siteHiddenNodes = (site) =>
+  site.hiddenNodes
+    ? `<div class="muted"><span>Nodes outside your scope</span> <span class="mono" data-i18n-skip>${Number(site.hiddenNodes)}</span></div>`
+    : "";
+
+function sitesPage() {
+  const data = state.liveSites || [];
+  const nodeName = new Map(siteNodes().map((x) => [x.id, x.name || x.id]));
+  const table = sortedTable("sites", data, [
+    { key: "name", label: "Site", value: (s) => s.name },
+    { key: "role", label: "Role", value: (s) => s.role },
+    { key: "description", label: "Description", value: (s) => s.description || "" },
+    { key: "nodes", label: "Nodes", num: true, value: (s) => (s.nodeIds || []).length },
+    { key: "updated", label: "Updated", value: (s) => instant(s.updatedAt) },
+    { key: "actions", label: "Actions" },
+  ]);
+  return (
+    pageHead(
+      "Sites",
+      "Group nodes by where they are, and say which site recovers for which",
+      `<button class="btn btn-primary" data-action="create-site">+ Add site</button>`,
+    ) +
+    card(
+      "Sites",
+      `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+        data.length
+          ? table.rows
+              .map(
+                (s) =>
+                  `<tr><td><div class="resource"><span class="resource-icon">ST</span>${escapeHTML(s.name)}</div></td><td class="${SITE_ROLE_TONES[s.role] || "unknown"}"><i class="dot"></i><span>${SITE_ROLE_LABELS[s.role] || escapeHTML(s.role)}</span></td><td class="muted" data-i18n-skip>${escapeHTML(s.description || "—")}</td><td>${(s.nodeIds || []).length ? `<span data-i18n-skip>${(s.nodeIds || []).map((id) => escapeHTML(nodeName.get(id) || id)).join(", ")}</span>` : '<span class="muted">—</span>'}${siteHiddenNodes(s)}</td><td class="mono muted">${formatWhen(s.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-site" data-site-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-site" data-target-name="${escapeHTML(s.name || "")}" data-site-id="${escapeHTML(s.id)}">Delete</button></td></tr>`,
+              )
+              .join("")
+          : '<tr><td colspan="6"><div class="empty">No sites</div></td></tr>'
+      }</tbody></table></div>`,
+    )
+  );
+}
+
 // Fallback for an unrecognized route; every real page routes to its own view.
 function generic() {
   return (
@@ -3341,6 +3738,7 @@ function pageSortTable() {
     "alert-rules": "alertRules",
     "judgement-sheets": "judgementSheets",
     jobs: "operations",
+    sites: "sites",
   };
   return tables[state.page] || "";
 }
@@ -3561,7 +3959,9 @@ function pageContent() {
                                                 ? usersPage()
                                                 : state.page === "teams"
                                                   ? teamsPage()
-                                                  : generic(state.page);
+                                                  : state.page === "sites"
+                                                    ? sitesPage()
+                                                    : generic(state.page);
 }
 
 // Remote shell is something agents offer, each only when started with it
@@ -5585,7 +5985,64 @@ async function action(a, el) {
         await hydrate();
       },
     );
-  else if (a === "create-role")
+  else if (a === "create-site")
+    modal("Add site", siteFields(), "Create site", false, async () => {
+      // A node another site holds is refused by the server, naming that site.
+      // The dialog reports the refusal and stays open, so the operator can
+      // deselect that node rather than retype the whole form.
+      await api("/api/v1/sites", {
+        method: "POST",
+        body: JSON.stringify(sitePayload()),
+      });
+      await hydrate();
+    });
+  else if (a === "edit-site") {
+    const site = (state.liveSites || []).find((s) => s.id === el.dataset.siteId) || {};
+    modal("Edit site", siteFields(site), "Save changes", false, async () => {
+      await api(`/api/v1/sites/${encodeURIComponent(site.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(sitePayload(site)),
+      });
+      await hydrate();
+    });
+  } else if (a === "delete-site")
+    modal(
+      "Delete site",
+      confirmTarget(el, "This removes the site. The nodes it held are not affected, and belong to no site until one is assigned."),
+      "Delete",
+      true,
+      async () => {
+        await api(`/api/v1/sites/${encodeURIComponent(el.dataset.siteId)}`, { method: "DELETE" });
+        await hydrate();
+      },
+    );
+  else if (a === "confirm-service") {
+    const name = el.dataset.serviceName;
+    const service =
+      (state.resourceServices.items || []).find((x) => x.name === name) || { name };
+    modal(
+      "Confirm or correct",
+      serviceCorrectionFields(service),
+      "Save",
+      false,
+      async () => {
+        // The reply is the whole service, as a read of the node would return
+        // it, so the row is redrawn from what was just saved rather than by
+        // asking the fleet for everything again.
+        const saved = await api(
+          `/api/v1/resources/${encodeURIComponent(el.dataset.resourceId)}/services/${encodeURIComponent(name)}`,
+          { method: "PUT", body: JSON.stringify(servicePayload()) },
+        );
+        if (state.resourceServices.resourceId === el.dataset.resourceId) {
+          state.resourceServices = {
+            ...state.resourceServices,
+            items: (state.resourceServices.items || []).map((x) => (x.name === name ? saved : x)),
+          };
+        }
+        render();
+      },
+    );
+  } else if (a === "create-role")
     modal(
       "Create role",
       roleFields(),
@@ -7921,7 +8378,31 @@ function summarizeResult(payload) {
 // What a selected resource's page loads beside hydrate(): its metric history
 // and what its rules watch on it.
 function loadResourceDetail(resourceID) {
-  return Promise.all([loadResourceMetrics(resourceID), loadResourceWatches(resourceID)]);
+  return Promise.all([
+    loadResourceMetrics(resourceID),
+    loadResourceWatches(resourceID),
+    loadResourceServices(resourceID),
+  ]);
+}
+
+// The services this node's agent discovered. A refused or failed read leaves
+// the payload without a resourceId, so the table falls back to the inventory
+// rather than claiming the agent reports nothing.
+async function loadResourceServices(resourceID) {
+  if (!resourceID) return;
+  try {
+    const result = await api(`/api/v1/resources/${encodeURIComponent(resourceID)}/services`);
+    if (state.selectedResourceId !== resourceID) return;
+    state.resourceServices = {
+      resourceId: resourceID,
+      items: result.items || [],
+      observedAt: result.observedAt || null,
+      status: result.status || "",
+      truncated: Boolean(result.truncated),
+    };
+  } catch {
+    state.resourceServices = { items: [], observedAt: null, status: "", truncated: false };
+  }
 }
 
 async function loadResourceWatches(resourceID) {
@@ -8765,6 +9246,7 @@ async function refresh() {
       rollout,
       users,
       teams,
+      sites,
       utilization,
     ] = await Promise.all([
       api("/api/v1/agents"),
@@ -8797,9 +9279,10 @@ async function refresh() {
       api("/api/v1/terminal-sessions"),
       audit.request,
       api("/api/v1/agents/rollout"),
-      // Users and teams need their read permission; others see none.
+      // Users, teams and sites need their read permission; others see none.
       api("/api/v1/users").catch(() => ({})),
       api("/api/v1/teams").catch(() => ({})),
+      api("/api/v1/sites").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
     if (superseded()) return;
@@ -8823,6 +9306,7 @@ async function refresh() {
     state.liveBindings = bindings.items || [];
     state.liveUsers = users.items || [];
     state.liveTeams = teams.items || [];
+    state.liveSites = sites.items || [];
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])
       .catch(() => []);

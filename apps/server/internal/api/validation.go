@@ -34,7 +34,7 @@ func validateAgentMetadata(hostname, version, protocol string, capabilities []st
 	}
 	// Every capability an agent can advertise. A missing name fails the whole
 	// heartbeat, freezing the agent record while its other reports continue.
-	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true}
+	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true, "services": true}
 	seen := map[string]bool{}
 	for _, capability := range capabilities {
 		if !allowedCapabilities[capability] || seen[capability] {
@@ -296,13 +296,26 @@ func validatePortCondition(rule domain.AlertRule) error {
 	return nil
 }
 
+// pathLimit is how long a path a person types may be: what a Linux path may
+// be, so nothing a host can hold is refused for its length alone.
+const pathLimit = 4096
+
+// absolutePath is the rule for every path a person types, whether it is a
+// mount a rule watches or a data path an operator says must be protected: it
+// is absolute and already clean, so "/var/lib/mysql/" and "/var/lib/./mysql"
+// cannot be stored as two names for one directory. The two callers share it so
+// the answer cannot drift between the places a path is typed.
+func absolutePath(value string) bool {
+	return strings.HasPrefix(value, "/") && path.Clean(value) == value && len(value) <= pathLimit
+}
+
 func validateMountCondition(rule domain.AlertRule) error {
 	if err := validateTargetCount(rule.Kind, len(rule.Mounts)); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
 	for _, mount := range rule.Mounts {
-		if !strings.HasPrefix(mount, "/") || path.Clean(mount) != mount || len(mount) > 4096 {
+		if !absolutePath(mount) {
 			return fmt.Errorf("invalid mount path %q: give an absolute path such as /var/lib/mysql", mount)
 		}
 		if seen[mount] {
@@ -696,6 +709,54 @@ func validateGroup(group *domain.Group) (string, error) {
 		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
 			return "invalid_selector", fmt.Errorf("selector keys and values are required")
 		}
+	}
+	return "", nil
+}
+
+// siteNodeLimit is how many nodes one site may name. The fleet is tens of
+// hosts; this is room for every node a site could hold and a bound on what one
+// request can write.
+const siteNodeLimit = 500
+
+// siteTagLimit and siteDescriptionLimit bound what rides a site record, as
+// every other operator record on the state document is bounded.
+const (
+	siteTagLimit         = 32
+	siteDescriptionLimit = 1000
+)
+
+// validateSite answers for a site an operator wrote and the nodes it names. An
+// empty role is refused rather than defaulted: a site's role says where
+// recovery would go, and nothing should guess that on an operator's behalf.
+func validateSite(site *domain.Site, nodeIDs []string) (string, error) {
+	site.Name = strings.TrimSpace(site.Name)
+	if err := validateName(site.Name); err != nil {
+		return "fields_required", err
+	}
+	if !site.Role.Valid() {
+		return "invalid_role", fmt.Errorf("role must be %s or %s", domain.SitePrimary, domain.SiteRecovery)
+	}
+	site.Description = strings.TrimSpace(site.Description)
+	if len(site.Description) > siteDescriptionLimit {
+		return "invalid_description", fmt.Errorf("description is longer than %d characters", siteDescriptionLimit)
+	}
+	if len(site.Tags) > siteTagLimit {
+		return "invalid_tags", fmt.Errorf("a site carries at most %d tags", siteTagLimit)
+	}
+	for key, value := range site.Tags {
+		if strings.TrimSpace(key) == "" || len(key) > 64 || len(value) > 256 {
+			return "invalid_tags", fmt.Errorf("tag keys are required and at most 64 characters, values at most 256")
+		}
+	}
+	if len(nodeIDs) > siteNodeLimit {
+		return "too_many_nodes", fmt.Errorf("a site names at most %d nodes", siteNodeLimit)
+	}
+	seen := map[string]bool{}
+	for _, nodeID := range nodeIDs {
+		if strings.TrimSpace(nodeID) == "" || seen[nodeID] {
+			return "invalid_nodes", fmt.Errorf("node ids must be non-empty and unique")
+		}
+		seen[nodeID] = true
 	}
 	return "", nil
 }

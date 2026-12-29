@@ -4210,6 +4210,108 @@
         ]
       }
     },
+    "/api/v1/resources/{id}/services": {
+      "get": {
+        "tags": [
+          "resources"
+        ],
+        "operationId": "getApiV1ResourcesIdServices",
+        "summary": "GET /api/v1/resources/{id}/services",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/resources/{id}/services/{service}": {
+      "put": {
+        "tags": [
+          "resources"
+        ],
+        "operationId": "putApiV1ResourcesIdServicesService",
+        "summary": "PUT /api/v1/resources/{id}/services/{service}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "service",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"
+          },
+          "404": {
+            "description": "not_found: no such node"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/resources/{id}/watches": {
       "get": {
         "tags": [
@@ -4965,6 +5067,214 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/services": {
+      "get": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "getApiV1Services",
+        "summary": "GET /api/v1/services",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sites": {
+      "get": {
+        "tags": [
+          "sites"
+        ],
+        "operationId": "getApiV1Sites",
+        "summary": "GET /api/v1/sites",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "sites"
+        ],
+        "operationId": "postApiV1Sites",
+        "summary": "POST /api/v1/sites",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary or recovery, a bound exceeded, or a node id the fleet does not have"
+          },
+          "409": {
+            "description": "node_in_other_site: another site holds a node this one names, and is named in the message; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/sites/{id}": {
+      "delete": {
+        "tags": [
+          "sites"
+        ],
+        "operationId": "deleteApiV1SitesId",
+        "summary": "DELETE /api/v1/sites/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the site's tags, or a node the delete would release, is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such site"
+          },
+          "409": {
+            "description": "site_changed: the site's nodes changed since they were read; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "sites"
+        ],
+        "operationId": "putApiV1SitesId",
+        "summary": "PUT /api/v1/sites/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: as for creating a site"
+          },
+          "403": {
+            "description": "access_denied: the site's tags, or a node this write names, adds or releases, is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such site"
+          },
+          "409": {
+            "description": "node_in_other_site or site_changed: another site holds a node this one names, or the site's nodes changed since they were read; nothing was written"
           },
           "default": {
             "content": {

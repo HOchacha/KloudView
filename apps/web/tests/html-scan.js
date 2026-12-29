@@ -725,6 +725,13 @@ function entryEnd(s, from) {
       k = skipString(s, k);
       continue;
     }
+    // A line comment, skipped as closing() and statementEnd() already do. An
+    // apostrophe in one would otherwise open a string that swallows the rest
+    // of the entry, and the scan reports garbled hits far from the comment.
+    if (c === "/" && s[k + 1] === "/") {
+      k = s.indexOf("\n", k);
+      continue;
+    }
     if ("([{".includes(c)) depth++;
     else if (")]}".includes(c)) {
       if (depth === 0) return k;

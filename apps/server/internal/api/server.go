@@ -537,6 +537,7 @@ func (s *Server) putInventory(w http.ResponseWriter, r *http.Request) {
 	}
 	inventory := domain.AgentInventory{AgentID: agent.ID, NodeID: agent.NodeID, Data: data, ObservedAt: time.Now().UTC()}
 	s.reconcileInventory(inventory)
+	s.seeServices(inventory)
 	stored := s.store.PutInventory(inventory)
 	s.evaluateWatchRules(agent.ID, inventory.ObservedAt)
 	s.evaluateVMStateRules(agent.ID, inventory.ObservedAt)

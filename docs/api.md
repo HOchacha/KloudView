@@ -100,6 +100,8 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Operations | `/api/v1/operations`, `/operation-batches`, `/runbooks`, `/runbook-executions` | Agent operations, batches across many hosts, and approved executions |
 | Terminal | `/api/v1/terminal-sessions`, `/terminal-sessions/{id}/stream` | Request, independent approval, WebSocket PTY relay, termination |
 | Agent | `/api/v1/agents`, `/inventories` | Enrollment, heartbeat, inventory, and fleet management |
+| Sites | `/api/v1/sites` | Where nodes run: site records, their roles, and which nodes each holds |
+| Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
 | Audit | `GET /api/v1/audit-events` | Mutation and approval audit records |
 
@@ -502,6 +504,152 @@ A silence also takes `reason`, why alerts are held (up to 1000 bytes), and `noti
 ```
 
 An Incident must include at least one resource or an existing alert. The resources of linked alerts are automatically merged into the Incident's `resourceIds`, and creation, modification, status changes, and timeline queries are validated against the actual scope of those targets. The supported states are `declared`, `investigating`, `mitigating`, `monitoring`, and `resolved`.
+
+## Sites and node services
+
+Recovering a service means knowing where a node runs and what each of its services holds. A **site** is the place nodes run in, written down by an operator. A node's **services** are read from its latest inventory, never from a table of their own: the inventory is already stored, and a second copy would be a second thing to keep in step.
+
+### Sites
+
+`GET /api/v1/sites` returns `{"items": [...]}`, `[]` when none exist. `POST`, `PUT /api/v1/sites/{id}` and `DELETE /api/v1/sites/{id}` take and return the same body; a delete answers `204`. The grants are `sites:read`, `sites:create`, `sites:update` and `sites:delete`; holding everything on `resources` grants none of them, because where the fleet runs is not part of the fleet.
+
+```json
+{"id": "site-1766987154000000000", "name": "Seoul IDC", "role": "primary", "description": "main room",
+ "tags": {"region": "kr"}, "nodeIds": ["node-r1n10", "node-r1n11"], "hiddenNodes": 0,
+ "createdAt": "...", "updatedAt": "..."}
+```
+
+`role` is `primary` (where the services run today) or `recovery` (where they are meant to come back). It is required: a site's role says where recovery would go, and nothing guesses that for an operator. A site stored before roles existed carries none and reads as `primary`, which claims nothing about taking over.
+
+Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT` writes the whole list: a node left out of it is in no site afterwards. **A node is in at most one site.** That is structural rather than a rule: assignment is kept as a node-to-site map, which cannot hold two sites for one node. Naming a node another site holds is refused with `409 node_in_other_site`, naming that site, rather than moving it: the operator would otherwise have silently changed a record they were not looking at. Release it there first. Nothing is written when one node is refused, so a site is never left half assigned. Deleting a site leaves its nodes in no site, and deleting a node takes it out of its site.
+
+**Putting a node in a site and taking it out are the same statement about that node, so both need the grant for it.** Every node whose assignment a write changes is checked: one the body adds, one it leaves out and so releases, and every node a `DELETE` releases. A node the write leaves where it is needs nothing, because nothing about it changes. The refusal is `403 access_denied` naming that node, and nothing is written.
+
+**`nodeIds` carries only the nodes the reader may see, and `hiddenNodes` counts the rest.** A site is readable by whoever its tags admit, which is not the same set as the nodes it holds, and a filtered list with nothing beside it would read as the whole of what the site holds. The count says others exist without naming them.
+
+Such a reader cannot send back a list naming nodes they never saw, so **a `PUT` keeps the nodes its author cannot see** and applies the list it was given to the rest. Releasing them instead would change records the operator never saw; refusing the write instead would leave a site nobody can edit unless they can see all of it. The console says so in the site form. Naming a node outside the caller's scope is refused even where it changes nothing, so a write cannot be used to find out which nodes were kept back.
+
+**A check and the write it authorized are one step.** The nodes a write releases were checked as the site held them when it was read, so the write lands only while the assignment is still that one; otherwise it is refused with `409 site_changed` and the caller reads the site again. The site record and its assignment are written together under one lock, so an update that was in flight when the site was deleted cannot bring it back.
+
+| Refusal | Why |
+|---|---|
+| `400 fields_required` | no name, a name of spaces, or one over 128 characters |
+| `400 invalid_role` | a role that is not `primary` or `recovery`, the empty role included |
+| `400 invalid_description`, `400 invalid_tags`, `400 too_many_nodes`, `400 invalid_nodes` | a description over 1000 characters, more than 32 tags, more than 500 nodes, or a node id listed twice |
+| `400 node_not_found` | a node id the fleet does not have |
+| `403 access_denied` | the site's tags are outside the caller's scope, or a node the write names, adds or releases is |
+| `409 node_in_other_site` | another site holds that node; the message names that site and the node by name, not by id |
+| `409 site_changed` | the site's nodes changed between the read this write was authorized against and the write itself; read it again and retry |
+
+### A node's services
+
+`GET /api/v1/resources/{id}/services` is what runs on one node and which of it holds data a recovery would have to bring along. It takes `resources:read`, as the node's watch list does. Only a `node` or `hypervisor` has a service list: every process, container and VM the inventory materializes carries its node's agent id, so asking one of those for a service list answers `404 not_found` rather than repeating the node's list under the process's name.
+
+```json
+{"items": [
+   {"name": "mysql.service", "kind": "unit", "state": "active", "sub": "running",
+    "containerId": "", "image": "",
+    "statefulCandidate": "yes", "statefulReason": "database-data-directory, logs-directory",
+    "database": "mysqld", "databaseDataUnknown": false,
+    "dataPaths": [{"path": "/var/lib/mysql", "signal": "database-data-directory"},
+                  {"path": "/var/log/mysql", "signal": "logs-directory"}],
+    "configPaths": [{"path": "/etc/mysql", "signal": "configuration-directory"}],
+    "dependsOn": ["network.target"], "needsMounts": ["/var/lib/mysql"],
+    "listenPort": 3306, "unreadable": "", "truncated": false,
+    "confirmed": true, "confirmedAt": "2026-12-29T05:27:03Z", "confirmedBy": "sujin",
+    "operatorStateful": "yes", "operatorDataPaths": ["/srv/dump"], "operatorNote": "replicated nightly",
+    "healthCheck": {"type": "listen-port", "port": 3306},
+    "missing": false, "firstSeenAt": "2026-12-28T21:00:00Z", "lastSeenAt": "2026-12-29T05:27:03Z"}],
+ "observedAt": "2026-12-29T05:27:03Z", "status": "ok", "truncated": false,
+ "containerRuntimesUnreadable": []}
+```
+
+`dataPaths`, `configPaths`, `dependsOn`, `needsMounts` and `operatorDataPaths` are always arrays, never `null`, so nothing reading them has to check. Each discovered path carries the signal that found it, from the closed vocabulary in `docs/contracts/agent-server.json`, because "this is a data directory" is a guess and an operator confirming it has to see what the guess rests on: a `state-directory` is near certain, a container's `bind-mount` could be either, and a `database-data-directory` was read from how the process was started.
+
+**`statefulCandidate` has three values and never two**, and is derived from `dataPaths` on every read rather than stored beside them:
+
+| What the report says of a service | Candidate | `statefulReason` |
+|---|---|---|
+| one or more data paths | `yes` | the distinct signals behind them, `"state-directory, bind-mount"` |
+| `database` is set and no path carries `database-data-directory` | `yes` | the signals found, plus `database-data-unknown` |
+| `dataPaths` is `[]`: it was looked at and writes nothing | `no` | `""` |
+| `dataPaths` is null with `unreadable` set | `unknown` | `properties` or `mounts`, the agent's own reason |
+| `dataPaths` is null with no reason, in a report that carries discovery | not listed | — |
+| the report carries no discovery at all | `unknown` | `agent-update` |
+| a confirmed service this report does not carry at all | `unknown` | `missing`, with `missing: true` |
+| a confirmed service this report lists and no longer describes | `unknown` | `truncated` or `not-described`, with `missing: false` |
+
+**A service that runs a database holds data wherever that data is.** `database` is the database program the agent found running under the service, from `serviceDatabasePrograms` in the contract, and is `""` where none runs. The packaged `mysqld`, `mariadbd` and `redis-server` are started from their own config file with no path on the command line, so nothing discovers their data directory and the paths that *were* found — a configuration directory, a log directory, the runtime's own volume — are not it. Deriving `no` from that would tell an operator this node holds nothing to protect, which is the one mistake this model exists to avoid, so such a service is `yes` with `database-data-unknown` in its reason and `databaseDataUnknown: true`, and the console asks the operator to fill in `operatorDataPaths`. Nothing guesses a default path and no config file is read: a guessed path would read exactly like a discovered one. A database whose `unreadable` reason is set is `yes` for the same reason, and keeps the reason beside the verdict. An agent older than service discovery sends no `database`, and its services stay `unknown` with `agent-update`.
+
+`state` is `active`, `failed`, `inactive`, `absent`, or `unknown` for a container a runtime listed without saying whether it runs. A container is never `inactive` for want of being spoken for.
+
+`kind` is `unit` or `container`, and is empty on a service no report ever carried: a service confirmed on a node whose agent cannot say what runs there has nothing to read a kind from, and a guess would be the one field saying what it is.
+
+`status` is what this report can say, in one word, because the question "does an empty list mean nothing runs here" has one answer and the server is the one that knows it. Only `ok` lets an empty list mean the node runs nothing stateful:
+
+| `status` | What it means |
+|---|---|
+| `ok` | a live report from an agent that reports service discovery |
+| `stale` | the report is more than 10 minutes old, twice the collection cadence, so it says nothing about now whatever it carries. `items` is empty |
+| `not-reported` | **an agent older than service discovery**, which sends the four columns `systemctl list-units` prints and nothing else. Its node is not a node holding nothing: every service it listed is returned with `statefulCandidate: "unknown"` and `statefulReason: "agent-update"`, and the console says "not reported by this agent" of the section rather than "this node runs nothing stateful" |
+| `unreadable` | an agent that reports discovery and sent no `services` list at all: `systemctl` was not read, which is unknown too |
+
+An agent counts as reporting discovery when it advertises the `services` capability or any row carries a `dataPaths` key, so a discovery agent on a node that runs nothing still reads `ok` rather than `not-reported`.
+
+**`containerRuntimesUnreadable` are the node's container runtimes that are installed and would not answer** — a daemon that is down, a socket the agent is refused. Their containers are missing from the list, so the list is partial in the same way a cut one is, and an empty services table on such a node is not a node that runs nothing. The agent tells this apart from a host with no runtime, where it would otherwise report the same empty list: a missing binary is a host without a runtime and names nothing here, and `containerd` is named only where no other runtime answered, because `ctr` refuses an unprivileged agent on every host and that costs nothing where docker has already listed the same containers. The console says so over the table and never says the node runs nothing while it is set.
+
+`truncated` is separate because it is orthogonal: `ok` with `truncated` is a real combination and the other three are not. The agent's list stopped at its cap, so what was dropped is unknown rather than absent and a cut-short list is never read as a node holding nothing. A single service's own lists hitting their caps sets `truncated` on that row.
+
+**The list the agent sends is much longer than the list this returns** — 167 rows against 41 on one measured host — and that is deliberate, not a bug. The agent keeps reporting every unit exactly as before, because a unit it stopped listing would read as absent to a service alert rule watching it and fire forever. Its DR filter decides only which units carry discovery detail. A unit with a null `dataPaths` and no `unreadable` reason is one outside that filter, a oneshot, a transient unit or a unit file that is gone, and is left out here: nothing is unknown about it, it is simply not a service this model is about.
+
+A container rides the same `services` list with `kind: "container"` and an empty `load`. It is a service of the node and belongs here. **It is invisible to service alert rules and to their picker**, because a rule naming one would have the `.service` suffix added, find no such unit, and report it absent forever, which is the mistake `validateServiceCondition` already refuses for a timer or a socket.
+
+### Services across the fleet
+
+`GET /api/v1/services` is the same rows across every node the caller may read, each with `nodeId`, `nodeName`, `siteId` and `siteName`, alongside `total`, `limit`, `offset` and `unknownNodes`. It takes `services:read`, and only nodes inside the caller's scope are listed.
+
+| Name | Default | Description |
+|---|---:|---|
+| `site` | none | one site id; nodes in no site are excluded |
+| `kind` | none | `unit` or `container` |
+| `stateful` | none | `yes`, `no` or `unknown`, matched against the verdict an operator would act on: their own correction where they made one, the derived one where they did not |
+| `state` | none | `active`, `failed`, `inactive`, `absent` or `unknown` |
+| `q` | none | partial match on the service name, image, node name or any of its data paths |
+| `limit` | 200 | up to 1000 |
+| `offset` | 0 | starting position; `nextOffset` is returned while a next page exists |
+
+`unknownNodes` counts the caller's nodes whose `status` is not `ok`, plus those whose list was cut short or whose container runtime would not answer. An operator reading an empty list can then tell "nothing here" from "nobody said", and any count above zero means the list is partial.
+
+### Confirming a service
+
+`PUT /api/v1/resources/{id}/services/{service}` records an operator confirming or correcting one service, and takes `services:update` on that node. It answers `200` with the service exactly as a read of the node would return it, so a console need not read the node again.
+
+```json
+{"operatorStateful": "yes", "operatorDataPaths": ["/srv/dump"], "operatorNote": "replicated nightly",
+ "healthCheck": {"type": "listen-port", "port": 3306}}
+```
+
+**A discovered fact and an operator's decision are separate fields and separate storage.** A new agent report rewrites every discovered field and never `confirmed`, `operatorStateful`, `operatorDataPaths`, `operatorNote` or `healthCheck`; a confirmation writes only those and never restates a discovered path. `operatorStateful` is the correction, kept beside the derived `statefulCandidate` rather than replacing it, so the console shows the discovered verdict and the correction side by side. `operatorDataPaths` are plain absolute paths: they correct the discovered list, which keeps its signals.
+
+The write replaces the whole decision, so a field left out is cleared. Sending an empty `operatorStateful` and an empty `operatorDataPaths` returns the service to its discovered verdict, which is how a correction made in error is undone. The same body twice leaves the same record. A confirmation is never withdrawn: it records who signed and when.
+
+`healthCheck.type` is `none`, `unit-active`, `listen-port` or `http`, and the last two need a `port` of 1 to 65535 while the first two take none. **Nothing probes any of them yet**; each is a declaration recorded now for a later phase to act on.
+
+A service may be confirmed whether or not the current report carries it, because the node may be running an agent that cannot say. One the report does carry stamps `firstSeenAt` and `lastSeenAt` from that report, and every later report that still lists it moves `lastSeenAt`. **A confirmed service a later report does not carry at all reads `missing: true` with `state: "absent"` and keeps the moment it was last there, rather than being deleted**: the decision outlives the service, and its absence is the news. An unconfirmed service that stops being reported simply stops being listed. Nothing is missing while `status` is anything but `ok`, because nothing is known.
+
+A confirmed service the report still **lists** but no longer **describes** has not disappeared: it has left the agent's DR filter, usually because a grown host hit the describe cap. It reads `missing: false` with `statefulCandidate: "unknown"`, and `statefulReason` of `truncated` when the list was cut short or `not-described` otherwise. Its state and `lastSeenAt` still come from the report, because it is still running.
+
+| Refusal | Why |
+|---|---|
+| `400 invalid_service` | a service name that is not 1 to 128 characters of letters, digits and `. _ - @ :` |
+| `400 invalid_stateful` | `operatorStateful` other than `yes`, `no`, `unknown` or empty |
+| `400 invalid_path`, `400 too_many_paths` | a path that is not absolute and already clean, one listed twice, or more than 16 |
+| `400 invalid_note` | `operatorNote` over 1000 characters |
+| `400 invalid_health_check` | an unknown type, a `listen-port` or `http` check with no port, or a port on a check that takes none |
+| `403 access_denied` | the node is outside the caller's scope |
+| `404 not_found` | no such node |
+
+Confirming also writes its own audit event, `service-decision`, beside the request's own: the request event says a `PUT` succeeded, and this one says which fields the operator corrected and what each changed from, as a rule change does. Its metadata carries `resourceId`, `service`, `change` (`confirmed` or `updated`) and `fields`.
 
 ## Inspection exports
 

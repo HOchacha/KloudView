@@ -470,6 +470,10 @@ const (
 	// ServiceAbsent is a unit the node does not have: never installed,
 	// removed, or a unit file that is gone.
 	ServiceAbsent ServiceState = "absent"
+	// ServiceStateUnknown is a service nothing could be read of: a container
+	// a runtime listed without saying whether it runs. ObserveService never
+	// returns it, so no alert rule is ever judged on it.
+	ServiceStateUnknown ServiceState = "unknown"
 )
 
 // ObserveService classifies one unit from systemd's LOAD and ACTIVE columns.
@@ -673,6 +677,12 @@ const (
 // changed, from what to what, and why. It sits beside the request's own event,
 // because an import changes many rules in one request.
 const AuditAlertRule = "alert-rule"
+
+// AuditServiceDecision is the action of an event that records an operator
+// confirming or correcting what one service on one node holds. It sits beside
+// the request's own event, which says only that a PUT succeeded, because which
+// fields the operator corrected is what the recovery model rests on.
+const AuditServiceDecision = "service-decision"
 
 // AuditJudgementSheet is the action of an event that records a judgement sheet
 // being generated or signed off. The date it is about is in the metadata.

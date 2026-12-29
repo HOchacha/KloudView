@@ -61,6 +61,10 @@ export const actionPermissions = {
   "create-user": ["users", "create"],
   "edit-user": ["users", "update"],
   "delete-user": ["users", "delete"],
+  "confirm-service": ["services", "update"],
+  "create-site": ["sites", "create"],
+  "edit-site": ["sites", "update"],
+  "delete-site": ["sites", "delete"],
   "create-team": ["teams", "create"],
   "edit-team": ["teams", "update"],
   "delete-team": ["teams", "delete"],
@@ -94,6 +98,8 @@ export const directPermissions = [
   ["relations", "create"],
   ["relations", "delete"],
   ["alert-rules", "read-secrets"],
+  ["services", "read"],
+  ["sites", "read"],
 ];
 
 // Every permission the console needs a decision for, deduplicated.

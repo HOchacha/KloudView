@@ -97,7 +97,13 @@ func boundedValue(value json.RawMessage) json.RawMessage {
 
 // diffRule lists each field whose value differs, by name.
 func diffRule(before, after *domain.AlertRule) []fieldChange {
-	old, next := ruleFields(before), ruleFields(after)
+	return diffFields(ruleFields(before), ruleFields(after))
+}
+
+// diffFields lists each field whose value differs, by name. Shared by every
+// audit event that records what somebody changed, so the shape of "what
+// changed" is written once.
+func diffFields(old, next map[string]json.RawMessage) []fieldChange {
 	names := map[string]bool{}
 	for name := range old {
 		names[name] = true

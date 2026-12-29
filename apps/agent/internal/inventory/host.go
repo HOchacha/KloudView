@@ -31,9 +31,20 @@ type Host struct {
 	Disks       []Disk             `json:"disks"`
 	Interfaces  []NetworkInterface `json:"interfaces"`
 	Services    []Service          `json:"services"`
-	VMs         []VirtualMachine   `json:"vms"`
-	Containers  []Container        `json:"containers"`
-	Processes   []Process          `json:"processes"`
+	// ServicesTruncated says more units could have been described than the
+	// agent asked systemctl about, so a service here with no discovery may
+	// still hold data. Every unit is listed either way.
+	ServicesTruncated bool             `json:"servicesTruncated,omitempty"`
+	VMs               []VirtualMachine `json:"vms"`
+	Containers        []Container      `json:"containers"`
+	// ContainerRuntimesUnreadable are the container runtimes installed on this
+	// node whose containers the agent could not list: a daemon that is down, a
+	// socket it is refused. Their output is empty either way, so without this
+	// a refused runtime reads as a node with no containers. Absent on a host
+	// with no runtime installed, which is a host without one rather than a
+	// host nobody could read.
+	ContainerRuntimesUnreadable []string  `json:"containerRuntimesUnreadable,omitempty"`
+	Processes                   []Process `json:"processes"`
 	// ProcessesTruncated says the table stopped at processLimit, so a process
 	// missing from it may still run.
 	ProcessesTruncated bool       `json:"processesTruncated,omitempty"`
@@ -98,12 +109,6 @@ type NetworkInterface struct {
 	MTU       int      `json:"mtu"`
 	Flags     string   `json:"flags"`
 }
-type Service struct {
-	Name   string `json:"name"`
-	Load   string `json:"load"`
-	Active string `json:"active"`
-	Sub    string `json:"sub"`
-}
 
 // VirtualMachine holds the hypervisor's view of a guest. MemoryBytes is what
 // the host assigned; MemoryUsedBytes is what the guest reports through the
@@ -165,7 +170,9 @@ func Collect() Host {
 		unreadable, unreadableTruncated = capped(metrics.UnreadableMounts(procRoot))
 	}
 	machineID := readTrimmed("/etc/machine-id")
-	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
+	running, runtimesUnreadable := containers(runCommand)
+	service, servicesTruncated := discoverServices(commandOutput, table, running)
+	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, VMs: virtualMachines(), Containers: running, ContainerRuntimesUnreadable: runtimesUnreadable, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 
 func osName() string {
@@ -269,20 +276,42 @@ func virshArgs(args ...string) []string {
 	return append([]string{"--connect", "qemu:///system"}, args...)
 }
 
+// commandResult is what running a collection command did, which its output
+// cannot say: a host without docker and a host whose docker refuses the agent
+// both answer nothing, and only one of them is a host with no containers.
+type commandResult int
+
+const (
+	// commandMissing is a command the host does not have. A host without a
+	// hypervisor or a container runtime is simply a host without one.
+	commandMissing commandResult = iota
+	// commandFailed is a command that is installed and would not run: a daemon
+	// that is down, a socket the agent is refused, a timeout.
+	commandFailed
+	commandRan
+)
+
+// commandReader is runCommand, for the collection that has to tell the three
+// results apart. A test passes a fake, so it needs no runtime on the machine
+// running it.
+type commandReader func(report bool, name string, args ...string) (string, commandResult)
+
 func commandOutput(name string, args ...string) string {
-	return runCommand(true, name, args...)
+	output, _ := runCommand(true, name, args...)
+	return output
 }
 
 // commandOutputQuiet is commandOutput for a reading that another source has
 // already covered, where a failure costs nothing and a warning about it would
 // only teach an operator to ignore the ones that matter.
 func commandOutputQuiet(name string, args ...string) string {
-	return runCommand(false, name, args...)
+	output, _ := runCommand(false, name, args...)
+	return output
 }
 
-func runCommand(report bool, name string, args ...string) string {
+func runCommand(report bool, name string, args ...string) (string, commandResult) {
 	if _, err := exec.LookPath(name); err != nil {
-		return ""
+		return "", commandMissing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -295,9 +324,9 @@ func runCommand(report bool, name string, args ...string) string {
 		if report {
 			reportCommandFailure(name, err)
 		}
-		return ""
+		return "", commandFailed
 	}
-	return string(output)
+	return string(output), commandRan
 }
 
 var (
@@ -323,32 +352,6 @@ func reportCommandFailure(name string, err error) {
 	}
 }
 
-func services() []Service {
-	output := commandOutput("systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain")
-	items := []Service{}
-	for _, line := range strings.Split(output, "\n") {
-		if service, ok := parseServiceLine(line); ok {
-			items = append(items, service)
-		}
-	}
-	return items
-}
-
-// parseServiceLine reads one list-units row. systemctl marks failed and
-// not-found units with a leading glyph, which shifts every column and leaves
-// the unit nameless -- exactly the units worth reading. --plain suppresses it;
-// this drops it too, for systemd versions that lack the flag.
-func parseServiceLine(line string) (Service, bool) {
-	fields := strings.Fields(line)
-	if len(fields) > 0 && !strings.Contains(fields[0], ".") {
-		fields = fields[1:]
-	}
-	if len(fields) < 4 {
-		return Service{}, false
-	}
-	return Service{Name: fields[0], Load: fields[1], Active: fields[2], Sub: fields[3]}, true
-}
-
 func virtualMachines() []VirtualMachine {
 	// domstats carries the resource figures; fall back to the name list when
 	// libvirt is present but stats are unavailable.
@@ -369,11 +372,24 @@ func virtualMachines() []VirtualMachine {
 	return items
 }
 
-func containers() []Container {
+// containerRuntimes are the runtimes asked for their containers, in order.
+var containerRuntimes = []string{"docker", "podman", "nerdctl"}
+
+// containers lists every container on the node, and names the runtimes that
+// are installed and would not answer. The second result exists because a
+// refused runtime is indistinguishable from an absent one by its output alone:
+// both leave the list empty, and a node whose docker refuses the agent is not
+// a node with no containers. A host with no runtime installed names none, so
+// the fleet that runs none carries no warning.
+func containers(read commandReader) ([]Container, []string) {
 	items := []Container{}
 	seen := map[string]bool{}
-	for _, runtimeName := range []string{"docker", "podman", "nerdctl"} {
-		output := commandOutput(runtimeName, "ps", "-a", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}")
+	unreadable := []string{}
+	for _, runtimeName := range containerRuntimes {
+		output, result := read(true, runtimeName, "ps", "-a", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}")
+		if result == commandFailed {
+			unreadable = append(unreadable, runtimeName)
+		}
 		for _, item := range parseFormattedContainers(output, runtimeName) {
 			if !seen[item.ID] {
 				items = append(items, item)
@@ -386,11 +402,13 @@ func containers() []Container {
 	// unprivileged agent is refused — which costs nothing on a host where
 	// docker has already listed the same containers under its own namespace,
 	// and is worth saying only where it leaves the agent with none at all.
-	readContainerd := commandOutput
-	if len(items) > 0 {
-		readContainerd = commandOutputQuiet
+	// That is the same condition either way: the refusal is reported exactly
+	// where it is logged.
+	alone := len(items) == 0
+	output, result := read(alone, "ctr", "containers", "list", "-q")
+	if alone && result == commandFailed {
+		unreadable = append(unreadable, "containerd")
 	}
-	output := readContainerd("ctr", "containers", "list", "-q")
 	for _, id := range strings.Split(output, "\n") {
 		if id = strings.TrimSpace(id); id != "" && !seen[id] {
 			items = append(items, Container{ID: id, Name: id, Runtime: "containerd", State: "discovered"})
@@ -398,7 +416,7 @@ func containers() []Container {
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
-	return items
+	return items, unreadable
 }
 
 func parseFormattedContainers(output, runtimeName string) []Container {

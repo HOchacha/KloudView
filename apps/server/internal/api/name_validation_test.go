@@ -44,6 +44,12 @@ func TestEveryNamedThingAnswersTheSameWay(t *testing.T) {
 	if err := validateRunbook(runbookNamed(long)); err == nil {
 		t.Error("a runbook took a name past the limit")
 	}
+	if _, err := validateSite(siteNamed(spaces), nil); err == nil {
+		t.Error("a site took a name of spaces")
+	}
+	if _, err := validateSite(siteNamed(long), nil); err == nil {
+		t.Error("a site took a name past the limit")
+	}
 	// And a valid one still passes, so the rule refuses nothing it should keep.
 	if err := validateAlertRule(alertRuleNamed("memory above capacity")); err != nil {
 		t.Errorf("a good alert rule was refused: %v", err)
@@ -51,6 +57,13 @@ func TestEveryNamedThingAnswersTheSameWay(t *testing.T) {
 	if err := validateRunbook(runbookNamed("refresh inventory")); err != nil {
 		t.Errorf("a good runbook was refused: %v", err)
 	}
+	if _, err := validateSite(siteNamed("Seoul IDC"), nil); err != nil {
+		t.Errorf("a good site was refused: %v", err)
+	}
+}
+
+func siteNamed(name string) *domain.Site {
+	return &domain.Site{Name: name, Role: domain.SitePrimary}
 }
 
 func alertRuleNamed(name string) domain.AlertRule {
