@@ -70,7 +70,7 @@ An alert is also closed, silently and with no notification, when the group itsel
 
 One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
 
-There are **55 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
+There are **59 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
 
 The tables below are in the Go table's own order. The **event(s)** column is the rule's `Events` field, and `all` means the field is empty and the rule fires for every event. **What it means** is the rule's own `Summary`, which is the one line the docs and the console both read, quoted as the code writes it.
 
@@ -120,9 +120,12 @@ The **basis** column is short for the documents below. Each citation was checked
 | Code | Event(s) | Item | Verdict | What it means | Basis |
 |---|---|---|---|---|---|
 | `freshness.no-rpo` | all | freshness | unknown | the group has no recovery point objective, so nothing says whether its newest recovery point is recent enough | N209 RA-SS-R6, G 제19조제2항제4호, G 별표 10 |
-| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
+| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable that this event leaves behind covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
 | `freshness.point-in-future` | all | freshness | unknown | the newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is | P |
-| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
+| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member that this event leaves behind is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
+| `freshness.survival-unknown` | server-failure, site-disaster | freshness | unknown | a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known; the recovery point shown is the older one that certainly survives | N209 RA-SS-R6, N53 CP-9(5) |
+| `freshness.rpo-zero-asynchronous` | server-failure, site-disaster | freshness | misses-target | the group allows no data loss at all and its standby is asynchronous, which can never promise that however small the delay is now | N209 RA-SS-R6, P |
+| `freshness.point-approximate` | all | freshness | unknown | the copy this recovery point was read from records only when it finished, and its tool does not promise consistency at that moment, so the real point is earlier by however long the copy ran | N209 RA-SS-R6, P |
 | `freshness.result-file-stale` | all | freshness | needs-work | a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running | P, N209 RA-SS-R6 |
 | `freshness.archive-stalled` | data-damage | freshness | unknown | WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike | P, N53 CP-9 |
 | `freshness.archive-off` | data-damage | freshness | needs-work | WAL archiving is off on a primary this group protects, so there is no point in time to go back to between copies | P, N209 RA-SS-R6 |
@@ -141,6 +144,8 @@ The **basis** column is short for the documents below. Each citation was checked
 | `integrity.size-history-truncated` | all | integrity | unknown | this source holds more copies than the agent reported, so its full history was not seen and the newest copy cannot be compared against the ones before it | P |
 | `integrity.verification-failed` | all | integrity | not-recoverable | a copy of this source was read back, the read-back failed, and no copy of it has ever been read back successfully | N209 RA-SS-R8, N53 CP-9(1), G 제19조제4항, F 제13조제1항제7호 |
 | `integrity.size-drop` | all | integrity | needs-work | the newest copy is under half the median of the earlier copies of its source, which is evidence that something stopped being copied | P, N209 RA-SS-R8 |
+
+`integrity.none-verified`, `integrity.verification-failed` and `integrity.verification-stale` fire on every event, and each is judged **separately for each one**, over the copies that event leaves behind. See [which copies and replicas an event leaves behind](#which-copies-and-replicas-an-event-leaves-behind). The other five read the repository as a whole and are asked once.
 
 ### The usability filter: every exclusion names itself
 
@@ -167,8 +172,76 @@ Replicas, which here means a standby of a `postgresql-replication` source:
 | `replica.catching-up` | server-failure, site-disaster | freshness | needs-work | the primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say | P |
 | `replica.identity-mismatch` | server-failure, site-disaster | freshness | not-recoverable | a standby's system identifier is not its primary's, so it is a copy of a different cluster | P |
 | `replica.absent` | server-failure, site-disaster | freshness | needs-work | a replica this group declares is in nobody's evidence: no standby reports for it and no primary sees it | P |
+| `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | N209 RA-SS-R6, P |
 
-An idle, caught-up standby is current: nothing pending to replay with the upstream connected is caught up, whatever its last replayed transaction is dated. A disconnected standby is never current, whatever its byte counts say. `replica.identity-mismatch` is `not-recoverable` rather than `unknown` because it is positive evidence that what an operator believes protects them is a copy of something else. It is not "we could not tell"; it is "we told you, and it is not yours".
+A disconnected standby is never a recovery point, whatever its byte counts say. `replica.identity-mismatch` is `not-recoverable` rather than `unknown` because it is positive evidence that what an operator believes protects them is a copy of something else. It is not "we could not tell"; it is "we told you, and it is not yours". How far back a connected standby would actually recover to is the next section.
+
+### How far behind a standby is: what places a recovery point and what only bounds it
+
+A standby has applied everything it received, whether it is a millisecond behind its primary or a week. That one sentence is why its own figures cannot show that it is receiving late, and why this engine divides every reading into those that **place** the recovery point and those that only say a distance exists.
+
+| Reading | Who reports it | What it does |
+|---|---|---|
+| `replay_lag` for this standby | the primary | **places** the point, at the primary's own observation minus the lag |
+| replay behind, 0 bytes | the primary | **places** the point at the primary's observation — unless the standby itself says something is waiting |
+| replay behind, above 0 bytes | the primary | says the standby is behind and places nothing |
+| `pg_current_wal_lsn()` against the standby's received position | both, compared | says the standby is behind and places nothing; counted only where the primary's reading is **no newer** than the standby's |
+| nothing waiting to be replayed, receiver connected | the standby | places the point at `last_msg_receipt_time`, **only where no primary could be read** |
+| `last_msg_receipt_time` | the standby | caps every point: nothing newer than the last message taken can be here |
+| something waiting to be replayed | the standby | says the standby is behind and places nothing |
+| replay paused | the standby | places nothing, whatever else says: nothing received is being applied |
+
+**The primary is the authority on distance.** Where it says this standby is behind and nothing measures that in time, the point is unknown — `replica.point-unknown` carries the byte figure — whatever the standby's own figures would have placed it at. Nothing here turns bytes into time, because nothing here knows how fast a primary writes.
+
+**The two nodes report at different moments and the gap is part of the answer.** Every figure is placed at the observation it was read from, so a lag measured three minutes ago places the recovery point three minutes ago. The primary's write position is compared against the standby's received position only where the primary's reading is no newer than the standby's: read the other way round, the standby had the time between the two readings to catch up, and the gap is evidence of nothing.
+
+**A primary reporting nothing behind beside a standby reporting gigabytes waiting is a contradiction**, and one of the two readings is stale with nothing to say which. The worse of them stands: a standby that reports something unapplied is not caught up whatever the other end says, so the point is unknown rather than now.
+
+The idle case stays right. An idle primary writes no transactions, so a byte-for-byte current standby's last replayed transaction climbs without bound; a connected standby with nothing waiting is placed at the moment its receiver last heard from its primary, which an idle primary still does.
+
+### A recovery point of zero, which no arithmetic can meet
+
+A copy is always in the past and a replica always has something in flight, so an objective of zero can never be met by comparing times. Only synchronous replication promises no loss at all, because only there does the primary wait for the standby before telling the client the commit happened.
+
+- A standby the primary calls `sync` or `quorum`, placed in time and surviving the event, **meets** an objective of zero. "quorum" is synchronous too: the same promise made by a group rather than by one node.
+- A standby the primary calls `async` raises `freshness.rpo-zero-asynchronous` **instead of** `freshness.over-rpo`, because telling an operator the same thing twice in two sentences is telling them neither.
+- A standby whose kind nobody reported falls through to the ordinary comparison, which an objective of zero loses by however old the point is.
+- Data damage never reaches this rule. A replica is no recovery point for a deletion, so an objective of zero against one is a figure the copies miss and the arithmetic says so.
+
+### The stability rule: bad news at once, good news on proof
+
+A busy primary nearly always has some bytes in flight. Reading a standby as a recovery point only at exactly zero bytes behind made every healthy pair fall back to its last backup and flap, and each flap sent an alert. The rule that replaced it, stated exactly:
+
+> **A missed objective is raised on the first evaluation where the recovery point is past the objective, and is never delayed. It is withdrawn only once the point has come back inside the objective by more than `ReadinessRecoveryPointMargin`.**
+
+The margin is **derived, not chosen**: it is one `ProtectionRoundInterval`, the shortest time any figure in this engine can move at all. A point that has crossed back inside by less than one round has jittered rather than moved. It never exceeds half the objective, so a tight objective can still be met again — a group with a five minute objective would otherwise have to reach three minutes to clear a margin fixed at two.
+
+Nothing is hidden by it. The hold is one-directional, so a verdict getting worse is never delayed by even one evaluation; the finding keeps its own figures; and a group with no previous answer reads the evidence in front of it. The previous answer travels in on `ReadinessInput.Previous` and is read by this rule and nothing else, so the engine remains a function of its input: the same evidence with the same previous answer is the same verdict every time.
+
+### Which copies and replicas an event leaves behind
+
+`freshness`, `integrity` and `location` judge each event only from the copies and replicas **that event leaves behind**. Judging every event from the newest copy anywhere is the fault this section exists to describe: an hour-old backup on the server that just failed, read beside a ten-day-old copy at the other site, read as an hour-old recovery point for a site disaster too, so a bank's site disaster plan looked met by a backup the disaster destroys.
+
+Survival has three answers and never two, because "nobody has said where this is kept" is neither "it is somewhere else" nor "it is gone".
+
+| | data damage | losing the server | losing the site |
+|---|---|---|---|
+| **a copy** | survives — the event takes the data and leaves the hardware | **yes** if read from another node, or if its location names another site; otherwise **unknown**, never no | **yes** if its location names another site, **no** if it names this member's own, **unknown** if it names none |
+| **a replica** | **no** — a replica copies a deletion as faithfully as everything else | **yes** on another node, **no** on the member's own, **unknown** where only the primary's view was read, which reports a connection and not a node | **yes** at another site, **no** at the member's own, **unknown** where either site is unrecorded |
+
+**Losing the server is never "no".** A pgBackRest repository on a mount and one on the node's own disk read identically from that node, so this product says nobody has told it where the copy is rather than that the copy is in the wrong place. A member's site falls back to the group's primary site where the member's own node records none.
+
+What the three items do with those answers:
+
+- **`freshness`** keeps the two apart. The verdict is made on the newest point among what certainly survives. Where something unplaced would place the point later, `freshness.survival-unknown` reports that question beside the verdict in its own sentence. A member whose only cover is unplaced reads `unknown`, never `freshness.no-usable-copy` — which would tell a bank holding a perfectly good backup that it cannot be recovered at all.
+- **`integrity`** asks whether the copies restore once **per event**, over the copies that event leaves behind. A repository whose surviving copy has never been read back is no longer vouched for by the copy the disaster takes. Where any copy certainly survives, only those count; where none does, the unplaced ones are examined instead, so recording no location never quietly stops a repository being checked. Where a repository covers a member and an event leaves none of its copies, the item reads `unknown` rather than `ready`: a pass obtained by having nothing to check is the fault `integrity.no-copies` already exists to prevent. The questions no event changes the answer to — `integrity.latest-failed`, `integrity.size-drop`, `integrity.no-copies` — stay asked once.
+- **`location`** reads survival from the same pair of rules, rather than its own copy of them. Where the two drifted apart, a group read as off site on the strength of a copy the disaster destroys.
+
+### A file copy's recovery point is when it started
+
+A tool that copies files copies them as they were when it began, so data written after the start may not be in the copy. The recovery point is therefore **the start time** for restic and for result files, and the **finish time only where the tool guarantees consistency at the end** — as pgBackRest does, because it carries the write-ahead log that makes the cluster consistent at the moment the backup finished.
+
+Where a copy records only a finish time, the safer reading is taken (the finish time stands as the point, since nothing says how long the run took) and `freshness.point-approximate` says so: the real point is earlier by however long the copy ran, and the next step is to record when the copy started.
 
 ### `location` — nobody has said where the copy is kept
 
@@ -217,6 +290,7 @@ Every figure the engine compares against is a named constant in `dr_readiness.go
 | `ReadinessSizeDropMinCopies` | 3 | Chosen. How many earlier copies the median needs before a drop means anything. Two is not a trend. |
 | `ReadinessArchiveIdleLimit` | 24 hours | **Chosen, and the rule says so.** Nothing in the references quantifies it. A day is a working guess at the point past which an archiver that has produced nothing is more likely broken than idle, and `freshness.archive-stalled` reads `unknown` rather than `needs-work` precisely because the figure carries no authority. |
 | `ReadinessVerificationMaxAge` | **one year** (365 days) | **Borrowed.** See below. |
+| `ReadinessRecoveryPointMargin` | 2 minutes (`ProtectionRoundInterval`), capped at half the objective | **Derived.** How far back inside its objective a recovery point must come before a missed objective is withdrawn. One agent round is the shortest time any figure here can move at all, so a point that has crossed back by less is jitter and not movement. The cap keeps a tight objective meetable. See [the stability rule](#the-stability-rule-bad-news-at-once-good-news-on-proof). |
 | `MaxReadinessHistory` | 100 | Chosen, as `MaxProtectionHistory` bounds a node's. A change row is written only when the signature moves, so this is the list of times a group's readiness was different and not a sample log. |
 | `readinessInterval` (in `main.go`) | 1 minute | How often every group is judged again. |
 
@@ -261,9 +335,9 @@ A group that no longer declares a standby has no unanswered question about that 
 
 ### How it is tested, and what that test can and cannot show
 
-The engine's property test builds 43 inputs — a healthy site and 42 single changes to it, each a real way evidence goes missing or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture because that fixture raises nothing but the fence, so "improved" is unrepresentable at the maximum and the non-monotonicity this engine actually had lived in the interior.
+The engine's property test builds 45 inputs — a healthy site and 44 single changes to it, each a real way evidence goes missing, a copy moves closer to the event, or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture because that fixture raises nothing but the fence, so "improved" is unrepresentable at the maximum and the non-monotonicity this engine actually had lived in the interior.
 
-Of the 42 changes, 8 change the group's own declaration rather than the evidence and are never used as the second half of a pair, and 19 record a bad fact rather than taking a good one away and are exempt from the comparison, since new information is allowed to resolve an open question into a definite one. That leaves 15 removals of evidence held to it in both directions, in every pairing with every other change. The absolute rule — no pair ever reads `ready` — binds all 43 whether they are comparable or not.
+Of the 44 changes, 8 change the group's own declaration rather than the evidence and are never used as the second half of a pair, and 19 record a bad fact rather than taking a good one away and are exempt from the comparison, since new information is allowed to resolve an open question into a definite one. That leaves 17 held to it in both directions, in every pairing with every other change: 15 removals of evidence, plus the two that move a copy closer to the event — moving the copy to the member's own site, and moving the node that holds it to the member's own site. Those two are compared rather than exempted, because the property runs in that direction too: **moving a copy closer to the event never improves a verdict.** They found a real hole on their first run, where a site disaster that left no copy behind made the integrity item read `ready` by having nothing to check. Removing a surviving copy is covered by the `drop a copy` mutation, and by a separate two-copy test that drops the copy at the other site and holds every event and item to the same rule. The absolute rule — no pair ever reads `ready` — binds all 45 whether they are comparable or not.
 
 **The property cannot be demonstrated by breaking a single guard.** Disabling one changes both sides of every comparison equally, so the asymmetry the test looks for never appears. What it detects is one input reading as *more certain* than a strictly less-informed sibling of it, which is a relation between two evaluations and not a property of either. There is no mutation score for it and none is claimed.
 
@@ -292,10 +366,10 @@ Each entry below is something a reader may **not** assume from the absence of a 
 - **`protectionSource.database` against the member's service.** This product checks only that the *engine* matches: a pgBackRest stanza and a PostgreSQL standby protect PostgreSQL. Whether the particular database a source names is the one this service runs is not checked anywhere, because a node reports which database *program* a service runs and not which databases it holds. A source pointed at the wrong database of the right engine reads as covering the member.
 - **`copy.covers.database`.** A copy stating only a database name, with no paths, is read as covering the member whose service runs that engine, for the reason above. Only a stated path set is checked against the member's data.
 - **`backup.repository.deletable`.** Whether the repository a copy sits in can be deleted by the same credentials that write to it, which is what decides whether ransomware or a mistaken operator can destroy the copies along with the original. This product does not read it, so no verdict here distinguishes an immutable repository from one that is one command away from empty.
-- **`cluster.primary.statsResetAt`.** When the primary's replication statistics were last reset. Every byte count this product reads from the primary's view of a standby is measured from that moment, so a recent reset makes a long-broken standby's counters look healthy. This product does not read it and cannot tell the two apart.
+- **`cluster.primary.statsResetAt`.** When the primary's replication statistics were last reset. Every byte count and every lag this product reads from the primary's view of a standby is measured from that moment, so a recent reset makes a long-broken standby's counters look healthy, and a recovery point placed from such a lag is placed too near. This product does not read it and cannot tell the two apart.
 - **`observation.state` on a service.** The node's own word for whether the service is running, failed or stopped. Readiness judges the copies and the replication of a group, never whether what is being protected is up right now. A group whose database has been down for a week reads exactly as one that is serving traffic.
 - **`backup.tool` beyond pgBackRest and restic.** A tool this product does not know is read for its copies and nothing else. None of the tool-specific checks — missing bases, archive mode, stanza identity — applies to it, so a verdict on such a source rests on the copy list alone and is correspondingly thinner. Its absence from a finding is not evidence that the tool-specific checks passed.
-- **`cluster.standby.syncState` and the asynchronous in-flight window.** A connected standby with nothing pending is read as current, which for an asynchronous standby overstates the recovery point by whatever was in flight when the primary died. Nothing here claims otherwise and nothing marks it.
+- **How many bytes a standby is behind, as a length of time.** A byte distance is read, reported and compared, and it is never converted into a recovery point: nothing here knows how fast a primary writes. A standby known to be behind with nothing measuring that in time reads `replica.point-unknown` rather than a figure, so a reader is told the distance in bytes and that its cost in data is unknown. `syncState` itself is now read, and decides an objective of zero.
 
 Several rules in the table above are also limits of what was read rather than findings about a site, and they are `unknown` for that reason: `integrity.size-history-truncated` where the agent cut the copy list off, `integrity.size-unknown` where the tool reports no size, `copy.result-unrecognised` where a backup tool's own word for a result is one this product does not read, and `coverage.nothing-to-check` where no member names a path or a database at all.
 
