@@ -3,6 +3,8 @@ echo "docker $*" >> "$MOCK/calls"
 case "$1" in
  compose)
    [ "$2" = version ] && exit 0
+   # The config hash the release gives postgres; the running one is h1.
+   case " $* " in *" config --hash postgres "*) echo "postgres $(cat "$MOCK/pghash" 2>/dev/null || echo h1)"; exit 0;; esac
    case " $* " in *" up -d"*)
      # A dropped connection while the server is being replaced.
      if [ -f "$MOCK/hangup" ]; then kill -HUP "$PPID" "$$"; fi
@@ -29,6 +31,7 @@ case "$1" in
     "{{.Image}}") cat "$MOCK/runid";;
     # HostIp|HostPort of the published 8080, as the inspect template prints it.
     *PortBindings*) cat "$MOCK/port" 2>/dev/null || echo "|8080 ";;
+    *config-hash*) echo h1;;
     *State.Running*) echo true;;
     *Config.Env*) printf 'KLOUDVIEW_ENROLLMENT_TOKEN=tok123\nKLOUDVIEW_AGENT_CREDENTIAL_KEY=key456\nKLOUDVIEW_DATABASE_URL=postgres://kloudview:pw@postgres:5432/kloudview?sslmode=disable\n';;
     *Networks*) echo "kloudview_default ";;

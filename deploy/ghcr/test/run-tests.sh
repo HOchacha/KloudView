@@ -30,6 +30,21 @@ check "new-style release: compose and IMAGE from the checksummed assets; agent d
 grep -q -- " up -d --timeout 120" "$M/calls"; c1=$?
 check "deploy gives replaced containers 120s to stop, not the old container's 10s" 0 "$rc" $c1
 
+# A release that changes the postgres service restarts the database; the
+# summary says so before the confirmation, and one that does not says that.
+setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "postgres  kept running" "$M/out"; c1=$?
+grep -q "postgres will be recreated" "$M/out"; c2=$((1 - $?))
+check "an unchanged postgres is reported as kept running, with no warning" 0 "$rc" $((c1 + c2))
+setup; echo h2 >"$M/pghash"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+c1=0; grep -q "postgres will be recreated" "$M/out" || c1=1
+grep -q "postgres  WILL BE RECREATED" "$M/out" || c1=1
+check "a changed postgres definition is warned about in the summary" 0 "$rc" $c1
+setup; echo h2 >"$M/pghash"; rc=$(run "$S" deploy v0.3.1 </dev/null)
+grep -q "postgres will be recreated" "$M/out"; c1=$?
+c2=0; [[ -d $M/kv/backups ]] && c2=1
+check "the warning comes before the confirmation; refusing it changes nothing" 1 "$rc" $((c1 + c2))
+
 STYLE=new setup; echo 'services: {} # tampered' > "$M/fix/compose.yml"; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 c1=0; [[ -d $M/kv/backups ]] && c1=1
 check "new-style: tampered compose.yml refused before any backup" 1 "$rc" $c1
