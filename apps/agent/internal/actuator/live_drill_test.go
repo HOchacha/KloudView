@@ -684,7 +684,9 @@ func liveRestoredSetting(t *testing.T, root string, drill DeclaredDrill, name st
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(out))
+	// The runner prints a row as [value]; an empty setting comes back as [].
+	// A caller asking what a setting reads wants the value and not the row.
+	return strings.Trim(strings.TrimSpace(string(out)), "[]")
 }
 
 // liveRepositoryCopy copies the fixture's pgBackRest repository, and writes a
@@ -779,11 +781,17 @@ func TestLiveDrillFailsOnARepositoryThatHasBeenAltered(t *testing.T) {
 		t.Fatal("a drill passed against a repository whose stored files have been altered")
 	}
 	// The reason names the fault. pgBackRest answers this with an exit status
-	// and nothing on the console, so the fault comes out of the log it wrote
-	// inside the drill directory -- which the clean-up then removes, so it is
-	// read while it is still there or not at all.
-	if !strings.Contains(record.Reason, "checksum") {
-		t.Errorf("the reason does not say what was wrong with the repository: %s", record.Reason)
+	// and nothing at all on the console, so the fault comes out of the log it
+	// wrote inside the drill directory -- which the clean-up then removes, so
+	// it is read while it is still there or not at all. What it says is the
+	// tool's own words and not this product's guess at them: a file altered in
+	// place fails where pgBackRest decompresses it, before any checksum is
+	// compared, and a record that said "invalid checksum" would be inventing a
+	// diagnosis.
+	fault, found := strings.CutPrefix(
+		record.Reason[strings.Index(record.Reason, "its log says:")+len("its log says:"):], " ")
+	if !found || !strings.HasPrefix(fault, "ERROR:") || len(fault) < len("ERROR: ")+20 {
+		t.Errorf("the reason does not carry what the tool's log said: %s", record.Reason)
 	}
 	// And it carries no path out of the declaration. The log names files
 	// inside the repository and the record goes to the server.
@@ -956,24 +964,37 @@ func TestLiveDrillNeverLetsARestoredClusterReachItsPrimary(t *testing.T) {
 	}
 	// What a copy of a standby carries: the signal file that puts the cluster
 	// in standby mode, and a connection string pointing at the primary.
-	for _, written := range []struct{ path, body string }{
-		{filepath.Join(drill.DataDir(), "standby.signal"), ""},
-		{filepath.Join(drill.DataDir(), "postgresql.auto.conf"), fmt.Sprintf(
-			"primary_conninfo = 'host=127.0.0.1 port=%d user=replicator application_name=drill-must-not-connect'\n"+
-				"primary_slot_name = 'drill_must_not_use_this'\n", primary.Port)},
+	//
+	// The connection string is **appended** to postgresql.auto.conf and the
+	// file is not replaced. pgBackRest writes the restore_command the cluster
+	// fetches its log with into that same file, so replacing it leaves a
+	// cluster that can never reach a consistent point -- which is a different
+	// test, and one that proves nothing about reaching a primary.
+	auto := filepath.Join(drill.DataDir(), "postgresql.auto.conf")
+	before, err := sudoLive(t, "cat", auto)
+	if err != nil {
+		t.Fatalf("the restore wrote no %s: %v (%s)", auto, err, before)
+	}
+	staged := filepath.Join(t.TempDir(), "postgresql.auto.conf")
+	if err := os.WriteFile(staged, []byte(before+fmt.Sprintf(
+		"primary_conninfo = 'host=127.0.0.1 port=%d user=replicator application_name=drill-must-not-connect'\n"+
+			"primary_slot_name = 'drill_must_not_use_this'\n", primary.Port)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, written := range []struct{ path, from string }{
+		{filepath.Join(drill.DataDir(), "standby.signal"), filepath.Join(t.TempDir(), "standby.signal")},
+		{auto, staged},
 	} {
-		// Written from here and copied in, rather than built in a shell: a
-		// quoted newline that a shell writes as two characters would be a
-		// configuration file PostgreSQL refuses, and this test would then be
-		// about a cluster that never started.
-		staged := filepath.Join(t.TempDir(), filepath.Base(written.path))
-		if err := os.WriteFile(staged, []byte(written.body), 0o644); err != nil {
-			t.Fatal(err)
+		if written.from != staged {
+			if err := os.WriteFile(written.from, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if out, err := sudoLive(t, "install", "-o", liveDrillAccount, "-m", "600", staged, written.path); err != nil {
+		if out, err := sudoLive(t, "install", "-o", liveDrillAccount, "-m", "600", written.from, written.path); err != nil {
 			t.Fatalf("%s would not be planted: %v (%s)", written.path, err, out)
 		}
 	}
+	t.Logf("the restore's own %s said: %s", filepath.Base(auto), strings.TrimSpace(before))
 
 	// The recovery is allowed to fail: a standby that is told to stop at a
 	// point and has no primary and no further log may sit in recovery until

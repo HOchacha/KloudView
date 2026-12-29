@@ -762,7 +762,16 @@ hba_file=<dir>/pg_hba.conf                       ident_file=<dir>/pg_ident.conf
 
 It is given its own `pg_hba.conf` holding one `local` line trusting the declared
 role, and an empty `ident_file`, so the production file's `host` lines reach
-nothing. Thirteen of those settings are then **read back out of the running
+nothing.
+
+**`postgresql.auto.conf` is left exactly as the restore wrote it**, and that is
+deliberate rather than an omission. pgBackRest writes the `restore_command` the
+cluster fetches its log with into that file; a drill that rewrote or emptied it
+would leave a cluster that can never reach a consistent point, which would read
+as a failed restore of a sound backup. Whatever production put in that file —
+`primary_conninfo` included — is therefore still in the restored directory, and
+is beaten on the command line rather than removed, which is why the thirteen
+settings are read back out of the running cluster afterwards. Thirteen of those settings are then **read back out of the running
 cluster** and compared with what it was told; a cluster that is not what it was
 told to be fails the drill before a single declared check is counted.
 
@@ -1273,7 +1282,7 @@ all equally well tested.
 | The installer's actuator half | Run against a scratch root, including a rerun that keeps an operator's declaration and a removal that reports what it let go of. |
 | `postgres.promote` | **A substituted database session only.** The refusals, the waiting and the facts are each a test; no promote in this build has been run against a real PostgreSQL cluster. The first site to promote is the first to run one. |
 | `vip.add`, `vip.remove` | The ordering, the probe refusal, the read-back and the persistent-configuration report, against a substituted `ip` and a substituted ARP prober. No real packet socket, and no real segment. |
-| `drill.start`, `drill.status`, `drill.release` with **pgBackRest** | **Run for real**, as root, against pgBackRest 2.60.2 and PostgreSQL 17.2: a real repository restored, the cluster started on its own socket, every forced setting read back out of it, the point read from the database, the declared checks asked, the data removed and the directory read back. Also for real: a copy of another cluster refused, a repository whose stored files were altered (pgBackRest exit 29, invalid checksum), an archive missing the segments the copy needs, a directory that already holds something, a size limit larger than the free space, a cluster that never finishes recovery, a restored cluster carrying its production `primary_conninfo` and put in standby mode, and the sweep that cleans up after a killed process. |
+| `drill.start`, `drill.status`, `drill.release` with **pgBackRest** | **Run for real**, as root, against pgBackRest 2.60.2 and PostgreSQL 17.2: a real repository restored, the cluster started on its own socket, every forced setting read back out of it, the point read from the database, the declared checks asked, the data removed and the directory read back. Also for real: a copy of another cluster refused, a repository whose stored files were altered (pgBackRest exit 29, which for a file altered in place is zlib failing to decompress it, read out of the tool's own log), an archive missing the segments the copy needs, a directory that already holds something, a size limit larger than the free space, a cluster that never finishes recovery, a restored cluster carrying its production `primary_conninfo` and put in standby mode, and the sweep that cleans up after a killed process. |
 | `drill.start` with **restic** | **Run for real**, restic 0.20.0: a snapshot restored, `check --read-data-subset=5%` run, a declared sample compared against the repository's own record of it, a sample the snapshot does not hold failed, and a wrong key failed with the tool's own words and none of the declaration's paths. |
 | A drill with **XtraBackup or mariabackup** | **Not offered and not claimed.** See above. |
 | A drill across a real **host restart** | **Not proven.** The sweep is proven against the exact state a kill leaves on disk — a real restore's data, a cluster running out of it, a claim and a `running` record — and it removed all of it. A reboot was not performed on this shared host. |

@@ -676,10 +676,12 @@ func drillToolError(err error) error {
 
 // drillLogFault is what the tool wrote in its own log about why it stopped,
 // for the one case the record most needs it in: pgBackRest answers a repository
-// whose stored files no longer match their checksums with an exit status and
-// nothing on the console, and the log it wrote it to is inside the drill
+// whose stored files have been altered with an exit status and nothing at all
+// on the console, and the log it wrote the reason to is inside the drill
 // directory and is removed with it. So it is read here, while it is still
-// there, and reduced to the fault.
+// there, and reduced to the fault -- the tool's own words for it, because what
+// a bank needs is pgBackRest's account of its repository and not this
+// product's guess at one.
 //
 // Every absolute path is taken out of it. The log names files inside the
 // repository and the data directory, and the record travels to the server and
