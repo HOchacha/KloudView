@@ -49,11 +49,11 @@ const switchOf = (over = {}) => ({
     timeoutSeconds: 10,
   },
   dns: {
-    server: "10.0.0.53",
+    server: "192.0.2.53",
     zone: "example.com.",
     tsigRef: "failover-tsig",
-    records: [{ name: "www.example.com.", type: "A", value: "10.0.2.10", ttl: 60 }],
-    resolvers: ["10.0.0.10", "10.0.0.11"],
+    records: [{ name: "www.example.com.", type: "A", value: "203.0.113.20", ttl: 60 }],
+    resolvers: ["192.0.2.54", "192.0.2.55"],
     timeoutSeconds: 5,
   },
   credentials: [
@@ -69,9 +69,9 @@ const switchOf = (over = {}) => ({
 const recordOf = (over = {}) => ({
   name: "www.example.com.",
   type: "A",
-  value: "10.0.2.10",
+  value: "203.0.113.20",
   ttl: 60,
-  oldValues: ["10.0.1.10"],
+  oldValues: ["203.0.113.10"],
   oldTtlKnown: true,
   oldTtlSeconds: 120,
   oldTtlFromZone: true,
@@ -79,16 +79,16 @@ const recordOf = (over = {}) => ({
     "clients may keep the old address for up to 2 minutes: that is the TTL this record carried before the update",
   observations: [
     {
-      resolver: "10.0.0.10",
+      resolver: "192.0.2.54",
       at: "2026-12-29T05:00:05Z",
-      values: ["10.0.2.10"],
+      values: ["203.0.113.20"],
       agrees: true,
       problem: "",
-      summary: "10.0.0.10 answers with 10.0.2.10",
+      summary: "192.0.2.54 answers with 203.0.113.20",
     },
   ],
   outcome: "took-effect",
-  summary: "www.example.com answers with 10.0.2.10 at every resolver that was asked",
+  summary: "www.example.com answers with 203.0.113.20 at every resolver that was asked",
   ...over,
 });
 
@@ -99,7 +99,7 @@ const attemptOf = (over = {}) => ({
   startedAt: "2026-12-29T05:00:00Z",
   finishedAt: "2026-12-29T05:00:08Z",
   outcome: "took-effect",
-  summary: "www.example.com answers with 10.0.2.10 at every resolver that was asked",
+  summary: "www.example.com answers with 203.0.113.20 at every resolver that was asked",
   webhook: {
     method: "POST",
     url: "https://lb.example.net/api/failover",
@@ -109,7 +109,7 @@ const attemptOf = (over = {}) => ({
     summary: "lb.example.net answered 200, which says it received the request and nothing more",
   },
   dns: {
-    server: "10.0.0.53",
+    server: "192.0.2.53",
     zone: "example.com.",
     accepted: true,
     rcode: "NOERROR",
@@ -196,9 +196,9 @@ test("a request that was accepted and settled nothing is never shown as traffic 
     attemptOf({
       outcome: "unknown",
       summary:
-        "the update for www.example.com was accepted and whether it took effect is unknown: 10.0.0.10 did not answer",
+        "the update for www.example.com was accepted and whether it took effect is unknown: 192.0.2.54 did not answer",
       dns: {
-        server: "10.0.0.53",
+        server: "192.0.2.53",
         zone: "example.com.",
         accepted: true,
         rcode: "NOERROR",
@@ -208,16 +208,16 @@ test("a request that was accepted and settled nothing is never shown as traffic 
             outcome: "unknown",
             observations: [
               {
-                resolver: "10.0.0.10",
+                resolver: "192.0.2.54",
                 at: "2026-12-29T05:00:05Z",
                 values: [],
                 agrees: false,
                 problem: "i/o timeout",
-                summary: "10.0.0.10 did not answer within 5 seconds",
+                summary: "192.0.2.54 did not answer within 5 seconds",
               },
             ],
             summary:
-              "the update for www.example.com was accepted and whether it took effect is unknown: 10.0.0.10 did not answer within 5 seconds",
+              "the update for www.example.com was accepted and whether it took effect is unknown: 192.0.2.54 did not answer within 5 seconds",
           }),
         ],
       },
@@ -247,25 +247,25 @@ test("a refused request is shown as refused and the record keeps its own answer"
         summary: "lb.example.net refused the request with 503",
       },
       dns: {
-        server: "10.0.0.53",
+        server: "192.0.2.53",
         zone: "example.com.",
         accepted: false,
         rcode: "REFUSED",
-        problem: "10.0.0.53 refused the update with REFUSED",
+        problem: "192.0.2.53 refused the update with REFUSED",
         records: [
           recordOf({
             outcome: "did-not-take-effect",
             observations: [
               {
-                resolver: "10.0.0.10",
+                resolver: "192.0.2.54",
                 at: "2026-12-29T05:00:05Z",
-                values: ["10.0.1.10"],
+                values: ["203.0.113.10"],
                 agrees: false,
                 problem: "",
-                summary: "www.example.com answers with 10.0.1.10, not 10.0.2.10",
+                summary: "www.example.com answers with 203.0.113.10, not 203.0.113.20",
               },
             ],
-            summary: "www.example.com answers with 10.0.1.10, not 10.0.2.10",
+            summary: "www.example.com answers with 203.0.113.10, not 203.0.113.20",
           }),
         ],
       },
@@ -313,7 +313,7 @@ test("a name that did not resolve first says the old TTL is not known rather tha
     attemptOf({
       outcome: "unknown",
       dns: {
-        server: "10.0.0.53",
+        server: "192.0.2.53",
         zone: "example.com.",
         accepted: true,
         rcode: "NOERROR",
@@ -414,10 +414,10 @@ test("a switch's record is shown with every value escaped", () => {
       },
       dns: {
         ...switchOf().dns,
-        server: "10.0.0.53<b>",
+        server: "192.0.2.53<b>",
         zone: "example.com.<b>",
-        records: [{ name: "www<b>.example.com.", type: "A", value: "10.0.2.10<b>", ttl: 60 }],
-        resolvers: ["10.0.0.10<b>"],
+        records: [{ name: "www<b>.example.com.", type: "A", value: "203.0.113.20<b>", ttl: 60 }],
+        resolvers: ["192.0.2.54<b>"],
       },
       credentials: [{ ref: "lb<b>", resolves: false, problem: "credential lb<b> is not in /etc/kv" }],
     }),
@@ -425,7 +425,7 @@ test("a switch's record is shown with every value escaped", () => {
     "pg-1",
   );
   assert.match(html, /Payments&lt;b&gt;/);
-  assert.match(html, /10\.0\.0\.53&lt;b&gt;/);
+  assert.match(html, /192\.0\.2\.53&lt;b&gt;/);
   assert.match(html, /www&lt;b&gt;\.example\.com\./);
   assert.match(html, /payments &lt;script&gt;/);
   assert.match(html, /credential lb&lt;b&gt; is not in \/etc\/kv/);
@@ -501,8 +501,8 @@ test("the form offers only the ways the server will send a switch", () => {
 
 test("editing a switch reads its records and resolvers back one to a line", () => {
   const html = trafficSwitchFields(switchOf());
-  assert.match(html, /<textarea id="traffic-records"[^>]*>www\.example\.com\. A 10\.0\.2\.10 60</);
-  assert.match(html, /<textarea id="traffic-resolvers"[^>]*>10\.0\.0\.10\n10\.0\.0\.11</);
+  assert.match(html, /<textarea id="traffic-records"[^>]*>www\.example\.com\. A 203\.0\.113\.20 60</);
+  assert.match(html, /<textarea id="traffic-resolvers"[^>]*>192\.0\.2\.54\n192\.0\.2\.55</);
   assert.match(html, /<textarea id="traffic-headers"[^>]*>Authorization lb-token value</);
   assert.match(html, /value="https:\/\/lb\.example\.net\/api\/failover"/);
 });
@@ -606,7 +606,7 @@ const EVERY_VIEW = () =>
             recordOf({ observations: [] }),
             recordOf({
               observations: [
-                { resolver: "10.0.0.10", at: "2026-12-29T05:00:05Z", values: [], agrees: false, problem: "timeout", summary: "no answer" },
+                { resolver: "192.0.2.54", at: "2026-12-29T05:00:05Z", values: [], agrees: false, problem: "timeout", summary: "no answer" },
               ],
             }),
           ],

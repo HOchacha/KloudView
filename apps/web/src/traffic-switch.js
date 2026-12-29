@@ -574,17 +574,17 @@ export function trafficSwitchFields(record = {}) {
     `<div class="section-label"><span>The names this switch moves</span></div>` +
     `<div class="form-row"><label>THE SERVER THE UPDATE IS SENT TO</label><input id="traffic-dns-server" value="${escapeHTML(
       plan.server || "",
-    )}" placeholder="10.0.0.53 or ns1.example.com:53" autocomplete="off"><div class="field-hint">A host or host:port. Leave it empty for a group whose traffic moves by a request alone.</div></div>` +
+    )}" placeholder="192.0.2.53 or ns1.example.com:53" autocomplete="off"><div class="field-hint">A host or host:port. Leave it empty for a group whose traffic moves by a request alone.</div></div>` +
     `<div class="form-row"><label>ZONE</label><input id="traffic-zone" value="${escapeHTML(
       plan.zone || "",
     )}" placeholder="example.com" autocomplete="off"><div class="field-hint">A server that holds one zone refuses an update about another, so every name below has to be in this one.</div></div>` +
     `<div class="form-row"><label>TSIG KEY FILE</label><input id="traffic-tsig" value="${escapeHTML(
       plan.tsigRef || "",
     )}" placeholder="failover-tsig" autocomplete="off"><div class="field-hint">The name of the file in the credential directory holding the algorithm, the key name and the secret. An unsigned update is one anybody on the path could have sent.</div></div>` +
-    `<div class="form-row"><label>THE NAMES AND WHAT THEY MUST ANSWER WITH</label><textarea id="traffic-records" rows="3" placeholder="www.example.com A 10.0.2.10 60">${escapeHTML(
+    `<div class="form-row"><label>THE NAMES AND WHAT THEY MUST ANSWER WITH</label><textarea id="traffic-records" rows="3" placeholder="www.example.com A 203.0.113.20 60">${escapeHTML(
       recordLines,
     )}</textarea><div class="field-hint">One name a line, as the name, then A or AAAA, then the address it must answer with after the switch, then the TTL in seconds.</div></div>` +
-    `<div class="form-row"><label>WHERE THE RESULT IS CHECKED FROM</label><textarea id="traffic-resolvers" rows="2" placeholder="10.0.0.10">${escapeHTML(
+    `<div class="form-row"><label>WHERE THE RESULT IS CHECKED FROM</label><textarea id="traffic-resolvers" rows="2" placeholder="192.0.2.54">${escapeHTML(
       (plan.resolvers || []).join("\n"),
     )}</textarea><div class="field-hint">One resolver a line, at least one. A resolver a customer's clients actually use, never the server the update was sent to: that one agrees with itself and proves nothing.</div></div>` +
     `<div class="form-row"><label>HOW LONG EACH LOOK IS GIVEN</label><input id="traffic-dns-timeout" type="number" min="1" max="60" value="${Number(
