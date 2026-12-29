@@ -721,3 +721,57 @@ func TestTheUnitADependencyProcedureSendsYouToCanItselfBeDiagnosed(t *testing.T)
 		}
 	}
 }
+
+// A recovery captures a log on the operator's behalf, every time, and the
+// captured text is held aside and served by GET /operations/{id}/report. That
+// route returned it exactly as the node produced it.
+//
+// The product's policy, stated where the masking lives, is that lines are kept
+// raw in store and "masked on the way out instead, for every reader without the
+// raw grant". This is a way out. It checked operations:read and target scope,
+// and never asked about logs:read-raw, so a reader who may not see an unmasked
+// line in the log page saw one here -- and before service recovery nobody
+// reached it without deliberately asking for a log read, while now every run
+// produces one.
+func TestACapturedLogIsMaskedForAReaderWithoutTheRawGrant(t *testing.T) {
+	f := newEngineFixture(t)
+	const secret = "sshd: password=hunter2 for admin"
+	operation := f.memory.PutOperation(domain.Operation{
+		ID: "op-capture", Type: "logs.capture", Status: "running", TargetIDs: []string{engineNode},
+	})
+	if _, ok := f.memory.CompleteOperation(operation.ID, engineNode, "succeeded", secret+"\n", ""); !ok {
+		t.Fatal("the capture would not complete, so this test reads nothing")
+	}
+	// A reader who may read operations on this node and nothing else.
+	engine := f.server.access
+	role := engine.PutRole(access.Role{ID: "ops-only", Name: "Operations only", Permissions: []access.Permission{
+		{Resource: "operations", Action: "read"}, {Resource: "resources", Action: "read"},
+	}})
+	engine.PutBinding(access.Binding{ID: "b-ops-only", SubjectID: "erin", RoleID: role.ID, ScopeID: "scope-global"})
+
+	code, raw := send(f.handler, asSubject(http.MethodGet, "/api/v1/operations/op-capture/report", "erin", "", ""))
+	if code != http.StatusOK {
+		t.Fatalf("the report -> %d: %s", code, raw)
+	}
+	if strings.Contains(raw, "hunter2") {
+		t.Errorf("a reader without logs:read-raw was served the credential: %s", raw)
+	}
+	if !strings.Contains(raw, "[REDACTED]") {
+		t.Errorf("the line was neither masked nor withheld: %s", raw)
+	}
+	// The line is still useful: who and what, which is what attributes a
+	// failure to someone, is deliberately left intact.
+	if !strings.Contains(raw, "for admin") {
+		t.Errorf("masking took the rest of the line with it: %s", raw)
+	}
+
+	// And an administrator still reads it as the node produced it, or an
+	// investigation is missing the one value it needed.
+	code, raw = send(f.handler, asSubject(http.MethodGet, "/api/v1/operations/op-capture/report", "alice", "", ""))
+	if code != http.StatusOK {
+		t.Fatalf("the report for an administrator -> %d: %s", code, raw)
+	}
+	if !strings.Contains(raw, "hunter2") {
+		t.Errorf("a reader with the raw grant lost the value: %s", raw)
+	}
+}

@@ -210,6 +210,13 @@ subject without the `logs:read-raw` permission, which only role-admin holds.
 Usernames, source addresses, ports, ttys, and commands are never masked. A NUL or
 broken UTF-8, which PostgreSQL refuses, is written to the history as U+FFFD.
 
+**That masking is on every way out, not only this one.** A `logs.capture` operation
+holds its text aside and `GET /api/v1/operations/{id}/report` serves it; it is the same
+text from the same hosts, so it is masked there by the same rule and the answer carries
+`raw` saying which it was. Being reached through an operation rather than through the log
+page is not a reason to see more of it — and a service recovery captures a log on the
+operator's behalf on every run, where before a person had to ask for a read deliberately.
+
 Both answers carry `from`, `to` and `source`. Without a database the server holds
 lines and counts in memory for 24 hours (at most 20000 lines per node), `minutes`
 stops at 1440, a restart starts the window over, and `source` is `memory`. With
