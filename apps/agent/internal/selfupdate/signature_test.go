@@ -255,6 +255,18 @@ func TestChangingAnySignedFieldIsRefused(t *testing.T) {
 	}
 }
 
+// A refusal has to name the build it turned down. "A build was refused" with no
+// digest leaves an operator unable to say which binary the server was offering.
+func TestARefusedBuildIsNamedInTheDecision(t *testing.T) {
+	public, _ := keypair(t)
+	_, attacker := keypair(t)
+	forged := signedRelease(t, attacker, "v1.1.0", []byte("replacement"))
+	decision := trust(t, public).Plan("1.0.0", "1.1.0", []Release{forged})
+	if decision.Release.SHA256 != forged.SHA256 || decision.Release.Arch != forged.Arch {
+		t.Fatalf("refusal carries %+v, want the build that was refused", decision.Release)
+	}
+}
+
 func TestAMissingSignatureIsRefused(t *testing.T) {
 	public, private := keypair(t)
 	release := signedRelease(t, private, "v1.1.0", []byte("replacement"))

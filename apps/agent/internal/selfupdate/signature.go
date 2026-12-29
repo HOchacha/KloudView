@@ -146,31 +146,33 @@ func (k ReleaseKeys) Plan(currentVersion, targetVersion string, releases []Relea
 }
 
 // accept verifies one build for this machine against the keys this build
-// trusts.
+// trusts. Every answer carries the release, refusals included: the log line an
+// operator reads has to name the build that was turned down, or they cannot
+// tell which binary the server was offering.
 func (k ReleaseKeys) accept(target version, release Release) Decision {
 	if k.Empty() {
-		return Decision{Refusal: ReasonNoReleaseKey}
+		return Decision{Release: release, Refusal: ReasonNoReleaseKey}
 	}
 	if release.Signature == "" {
-		return Decision{Refusal: ReasonUnsigned}
+		return Decision{Release: release, Refusal: ReasonUnsigned}
 	}
 	// Rebuilt here rather than taken from the server: the agent signs nothing
 	// and trusts nothing it was handed, including the statement of what was
 	// signed. os and arch come from this build, not from the response.
 	signed, err := payload(target.String(), runtime.GOOS, release.Arch, release.SHA256, release.Size)
 	if err != nil {
-		return Decision{Refusal: ReasonMalformed}
+		return Decision{Release: release, Refusal: ReasonMalformed}
 	}
 	signature, err := base64.StdEncoding.DecodeString(release.Signature)
 	if err != nil || len(signature) != ed25519.SignatureSize {
-		return Decision{Refusal: ReasonMalformed}
+		return Decision{Release: release, Refusal: ReasonMalformed}
 	}
 	for _, key := range k.keys {
 		if ed25519.Verify(key, signed, signature) {
 			return Decision{Release: release, Install: true}
 		}
 	}
-	return Decision{Refusal: ReasonBadSignature}
+	return Decision{Release: release, Refusal: ReasonBadSignature}
 }
 
 // payload is the exact byte string a release key signs. Every field is checked
