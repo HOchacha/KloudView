@@ -2156,7 +2156,7 @@ nothing else.** A DNS server can accept an update and go on answering with the o
 |---|---|---|
 | `GET /traffic-switch` | `protection-groups:read` | The switch, its credentials and its attempts |
 | `PUT /traffic-switch` | `protection-groups:declare-authority` | Writes it down or replaces it |
-| `DELETE /traffic-switch` | `protection-groups:declare-authority` | Removes it and every attempt recorded against it |
+| `DELETE /traffic-switch` | `protection-groups:declare-authority` | Removes it and every attempt recorded against it. Refused while one is open |
 | `POST /traffic-switch/switch` | `protection-groups:switch-traffic` | Sends it, then looks |
 | `POST /traffic-switch/observe` | `protection-groups:switch-traffic` | Looks, and sends nothing |
 
@@ -2195,7 +2195,7 @@ new `value` is not held to the outbound address rules, because this server never
 | `webhook` | |
 |---|---|
 | `method` | `POST` or `PUT` |
-| `url` | `https://`, or `http://`, with no login in it. **Over `http://` nothing authenticates the far end, and a token in a header crosses the network in the open** |
+| `url` | `https://`, or `http://`, with no login in it. **A `headers` entry over `http://` is refused**: nothing authenticates the far end, and the credential would cross the network as typed. A plain http webhook that names no credential is allowed |
 | `trustMode` | Required for `https`: `ca` with `caRef`, `pin` with `pin`, or `system` for this host's own authorities |
 | `serverName` | The name on the certificate where it is not the URL's. Has no effect with `pin` |
 | `headers` | At most 8. Each takes its value from one `field` of one credential, never from the record. `Host`, `Content-Type` and the other transport headers are refused |
@@ -2235,8 +2235,8 @@ there is one, `outcomeNames`, `groupId` and `updated`. The first four are not ac
 | `outcome` | What it is |
 |---|---|
 | `took-effect` | Every name answered with exactly the new address at every declared resolver |
-| `did-not-take-effect` | Every name answered at every resolver, and with something else, and the webhook, where there is one, was not accepted |
-| `unknown` | Everything else: a resolver that did not answer, resolvers that disagree, an old answer still inside its TTL, a webhook that was accepted |
+| `did-not-take-effect` | Every name answered at every resolver, and with something else, and the webhook, where there is one, was answered and did not accept |
+| `unknown` | Everything else: a resolver that did not answer, resolvers that disagree, an old answer still inside its TTL, a webhook that was accepted, and **anything that was sent and never answered** |
 
 `took-effect` says what those resolvers answered at that moment. It does not say that any client
 has moved, or that anything answers at the new address: that is a
@@ -2251,34 +2251,48 @@ with no `oldTtlSeconds`.
 
 **A webhook never proves traffic moved.** A 2xx says the far end received a request, so a switch
 that has a webhook never answers `took-effect`, even when every name did. Read `dns.records` for
-the names. A webhook that did not answer in time is recorded as not accepted, which counts as
-`did-not-take-effect`, **and it may have been received and carried out all the same**. Look at the
-far end before you act on that word.
+the names.
+
+**A request that was sent and never answered is `answerLost: true` and `unknown`,** on
+`webhook.answerLost` or `dns.answerLost`. It is not `did-not-take-effect`: the far end holds the
+request and may have carried it out, and nothing visible from here tells that apart from a request
+that never arrived. A request that never left -- no connection, a certificate this server would
+not accept, a redirect it would not follow -- is not a lost answer, because nothing is in flight.
 
 The webhook is sent after the DNS update whether or not the update was accepted.
 
 ### Looking again
 
-`observe` asks the resolvers and sends nothing. **Wait until the old TTL has run out before you use
-it.** It does not know the old TTL, which only the attempt that sent the update read. Before that, a
-resolver still holding the old address reads as `did-not-take-effect`, with an
-`oldTtlSummary` saying the name did not resolve before the update, and neither is so. Take the time to wait from the
-`oldTtlSummary` of the attempt that sent the update.
+`observe` asks the resolvers and sends nothing.
+
+It carries the window the last send read: `sentAt` and each record's `oldValues`, `oldTtlSeconds`
+and `oldTtlSummary` come from the newest attempt that sent anything, whenever that was. So a look
+taken while clients may still hold the old address answers `unknown` and says how long is left,
+rather than reporting a failure about a switch that worked a minute ago. Once that window has
+passed the same answer is `did-not-take-effect`.
+
+A look on a group that has never sent a switch claims no window: `oldTtlKnown` is false, and what
+it reports is simply what the names answer now.
 
 ### A lost answer
 
 Every credential is read before anything is sent, so `400 traffic_switch_refused` means nothing
-left this server. Then the attempt is opened, the update is sent once, and the resolvers are asked.
-While an attempt is open another `switch` is `409 traffic_switch_in_flight`, and `observe`
-settles it, with `settledFromOutside: true`.
+left this server. Then the attempt is opened, with what each name answered a moment before in it,
+the update is sent once, and the resolvers are asked.
 
-**That refusal covers a server that stopped in the middle, and only that.** An update that timed out
-finishes its attempt as `unknown`, and a second `switch` is then accepted and sends a second
-update. After an `unknown`, observe; do not switch again. Two more limits:
+**An attempt whose answer was lost stays open.** Nothing more is sent, the outcome is `unknown`, and
+`summary` says the far end may have carried the request out. While it is open:
 
-- Attempts are saved with the rest of the state every five seconds. A server that dies sooner
-  comes back without the attempt, and refuses nothing.
-- Deleting a switch deletes its open attempt too. Do not delete one to get past a `409`.
+- another `switch` is `409 traffic_switch_in_flight`,
+- a `DELETE` is `409 traffic_switch_in_flight` as well, because the open attempt is the only record
+  saying an update may be in flight,
+- `observe` settles it by resolving the names, with `settledFromOutside: true`. A switch with no
+  DNS half has nothing to resolve, so `observe` closes it as `unknown` and says why.
+
+One limit remains. Attempts ride the state snapshot, which is written every five seconds, so a
+machine that loses power inside that window comes back with no record of the attempt and refuses
+nothing. A process that is restarted, or a request that was cut off, is covered; a power cut in
+those few seconds is not. Before you send a switch after an unplanned stop, `observe` first.
 
 ### Refusals
 
@@ -2292,10 +2306,10 @@ update. After an `unknown`, observe; do not switch again. Two more limits:
 | `400 invalid_zone`, `400 invalid_record`, `400 invalid_resolver` | a zone, record or resolver outside the table above, or listed twice |
 | `400 invalid_tsig` | no `tsigRef`, a key that cannot be read, or an algorithm that is not HMAC-SHA224, 256, 384 or 512 |
 | `400 invalid_address` | a DNS server or resolver with a bad port, or at an address the rules refuse |
-| `400 traffic_switch_refused` | on `switch`, a credential could not be read; nothing was sent |
+| `400 traffic_switch_refused` | on `switch`, a credential could not be read, or it would have travelled over plain http; nothing was sent |
 | `403 access_denied` | the grant is missing, or the group is outside the caller's scope |
 | `404 not_found` | no such group, or it has no traffic switch |
-| `409 traffic_switch_in_flight` | an earlier attempt is still open; settle it with `observe` |
+| `409 traffic_switch_in_flight` | on `switch` or `DELETE`, an attempt is still open; settle it with `observe` |
 
 Every change is a `traffic-switch` audit event, field by field, and so is every switch and look,
 with its verdict in `outcome`. The event's own result is `succeeded` whatever the verdict was.
