@@ -81,6 +81,11 @@ export const actionPermissions = {
   "export-rule-changes": ["alert-rules", "read"],
   "alert-rule-history": ["alert-rules", "read"],
   "import-alert-config": ["alert-rules", "update"],
+  "generate-judgement-sheet": ["judgement-sheets", "create"],
+  "confirm-judgement-sheet": ["judgement-sheets", "confirm"],
+  // The spreadsheet is the same day the page already shows, so it is gated by
+  // the permission the page itself is read with.
+  "export-judgement-sheet": ["metrics", "read"],
 };
 
 // Permissions can() asks about directly rather than through a [data-action]

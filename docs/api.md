@@ -128,6 +128,12 @@ The `nextOffset` field is provided only when a next page exists. Agent-owned res
 
 Processes are usually most of a fleet. `GET /api/v1/relations?excludeTypes=process` leaves out relations with a process at either end, and `GET /api/v1/inventories?summary=true` returns each report without its `processes` list; `GET /api/v1/agents/{id}/inventory` returns one report in full. The console loads processes only on the pages that show them.
 
+## Agent clock
+
+Each item of `GET /api/v1/agents` carries `clockOffsetSeconds`, how far the node's clock was from the server's when its samples last arrived (positive when the node runs ahead), and `clockSkewed: true` once that is more than 5 minutes either way. That is the tolerance the server holds samples and log windows to: a node more than 5 minutes ahead has its host sample refused (`400 invalid_metric`) and its guest, container and process samples skipped, and one behind has its samples drawn at the wrong time. Both fields are absent until the agent has sent a timed sample since the server started; nothing is stored.
+
+The offset is the largest of a minute's samples, so a sample the agent kept through an outage and resends late does not read as a clock behind: the agent sends each tick's live sample first. The server logs once when a node's clock crosses the tolerance and once when it comes back.
+
 ## Monitoring aggregation
 
 `GET /api/v1/overview?groupType=rack` computes group health and cell data on the server so the browser does not re-aggregate the full detail data. `groupType` accepts a group type such as `rack`, `service`, or `cluster`.
@@ -165,7 +171,8 @@ The fleet's figures are the same computation everywhere: `/metrics/summary` with
 - `groups[]`: each group's `rx`/`tx`, summed over its hosts.
 - `nodes[]`: each node or hypervisor:
   - `rx`/`tx`: what crossed its uplinks.
-  - `uplinks[]`: its per-NIC rates, from the `net_rx_<nic>`/`net_tx_<nic>` readings.
+  - `uplinks[]`: its per-NIC rates, from the `net_rx_<nic>`/`net_tx_<nic>` readings. Each also carries `speed`, the NIC's link in bytes/s, and `utilisation`, the busier direction's share of it as a percent. Both are left out, rather than sent as 0, when the agent reported no speed for that NIC: an agent older than this field, a NIC with no carrier, or a driver that does not know its speed.
+  - `peakUtilisation`: the busiest NIC's `utilisation`, which is how close this host is to filling a switch port. Left out while none of its NICs reported one. Groups have no equivalent: their hosts' NICs sit on different ports, so there is no single link to divide a group's throughput by.
   - `guests` and `guestCount`: the VMs and containers it `hosts` or `runs`.
   - `hostOwn`: uplink traffic no guest accounts for.
   - `local`: guest traffic beyond the uplinks, which is a lower bound on traffic between guests on that host.
@@ -173,6 +180,8 @@ The fleet's figures are the same computation everywhere: `/metrics/summary` with
 - With `nodeId`, the response also lists every guest of that node in `guests[]`.
 
 A node's `networkRx` and `networkTx` are cumulative bytes on its physical NICs only, the interfaces sysfs does not list under `/sys/devices/virtual/net`. Bridges, bonds, VLANs, taps and veths are left out, because traffic crossing them is counted again on the NIC it leaves by. An agent that sees no physical NIC reports every non-loopback interface instead. The agent also sends each physical NIC's current rate in bytes/s as the named readings `net_rx_<nic>` and `net_tx_<nic>`, for up to 8 NICs. The NIC name is lowercased, and anything other than a letter or digit becomes `_`.
+
+A NIC whose link the agent could read also sends `link_speed_<nic>`, what it negotiated in bytes/s, and `net_util_<nic>`, the share of that link in use. Utilisation is the busier direction, never `rx` plus `tx`: a full-duplex link carries its full speed each way at once, so a 1 Gb/s NIC sending and receiving 500 Mb/s is at 50%, and adding the directions would read it as saturated. A NIC with no carrier, or whose driver reports `-1` or `0` for its speed, sends neither reading rather than a stale or guessed capacity.
 
 `GET /api/v1/resources/{id}/metrics` returns the live in-memory series: the last hour raw and the 23 before it in 5-minute buckets. Adding `from` and `to` (RFC3339, up to a 400-day window) reads the retained history instead, raw inside the raw-retention window and one-minute peaks beyond it; the response's `source` is `memory` or `history`.
 
@@ -324,6 +333,8 @@ An alert rule's `metric` names one reading from the metric catalog (`apps/server
 | `nic_errors_<nic>`, `nic_drops_<nic>` | count | Errors or drops per second since the previous sample, so `> 0` means rising |
 | `nic_crc_<nic>` | count | Received frames with a bad checksum per second since the previous sample, so `> 0` means rising. A driver without `rx_crc_errors` sends none. CRC errors are also inside `nic_errors_<nic>` |
 | `net_rx_<nic>`, `net_tx_<nic>` | rate | One NIC's throughput, bytes/sec |
+| `link_speed_<nic>` | rate | One NIC's negotiated link speed, bytes/sec. 1 Gb/s is 125000000. None while the NIC has no carrier or its driver reports no speed |
+| `net_util_<nic>` | percent | The busier direction's share of one NIC's link speed. Receive and transmit are not added: a full-duplex link carries each at its full speed. None while the NIC has no carrier or its driver reports no speed |
 | `ping_loss_<target>` | percent | Share of 5 ICMP echoes to the rule's probe target that got no reply. A target that answers nothing reads 100. See Ping rules |
 | `ping_rtt_<target>` | ms | Mean reply time of the echoes that came back. None when none came back |
 | `log_emerg`, `log_alert`, `log_crit`, `log_err`, `log_warning`, `log_notice`, `log_info`, `log_debug` | count | Entries the node's own journal logged at that priority within the rule's duration; container output is not counted |
@@ -494,7 +505,7 @@ An Incident must include at least one resource or an existing alert. The resourc
 
 ## Inspection exports
 
-Four exports hand an inspection its evidence. Each is a GET that answers JSON by default or CSV with `format=csv`, and is sent as a download (`Content-Disposition: attachment`). Times are written to the minute with their offset, for example `2026-12-01T18:05+09:00`, in the zone `tz` names (an IANA name such as `Asia/Seoul`; UTC when omitted). Exports with a period take `from` and `to` as RFC 3339 times; `to` defaults to now and `from` to 30 days before `to`. A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it rather than runs it.
+These exports hand an inspection its evidence. Each is a GET that answers JSON by default or CSV with `format=csv`, and is sent as a download (`Content-Disposition: attachment`). Times are written to the minute with their offset, for example `2026-12-01T18:05+09:00`, in the zone `tz` names (an IANA name such as `Asia/Seoul`; UTC when omitted). Exports with a period take `from` and `to` as RFC 3339 times; `to` defaults to now and `from` to 30 days before `to`. A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return is prefixed with `'`, so a spreadsheet shows it rather than runs it.
 
 | Endpoint | Permission | Rows |
 | --- | --- | --- |
@@ -502,6 +513,8 @@ Four exports hand an inspection its evidence. Each is a GET that answers JSON by
 | `GET /api/v1/agents/outages` | `alerts:read`, filtered per node | Each time an agent stopped reporting in the period: `hostname`, `agentId`, `disconnectedAt` (its last report), `recoveredAt` (the sweep that saw it report again, within 15 seconds), `durationMinutes`, `ongoing`, `deletedAt`. An outage whose alert was deleted before the agent returned has no recovery on record, so `recoveredAt` and `durationMinutes` are empty. |
 | `GET /api/v1/agents/coverage` | `resources:read`, filtered per node | Every agent: `hostname`, `agentId`, `status` (`online`, `offline`, `missing`), `version`, `lastSeenAt`, `capabilities`, `expected`. |
 | `GET /api/v1/alert-config/export` | `alert-rules:read`, filtered per scope | JSON only: rules, silences, inhibitions, notification channels and routes. |
+| `GET /api/v1/metrics/daily-summary` | `metrics:read`, filtered per node; rules filtered by `alert-rules:read` | Each node's inspection day: every reading's peak, where a rule's condition held for its duration, and where nothing was collected. See [Daily summary](#daily-summary). |
+| `GET /api/v1/judgement-sheets/{date}` | `metrics:read`, filtered per node | One inspection day judged: a verdict and its evidence for every node and check item. See [Judgement sheets](#judgement-sheets). |
 | `GET /api/v1/alert-rule-changes` | `alert-rules:read`, filtered per rule scope | Every recorded change to an alert rule in the period, oldest first, one row per changed field: `at` (to the second), `actor`, `ruleId`, `ruleName`, `change`, `field`, `from`, `to`, `reason`. See [Rule change history](#rule-change-history). |
 
 An alert ends when it resolves, or when it is deleted while still open. An open alert or ongoing outage has no end time, and its duration runs to the moment of the export.
@@ -509,6 +522,107 @@ An alert ends when it resolves, or when it is deleted while still open. An open 
 `expected` on the coverage export is a list of hostnames separated by commas, spaces or newlines. A host matches an agent case-insensitively and by its short name, so `hv-01` finds `hv-01.example.local`. Each agent then says whether it was expected, and each expected host with no agent is a `missing` row. An agent outside the caller's scope is not listed, so an expected host it covers reads as missing; take the export from the Global scope.
 
 Exports are audited although they are reads, because they are data leaving the system. The event's `query` metadata records what was asked for, period and `expected` list included. A query longer than 1024 bytes is cut there and ends in `...[truncated, N bytes]` with its full length. A refused export is recorded as failed.
+
+### Daily summary
+
+`GET /api/v1/metrics/daily-summary` is the input of the daily inspection sheet. It covers nodes and hypervisors only. Its defaults differ from the other exports: without `tz` times are in the site's zone (`KLOUDVIEW_SITE_TIMEZONE`, falling back to the server's own `TZ`, which is UTC in the image), and without `from` and `to` the period is the last full inspection day, 09:00 the day before to 09:00 on the day, in that zone. A period may be up to 7 days long, must start in the past, and must start within the raw sample retention of nodes (30 days by default); older periods get `400 invalid_export`. A server without a database answers `503 history_unavailable`.
+
+Set `KLOUDVIEW_SITE_TIMEZONE=Asia/Seoul` so the default period has 09:00 KST boundaries; a request may still name its own `tz`, and that wins.
+
+One summary reads at a time per server, because a week of it holds the database for tens of seconds. A request while one is reading gets `429 summary_busy` at once with `Retry-After: 30`, about how long a week's read takes. Each statement of the read stops after 120 seconds; a read cut off that way gets `504 summary_timeout`. Ask for a shorter period. A 502 `history_unavailable` is a read that failed for another reason.
+
+JSON has one item per node:
+
+```json
+{"node": "hv-01", "nodeId": "hv-01", "type": "hypervisor", "samples": 8634,
+ "collectionGap": true, "gapMinutes": 10,
+ "gaps": [{"from": "2026-12-15T12:00+09:00", "to": "2026-12-15T12:10+09:00", "minutes": 10}],
+ "days": [{"from": "2026-12-15T09:00+09:00", "to": "2026-12-16T09:00+09:00", "samples": 8634, "collectionGap": true, "gapMinutes": 10}],
+ "metrics": [
+   {"metric": "cpu", "unit": "percent", "max": 95, "maxAt": "2026-12-15T11:03+09:00",
+    "rules": [{"ruleId": "cpu-high", "rule": "CPU high", "severity": "warning", "operator": ">", "threshold": 90, "duration": "5m",
+               "over": [{"from": "2026-12-15T11:00+09:00", "to": "2026-12-15T11:06+09:00", "minutes": 6, "worst": 95}]}]},
+   {"metric": "swap", "unit": "percent", "max": 3, "maxAt": "2026-12-15T09:00+09:00", "rules": []}]}
+```
+
+- `metrics` lists every reading in the metric catalog the node sent in the period (log counts and container counters aside), `network_rx_rate` and `network_tx_rate`, and every reading a rule that applies to the node names. `max` is the reading's peak and `maxAt` the start of the first minute it reached it. `max` is null when a rule names a reading the node never sent.
+- `rules` are the enabled metric rules whose scope holds the node, as configured now, that the caller may read. A reading no rule names has none, and reports its peak only. Rules on log counts and `increased` rules are not judged here.
+- `over` lists each run of consecutive samples that all met the rule's condition and lasted at least the rule's `duration`, measured from the first sample of the run to the last, as the alert does. A run ends at a sample that does not meet the condition, at a sample without the reading, and at a collection gap: across a gap nothing shows the value stayed over. A run the period's start or end cuts counts only its part inside the period. `worst` is the value furthest past the threshold: the highest for `>` and `>=`, the lowest for `<` and `<=`.
+- `gaps` lists each stretch of more than a minute without a sample, between two samples or between a sample and the period's start or end (or now, for a period not yet over). A node with no sample in the period has one gap covering it. `collectionGap` is true when there is any; `gapMinutes` is their total.
+- `days` splits the period into days from its start in the export's zone, the last cut at `to`, each with its sample count, `collectionGap` and `gapMinutes`. A gap that spans the boundary counts on both days. A sheet finds days in a row with gaps from it, in one export or by chaining daily ones.
+
+Peaks come from the minute rollups, which keep each minute's highest value. Runs, gaps and the network rates come from the raw samples, as the alerts see them. Both are read for the period alone, by node.
+
+The CSV has one line per node, reading and rule, and one line per reading no rule names: `node`, `nodeId`, `type`, `metric`, `unit`, `max`, `maxAt`, `ruleId`, `rule`, `severity`, `operator`, `threshold`, `duration`, `overCount`, `overMinutes`, `over`, `samples`, `collectionGap`, `gapMinutes`, `gaps`. `over` and `gaps` are ISO 8601 intervals (`2026-12-15T11:00+09:00/2026-12-15T11:06+09:00`) separated by spaces. A node with no readings at all has one line with its collection columns.
+
+### Judgement sheets
+
+A judgement sheet (정기 판정표) is one inspection day judged: a verdict for every node and hypervisor against every check item that reaches it, with the evidence the verdict was read from. Sheets are built and kept inside KloudView and are never deleted; they are small. The judgement is read from the [Daily summary](#daily-summary) computation, so the two never disagree about what a breach or a gap is.
+
+A sheet's `date` is the date its period **ends** on, in the site's zone: the sheet dated `2026-12-23` covers 09:00 on 2026-12-22 to 09:00 on 2026-12-23. The zone is `KLOUDVIEW_SITE_TIMEZONE`.
+
+| Endpoint | Permission | What it does |
+| --- | --- | --- |
+| `GET /api/v1/judgement-sheets` | `metrics:read` | The days judged, newest first. `limit` defaults to 30 and is capped at 180. |
+| `GET /api/v1/judgement-sheets/{date}` | `metrics:read` | One day, with its rows. `format=csv` downloads the spreadsheet. |
+| `POST /api/v1/judgement-sheets` | `judgement-sheets:create` | Judges a day now. Body `{"date": "2026-12-23"}`; without a date, the last period to have ended. |
+| `POST /api/v1/judgement-sheets/{date}/confirm` | `judgement-sheets:confirm` | The person on duty signs the day off. Body `{"generatedAt": "2026-12-23T00:05:00Z", "note": "..."}`; the note is at most 1000 characters and `generatedAt` is required. |
+
+`judgement-sheets` is its own permission resource so that signing a day off can be granted to the person on duty alone, as `operations:approve` is. Reading a sheet needs only `metrics:read`, and a reader sees the rows for the resources their scope admits; the counts are of what they can see. The stored sheet always holds the whole site, so a reader with wider scope later still finds the day whole.
+
+**Confirming needs the whole day.** A confirmation applies to every row the sheet stores, not to the rows the confirmer happened to read, so `judgement-sheets:confirm` is not enough on its own: the caller must also pass `metrics:read` for every resource on the stored sheet. A reader the day is only partly visible to is refused with `403 sheet_not_fully_visible`, and nothing is written. The sheet read reports `fullyVisible` so the console can say why the day cannot be signed off rather than offering a button that fails.
+
+**Confirming names the version it signs.** A day is judged again as often as anyone asks until it is signed off, so a confirmation is of one judgement of a day rather than of the date. The caller sends `generatedAt`, copied from the sheet it read, exactly as that read reported it; a request without it answers `400 generated_at_required`, and the console and any other client have to send it. A `generatedAt` that is not the stored one answers `409 sheet_changed` with "the sheet changed; read it again and confirm". The version is also a condition of the write itself, so a regeneration that lands between the read and the write answers `409 sheet_changed` too rather than signing rows nobody checked. `generatedAt` is written to the microsecond, which is what the database keeps, so a value echoed from a sheet read or from the judgement that produced it always matches.
+
+Each row is a resource and one check item. A check item is an enabled metric alert rule whose scope holds the resource, plus `collection` (수집), which every node carries.
+
+```json
+{"sheet": {"date": "2026-12-23", "from": "2026-12-22T09:00+09:00", "to": "2026-12-23T09:00+09:00",
+  "timezone": "Asia/Seoul", "generatedAt": "2026-12-23T00:05:00Z", "status": "generated",
+  "confirmation": {"by": "admin", "at": "2026-12-23T01:00:00Z", "note": "야간 점검 확인"},
+  "rows": [
+    {"resourceId": "hv-01", "resource": "hv-01", "resourceType": "hypervisor",
+     "check": "cpu-high", "metric": "cpu", "unit": "percent",
+     "rule": {"id": "cpu-high", "name": "CPU high", "metric": "cpu", "operator": ">", "threshold": 90, "duration": "5m", "severity": "warning"},
+     "verdict": "abnormal", "reason": "over_threshold",
+     "max": 95, "maxAt": "2026-12-22T11:03+09:00",
+     "over": [{"from": "2026-12-22T11:00+09:00", "to": "2026-12-22T11:06+09:00", "minutes": 6}],
+     "silenced": [], "gapMinutes": 0, "coveragePercent": 100,
+     "collectionFailed": false, "collectionFailedBefore": false}]},
+ "counts": {"abnormal": 1, "pending": 0, "no_status": 0, "normal": 0},
+ "fullyVisible": true, "coverageFloorPercent": 90}
+```
+
+The verdict is the first of these clauses that holds:
+
+| `verdict` | `reason` | When |
+| --- | --- | --- |
+| `abnormal` (이상) | `over_threshold` | The rule's condition held for its `duration` and no silence covered that stretch whole. |
+| `abnormal` (이상) | `collection_failed_two_days` | Collection failed on this day and on the day before it. |
+| `pending` (판정 대기) | `silenced_breach` | Every stretch the condition held for its duration fell inside a silence window. The breach is kept on the row, marked `silenced`, rather than counted as abnormal or dropped. |
+| `pending` (판정 대기) | `collection_failed` | Collection failed on this day only. |
+| `no_status` (상태 없음) | `never_reported` | The day was collected and the reading the rule names never arrived: an older agent, or a mount or device the host does not have. |
+| `normal` (정상) | `within_threshold` | The reading arrived and nothing met the condition. |
+
+A breach only partly covered by a silence is still a breach: part of it went unheld and nobody was told. Expired silences are kept, so a past day can still be judged against the windows that were in force then. Scope and tag matching for a silence is read from the resource as it stands now, not as it stood during the window, because KloudView keeps no history of tags or group membership.
+
+**Collection failure is an assumption the site can change.** A day counts as a collection failure when less than **90%** of the period has samples, counting gaps as the daily summary does (any stretch of more than a minute without one). At the agent's ten-second interval, a day at 90% coverage has lost about two and a half hours. The figure is the constant `judgementCoverageFloor` in `apps/server/internal/api/judgement_sheet.go` and is reported as `coverageFloorPercent`. A site that reboots its fleet during the inspection window may want it lower; one that expects an unbroken day may want it higher. Every row carries `gapMinutes` and `coveragePercent` as evidence whatever its verdict.
+
+The day-before half of `collection_failed_two_days` is read from the **previous date's own sheet**. Without that sheet the chain cannot reach back, and a failure on the day stands alone as `pending`; the first sheet a site ever generates therefore cannot report two days running. The background pass judges days oldest first for this reason.
+
+Each row keeps `rule` as the rule stood when the day was judged, so editing a threshold next month does not rewrite what last month was judged against.
+
+`status` is `generated`, or `failed` for a day that could not be judged, which carries `failureReason` and no rows. A day is never silently absent. `failureReason` is a fixed line naming the class of the failure, one of `the metric history could not be read`, `the day took too long to read` or `the day could not be judged`: a failed sheet is readable by everyone with `metrics:read`, and the error behind it names hosts, ports and connection strings. The error itself is logged by the server and goes no further.
+
+Generating replaces an unconfirmed sheet for the same date, so judging a day twice leaves one judgement of it. **A confirmed sheet never changes**: confirming again and regenerating both answer `409 sheet_confirmed`. Generating answers `400 invalid_date` for a date that is not `YYYY-MM-DD` or is before raw samples are kept, `400 period_not_ended` for a day whose 09:00 has not come, `429 summary_busy` while a daily summary is reading, `504 summary_timeout`, and `503` without a database. Reading and confirming answer `400 invalid_date` for a date that is not `YYYY-MM-DD`, and `404` for a day never judged; confirming also answers `400 generated_at_required` without a version and `409 sheet_changed` for a version other than the stored one. **A failed day cannot be confirmed**, because a confirmed sheet is never rewritten and the day could then never be judged at all: confirming one answers `409 sheet_failed_not_confirmable`. The status is part of the write itself, so a day that fails while somebody is signing it off is refused rather than frozen. Generating and confirming are both audited, as `judgement-sheet` events carrying the date and the note. A confirmation event also carries `generatedAt`, the version that was signed, so the audit log alone names the judgement of the day that was signed off.
+
+A server with no database answers `503 sheets_unavailable` on every sheet endpoint: a sheet is a record of a day and has to outlive a restart.
+
+The background pass looks for an unjudged day on start and every 10 minutes after, and judges a day 5 minutes after its period ends, so a late sample is not read as a gap. It looks back 7 days, which is how long an outage can be before a missed day needs a `POST` of its own. It waits for the one period-read slot rather than giving up on it.
+
+The CSV has one line per row, leads with a UTF-8 byte order mark so a spreadsheet reads the Korean, and has the columns: `date`, `resource`, `resourceId`, `resourceType`, `check`, `checkName`, `metric`, `unit`, `verdict`, `reason`, `severity`, `operator`, `threshold`, `duration`, `max`, `maxAt`, `overCount`, `overMinutes`, `over`, `silencedCount`, `silenced`, `gapMinutes`, `coveragePercent`, `collectionFailed`, `collectionFailedBefore`. `over` and `silenced` are ISO 8601 intervals separated by spaces.
+
+**Not judged here.** A check item is a metric rule. Service, process, port, mount, sysctl and VM-state rules (`kind` other than `metric`), rules on log counts, and `increased` rules are not rows on a sheet: their evidence is in the alert history rather than in the samples a period read returns. Those checks stay on the alert history export for now.
 
 ### Alert history
 

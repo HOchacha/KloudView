@@ -7,6 +7,7 @@ import {
   formatClock,
   formatDate,
   formatDateTime,
+  formatSpan,
   formatTime,
   formatWhen,
   getLang,
@@ -44,6 +45,8 @@ import {
   heatmapTier,
   incidentTitleFor,
   formatBytes,
+  formatLinkSpeed,
+  formatUtilisation,
   guestTags,
   hostUsage,
   keyValues,
@@ -55,7 +58,7 @@ import {
   setHTML,
   statusClass,
   terminalDockView,
-  uplinkRates,
+  uplinkReadings,
   PAGE_SIZE,
   pageOf,
   usageTone,
@@ -208,7 +211,7 @@ function heatmap(tier) {
     state.metric === "health"
       ? '<span class="legend-item" style="--c:var(--green)">Healthy</span><span class="legend-item" style="--c:var(--amber)">Warning</span><span class="legend-item" style="--c:var(--red)">Critical</span><span class="legend-item" style="--c:#4e5a68">Unknown</span>'
       : state.metric === "network"
-        ? '<span class="legend-item" style="--c:#28666a">Absolute throughput</span><span class="legend-item" style="--c:#4e5a68">Stale / idle</span>'
+        ? '<span class="legend-item" style="--c:#28666a">Throughput (RX+TX)</span><span class="legend-item" style="--c:#4e5a68">Stale / idle</span>'
         : '<span class="legend-item" style="--c:#28666a">Below 75%</span><span class="legend-item" style="--c:var(--amber)">75–90%</span><span class="legend-item" style="--c:var(--red)">90%+</span><span class="legend-item" style="--c:#4e5a68">Stale</span>';
   let cellHTML = (cell) => {
     let value = Number(cell[state.metric] || 0),
@@ -683,16 +686,17 @@ function liveResourceDetailPage() {
   const trendSection = resourceTrend(state.resourceMetrics, resource);
   // A node's physical NICs, from the last sample. Guest and bridge traffic is
   // not here: it is counted where it leaves the machine.
-  const uplinks = uplinkRates((state.resourceMetrics || []).at(-1)?.values);
+  const uplinks = uplinkReadings((state.resourceMetrics || []).at(-1)?.values);
   const uplinkCard = uplinks.length
     ? `<div style="height:12px"></div>${card(
         "Uplinks",
-        `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${uplinks
+        `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th><th class="num">Link speed</th><th class="num">Link used</th></tr></thead><tbody>${uplinks
           .map(
             (nic) =>
-              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${formatBytes(nic.rx)}/s</td><td class="mono num">${formatBytes(nic.tx)}/s</td></tr>`,
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${formatBytes(nic.rx)}/s</td><td class="mono num">${formatBytes(nic.tx)}/s</td><td class="mono num" data-i18n-skip>${formatLinkSpeed(nic.speed)}</td><td class="mono num ${nic.utilisation == null ? "" : usageTone(nic.utilisation)}" data-i18n-skip>${formatUtilisation(nic.utilisation)}</td></tr>`,
           )
           .join("")}</tbody></table></div>`,
+        `<span class="muted">Link used is the busier direction against the NIC's own speed, not RX plus TX</span>`,
       )}`
     : "";
   const overviewTab =
@@ -831,7 +835,7 @@ function liveResourceDetailPage() {
     `${escapeHTML(resource.type)} · ${escapeHTML(groupName)} · ${escapeHTML(resource.id)}`,
     `${maintenanceWindows(state.liveAlertSilences, resource.id).length ? `<button class="btn" data-action="end-maintenance" data-resource-id="${escapeHTML(resource.id)}" data-target-name="${escapeHTML(resource.name || "")}">End maintenance</button>` : `<button class="btn" data-action="resource-maintenance" data-resource-id="${escapeHTML(resource.id)}">Maintenance…</button>`}${resource.agentId && ["node", "hypervisor"].includes(resource.type) ? '<button class="btn btn-primary" data-action="connect-terminal">Open terminal</button>' : ""}`,
     true,
-  )}<div class="grid kpis">${kpi("CPU", pct(metric.cpu), isProcess || isContainer ? "Share of all cores" : isGuest ? (guestCores ? `Share of ${guestCores} vCPU` : "Share of its own cores") : ofTotal(shareOf(cap?.cores, metric.cpu), cap?.cores, "cores") || "Share of all cores", band(metric.cpu), "", metric.cpu)}${kpi("MEMORY", pct(metric.memory), isProcess ? ofTotal(guestMemoryUsed, hostMemoryOf(resource)) || "Share of installed memory" : isGuest ? ofTotal(guestMemoryUsed, guestMemory) || (isContainer ? "Share of installed memory" : "Share of assigned memory") : ofTotal(shareOf(cap?.memoryBytes, metric.memory), cap?.memoryBytes) || "Share of installed memory", band(metric.memory), "", metric.memory)}${isGuest ? "" : kpi("DISK", pct(metric.disk), ofTotal((diskTotal * Number(metric.disk || 0)) / 100, diskTotal) || "Share of disk capacity", band(metric.disk), "", metric.disk)}${isProcess ? kpi("THREADS", escapeHTML(resource.attributes?.threads || "—"), "Running now") : kpi("NETWORK", rates ? `<span class="kpi-split"><span>↓ ${formatBytes(rates.rx)}/s</span><span>↑ ${formatBytes(rates.tx)}/s</span></span>` : formatBytes(metric.network || 0) + "/s", rates ? "Receive / transmit" : "Receive and transmit")}</div>${tabBar}${body}`;
+  )}<div class="grid kpis">${kpi("CPU", pct(metric.cpu), isProcess || isContainer ? "Share of all cores" : isGuest ? (guestCores ? `Share of ${guestCores} vCPU` : "Share of its own cores") : ofTotal(shareOf(cap?.cores, metric.cpu), cap?.cores, "cores") || "Share of all cores", band(metric.cpu), "", metric.cpu)}${kpi("MEMORY", pct(metric.memory), isProcess ? ofTotal(guestMemoryUsed, hostMemoryOf(resource)) || "Share of installed memory" : isGuest ? ofTotal(guestMemoryUsed, guestMemory) || (isContainer ? "Share of installed memory" : "Share of assigned memory") : ofTotal(shareOf(cap?.memoryBytes, metric.memory), cap?.memoryBytes) || "Share of installed memory", band(metric.memory), "", metric.memory)}${isGuest ? "" : kpi("DISK", pct(metric.disk), ofTotal((diskTotal * Number(metric.disk || 0)) / 100, diskTotal) || "Share of disk capacity", band(metric.disk), "", metric.disk)}${isProcess ? kpi("THREADS", escapeHTML(resource.attributes?.threads || "—"), "Running now") : kpi("NETWORK", rates ? `<span class="kpi-split"><span>↓ ${formatBytes(rates.rx)}/s</span><span>↑ ${formatBytes(rates.tx)}/s</span></span>` : formatBytes(metric.network || 0) + "/s", rates ? "Receive / transmit" : "Throughput (RX+TX)")}</div>${tabBar}${body}`;
 }
 
 // One incident can be the reason for several alerts.
@@ -892,7 +896,6 @@ function alertsPage() {
   const shownPicked = data.filter((a) => state.alertsPicked.includes(a.id)).length;
   const pickAll = `<input type="checkbox" data-alert-pick-all aria-label="Select every alert in this filter" title="Select every alert in this filter" ${data.length && shownPicked === data.length ? "checked" : ""} ${shownPicked && shownPicked < data.length ? "data-indeterminate" : ""} ${data.length ? "" : "disabled"}>`;
   const table = sortedTable("alerts", data, [
-    { key: "pick", label: pickAll, className: "pick-col" },
     { key: "name", label: "Alert", value: (a) => a.name },
     { key: "severity", label: "Severity", value: (a) => severityRank(a.severity) },
     { key: "status", label: "Status", value: (a) => a.status },
@@ -907,7 +910,7 @@ function alertsPage() {
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="export-alerts">${icon("download")}Export history</button><button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr>${table.head}</tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${escapeHTML(a.resourceId)}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${escapeHTML(a.status)}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${escapeHTML(a.id)}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${escapeHTML(a.id)}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr><th class="pick-col">${pickAll}</th>${table.head}</tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${escapeHTML(a.resourceId)}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${escapeHTML(a.status)}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${escapeHTML(a.id)}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${escapeHTML(a.id)}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -945,7 +948,7 @@ function utilizationPage() {
     { key: "memory", label: "Memory", num: true, value: (n) => n.memory },
     { key: "disk", label: "Disk", num: true, value: (n) => n.disk },
     { key: "cores", label: "Cores used", num: true, value: (n) => (n.cores ? n.coresUsed : null) },
-    { key: "network", label: "Network", num: true, value: (n) => n.network },
+    { key: "network", label: "Throughput (RX+TX)", num: true, value: (n) => n.network },
   ]);
   const nodePage = pagedList(nodeTable.rows, "utilNodes");
   const nodeRows = filtered.length
@@ -1049,7 +1052,7 @@ function utilizationPage() {
   };
   const trendChart =
     series.length >= 2
-      ? `<div class="card-body"><div class="mini-trend-grid">${miniTrend("cpu", "CPU", "#629cf6", true)}${miniTrend("memory", "Memory", "#9d85f5", true)}${miniTrend("disk", "Disk", "#f2b84b", true)}${miniTrend("network", "Network", "#45d49b", false)}</div><div class="muted mono" style="margin-top:8px">last ${series.length}h · headroom line ${forecastThresholdPct}% (CPU / Memory / Disk)</div></div>`
+      ? `<div class="card-body"><div class="mini-trend-grid">${miniTrend("cpu", "CPU", "#629cf6", true)}${miniTrend("memory", "Memory", "#9d85f5", true)}${miniTrend("disk", "Disk", "#f2b84b", true)}${miniTrend("network", "Throughput", "#45d49b", false)}</div><div class="muted mono" style="margin-top:8px">last ${series.length}h · headroom line ${forecastThresholdPct}% (CPU / Memory / Disk)</div></div>`
       : `<div class="card-body"><div class="empty">Not enough history yet for a trend</div></div>`;
   const forecast = (u.forecast || []).length
     ? '<div class="section-label">Trends & Forecast</div>' +
@@ -1180,10 +1183,10 @@ function networkTab() {
     ? nodePage.slice
         .map((n) => {
           const nic = (n.uplinks || [])[0];
-          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num">${n.guestCount ? `${escapeHTML(n.guestCount)} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
+          return `<tr class="${state.netFocus === n.id ? "picked" : ""}" data-net-node="${escapeHTML(n.id)}"><td><div class="resource"><span class="resource-icon">${escapeHTML(String(n.type).slice(0, 2).toUpperCase())}</span>${escapeHTML(n.name)}</div></td><td class="mono num">${rate(n.rx)}</td><td class="mono num">${rate(n.tx)}</td><td>${bar(total(n), nodePeak)}</td><td class="mono" data-i18n-skip>${nic ? `${escapeHTML(nic.name)} · ${rate(total(nic))}` : "—"}</td><td class="mono num ${n.peakUtilisation == null ? "" : usageTone(n.peakUtilisation)}" data-i18n-skip>${formatUtilisation(n.peakUtilisation)}</td><td class="mono num">${n.guestCount ? `${escapeHTML(n.guestCount)} · ${rate(total(n.guests))}` : "—"}</td><td class="mono num">${rate(total(n.hostOwn))}</td></tr>`;
         })
         .join("")
-    : '<tr><td colspan="7"><div class="empty">No hosts report network</div></td></tr>';
+    : '<tr><td colspan="8"><div class="empty">No hosts report network</div></td></tr>';
 
   const focus = state.netFocus && (data.nodes || []).find((n) => n.id === state.netFocus);
   let detail = "";
@@ -1208,12 +1211,12 @@ function networkTab() {
       ? `<div class="muted" style="margin-top:8px">${escapeHTML(`At least ${rate(total(focus.local))} went between guests on this host without reaching an uplink.`)}</div>`
       : "";
     const uplinks = (focus.uplinks || []).length
-      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${focus.uplinks
+      ? `<div class="table-wrap"><table class="table"><thead><tr><th>Interface</th><th class="num">RX</th><th class="num">TX</th><th class="num">Link speed</th><th class="num">Link used</th></tr></thead><tbody>${focus.uplinks
           .map(
             (nic) =>
-              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${rate(nic.rx)}</td><td class="mono num">${rate(nic.tx)}</td></tr>`,
+              `<tr><td class="mono" data-i18n-skip>${escapeHTML(nic.name)}</td><td class="mono num">${rate(nic.rx)}</td><td class="mono num">${rate(nic.tx)}</td><td class="mono num" data-i18n-skip>${formatLinkSpeed(nic.speed)}</td><td class="mono num ${nic.utilisation == null ? "" : usageTone(nic.utilisation)}" data-i18n-skip>${formatUtilisation(nic.utilisation)}</td></tr>`,
           )
-          .join("")}</tbody></table></div>`
+          .join("")}</tbody></table></div><div class="muted" style="margin-top:8px">Link used is the busier direction against that NIC's own speed, never RX plus TX. A NIC whose agent reports no speed reads as a dash.</div>`
       : '<div class="empty">This agent reports no per-NIC rates</div>';
     const guestRows = guests.length
       ? `<div class="table-wrap"><table class="table"><thead><tr><th>Guest</th><th>Type</th><th class="num">RX</th><th class="num">TX</th></tr></thead><tbody>${guests
@@ -1252,7 +1255,7 @@ function networkTab() {
     '<div style="height:12px"></div>' +
     card(
       groupName ? `<span>Hosts in</span> <span class="verbatim" data-i18n-skip>${escapeHTML(groupName)}</span>` : "Hosts by throughput",
-      `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">RX</th><th class="num">TX</th><th></th><th>Busiest NIC</th><th class="num">Guests</th><th class="num">Host itself</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
+      `<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th class="num">RX</th><th class="num">TX</th><th></th><th>Busiest NIC</th><th class="num">Fullest link</th><th class="num">Guests</th><th class="num">Host itself</th></tr></thead><tbody>${nodeRows}</tbody></table></div>${nodePage.bar}`,
       `<span class="muted">Uplink traffic: what left or reached each machine</span>`,
     ) +
     detail +
@@ -1344,7 +1347,7 @@ const WORKLOAD_COLUMNS = [
   { key: "memoryUsed", label: "Memory used", num: true, value: (w) => w.memoryBytes || null },
   { key: "limit", label: "Limit", num: true, value: (w) => w.memoryLimitBytes || null },
   { key: "disk", label: "Disk I/O", num: true, value: (w) => (w.hasDisk ? w.diskRead + w.diskWrite : null) },
-  { key: "network", label: "Network", num: true, value: (w) => w.network },
+  { key: "network", label: "Throughput (RX+TX)", num: true, value: (w) => w.network },
   { key: "processes", label: "Processes", num: true, value: (w) => w.processes || null },
 ];
 
@@ -1714,6 +1717,16 @@ function rolloutBanner() {
   return `<div class="card rollout-banner ${tone}"><div class="rollout-head"><strong>${headline}</strong><span class="mono muted">${escapeHTML(rollout.reason || "")}</span></div>${names}</div>`;
 }
 
+// The server measures each node's clock against its own from the samples it
+// sends. Past the tolerance its samples are refused or charted at the wrong
+// time, so the agent says why its charts stopped.
+function agentClockNote(a) {
+  if (!a.clockSkewed) return "";
+  const offset = Number(a.clockOffsetSeconds) || 0;
+  const text = offset > 0 ? `Clock ${formatSpan(offset)} ahead of the server` : `Clock ${formatSpan(-offset)} behind the server`;
+  return `<div class="warn" title="Samples more than 5 minutes off the server's clock are refused or charted at the wrong time. Check time sync on this node.">${escapeHTML(text)}</div>`;
+}
+
 function fleetPage() {
   let data = state.liveAgents;
   const offline = data.filter((a) => a.status === "offline");
@@ -1725,12 +1738,9 @@ function fleetPage() {
   // keeps leaves processes out, so counting it said "0 processes".
   const count = (type) => Number(state.liveOverview?.types?.[type]) || 0;
   const inventoryOf = (a) => invByAgent.get(a.id) || {};
+  // sortHead escapes its labels, so the box gets a header cell of its own.
+  const pickOffline = offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : "";
   const table = sortedTable("agents", data, [
-    {
-      key: "pick",
-      className: "pick-col",
-      label: offline.length ? `<input type="checkbox" data-agent-pick-offline ${offline.every((x) => state.agentsPicked.includes(x.id)) ? "checked" : ""} title="Select every offline agent" aria-label="Select every offline agent">` : "",
-    },
     { key: "name", label: "Agent", value: (a) => a.hostname },
     { key: "status", label: "Status", value: (a) => a.status },
     { key: "version", label: "Version", value: (a) => a.version },
@@ -1748,12 +1758,12 @@ function fleetPage() {
       `<span class="${state.apiOnline ? "ok" : "critical"}"><i class="dot"></i>API ${state.apiOnline ? "connected" : "offline"}</span><button class="btn" data-action="export-coverage">${icon("download")}Export coverage</button><button class="btn" data-action="export-outages">${icon("download")}Export outages</button><button class="btn btn-primary" data-action="install-agent">Install agent</button><button class="btn" data-action="uninstall-agent">Uninstall agent</button>`,
     ) +
     rolloutBanner() +
-    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+    `<div class="grid kpis">${kpi("REGISTERED", data.length || "—", "Connected to Server API")}${kpi("ONLINE", data.filter((a) => a.status === "online").length || "—", "Heartbeat within threshold", "ok")}${kpi("VMs", String(count("vm")), "Discovered guests")}${kpi("CONTAINERS", String(count("container")), "Discovered runtimes")}${kpi("PROCESSES", String(count("process")), "Observed node processes")}</div>${pickedOffline.length ? `<div class="filterbar attach-bar"><span><b class="mono">${pickedOffline.length}</b> <span>offline agents selected</span></span><button class="btn btn-danger" data-action="remove-picked-agents">Remove records</button></div>` : ""}<div class="card"><div class="table-wrap"><table class="table"><thead><tr><th class="pick-col">${pickOffline}</th>${table.head}</tr></thead><tbody>${
       data.length
         ? table.rows
             .map((a) => {
               const inv = invByAgent.get(a.id) || {};
-              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${escapeHTML(inv.cpuCount)} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
+              return `<tr data-live-agent="${escapeHTML(a.id)}"><td class="pick-col">${a.status === "offline" ? `<input type="checkbox" data-agent-pick="${escapeHTML(a.id)}" ${state.agentsPicked.includes(a.id) ? "checked" : ""} aria-label="Select">` : ""}</td><td><div class="resource"><span class="resource-icon">AG</span>${escapeHTML(a.hostname)}</div></td><td class="${a.status === "online" ? "ok" : "unknown"}"><i class="dot"></i>${escapeHTML(a.status)}${agentClockNote(a)}</td><td class="mono">${escapeHTML(a.version)}</td><td>${escapeHTML(a.labels?.os || inv.os || "—")}</td><td class="mono num">${inv.cpuCount ? `${escapeHTML(inv.cpuCount)} cores` : "—"}</td><td class="mono num">${inv.memoryBytes ? formatBytes(inv.memoryBytes) : "—"}</td><td>${escapeHTML((a.capabilities || []).join(", "))}</td><td class="mono muted">${formatDateTime(a.lastSeenAt)}</td><td>${a.status === "offline" ? `<button class="btn btn-sm btn-danger" data-action="delete-agent" data-target-name="${escapeHTML(a.hostname || "")}" data-agent-id="${escapeHTML(a.id)}">Remove record</button>` : "—"}</td></tr>`;
             })
             .join("")
         : `<tr><td colspan="10"><div class="empty">${state.apiOnline ? "No agents registered" : "Server API is unavailable"}</div></td></tr>`
@@ -2856,6 +2866,279 @@ function auditPage() {
   );
 }
 
+// Judgement sheets (정기 판정표): one sheet per inspection day, every resource
+// judged against every check item that applies to it, with the evidence each
+// verdict was read from. The list picks a day; the day shows its rows.
+//
+// The four verdicts in the order a sheet shows them: what a person has to look
+// at leads, and what was fine comes last.
+const JUDGEMENT_VERDICTS = ["abnormal", "pending", "no_status", "normal"];
+const VERDICT_LABELS = {
+  abnormal: "Abnormal",
+  pending: "Pending judgement",
+  no_status: "No status",
+  normal: "Normal",
+};
+const VERDICT_TONES = { abnormal: "critical", pending: "warn", no_status: "unknown", normal: "ok" };
+// A verdict the console has no label for sorts last rather than first: it is
+// not more urgent than an abnormal row for being unrecognised.
+const verdictRank = (verdict) => {
+  const at = JUDGEMENT_VERDICTS.indexOf(verdict);
+  return at < 0 ? JUDGEMENT_VERDICTS.length : at;
+};
+
+// Why a row reads the way it does: the clause of the judgement rules it was
+// decided by, so a reader explains a verdict from the row alone.
+const JUDGEMENT_REASONS = {
+  over_threshold: "Over the threshold for its duration",
+  silenced_breach: "Breach was inside a silence window",
+  collection_failed_two_days: "Collection failed on this day and the one before",
+  collection_failed: "Collection failed on this day",
+  never_reported: "The reading never arrived",
+  within_threshold: "Within the threshold all period",
+};
+
+// The check item every node carries beside its rules: was the day collected at
+// all. The server sends it as this literal, and no rule may use it.
+const COLLECTION_CHECK = "collection";
+
+// A time the sheet carries, shown as the server wrote it. from, to, maxAt and
+// the over-intervals are already in the sheet's own zone, to the minute; read
+// back through a browser-zone formatter they would shift, and a reading taken
+// at 11:03 on the 22nd would be filed under another day.
+function sheetMinute(value) {
+  const text = String(value ?? "")
+    .replace("T", " ")
+    .replace(/(?:Z|[+-]\d\d:\d\d)$/, "");
+  return escapeHTML(text || "—");
+}
+
+// A row's identity within its day: one resource against one check item.
+const judgementRowKey = (row) => `${row.resourceId}|${row.check}`;
+
+// What a row's check item is called: the rule's name as it stood when the day
+// was judged, not as it stands today.
+function judgementCheckName(row) {
+  return row.rule?.name || row.check;
+}
+
+// A reading's peak with the unit it was read in, or a dash when the reading
+// never arrived at all.
+function judgementPeak(row) {
+  if (row.max == null) return escapeHTML("—");
+  return `${Number(row.max)}${escapeHTML(UNIT_SUFFIX[row.unit] || "")}`;
+}
+
+// The inspection days the site has judged, newest first as the server sends
+// them, each with its verdict counts, whether it generated, and whether the
+// person on duty has signed it off.
+function judgementSheetsPage() {
+  const days = state.liveJudgementSheets || [];
+  const { slice, bar } = pagedList(days, "judgementSheets");
+  const verdictCount = (day, verdict) => Number(day.counts?.[verdict] || 0);
+  const table = sortedTable("judgementSheets", slice, [
+    { key: "date", label: "Inspection day", value: (d) => d.date },
+    { key: "abnormal", label: "Abnormal", num: true, value: (d) => verdictCount(d, "abnormal") },
+    { key: "pending", label: "Pending judgement", num: true, value: (d) => verdictCount(d, "pending") },
+    { key: "no_status", label: "No status", num: true, value: (d) => verdictCount(d, "no_status") },
+    { key: "normal", label: "Normal", num: true, value: (d) => verdictCount(d, "normal") },
+    { key: "rows", label: "Judged rows", num: true, value: (d) => Number(d.rows || 0) },
+    { key: "status", label: "Generation", value: (d) => d.status },
+    { key: "confirmed", label: "Confirmation", value: (d) => instant(d.confirmation?.at) },
+  ]);
+  // A failed day is on the list with its reason: a day that could not be judged
+  // has to be visible as such rather than absent.
+  const generation = (day) =>
+    day.status === "failed"
+      ? `<td><span class="status-pill critical">Generation failed</span><div class="muted">${escapeHTML(day.failureReason || "")}</div></td>`
+      : `<td><span class="status-pill">Generated</span><div class="mono muted">${formatWhen(day.generatedAt)}</div></td>`;
+  const confirmation = (day) =>
+    day.confirmation
+      ? `<td><span class="status-pill ok">Confirmed</span><div class="muted" data-i18n-skip>${escapeHTML(day.confirmation.by || "")}</div><div class="mono muted">${formatWhen(day.confirmation.at)}</div></td>`
+      : `<td><span class="status-pill warn">Awaiting confirmation</span></td>`;
+  const dayRow = (day) =>
+    `<tr data-judgement-date="${escapeHTML(day.date)}"><td class="mono" data-i18n-skip>${escapeHTML(day.date)}</td>${JUDGEMENT_VERDICTS.map(
+      (verdict) =>
+        `<td class="num ${verdictCount(day, verdict) ? VERDICT_TONES[verdict] : "muted"}">${verdictCount(day, verdict)}</td>`,
+    ).join("")}<td class="num">${Number(day.rows || 0)}</td>${generation(day)}${confirmation(day)}</tr>`;
+  return (
+    pageHead(
+      "Judgement sheets",
+      "The daily inspection record: every resource against every check item that applies to it",
+      `<button class="btn btn-primary" data-action="generate-judgement-sheet">+ Generate sheet</button>`,
+    ) +
+    card(
+      "Inspection days",
+      `<div class="table-wrap"><table class="table table-cards"><thead><tr>${table.head}</tr></thead><tbody>${
+        table.rows.length
+          ? table.rows.map(dayRow).join("")
+          : `<tr><td colspan="8"><div class="empty">No day has been judged yet</div></td></tr>`
+      }</tbody></table></div>${bar}`,
+      `<span class="muted">Click a day to read its sheet</span>`,
+    )
+  );
+}
+
+// What a verdict was read from: the rule as it stood on the day, the stretches
+// the condition held, and how much of the period was collected. Every figure
+// here is the sheet's own; nothing is recomputed from today's rules.
+function judgementEvidence(row) {
+  const spans = (intervals) =>
+    intervals.length
+      ? intervals
+          .map(
+            (span) =>
+              `<div class="mono muted" data-i18n-skip>${sheetMinute(span.from)} → ${sheetMinute(span.to)} · ${formatSpan(Number(span.minutes) * 60)}</div>`,
+          )
+          .join("")
+      : `<div class="muted">None</div>`;
+  const rule = row.rule;
+  const facts = [
+    rule
+      ? `<div class="spec"><label>Rule</label><span data-i18n-skip>${escapeHTML(rule.name)}</span></div><div class="spec"><label>Condition</label><span class="mono" data-i18n-skip>${escapeHTML(rule.metric)} ${escapeHTML(rule.operator)} ${Number(rule.threshold)}${escapeHTML(UNIT_SUFFIX[row.unit] || "")} · ${escapeHTML(rule.duration)} · ${escapeHTML(rule.severity)}</span></div>`
+      : `<div class="spec"><label>Check item</label><span>Whether the period was collected at all</span></div>`,
+    `<div class="spec"><label>Peak</label><span class="mono" data-i18n-skip>${judgementPeak(row)}${row.maxAt ? ` · ${sheetMinute(row.maxAt)}` : ""}</span></div>`,
+    `<div class="spec"><label>Collected</label><span class="mono" data-i18n-skip>${Number(row.coveragePercent || 0).toFixed(1)}%</span></div>`,
+    `<div class="spec"><label>Uncollected</label><span class="mono" data-i18n-skip>${formatSpan(Number(row.gapMinutes || 0) * 60)}</span></div>`,
+    row.collectionFailed
+      ? `<div class="spec"><label>Collection</label><span class="critical">${row.collectionFailedBefore ? "Failed on this day and the one before" : "Failed on this day"}</span></div>`
+      : "",
+  ].join("");
+  // Only a rule has a condition to breach: the collection check item has no
+  // threshold, and listing an empty one under it reads as a reading that held.
+  const breaches = rule
+    ? `<div class="card-body"><div class="field-hint">Over the threshold for its duration</div>${spans(row.over || [])}<div class="field-hint">Of those, inside a silence window</div>${spans(row.silenced || [])}</div>`
+    : "";
+  return `<div class="spec-grid">${facts}</div>${breaches}`;
+}
+
+// One inspection day. Rows a person has to look at lead, the verdict chips
+// narrow them, and any row unfolds to the evidence behind its verdict.
+function judgementSheetPage() {
+  const date = state.judgementSheetDate;
+  const loaded = state.judgementSheet;
+  const sheet = loaded?.sheet;
+  const crumb = `<div class="breadcrumb"><button class="link" data-page="judgement-sheets">Judgement sheets</button> / <span data-i18n-skip>${escapeHTML(date || "")}</span></div>`;
+  // The day is fetched when it opens, so until it lands there is nothing to
+  // draw but the day it will be.
+  if (!sheet || sheet.date !== date)
+    return (
+      crumb +
+      pageHead(escapeHTML(date || ""), "Reading this day's sheet", "", true) +
+      card("Judgement sheet", `<div class="card-body"><div class="empty">Reading this day's sheet…</div></div>`)
+    );
+  const confirmed = sheet.confirmation;
+  // Two days the server will not sign off, so the console says why rather than
+  // offering a button that fails when it is pressed. A confirmation stands
+  // behind every row the day holds, including the rows this reader's scope
+  // keeps off their screen; and a day that could not be judged holds no
+  // judgement to stand behind, and signing it off would freeze it unjudged.
+  const refusal =
+    loaded.fullyVisible === false
+      ? "This day judges resources outside your scope, so it cannot be signed off here"
+      : sheet.status === "failed"
+        ? "This day could not be judged, so there is nothing to sign off"
+        : "";
+  const confirmButton = refusal
+    ? `<button class="btn" disabled title="${refusal}">Confirm sheet</button>`
+    : `<button class="btn btn-primary" data-action="confirm-judgement-sheet">Confirm sheet</button>`;
+  const head = pageHead(
+    escapeHTML(date || ""),
+    `<span data-i18n-skip>${sheetMinute(sheet.from)} → ${sheetMinute(sheet.to)} · ${escapeHTML(sheet.timezone || "")}</span>`,
+    `<button class="btn" data-action="export-judgement-sheet">${icon("download")}Download CSV</button>${
+      confirmed ? "" : confirmButton
+    }`,
+    true,
+  );
+  const confirmationCard = card(
+    "Confirmation",
+    confirmed
+      ? `<div class="spec-grid"><div class="spec"><label>Confirmed by</label><span data-i18n-skip>${escapeHTML(confirmed.by || "")}</span></div><div class="spec"><label>Confirmed at</label><span class="mono">${formatDateTime(confirmed.at)}</span></div></div>${
+          confirmed.note
+            ? `<div class="card-body"><div class="muted" data-i18n-skip>${escapeHTML(confirmed.note)}</div></div>`
+            : ""
+        }`
+      : `<div class="card-body"><div class="empty">This day has not been confirmed yet</div>${
+          refusal ? `<div class="field-hint">${refusal}</div>` : ""
+        }</div>`,
+    confirmed ? `<span class="status-pill ok">Confirmed</span>` : `<span class="status-pill warn">Awaiting confirmation</span>`,
+  );
+  // A failed day has no rows to judge, so it shows why it failed instead. The
+  // reason is one of a fixed set of lines, so it is translated like any other
+  // text the console shows.
+  if (sheet.status === "failed")
+    return (
+      crumb +
+      head +
+      card(
+        "Generation failed",
+        `<div class="card-body"><p>This day could not be judged, so it carries no rows. Generate it again once the reason below is dealt with.</p><pre class="wrap-any mono muted">${escapeHTML(sheet.failureReason || "")}</pre></div>`,
+      ) +
+      `<div style="height:12px"></div>` +
+      confirmationCard
+    );
+  const counts = loaded.counts || {};
+  const filter = state.judgementVerdict || "all";
+  const all = sheet.rows || [];
+  const rows = filter === "all" ? all : all.filter((row) => row.verdict === filter);
+  // The sheet's own order: what needs attention first, then by resource and
+  // check item, so the same day reads the same way twice.
+  const ordered = [...rows].sort(
+    (a, b) =>
+      verdictRank(a.verdict) - verdictRank(b.verdict) ||
+      String(a.resource).localeCompare(String(b.resource)) ||
+      String(a.check).localeCompare(String(b.check)),
+  );
+  const chip = (key, label, value) =>
+    `<button class="filter-chip ${filter === key ? "active" : ""}" data-judgement-verdict="${escapeHTML(key)}">${label} <span class="count-badge">${Number(value)}</span></button>`;
+  const chips = `<div class="filterbar">${chip("all", "All", all.length)}${JUDGEMENT_VERDICTS.map(
+    (verdict) => chip(verdict, VERDICT_LABELS[verdict], counts[verdict] || 0),
+  ).join("")}</div>`;
+  const table = sortedTable("judgementRows", ordered, [
+    { key: "resource", label: "Resource", value: (r) => r.resource },
+    { key: "check", label: "Check item", value: (r) => judgementCheckName(r) },
+    { key: "verdict", label: "Verdict", value: (r) => verdictRank(r.verdict) },
+    { key: "reason", label: "Reason", value: (r) => JUDGEMENT_REASONS[r.reason] || r.reason },
+    { key: "max", label: "Peak", num: true, value: (r) => (r.max == null ? null : Number(r.max)) },
+    { key: "coverage", label: "Collected", num: true, value: (r) => Number(r.coveragePercent || 0) },
+    { key: "evidence", label: "Evidence" },
+  ]);
+  // No table in this console has an expandable row, so a row's evidence is a
+  // row of its own, opened by the ids held in state the way the map holds its
+  // open nodes: a refresh redraws the page with the same rows unfolded.
+  const sheetRow = (row) => {
+    const key = judgementRowKey(row);
+    const open = state.judgementExpanded.has(key);
+    return (
+      `<tr><td class="row-head"><span data-i18n-skip>${escapeHTML(row.resource || row.resourceId)}</span><div class="muted mono" data-i18n-skip>${escapeHTML(row.resourceType || "")}</div></td><td>${
+        row.check === COLLECTION_CHECK
+          ? "Collection"
+          : `<span data-i18n-skip>${escapeHTML(judgementCheckName(row))}</span>`
+      }<div class="muted mono" data-i18n-skip>${escapeHTML(row.metric || row.check)}</div></td><td class="${VERDICT_TONES[row.verdict] || "unknown"}"><i class="dot"></i>${
+        VERDICT_LABELS[row.verdict] || escapeHTML(row.verdict || "")
+      }</td><td class="muted">${JUDGEMENT_REASONS[row.reason] || escapeHTML(row.reason || "—")}</td><td class="mono num" data-i18n-skip>${judgementPeak(row)}</td><td class="mono num" data-i18n-skip>${Number(row.coveragePercent || 0).toFixed(1)}%</td><td><button class="btn btn-sm" data-judgement-row="${escapeHTML(key)}" aria-expanded="${open ? "true" : "false"}">${open ? "Hide" : "Show"}</button></td></tr>` +
+      (open ? `<tr><td colspan="7">${judgementEvidence(row)}</td></tr>` : "")
+    );
+  };
+  const floor = Number(loaded.coverageFloorPercent || 0);
+  return (
+    crumb +
+    head +
+    confirmationCard +
+    `<div style="height:12px"></div>` +
+    chips +
+    card(
+      "Judged rows",
+      `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+        table.rows.length
+          ? table.rows.map(sheetRow).join("")
+          : `<tr><td colspan="7"><div class="empty">${all.length ? "No row holds this verdict" : "This day was judged with no rows"}</div></td></tr>`
+      }</tbody></table></div><div class="muted" style="margin-top:8px"><span>A day with less than ${floor}% of its period collected counts as a failed collection.</span> <span>Generated ${formatDateTime(sheet.generatedAt)}.</span></div>`,
+      `<span class="muted">Showing ${Number(table.rows.length)} of ${Number(all.length)}</span>`,
+    )
+  );
+}
+
 function usersPage() {
   const query = (state.userQuery || "").trim().toLowerCase();
   const all = state.liveUsers || [];
@@ -2956,6 +3239,9 @@ const ROUTE_FIELDS = [
   "selectedResource",
   "selectedAgentId",
   "selectedIncidentId",
+  "judgementSheetDate",
+  "judgementSheet",
+  "judgementVerdict",
   "detailTab",
   "query",
   "searchDraft",
@@ -2978,6 +3264,7 @@ const ROUTE_QUERY = [
   ["incidents", "incidentFilter", "all"],
   ["logs", "logSource", "live"],
   ["util", "utilTab", "nodes"],
+  ["verdict", "judgementVerdict", "all"],
 ];
 function routeSnapshot() {
   const snap = {};
@@ -2999,6 +3286,15 @@ function routeURL() {
     return `/agents/${encodeURIComponent(state.selectedAgentId)}`;
   if (state.selectedIncidentId)
     return `/incidents/${encodeURIComponent(state.selectedIncidentId)}`;
+  // A day's link carries the verdict the reader had narrowed it to: "the
+  // abnormal rows of the 23rd" is a different screen from the whole day.
+  if (state.judgementSheetDate) {
+    const narrowed =
+      state.judgementVerdict && state.judgementVerdict !== "all"
+        ? `?verdict=${encodeURIComponent(state.judgementVerdict)}`
+        : "";
+    return `/judgement-sheets/${encodeURIComponent(state.judgementSheetDate)}${narrowed}`;
+  }
   // The list and a detail share one section, so /resources is the list URL and
   // /resources/{id} its detail; the internal page key differs.
   const path =
@@ -3033,7 +3329,8 @@ function syncURL() {
 
 // The table whose sort a page's link carries: the list the page leads with.
 function pageSortTable() {
-  if (state.selectedResourceId || state.selectedAgentId || state.selectedIncidentId) return "";
+  if (state.selectedResourceId || state.selectedAgentId || state.selectedIncidentId || state.judgementSheetDate)
+    return "";
   const util = { nodes: "utilNodes", workloads: "utilWorkloads", groups: "utilGroups" };
   const tables = {
     infrastructure: "resources",
@@ -3042,6 +3339,7 @@ function pageSortTable() {
     incidents: "incidents",
     fleet: "agents",
     "alert-rules": "alertRules",
+    "judgement-sheets": "judgementSheets",
     jobs: "operations",
   };
   return tables[state.page] || "";
@@ -3074,6 +3372,8 @@ async function applyRouteLocation() {
   state.selectedResource = null;
   state.selectedAgentId = null;
   state.selectedIncidentId = null;
+  state.judgementSheetDate = null;
+  state.judgementSheet = null;
   if (!section) {
     state.page = "overview";
     return;
@@ -3113,6 +3413,18 @@ async function applyRouteLocation() {
     } catch (error) {
       state.page = "incidents";
       missingRecord("Incident", error);
+    }
+    return;
+  }
+  if (section === "judgement-sheets" && id) {
+    // Fetched rather than looked up among the days already listed: a shared
+    // link to one day arrives before any list has.
+    state.page = "judgement-sheets";
+    try {
+      await loadJudgementSheet(id);
+      state.judgementSheetDate = id;
+    } catch (error) {
+      missingRecord("Judgement sheet", error);
     }
     return;
   }
@@ -3199,6 +3511,8 @@ function pageContent() {
       ? agentInventoryPage()
       : state.selectedResourceId
         ? liveResourceDetailPage()
+        : state.judgementSheetDate
+          ? judgementSheetPage()
         : state.page === "overview"
           ? overview()
             : state.page === "infra-map"
@@ -3221,6 +3535,8 @@ function pageContent() {
                           ? alertRulesPage()
                           : state.page === "incidents"
                             ? incidentsPage()
+                            : state.page === "judgement-sheets"
+                              ? judgementSheetsPage()
                             : state.page === "terminal"
                               ? managedTerminalPage()
                               : state.page === "notification-routing"
@@ -6578,6 +6894,65 @@ async function action(a, el) {
       $("[data-confirm]").textContent = t("Check file");
       setHTML($("#import-result"), "");
     };
+  } else if (a === "generate-judgement-sheet") {
+    modal(
+      "Generate judgement sheet",
+      // The newest day on the list is the last inspection period to have ended,
+      // in the site's zone rather than this browser's. Today's date is refused
+      // until the site's 09:00 has come, so it is the wrong thing to offer.
+      `<div class="form-row"><label>INSPECTION DAY</label><input id="judgement-date" type="date" value="${escapeHTML(
+        state.liveJudgementSheets?.[0]?.date || localDateTime(new Date()).slice(0, 10),
+      )}"><div class="field-hint">The period runs from 09:00 the day before to 09:00 on the day chosen. A day whose period has not ended yet is refused, and a day already confirmed is never rewritten.</div></div>`,
+      "Generate",
+      false,
+      async () => {
+        const result = await api("/api/v1/judgement-sheets", {
+          method: "POST",
+          body: JSON.stringify({ date: $("#judgement-date").value }),
+        });
+        await loadJudgementSheets();
+        // The day just judged may be the one open; show what came back.
+        if (result?.sheet?.date && result.sheet.date === state.judgementSheetDate)
+          state.judgementSheet = { ...state.judgementSheet, ...result };
+        render();
+      },
+    );
+  } else if (a === "confirm-judgement-sheet") {
+    const date = state.judgementSheetDate;
+    // The version on screen, taken when the dialog opens. A day judged again
+    // between here and the write is a day this reader has not read.
+    const generatedAt = state.judgementSheet?.sheet?.generatedAt;
+    modal(
+      "Confirm judgement sheet",
+      `<div class="form-row"><label>NOTE</label><textarea id="judgement-note" maxlength="1000" placeholder="What was checked, and what was done about it"></textarea><div class="field-hint">A confirmed day is the signed record of that day: it cannot be confirmed or generated again.</div></div>`,
+      "Confirm",
+      false,
+      async () => {
+        const step = await stepJudgementConfirm(date, generatedAt, $("#judgement-note").value);
+        if (state.judgementSheetDate === date && step.confirmed)
+          state.judgementSheet = { ...state.judgementSheet, ...step.confirmed };
+        await loadJudgementSheets();
+        if (step.changed) {
+          // The day on screen is now the day as it was judged again. It is
+          // behind the dialog, so the dialog goes and the reader reads it.
+          closeModal();
+          toast(
+            "The sheet changed",
+            "This day was judged again while it was open. The sheet has been read again; read it and confirm.",
+          );
+        }
+        render();
+        return step.changed === true;
+      },
+    );
+  } else if (a === "export-judgement-sheet") {
+    try {
+      await downloadExport(
+        `/api/v1/judgement-sheets/${encodeURIComponent(state.judgementSheetDate)}?format=csv`,
+      );
+    } catch (error) {
+      toast("Download failed", error.message);
+    }
   } else if (a === "export") {
     let auditExport = state.page === "audit",
       columns = auditExport
@@ -6718,10 +7093,13 @@ function bind() {
           state.selectedResource = null;
           state.selectedAgentId = null;
           state.selectedIncidentId = null;
+          state.judgementSheetDate = null;
+          state.judgementSheet = null;
           state.mobileSidebarOpen = false;
         });
         if (state.page === "logs" && LOG_SCOPES[state.logSource])
           loadLogStream().then(render);
+        if (state.page === "judgement-sheets") loadJudgementSheets().then(render);
       }),
   );
   document.querySelectorAll("[data-metric]").forEach(
@@ -7162,6 +7540,28 @@ function bind() {
         again.setSelectionRange(pos, pos);
       }
     };
+  document.querySelectorAll("[data-judgement-date]").forEach(
+    (b) => (b.onclick = () => openJudgementSheet(b.dataset.judgementDate)),
+  );
+  document.querySelectorAll("[data-judgement-verdict]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        state.judgementVerdict = b.dataset.judgementVerdict;
+        syncURL();
+        render();
+      }),
+  );
+  document.querySelectorAll("[data-judgement-row]").forEach(
+    (b) =>
+      (b.onclick = (event) => {
+        event.stopPropagation();
+        const key = b.dataset.judgementRow;
+        state.judgementExpanded.has(key)
+          ? state.judgementExpanded.delete(key)
+          : state.judgementExpanded.add(key);
+        render();
+      }),
+  );
   document.querySelectorAll("[data-map-expand]").forEach(
     (b) =>
       (b.onclick = (e) => {
@@ -7803,7 +8203,7 @@ function resourceTrend(samples, resource) {
   const series =
     type === "process"
       ? `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}`
-      : `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}${type === "vm" || type === "container" ? "" : spark("disk", "Disk", "#f2b84b", true)}${spark("network", "Network", "#45d49b", false)}`;
+      : `${spark("cpu", "CPU", "#629cf6", true)}${spark("memory", "Memory", "#9d85f5", true)}${type === "vm" || type === "container" ? "" : spark("disk", "Disk", "#f2b84b", true)}${spark("network", "Throughput", "#45d49b", false)}`;
   return card(
     "Trend",
     `<div class="card-body">${metricHelpPanel("trend")}<div class="mini-trend-grid">${series}</div></div>`,
@@ -8174,6 +8574,72 @@ async function loadAudit() {
     if (current()) toast("Audit refresh failed", error.message);
   }
 }
+// The inspection days the list shows. A sheet is the record of a day that has
+// ended rather than live state, so the list is read when its page opens and
+// again after a day is generated or signed off.
+async function loadJudgementSheets() {
+  try {
+    const result = await api("/api/v1/judgement-sheets?limit=30");
+    state.liveJudgementSheets = result.items || [];
+  } catch (error) {
+    toast("Judgement sheets refresh failed", error.message);
+  }
+}
+
+// One day in full. Only the day asked for last may land: a reader clicking down
+// the list must not have an earlier day's rows arrive over a later one.
+let sheetAsked = 0;
+async function loadJudgementSheet(date) {
+  const ticket = ++sheetAsked;
+  try {
+    const result = await api(`/api/v1/judgement-sheets/${encodeURIComponent(date)}`);
+    if (ticket === sheetAsked) state.judgementSheet = result;
+  } catch (error) {
+    if (ticket === sheetAsked) state.judgementSheet = null;
+    throw error;
+  }
+}
+
+// stepJudgementConfirm signs off the version of a day that was read, naming it
+// by the generatedAt the sheet carried. A day judged again since then is a day
+// this reader has not read: the server refuses it, and the console reads the
+// day again so what is on screen is what a second press would sign.
+async function stepJudgementConfirm(date, generatedAt, note) {
+  try {
+    return {
+      confirmed: await api(`/api/v1/judgement-sheets/${encodeURIComponent(date)}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ generatedAt, note }),
+      }),
+    };
+  } catch (error) {
+    if (error.code !== "sheet_changed") throw error;
+    await loadJudgementSheet(date);
+    return { changed: true };
+  }
+}
+
+// Opening a day from the list. Each day opens on its whole sheet with nothing
+// unfolded, so the filter of the day before does not hide rows of this one.
+function openJudgementSheet(date) {
+  navTo(() => {
+    state.judgementSheetDate = date;
+    state.judgementSheet = null;
+    state.judgementVerdict = "all";
+    state.judgementExpanded = new Set();
+    state.selectedResourceId = null;
+    state.selectedResource = null;
+    state.selectedAgentId = null;
+    state.selectedIncidentId = null;
+  });
+  loadJudgementSheet(date)
+    .catch((error) => {
+      state.judgementSheetDate = null;
+      missingRecord("Judgement sheet", error);
+    })
+    .finally(render);
+}
+
 // A refresh that started earlier must not land after one that started later.
 // Page actions and the periodic refresh both hydrate, so two are regularly in
 // flight; the later one wins.
@@ -8391,6 +8857,10 @@ async function refresh() {
   if (state.selectedResourceId)
     await loadResourceDetail(state.selectedResourceId);
   if (state.page === "logs" && LOG_SCOPES[state.logSource]) await loadLogStream();
+  // Only the list moves on its own: a generated day appears, and a colleague's
+  // confirmation shows up. The open day is a finished record, re-read when the
+  // reader acts on it.
+  if (state.page === "judgement-sheets" && !state.judgementSheetDate) await loadJudgementSheets();
   render();
 }
 document.documentElement.lang = getLang();

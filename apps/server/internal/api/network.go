@@ -27,6 +27,14 @@ func (f *networkFlow) add(other networkFlow) {
 type networkUplink struct {
 	Name string `json:"name"`
 	networkFlow
+	// Speed is what the NIC negotiated, in bytes per second, and Utilisation
+	// the busier direction's share of it, as a percent. Both are absent when
+	// the agent sent neither: an agent too old to read them, a NIC with no
+	// carrier, or a driver that does not know its speed. Absent is not zero,
+	// and a caller that shows 0% for an unknown link is claiming headroom it
+	// cannot see.
+	Speed       *float64 `json:"speed,omitempty"`
+	Utilisation *float64 `json:"utilisation,omitempty"`
 }
 
 type networkGuest struct {
@@ -44,6 +52,10 @@ type networkNode struct {
 	GroupIDs []string `json:"groupIds"`
 	networkFlow
 	Uplinks []networkUplink `json:"uplinks"`
+	// PeakUtilisation is the busiest NIC's share of its own link, which is the
+	// closest this host is to filling a switch port. Absent while no NIC of
+	// its own reported one.
+	PeakUtilisation *float64 `json:"peakUtilisation,omitempty"`
 	// Guests is what this host's VMs and containers move together.
 	Guests     networkFlow `json:"guests"`
 	GuestCount int         `json:"guestCount"`
@@ -112,6 +124,7 @@ func (s *Server) networkBreakdown(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		node := networkNode{ID: resource.ID, Name: resource.Name, Type: string(resource.Type), networkFlow: flow(resource.ID), Uplinks: uplinksOf(latest[resource.ID].Values), GroupIDs: []string{}}
+		node.PeakUtilisation = peakUtilisation(node.Uplinks)
 		guests := guestsByHost[resource.ID]
 		for _, guest := range guests {
 			node.Guests.add(guest.networkFlow)
@@ -119,6 +132,12 @@ func (s *Server) networkBreakdown(w http.ResponseWriter, r *http.Request) {
 		node.GuestCount = len(guests)
 		node.HostOwn = networkFlow{Rx: max(0, node.Rx-node.Guests.Rx), Tx: max(0, node.Tx-node.Guests.Tx)}
 		node.Local = networkFlow{Rx: max(0, node.Guests.Rx-node.Rx), Tx: max(0, node.Guests.Tx-node.Tx)}
+		// A group sums throughput and nothing else. Its hosts' NICs are on
+		// different switch ports, each with its own link, so there is no
+		// capacity to divide the sum by: averaging the ports' utilisation
+		// would hide one saturated uplink behind nine idle ones, and adding
+		// their speeds would describe a link nothing in the rack has. Peak
+		// utilisation stays per host, where a port is a real thing.
 		for _, groupID := range s.store.ResourceGroupIDs(resource.ID) {
 			if group := groupIndex[groupID]; group != nil {
 				group.Nodes++
@@ -162,6 +181,19 @@ func (s *Server) networkBreakdown(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, response)
 }
 
+// peakUtilisation is the busiest NIC's share of its own link. NICs that
+// reported no utilisation are left out rather than counted as idle, and a host
+// where none did has no peak at all.
+func peakUtilisation(uplinks []networkUplink) *float64 {
+	var peak *float64
+	for _, uplink := range uplinks {
+		if uplink.Utilisation != nil && (peak == nil || *uplink.Utilisation > *peak) {
+			peak = uplink.Utilisation
+		}
+	}
+	return peak
+}
+
 func isHost(kind domain.ResourceType) bool {
 	return kind == domain.ResourceNode || kind == domain.ResourceHypervisor
 }
@@ -179,8 +211,14 @@ func sortGuests(guests []networkGuest) {
 	})
 }
 
-// uplinksOf reads the per-NIC rates an agent sends with a node's sample,
-// net_rx_<nic> and net_tx_<nic>, busiest first.
+// uplinksOf reads the per-NIC readings an agent sends with a node's sample,
+// busiest first: the rates net_rx_<nic> and net_tx_<nic>, and where the agent
+// could read the link, its speed link_speed_<nic> and the share of it in use
+// net_util_<nic>.
+//
+// A NIC is in the list because it reported throughput. A speed on its own,
+// which only the sample's value cap can leave behind, is dropped rather than
+// listed as a NIC moving 0 bytes.
 func uplinksOf(values map[string]float64) []networkUplink {
 	byName := map[string]*networkUplink{}
 	for name, value := range values {
@@ -197,6 +235,18 @@ func uplinksOf(values map[string]float64) []networkUplink {
 			uplink.Rx = value
 		} else {
 			uplink.Tx = value
+		}
+	}
+	for name, value := range values {
+		if nic, ok := strings.CutPrefix(name, "link_speed_"); ok {
+			if uplink := byName[nic]; uplink != nil {
+				uplink.Speed = &value
+			}
+		}
+		if nic, ok := strings.CutPrefix(name, "net_util_"); ok {
+			if uplink := byName[nic]; uplink != nil {
+				uplink.Utilisation = &value
+			}
 		}
 	}
 	items := make([]networkUplink, 0, len(byName))

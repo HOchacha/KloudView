@@ -81,6 +81,9 @@ func validateRole(role access.Role) error {
 	allowedActions := map[string]bool{
 		"*": true, "read": true, "create": true, "update": true, "delete": true,
 		"execute": true, "approve": true, "close": true,
+		// Signing off a judgement sheet, kept apart from creating one so the
+		// person on duty can be the only one who confirms a day.
+		"confirm": true,
 		// Elevated grant that lets a subject approve its own terminal request.
 		"approve-self": true,
 	}
@@ -747,7 +750,7 @@ func validateMetricSample(sample domain.MetricSample, now time.Time) error {
 			return fmt.Errorf("metric %q is not a finite number", name)
 		}
 	}
-	if !sample.Timestamp.IsZero() && (sample.Timestamp.After(now.Add(5*time.Minute)) || sample.Timestamp.Before(now.Add(-domain.MetricSampleMaxAge))) {
+	if !sample.Timestamp.IsZero() && (sample.Timestamp.After(now.Add(domain.ClockSkewTolerance)) || sample.Timestamp.Before(now.Add(-domain.MetricSampleMaxAge))) {
 		return fmt.Errorf("timestamp is outside the accepted clock window")
 	}
 	return nil

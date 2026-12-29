@@ -24,9 +24,9 @@ rearrange what the notification already holds.
 | `{{json.alert}}` | a raw subtree, where a value goes |
 | `{{json}}` | the whole default payload, which is what an empty template sends |
 
-A Slack incoming webhook URL is refused at save time unless the channel carries a
-template with a text field, for example `{"text": "{{message}}"}`, because Slack refuses
-anything else and a failed delivery during an incident is a poor place to learn that.
+A Slack incoming webhook (`https://hooks.slack.com/services/...`) refuses any body without
+a text field, so a Slack channel with no template is sent `{"text": "{{message}}"}` instead
+of the default payload. A template of its own replaces that.
 
 The request timeout is 10 seconds, and on failure it retries up to 3 times at 1-second
 and 2-second intervals. A refusal is recorded with the status and with what the endpoint

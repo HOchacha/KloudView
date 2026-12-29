@@ -812,3 +812,84 @@ func TestTheDayReadBackKeepsRemovalsAndSurvivesAFailedRead(t *testing.T) {
 		t.Fatalf("a resource removed during the read came back with %d samples", len(got))
 	}
 }
+
+// Postgres may settle on one generic plan for a statement a connection has run
+// five times, made without its time range. The sweep's wide ranges make that
+// plan look cheap, and a save on the same connection then walks the whole
+// primary key for its last few minutes. Here the connection starts out
+// preferring generic plans; every time-ranged metric statement must still be
+// planned for its own range.
+func TestTimeRangedMetricStatementsArePlannedForTheirRange(t *testing.T) {
+	databaseURL := os.Getenv("KLOUDVIEW_TEST_DATABASE_URL")
+	if databaseURL == "" {
+		t.Skip("KLOUDVIEW_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	database, err := OpenPostgres(ctx, databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer database.Close()
+	if _, err := database.pool.Exec(ctx, `TRUNCATE kloudview_documents, metric_samples, metric_rollup, resources, agent_inventories`); err != nil {
+		t.Fatal(err)
+	}
+	config, err := pgxpool.ParseConfig(databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.MaxConns = 1
+	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, `SET plan_cache_mode = force_generic_plan`)
+		return err
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	database.pool = pool
+
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	if _, err := pool.Exec(ctx, `INSERT INTO metric_samples (resource_id, sampled_at, cpu, memory, disk, network_rx, network_tx, values, kind)
+VALUES ('node-01', $1, 1, 1, 1, 0, 0, '{}', 'node')`, now.AddDate(0, 0, -40)); err != nil {
+		t.Fatal(err)
+	}
+	memory := NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node", Type: domain.ResourceNode})
+	for i := range 6 {
+		memory.AddMetric(domain.MetricSample{ResourceID: "node-01", Timestamp: now.Add(time.Duration(i-6) * time.Second), CPU: 42})
+		if err := database.Save(ctx, memory, []byte(`{"roles":{},"scopes":{},"bindings":{}}`)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := database.SweepRollups(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.PruneMetrics(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	rows, err := pool.Query(ctx, `SELECT statement, generic_plans, custom_plans FROM pg_prepared_statements
+WHERE statement ~ '(sampled_at|bucket_start) >= \$'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for rows.Next() {
+		var statement string
+		var generic, custom int64
+		if err := rows.Scan(&statement, &generic, &custom); err != nil {
+			t.Fatal(err)
+		}
+		seen++
+		if generic != 0 {
+			t.Errorf("ran %d times on a generic plan:\n%.200s", generic, strings.TrimSpace(statement))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if seen < 2 {
+		t.Fatalf("found %d time-ranged metric statements on the connection, want the rollup and the prunes", seen)
+	}
+}

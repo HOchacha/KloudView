@@ -38,12 +38,6 @@ func validateNotificationChannel(item domain.NotificationChannel) error {
 	if err := validateBodyTemplate(item.BodyTemplate); err != nil {
 		return err
 	}
-	// A Slack incoming webhook refuses anything but a Slack-shaped body, and
-	// the default body is not one. Saying so here beats discovering it as a
-	// failed delivery during an incident.
-	if parsed.Host == "hooks.slack.com" && strings.HasPrefix(parsed.Path, "/services/") && strings.TrimSpace(item.BodyTemplate) == "" {
-		return fmt.Errorf(`a Slack incoming webhook needs a body template carrying a text field, for example {"text": "{{message}}"}`)
-	}
 	return nil
 }
 

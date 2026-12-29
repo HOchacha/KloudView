@@ -54,11 +54,11 @@ func TestATemplateCannotBreakOutOfItsString(t *testing.T) {
 
 func TestChannelValidationCatchesWhatWouldFailLater(t *testing.T) {
 	slack := "https://hooks.slack.com/services/T000/B000/abc"
-	// The default body cannot work against a Slack incoming webhook.
-	if err := validateNotificationChannel(domain.NotificationChannel{Name: "slack", Type: "webhook", URL: slack}); err == nil {
-		t.Fatal("a Slack webhook with the default body was accepted")
+	// A Slack webhook without a template is saved: it is sent a text field.
+	if err := validateNotificationChannel(domain.NotificationChannel{Name: "slack", Type: "webhook", URL: slack}); err != nil {
+		t.Fatalf("a Slack webhook without a template was refused: %v", err)
 	}
-	// With a template that carries text, it is fine.
+	// With a template that carries text, it is fine too.
 	if err := validateNotificationChannel(domain.NotificationChannel{Name: "slack", Type: "webhook", URL: slack, BodyTemplate: `{"text": "{{message}}"}`}); err != nil {
 		t.Fatalf("a Slack-shaped template was refused: %v", err)
 	}
@@ -71,5 +71,23 @@ func TestChannelValidationCatchesWhatWouldFailLater(t *testing.T) {
 	err = validateNotificationChannel(domain.NotificationChannel{Name: "x", Type: "webhook", URL: "https://example.invalid/h", BodyTemplate: `{"text": "{{message}}"`})
 	if err == nil || !strings.Contains(err.Error(), "valid JSON") {
 		t.Fatalf("broken JSON = %v", err)
+	}
+}
+
+func TestASlackWebhookWithoutATemplateIsSentATextField(t *testing.T) {
+	channel := domain.NotificationChannel{URL: "https://hooks.slack.com/services/T000/B000/abc"}
+	body := renderNotificationBody(channel, sampleAlert(), "firing", time.Now().UTC())
+	var decoded map[string]any
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("slack body: %v (%s)", err, body)
+	}
+	text, _ := decoded["text"].(string)
+	if len(decoded) != 1 || !strings.Contains(text, "CPU saturation") || !strings.Contains(text, "node-01") {
+		t.Fatalf("slack body = %s", body)
+	}
+	// Any other receiver still gets the default payload.
+	other := renderNotificationBody(domain.NotificationChannel{URL: "https://example.invalid/hook"}, sampleAlert(), "firing", time.Now().UTC())
+	if err := json.Unmarshal(other, &decoded); err != nil || decoded["alert"] == nil {
+		t.Fatalf("default body = %s", other)
 	}
 }

@@ -215,7 +215,7 @@ func TestLogRangeReadsTheHistory(t *testing.T) {
 	}
 	// Minutes reach past the day memory holds.
 	readLogAnswer(t, handler, "/api/v1/logs/lines?minutes=10080")
-	if got := history.to.Sub(history.from) - logClockSkew; got != 7*24*time.Hour {
+	if got := history.to.Sub(history.from) - domain.ClockSkewTolerance; got != 7*24*time.Hour {
 		t.Fatalf("a week asked for %v", got)
 	}
 	getStatus := func(target string) int {
@@ -285,7 +285,7 @@ func TestLogIngestHoldsLinesToBelievableValues(t *testing.T) {
 	if len(lines) != 1 || lines[0].Message != "from the future" {
 		t.Fatalf("lines = %+v, want the future line held to now", lines)
 	}
-	if line := lines[0]; line.At.After(now.Add(logClockSkew+time.Second)) || len(line.Unit) != logUnitMaxLength || line.Repeat != math.MaxInt32 {
+	if line := lines[0]; line.At.After(now.Add(domain.ClockSkewTolerance+time.Second)) || len(line.Unit) != logUnitMaxLength || line.Repeat != math.MaxInt32 {
 		t.Fatalf("line at %v, unit of %d bytes, repeat %d", line.At, len(line.Unit), line.Repeat)
 	}
 	counters := getBody(t, handler, "/api/v1/logs/counters?minutes=60")

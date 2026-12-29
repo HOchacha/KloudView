@@ -26,6 +26,7 @@ func TestARuleNamesOnlyACatalogReading(t *testing.T) {
 		"link_down", "ntp_synced", "ntp_maxerror_ms", "oom_kills",
 		"fs_root", "fs_var_lib_mysql", "inode_root", "nfs_mnt_primary", "disk_util_sda",
 		"link_eth0", "nic_errors_eno1", "nic_drops_eno1", "net_rx_eth0", "net_tx_bond0",
+		"net_util_eth0", "link_speed_eth0",
 		"fs_" + strings.Repeat("a", domain.ReadingNameMaxLength-3),
 	} {
 		if err := validateAlertRule(rule(metric, 0)); err != nil {
@@ -33,7 +34,7 @@ func TestARuleNamesOnlyACatalogReading(t *testing.T) {
 		}
 	}
 	for _, metric := range []string{
-		"foo", "fs_", "link_", "FS_root", "fs_Root", "fs-root", "swap_used",
+		"foo", "fs_", "link_", "link_speed_", "net_util_", "FS_root", "fs_Root", "fs-root", "swap_used",
 		"fs_" + strings.Repeat("a", domain.ReadingNameMaxLength-2),
 	} {
 		if err := validateAlertRule(rule(metric, 0)); err == nil {
@@ -43,12 +44,12 @@ func TestARuleNamesOnlyACatalogReading(t *testing.T) {
 
 	// A share stops at 100 and a link state at 1, whether the name is fixed or
 	// one instance of a family. A count or a bound in milliseconds does not.
-	for metric, threshold := range map[string]float64{"swap": 101, "fs_root": 101, "disk_util_sda": 100.5, "link_eth0": 2, "ntp_synced": 1.5} {
+	for metric, threshold := range map[string]float64{"swap": 101, "fs_root": 101, "disk_util_sda": 100.5, "link_eth0": 2, "ntp_synced": 1.5, "net_util_eth0": 101} {
 		if err := validateAlertRule(rule(metric, threshold)); err == nil {
 			t.Errorf("%s > %v was accepted", metric, threshold)
 		}
 	}
-	for metric, threshold := range map[string]float64{"fs_root": 100, "link_down": 3, "nic_errors_eno1": 500, "ntp_maxerror_ms": 1000} {
+	for metric, threshold := range map[string]float64{"fs_root": 100, "link_down": 3, "nic_errors_eno1": 500, "ntp_maxerror_ms": 1000, "net_util_eth0": 80, "link_speed_eth0": 125_000_000} {
 		if err := validateAlertRule(rule(metric, threshold)); err != nil {
 			t.Errorf("%s > %v was refused: %v", metric, threshold, err)
 		}

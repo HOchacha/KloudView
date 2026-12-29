@@ -94,6 +94,8 @@ var MetricCatalog = []MetricReading{
 	{Name: "nfs_", Family: true, Unit: UnitPercent, Label: "NFS used, per mount", Hint: "Share of one NFS mount in use, named like fs_."},
 	{Name: "disk_util_", Family: true, Unit: UnitPercent, Label: "Disk busy, per disk", Hint: "Share of time one physical disk was busy, such as disk_util_sda."},
 	{Name: "link_", Family: true, Unit: UnitBool, Label: "NIC link, per NIC", Hint: "1 while the NIC has carrier, 0 when it does not, such as link_eth0."},
+	{Name: "link_speed_", Family: true, Unit: UnitRate, Label: "Link speed, per NIC", Hint: "One physical NIC's negotiated link speed in bytes per second, such as link_speed_eth0. 1 Gb/s reads as 125000000. No reading while the NIC has no carrier or its driver reports no speed."},
+	{Name: "net_util_", Family: true, Unit: UnitPercent, Label: "Link utilization, per NIC", Hint: "The busier direction's share of one physical NIC's link speed, such as net_util_eth0. Receive and transmit are not added: a full-duplex link carries each at its full speed, so adding them would read a half-loaded port as saturated. No reading while the NIC has no carrier or its driver reports no speed."},
 	{Name: "nic_errors_", Family: true, Unit: UnitCount, Label: "NIC errors, per NIC", Hint: "Errors per second since the previous sample. Over 0 means they are rising."},
 	{Name: "nic_drops_", Family: true, Unit: UnitCount, Label: "NIC drops, per NIC", Hint: "Dropped packets per second since the previous sample. Over 0 means they are rising."},
 	{Name: "nic_crc_", Family: true, Unit: UnitCount, Label: "NIC CRC errors, per NIC", Hint: "Received frames with a bad checksum per second since the previous sample, a sign of a bad cable or port. Over 0 means they are rising."},
@@ -116,7 +118,9 @@ func ValidReadingName(name string) bool {
 
 // LookupMetric finds the catalog entry for a name a rule is written against.
 // A fixed name wins over a family it also starts with: link_down is a count,
-// not the link of a NIC called "down".
+// not the link of a NIC called "down". Among families the longest prefix wins:
+// link_speed_eth0 is a speed in bytes per second, not the carrier of a NIC
+// called "speed_eth0", whichever order the catalog happens to list the two in.
 func LookupMetric(name string) (MetricReading, bool) {
 	if !ValidReadingName(name) {
 		return MetricReading{}, false
@@ -126,10 +130,22 @@ func LookupMetric(name string) (MetricReading, bool) {
 			return reading, true
 		}
 	}
+	// A family's own name names no reading: the agent always appends the mount,
+	// disk or NIC. Without this, link_speed_ would read as the carrier of a NIC
+	// called "speed_" and a rule on it would wait forever.
 	for _, reading := range MetricCatalog {
-		if reading.Family && len(name) > len(reading.Name) && strings.HasPrefix(name, reading.Name) {
-			return reading, true
+		if reading.Family && reading.Name == name {
+			return MetricReading{}, false
 		}
 	}
-	return MetricReading{}, false
+	best, found := MetricReading{}, false
+	for _, reading := range MetricCatalog {
+		if !reading.Family || len(name) <= len(reading.Name) || !strings.HasPrefix(name, reading.Name) {
+			continue
+		}
+		if !found || len(reading.Name) > len(best.Name) {
+			best, found = reading, true
+		}
+	}
+	return best, found
 }

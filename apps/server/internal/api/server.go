@@ -47,6 +47,16 @@ type Server struct {
 	logFlushHealth logFlushHealth
 	metricHistory  func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)
 	recentMetrics  func(context.Context, string) ([]domain.MetricSample, error)
+	periodMetrics  func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error)
+	// summaryRuns holds the one daily summary that may read at a time: a
+	// week of it is tens of seconds of the database the saves share.
+	summaryRuns chan struct{}
+	// sheets is where judgement sheets are kept. Nil on a server with no
+	// database: a sheet is a record of a day and must outlive a restart.
+	sheets judgementSheets
+	// siteTimezone is the zone the inspection day is counted in. Nil means the
+	// server's own zone; see siteLocation.
+	siteTimezone *time.Location
 	// recentReads bounds how many requests read a resource's day from the
 	// database at once while a restart loads it, so open consoles cannot
 	// crowd out the load itself.
@@ -75,6 +85,7 @@ type Server struct {
 	// checkPassword is auth.CheckPassword, swapped in tests to count checks.
 	checkPassword func(hash, password string) bool
 	configSent    agentConfigSent
+	clocks        agentClocks
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the
@@ -120,10 +131,35 @@ func (s *Server) WithStorageHealth(check func(context.Context) error) *Server {
 	return s
 }
 
+// WithSiteTimezone sets the zone the site's inspection day is counted in: the
+// 09:00 boundaries a judgement sheet and the daily summary use when the caller
+// names no zone. Without it they use the server's own zone.
+func (s *Server) WithSiteTimezone(location *time.Location) *Server {
+	s.siteTimezone = location
+	return s
+}
+
+// siteLocation is the site's zone, the server's own when none was set.
+func (s *Server) siteLocation() *time.Location {
+	if s.siteTimezone != nil {
+		return s.siteTimezone
+	}
+	return time.Local
+}
+
 // WithMetricHistory supplies the reader for windows older than the in-memory
 // one. Without it the metric endpoint only reaches back as far as memory holds.
 func (s *Server) WithMetricHistory(read func(context.Context, string, time.Time, time.Time) ([]domain.MetricSample, error)) *Server {
 	s.metricHistory = read
+	return s
+}
+
+// WithPeriodMetrics supplies the reader the daily summary judges a period of
+// nodes from. Without it there is no summary: memory keeps a day only at five
+// minutes a point, too coarse to tell a gap or a five-minute run.
+func (s *Server) WithPeriodMetrics(read func(context.Context, []string, time.Time, time.Time, []string) (map[string]store.PeriodMetrics, error)) *Server {
+	s.periodMetrics = read
+	s.summaryRuns = make(chan struct{}, 1)
 	return s
 }
 
@@ -408,7 +444,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 	agents := s.store.ListAgents()
-	visible := agents[:0]
+	visible := make([]agentView, 0, len(agents))
 	for index := range agents {
 		if !s.authorizeResourceTarget(r, "resources", "read", agents[index].NodeID) {
 			continue
@@ -416,7 +452,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request) {
 		if !agentOnline(agents[index], time.Now().UTC()) {
 			agents[index].Status = "offline"
 		}
-		visible = append(visible, agents[index])
+		visible = append(visible, s.agentView(agents[index]))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": visible})
 }
@@ -1467,6 +1503,9 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "resource_ownership_mismatch", "resource is managed by another agent")
 		return
 	}
+	// Measured before validation, so a sample refused for its time still
+	// tells the console why.
+	s.clocks.observe(resource.AgentID, sample.Timestamp, time.Now().UTC())
 	if err := validateMetricSample(sample, time.Now().UTC()); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_metric", err.Error())
 		return

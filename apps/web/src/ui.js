@@ -509,35 +509,71 @@ export function networkShares(node, guests, limit = 4) {
   return shares;
 }
 
-// Each uplink's current rate, from the named readings the agent sends with a
-// node's sample: net_rx_<nic> and net_tx_<nic>, in bytes per second. Busiest
-// first, so the saturated link is the one at the top.
-export function uplinkRates(values) {
+// Each uplink, from the named readings the agent sends with a node's sample:
+// net_rx_<nic> and net_tx_<nic> in bytes per second, and where the agent could
+// read the link, link_speed_<nic> and net_util_<nic>. Busiest first by
+// throughput, which is not the same order as fullest link.
+export function uplinkReadings(values) {
   const byNic = new Map();
   for (const [name, value] of Object.entries(values || {})) {
     const match = /^net_(rx|tx)_(.+)$/.exec(name);
     if (!match) continue;
-    const entry = byNic.get(match[2]) || { name: match[2], rx: 0, tx: 0 };
+    const entry = byNic.get(match[2]) || { name: match[2], rx: 0, tx: 0, speed: null, utilisation: null };
     entry[match[1]] = Number(value) || 0;
     byNic.set(match[2], entry);
+  }
+  // A NIC is in the list because it reported throughput. Its link, where the
+  // agent could read one, is the speed it negotiated and the share of that
+  // speed in use: null means unknown, which the page shows as a dash rather
+  // than as an idle 0%.
+  for (const [name, value] of Object.entries(values || {})) {
+    const match = /^(link_speed|net_util)_(.+)$/.exec(name);
+    const entry = match && byNic.get(match[2]);
+    if (!entry || !Number.isFinite(Number(value))) continue;
+    entry[match[1] === "link_speed" ? "speed" : "utilisation"] = Number(value);
   }
   return [...byNic.values()].sort(
     (a, b) => b.rx + b.tx - (a.rx + a.tx) || a.name.localeCompare(b.name),
   );
 }
 
+// A link speed the way the NIC is sold: bits per second, in thousands. The
+// agent sends bytes per second, and 125 MB/s is nobody's idea of the 1 Gb/s
+// port they ordered.
+export function formatLinkSpeed(bytesPerSecond) {
+  let bits = Number(bytesPerSecond || 0) * 8;
+  if (!(bits > 0)) return "—";
+  const units = ["b", "Kb", "Mb", "Gb", "Tb"];
+  let unit = 0;
+  while (bits >= 1000 && unit < units.length - 1) {
+    bits /= 1000;
+    unit++;
+  }
+  return `${Number.isInteger(bits) ? bits : bits.toFixed(1)} ${units[unit]}/s`;
+}
+
+// One NIC's share of its own link. Unknown is a dash: an agent that reported
+// no speed measured nothing, which is not the same as a quiet port.
+export function formatUtilisation(percent) {
+  return percent == null ? "—" : `${Number(percent).toFixed(1)}%`;
+}
+
 // The catalog entry a rule's metric falls under, read the way the server reads
 // it: a fixed name first, so link_down is a count rather than the link of a
-// NIC called "down", then the family whose prefix it extends.
+// NIC called "down", then the longest family prefix it extends, so
+// link_speed_eth0 is a speed and not the carrier of a NIC called "speed_eth0".
+// A family's own bare name is no reading at all.
 export function metricReading(catalog, name) {
   const metric = String(name || "");
-  return (
-    catalog.find((reading) => !reading.family && reading.name === metric) ||
-    catalog.find(
+  const fixed = catalog.find((reading) => !reading.family && reading.name === metric);
+  if (fixed) return fixed;
+  if (catalog.some((reading) => reading.family && reading.name === metric)) return undefined;
+  return catalog
+    .filter(
       (reading) =>
         reading.family && metric.length > reading.name.length && metric.startsWith(reading.name),
     )
-  );
+    .sort((a, b) => b.name.length - a.name.length)[0];
 }
 
 // The per-mount, per-disk and per-NIC names a rule form can offer, grouped

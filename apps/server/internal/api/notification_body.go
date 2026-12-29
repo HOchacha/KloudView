@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,9 +16,8 @@ import (
 // The body a webhook receives belongs to the receiver, so a channel may carry
 // a body template: plain text with {{variable}} placeholders. There are no
 // loops and no functions; a template only rearranges what the notification
-// already contains. Without one the default payload is sent, which a receiver
-// expecting its own shape - a Slack incoming webhook wants a text field - will
-// refuse.
+// already contains. Without one the default payload is sent, except to a Slack
+// incoming webhook, which gets the message as its text field.
 //
 //	"text": "{{message}}"   a scalar, JSON-escaped, so it sits inside quotes
 //	"alert": {{json.alert}} a raw subtree, where a value goes
@@ -31,8 +31,14 @@ const (
 var templateVariable = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.]+)\s*\}\}`)
 
 // defaultBodyTemplate is what a channel sends when it defines none: the
-// payload this server has always sent.
-func defaultBodyTemplate() string { return "{{" + rawPrefix + "}}" }
+// payload this server has always sent, or for a Slack incoming webhook, which
+// refuses any body without a text field, the message as that field.
+func defaultBodyTemplate(channelURL string) string {
+	if parsed, err := url.Parse(channelURL); err == nil && parsed.Host == "hooks.slack.com" && strings.HasPrefix(parsed.Path, "/services/") {
+		return `{"text": "{{message}}"}`
+	}
+	return "{{" + rawPrefix + "}}"
+}
 
 // notificationPayload is what {{json}} renders and what a channel with no
 // template receives. title, text and message are added so a receiver has
@@ -52,7 +58,7 @@ func notificationPayload(alert domain.Alert, event string, sentAt time.Time) map
 func renderNotificationBody(channel domain.NotificationChannel, alert domain.Alert, event string, sentAt time.Time) []byte {
 	template := strings.TrimSpace(channel.BodyTemplate)
 	if template == "" {
-		template = defaultBodyTemplate()
+		template = defaultBodyTemplate(channel.URL)
 	}
 	scalars, raws := templateValues(notificationPayload(alert, event, sentAt))
 	return []byte(renderBody(template, scalars, raws))
