@@ -96,7 +96,12 @@ func (c *Client) Credential() string {
 // capabilities is what the fleet view reports this agent is collecting, so it
 // names every collection that is running.
 func (c *Client) capabilities() []string {
-	capabilities := []string{"inventory", "metrics", "services"}
+	// protection is unconditional: the agent reads the host's declaration
+	// file whatever it finds there, and a node with no declaration reports
+	// that it declares nothing. That is the point of the capability -- it
+	// tells an agent too old to look apart from a node with nothing to
+	// protect, and only the agent's own report can draw that line.
+	capabilities := []string{"inventory", "metrics", "services", "protection"}
 	if c.terminalEnabled {
 		capabilities = append(capabilities, "terminal")
 	}

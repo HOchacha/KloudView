@@ -45,10 +45,10 @@ func TestCapabilitiesNameEveryRunningCollection(t *testing.T) {
 		terminal, logs bool
 		capabilities   []string
 	}{
-		{false, false, []string{"inventory", "metrics", "services"}},
-		{true, false, []string{"inventory", "metrics", "services", "terminal"}},
-		{false, true, []string{"inventory", "metrics", "services", "logs"}},
-		{true, true, []string{"inventory", "metrics", "services", "terminal", "logs"}},
+		{false, false, []string{"inventory", "metrics", "services", "protection"}},
+		{true, false, []string{"inventory", "metrics", "services", "protection", "terminal"}},
+		{false, true, []string{"inventory", "metrics", "services", "protection", "logs"}},
+		{true, true, []string{"inventory", "metrics", "services", "protection", "terminal", "logs"}},
 	} {
 		got := New("http://localhost", "token", "0.1.0", want.terminal, want.logs).capabilities()
 		if len(got) != len(want.capabilities) {
