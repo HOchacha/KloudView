@@ -144,11 +144,14 @@ var documentedResponses = map[string]map[string]any{
 	},
 	"put /api/v1/sites/{id}": {
 		"400": map[string]any{"description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: as for creating a site"},
+		"403": map[string]any{"description": "access_denied: the site's tags, or a node this write names, adds or releases, is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such site"},
-		"409": map[string]any{"description": "node_in_other_site: another site holds a node this one names; nothing was written"},
+		"409": map[string]any{"description": "node_in_other_site or site_changed: another site holds a node this one names, or the site's nodes changed since they were read; nothing was written"},
 	},
 	"delete /api/v1/sites/{id}": {
+		"403": map[string]any{"description": "access_denied: the site's tags, or a node the delete would release, is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such site"},
+		"409": map[string]any{"description": "site_changed: the site's nodes changed since they were read; nothing was written"},
 	},
 	"put /api/v1/resources/{id}/services/{service}": {
 		"400": map[string]any{"description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"},

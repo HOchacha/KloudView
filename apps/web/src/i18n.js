@@ -1287,6 +1287,9 @@ export const ko = {
   NODES: "노드",
   "A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.":
     "노드는 사이트 하나에만 속합니다. 다른 사이트가 가진 노드를 지정하면 거부되며, 거부 메시지에 그 사이트 이름이 들어갑니다.",
+  "Nodes outside your scope": "권한 밖 노드",
+  "Nodes outside your scope stay in this site when it is saved.":
+    "권한 밖 노드는 저장해도 이 사이트에 그대로 남습니다.",
   "This removes the site. The nodes it held are not affected, and belong to no site until one is assigned.":
     "사이트를 삭제합니다. 속해 있던 노드는 그대로이며, 다시 지정하기 전까지 어느 사이트에도 속하지 않습니다.",
 

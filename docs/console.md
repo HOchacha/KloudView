@@ -49,7 +49,10 @@ containers. Filter by name or by load state.
 back) and the nodes assigned to it. A node belongs to at most one site, and a node
 another site already holds is refused by name rather than moved, so no site changes
 behind the back of whoever is looking at it. Sites never auto-populate from tags: a
-site says where recovery would go, which no selector can answer.
+site says where recovery would go, which no selector can answer. A site lists the
+nodes its reader may see and counts the rest as nodes outside their scope: saving
+the form keeps those where they are, and the form says so, because the list it
+posts cannot name them.
 
 **Resources** — the inventory: type, health, group, agent, and last update. Search
 matches name, id, type, and tags on the server. A row opens the resource detail. The

@@ -5208,8 +5208,14 @@
           "2XX": {
             "description": "Successful response"
           },
+          "403": {
+            "description": "access_denied: the site's tags, or a node the delete would release, is outside the caller's scope"
+          },
           "404": {
             "description": "not_found: no such site"
+          },
+          "409": {
+            "description": "site_changed: the site's nodes changed since they were read; nothing was written"
           },
           "default": {
             "content": {
@@ -5261,11 +5267,14 @@
           "400": {
             "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: as for creating a site"
           },
+          "403": {
+            "description": "access_denied: the site's tags, or a node this write names, adds or releases, is outside the caller's scope"
+          },
           "404": {
             "description": "not_found: no such site"
           },
           "409": {
-            "description": "node_in_other_site: another site holds a node this one names; nothing was written"
+            "description": "node_in_other_site or site_changed: another site holds a node this one names, or the site's nodes changed since they were read; nothing was written"
           },
           "default": {
             "content": {

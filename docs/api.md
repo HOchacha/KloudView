@@ -515,12 +515,21 @@ Recovering a service means knowing where a node runs and what each of its servic
 
 ```json
 {"id": "site-1766987154000000000", "name": "Seoul IDC", "role": "primary", "description": "main room",
- "tags": {"region": "kr"}, "nodeIds": ["node-r1n10", "node-r1n11"], "createdAt": "...", "updatedAt": "..."}
+ "tags": {"region": "kr"}, "nodeIds": ["node-r1n10", "node-r1n11"], "hiddenNodes": 0,
+ "createdAt": "...", "updatedAt": "..."}
 ```
 
 `role` is `primary` (where the services run today) or `recovery` (where they are meant to come back). It is required: a site's role says where recovery would go, and nothing guesses that for an operator. A site stored before roles existed carries none and reads as `primary`, which claims nothing about taking over.
 
 Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT` writes the whole list: a node left out of it is in no site afterwards. **A node is in at most one site.** That is structural rather than a rule: assignment is kept as a node-to-site map, which cannot hold two sites for one node. Naming a node another site holds is refused with `409 node_in_other_site`, naming that site, rather than moving it: the operator would otherwise have silently changed a record they were not looking at. Release it there first. Nothing is written when one node is refused, so a site is never left half assigned. Deleting a site leaves its nodes in no site, and deleting a node takes it out of its site.
+
+**Putting a node in a site and taking it out are the same statement about that node, so both need the grant for it.** Every node whose assignment a write changes is checked: one the body adds, one it leaves out and so releases, and every node a `DELETE` releases. A node the write leaves where it is needs nothing, because nothing about it changes. The refusal is `403 access_denied` naming that node, and nothing is written.
+
+**`nodeIds` carries only the nodes the reader may see, and `hiddenNodes` counts the rest.** A site is readable by whoever its tags admit, which is not the same set as the nodes it holds, and a filtered list with nothing beside it would read as the whole of what the site holds. The count says others exist without naming them.
+
+Such a reader cannot send back a list naming nodes they never saw, so **a `PUT` keeps the nodes its author cannot see** and applies the list it was given to the rest. Releasing them instead would change records the operator never saw; refusing the write instead would leave a site nobody can edit unless they can see all of it. The console says so in the site form. Naming a node outside the caller's scope is refused even where it changes nothing, so a write cannot be used to find out which nodes were kept back.
+
+**A check and the write it authorized are one step.** The nodes a write releases were checked as the site held them when it was read, so the write lands only while the assignment is still that one; otherwise it is refused with `409 site_changed` and the caller reads the site again. The site record and its assignment are written together under one lock, so an update that was in flight when the site was deleted cannot bring it back.
 
 | Refusal | Why |
 |---|---|
@@ -528,8 +537,9 @@ Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT
 | `400 invalid_role` | a role that is not `primary` or `recovery`, the empty role included |
 | `400 invalid_description`, `400 invalid_tags`, `400 too_many_nodes`, `400 invalid_nodes` | a description over 1000 characters, more than 32 tags, more than 500 nodes, or a node id listed twice |
 | `400 node_not_found` | a node id the fleet does not have |
-| `403 access_denied` | the site's tags, or one of its nodes, is outside the caller's scope |
+| `403 access_denied` | the site's tags are outside the caller's scope, or a node the write names, adds or releases is |
 | `409 node_in_other_site` | another site holds that node; the message names that site and the node by name, not by id |
+| `409 site_changed` | the site's nodes changed between the read this write was authorized against and the write itself; read it again and retry |
 
 ### A node's services
 

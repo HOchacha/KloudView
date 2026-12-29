@@ -2,9 +2,11 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/kloudview/kloudview/apps/server/internal/access"
@@ -267,5 +269,208 @@ func TestSitesSurviveARestart(t *testing.T) {
 	}
 	if nodes := restored.SiteNodes(site.ID); len(nodes) != 1 || nodes[0] != "node-a" {
 		t.Fatalf("after a restart the site holds %v", nodes)
+	}
+}
+
+// scopedTo puts the fixture's nodes in two groups and binds two subjects:
+// "kim" may read and write sites and the Seoul nodes alone, and "lee" may read
+// every node but write only the Seoul ones. A site record itself is reached on
+// the empty path, so a scope that can edit one lists "" beside its groups.
+func (f *siteFixture) scopedTo() {
+	f.t.Helper()
+	f.memory.PutGroup(domain.Group{ID: "grp-seoul", Name: "seoul", Type: "site", Path: "seoul"})
+	f.memory.PutGroup(domain.Group{ID: "grp-busan", Name: "busan", Type: "site", Path: "busan"})
+	f.memory.PutMembership(domain.GroupMembership{ID: "m-a", GroupID: "grp-seoul", ResourceID: "node-a"})
+	f.memory.PutMembership(domain.GroupMembership{ID: "m-c", GroupID: "grp-seoul", ResourceID: "node-c"})
+	f.memory.PutMembership(domain.GroupMembership{ID: "m-b", GroupID: "grp-busan", ResourceID: "node-b"})
+	f.server.access.PutScope(access.Scope{ID: "scope-seoul", Name: "seoul", Paths: []string{"", "seoul"}})
+	f.server.access.PutScope(access.Scope{ID: "scope-any", Name: "any", Paths: []string{"*"}})
+	f.server.access.PutRole(access.Role{ID: "role-sites-all", Name: "Sites", Permissions: []access.Permission{{Resource: "sites", Action: "*"}}})
+	f.server.access.PutRole(access.Role{ID: "role-sites-read", Name: "Sites read", Permissions: []access.Permission{{Resource: "sites", Action: "read"}}})
+	f.server.access.PutBinding(access.Binding{ID: "b-kim", SubjectID: "kim", RoleID: "role-sites-all", ScopeID: "scope-seoul"})
+	f.server.access.PutBinding(access.Binding{ID: "b-lee-write", SubjectID: "lee", RoleID: "role-sites-all", ScopeID: "scope-seoul"})
+	f.server.access.PutBinding(access.Binding{ID: "b-lee-read", SubjectID: "lee", RoleID: "role-sites-read", ScopeID: "scope-any"})
+}
+
+func (f *siteFixture) siteAs(subject, id string) siteBody {
+	f.t.Helper()
+	got := f.as(subject, http.MethodGet, "/api/v1/sites", "")
+	var body struct{ Items []siteBody }
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil || got.Code != http.StatusOK {
+		f.t.Fatalf("list sites as %s = %d %s", subject, got.Code, got.Body.String())
+	}
+	for _, site := range body.Items {
+		if site.ID == id {
+			return site
+		}
+	}
+	f.t.Fatalf("%s cannot see site %s: %s", subject, id, got.Body.String())
+	return siteBody{}
+}
+
+// A site's node list is a statement about those nodes, so a reader scoped to
+// part of the fleet is told the nodes they may see and how many more the site
+// holds, rather than being handed ids they have no access to.
+func TestASiteReadNamesOnlyTheNodesTheReaderMaySee(t *testing.T) {
+	f := newSiteFixture(t)
+	f.scopedTo()
+	site := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`)
+
+	seen := f.siteAs("kim", site.ID)
+	if strings.Join(seen.NodeIDs, ",") != "node-a" {
+		t.Fatalf("kim sees nodes %v, want node-a alone", seen.NodeIDs)
+	}
+	if seen.HiddenNodes != 1 {
+		t.Fatalf("kim is told of %d hidden nodes, want 1: an empty remainder reads as the whole list", seen.HiddenNodes)
+	}
+	// Whoever may see the whole fleet still does, with nothing hidden.
+	whole := f.siteAs("admin", site.ID)
+	if strings.Join(whole.NodeIDs, ",") != "node-a,node-b" || whole.HiddenNodes != 0 {
+		t.Fatalf("admin sees %v with %d hidden", whole.NodeIDs, whole.HiddenNodes)
+	}
+}
+
+// The console cannot name a node its reader may not see, so a PUT built from
+// what they were shown leaves those nodes where they are. The alternative,
+// releasing them, changes a record the operator never saw.
+func TestAnEditKeepsTheNodesItsAuthorCannotSee(t *testing.T) {
+	f := newSiteFixture(t)
+	f.scopedTo()
+	site := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`)
+
+	got := f.as("kim", http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul DC","role":"primary","nodeIds":["node-a"]}`)
+	if got.Code != http.StatusOK {
+		t.Fatalf("kim editing the site = %d %s", got.Code, got.Body.String())
+	}
+	if held := f.memory.NodeSites(); held["node-b"] != site.ID {
+		t.Fatalf("node-b was released by an operator who cannot see it: it is now in %q", held["node-b"])
+	}
+	// The answer says so rather than reading as "this site holds one node".
+	var answered siteBody
+	if err := json.Unmarshal(got.Body.Bytes(), &answered); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(answered.NodeIDs, ",") != "node-a" || answered.HiddenNodes != 1 {
+		t.Fatalf("the edit answered %v with %d hidden", answered.NodeIDs, answered.HiddenNodes)
+	}
+	// A node they can see is theirs to add and to release.
+	if got := f.as("kim", http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul DC","role":"primary","nodeIds":["node-c"]}`); got.Code != http.StatusOK {
+		t.Fatalf("kim moving their own nodes = %d %s", got.Code, got.Body.String())
+	}
+	held := f.memory.NodeSites()
+	if held["node-a"] != "" || held["node-c"] != site.ID || held["node-b"] != site.ID {
+		t.Fatalf("after the edit the assignment is %v", held)
+	}
+}
+
+// Leaving a node out of the list is how it is released, so it needs the same
+// grant as putting it in. A node the caller can see and may not act on is
+// refused by name rather than quietly dropped.
+func TestReleasingANodeNeedsTheGrantForThatNode(t *testing.T) {
+	f := newSiteFixture(t)
+	f.scopedTo()
+	site := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`)
+
+	got := f.as("lee", http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul","role":"primary","nodeIds":["node-a"]}`)
+	if got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), "node-b") {
+		t.Fatalf("lee dropping a node they may not act on = %d %s, want 403 naming node-b", got.Code, got.Body.String())
+	}
+	if held := f.memory.NodeSites(); held["node-b"] != site.ID {
+		t.Fatalf("the refused edit released node-b: it is in %q", held["node-b"])
+	}
+	// The same edit that changes nothing about node-b is allowed.
+	if got := f.as("lee", http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul DC","role":"primary","nodeIds":["node-a","node-b"]}`); got.Code != http.StatusOK {
+		t.Fatalf("lee editing the site without moving node-b = %d %s", got.Code, got.Body.String())
+	}
+	// And adding a node outside their scope is refused as it always was.
+	if got := f.as("kim", http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b","node-c"]}`); got.Code != http.StatusForbidden {
+		t.Fatalf("kim adding a node outside their scope = %d %s, want 403", got.Code, got.Body.String())
+	}
+}
+
+// Deleting a site releases every node it holds, which is a change to each of
+// them. It therefore needs the grant for each, exactly as taking one out by
+// hand does.
+func TestDeletingASiteNeedsTheGrantForEveryNodeItReleases(t *testing.T) {
+	f := newSiteFixture(t)
+	f.scopedTo()
+	site := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`)
+
+	got := f.as("kim", http.MethodDelete, "/api/v1/sites/"+site.ID, "")
+	if got.Code != http.StatusForbidden || !strings.Contains(got.Body.String(), "node-b") {
+		t.Fatalf("deleting a site holding a node outside scope = %d %s, want 403 naming node-b", got.Code, got.Body.String())
+	}
+	if _, ok := f.memory.Site(site.ID); !ok {
+		t.Fatal("the refused delete removed the site anyway")
+	}
+	if held := f.memory.NodeSites(); held["node-a"] != site.ID || held["node-b"] != site.ID {
+		t.Fatalf("the refused delete released nodes: %v", held)
+	}
+	// A site holding only their own nodes is theirs to delete.
+	own := f.create(`{"name":"Seoul two","role":"recovery","nodeIds":["node-c"]}`)
+	if got := f.as("kim", http.MethodDelete, "/api/v1/sites/"+own.ID, ""); got.Code != http.StatusNoContent {
+		t.Fatalf("kim deleting a site of their own nodes = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// The check and the write are one step, because the check is about the
+// assignment as it was read: a node released by this write was authorized as
+// the site held it a moment ago, and a concurrent write that moved it would
+// make that check answer for a different node.
+func TestASiteWriteIsRefusedWhenItsNodesMovedUnderIt(t *testing.T) {
+	f := newSiteFixture(t)
+	site := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a"]}`)
+	stored, _ := f.memory.Site(site.ID)
+
+	// What the handler read a moment ago, against an assignment that has since
+	// changed.
+	_, _, err := f.memory.UpdateSite(stored, []string{"node-b"}, []string{"node-a", "node-zz"})
+	if !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("an update against a stale assignment = %v, want ErrChanged", err)
+	}
+	if held := f.memory.NodeSites(); held["node-a"] != site.ID || held["node-b"] != "" {
+		t.Fatalf("the refused update wrote anyway: %v", held)
+	}
+	// Deleting carries the same guarantee: it releases every node it checked.
+	if err := f.memory.DeleteSite(site.ID, []string{}); !errors.Is(err, store.ErrChanged) {
+		t.Fatalf("a delete against a stale assignment = %v, want ErrChanged", err)
+	}
+	if _, ok := f.memory.Site(site.ID); !ok {
+		t.Fatal("the refused delete removed the site")
+	}
+}
+
+// An update that was in flight when the site was deleted must not write the
+// record back: the site would return holding whatever that request named, and
+// nobody asked for it. A delete that answered 204 is a site that is gone.
+func TestAnUpdateRacingADeleteDoesNotBringTheSiteBack(t *testing.T) {
+	f := newSiteFixture(t)
+	for round := range 300 {
+		site := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a"]}`)
+		body := `{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`
+		var wait sync.WaitGroup
+		var deleted int
+		wait.Add(2)
+		go func() {
+			defer wait.Done()
+			f.call(http.MethodPut, "/api/v1/sites/"+site.ID, body)
+		}()
+		go func() {
+			defer wait.Done()
+			deleted = f.call(http.MethodDelete, "/api/v1/sites/"+site.ID, "").Code
+		}()
+		wait.Wait()
+		if deleted != http.StatusNoContent {
+			// The update landed first and the delete answered on the site as it
+			// then was; either way the site is to be removed before the next round.
+			f.call(http.MethodDelete, "/api/v1/sites/"+site.ID, "")
+		} else if _, alive := f.memory.Site(site.ID); alive {
+			t.Fatalf("round %d: the site came back after a delete answered 204", round)
+		}
+		for node, siteID := range f.memory.NodeSites() {
+			if siteID == site.ID {
+				t.Fatalf("round %d: %s is in site %s, which is gone", round, node, siteID)
+			}
+		}
 	}
 }

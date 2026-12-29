@@ -3527,6 +3527,12 @@ const siteNodes = () =>
 function siteFields(site = {}) {
   const assigned = new Set(site.nodeIds || []);
   const role = site.role || "primary";
+  // The list this form posts holds only the nodes its reader may see, so the
+  // server keeps the rest where they are rather than reading their absence as
+  // a release. Saying so is the difference between a kept node and a surprise.
+  const hidden = site.hiddenNodes
+    ? `<div class="field-hint">Nodes outside your scope stay in this site when it is saved.</div>`
+    : "";
   const offered = siteNodes().map((x) => [x.id, x.name || x.id]);
   // An assigned node this page has not loaded is offered by its id. Left out,
   // saving the form would quietly take it off the site.
@@ -3541,7 +3547,7 @@ function siteFields(site = {}) {
         ([id, name]) =>
           `<option value="${escapeHTML(id)}" ${assigned.has(id) ? "selected" : ""}>${escapeHTML(name)}</option>`,
       )
-      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div></div>`
+      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.${hidden}</div></div>`
   );
 }
 
@@ -3556,6 +3562,14 @@ function sitePayload(site = {}) {
     nodeIds: [...$("#site-nodes").selectedOptions].map((o) => o.value),
   };
 }
+
+// What a site holds and its reader may not name. The server answers the nodes
+// in their scope and a count of the rest, because a filtered list with nothing
+// beside it reads as the whole of what the site holds.
+const siteHiddenNodes = (site) =>
+  site.hiddenNodes
+    ? `<div class="muted"><span>Nodes outside your scope</span> <span class="mono" data-i18n-skip>${Number(site.hiddenNodes)}</span></div>`
+    : "";
 
 function sitesPage() {
   const data = state.liveSites || [];
@@ -3581,7 +3595,7 @@ function sitesPage() {
           ? table.rows
               .map(
                 (s) =>
-                  `<tr><td><div class="resource"><span class="resource-icon">ST</span>${escapeHTML(s.name)}</div></td><td class="${SITE_ROLE_TONES[s.role] || "unknown"}"><i class="dot"></i><span>${SITE_ROLE_LABELS[s.role] || escapeHTML(s.role)}</span></td><td class="muted" data-i18n-skip>${escapeHTML(s.description || "—")}</td><td>${(s.nodeIds || []).length ? `<span data-i18n-skip>${(s.nodeIds || []).map((id) => escapeHTML(nodeName.get(id) || id)).join(", ")}</span>` : '<span class="muted">—</span>'}</td><td class="mono muted">${formatWhen(s.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-site" data-site-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-site" data-target-name="${escapeHTML(s.name || "")}" data-site-id="${escapeHTML(s.id)}">Delete</button></td></tr>`,
+                  `<tr><td><div class="resource"><span class="resource-icon">ST</span>${escapeHTML(s.name)}</div></td><td class="${SITE_ROLE_TONES[s.role] || "unknown"}"><i class="dot"></i><span>${SITE_ROLE_LABELS[s.role] || escapeHTML(s.role)}</span></td><td class="muted" data-i18n-skip>${escapeHTML(s.description || "—")}</td><td>${(s.nodeIds || []).length ? `<span data-i18n-skip>${(s.nodeIds || []).map((id) => escapeHTML(nodeName.get(id) || id)).join(", ")}</span>` : '<span class="muted">—</span>'}${siteHiddenNodes(s)}</td><td class="mono muted">${formatWhen(s.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-site" data-site-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-site" data-target-name="${escapeHTML(s.name || "")}" data-site-id="${escapeHTML(s.id)}">Delete</button></td></tr>`,
               )
               .join("")
           : '<tr><td colspan="6"><div class="empty">No sites</div></td></tr>'
