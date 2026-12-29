@@ -3990,6 +3990,8 @@ const READINESS_REASONS = {
     "This database's write-ahead log is failing to archive, so the moments between copies are being lost",
   "freshness.no-point-in-time":
     "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to",
+  "freshness.point-approximate":
+    "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown",
   "freshness.result-file-stale":
     "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
   "integrity.none-verified": "No copy of this source has been checked against what it holds",
@@ -4090,6 +4092,8 @@ const READINESS_NEXT_STEPS = {
   "freshness.archive-failing": "Read the archive command's own error on the node, and fix it.",
   "freshness.no-point-in-time":
     "Check write-ahead log archiving is working on this database and is reported here.",
+  "freshness.point-approximate":
+    "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.",
   "freshness.result-file-stale":
     "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
   "integrity.none-verified": "Verify a copy of this source, and keep the record of it.",

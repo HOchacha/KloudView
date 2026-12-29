@@ -3001,3 +3001,99 @@ func TestReadinessTheRecoveryPointIsComparedAgainstTheObjectiveExactly(t *testin
 		t.Fatal("a recovery point 60m59s old read as inside a 60 minute objective")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// When a copy's recovery point actually is.
+// ---------------------------------------------------------------------------
+
+// fileBackupReadiness is the healthy group with the member's data covered by one
+// file-copying repository at the other site, so the only thing under test is
+// what the tool promises about the moment its copy would restore to.
+func fileBackupReadiness(tool string, started, finished *time.Time) ReadinessInput {
+	in := healthyReadiness()
+	now := in.Now
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-main", Kind: SourceRestic, NodeID: readyBackup, Name: "main",
+			Paths: []string{readyDataPath}, RetentionDays: 28},
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{"/etc/postgresql"}},
+	}
+	report := readyBackupReport(now)
+	// No standby here: the question is about a copy's own times, and a replica
+	// would answer the freshness question before the copy got the chance.
+	report.Report.Databases = nil
+	backup := &report.Report.Backups[0]
+	backup.Tool = tool
+	backup.Copies[0].StartedAt, backup.Copies[0].FinishedAt = started, finished
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	return in
+}
+
+// A copy of files is a copy of the files as they were when it started. restic
+// walks a tree while the tree changes and a result file is a script's own word,
+// so data written after the copy began may not be in it, and the finish time is
+// a recovery point that is newer than anything the copy can deliver.
+func TestReadinessAFileCopysRecoveryPointIsWhenItStarted(t *testing.T) {
+	now := readinessNow()
+	started, finished := timeOf(now.Add(-90*time.Minute)), timeOf(now.Add(-30*time.Minute))
+
+	for _, tool := range []string{"restic", "result-file"} {
+		in := fileBackupReadiness(tool, started, finished)
+		result := EvaluateReadiness(in)
+		finding := readinessFindingOf(t, result, EventDataDamage, "freshness.over-rpo")
+		if finding.Figures["ageMinutes"] != 90 {
+			t.Fatalf("%s: the recovery point is %d minutes old, want the 90 minutes since the copy started\n%s",
+				tool, finding.Figures["ageMinutes"], strings.Join(readinessCodes(result), "\n"))
+		}
+	}
+
+	// pgBackRest is the exception, and the reason is the tool's own promise: a
+	// backup carries the write-ahead log needed to make the cluster consistent
+	// at its stop point, so a restore of it lands on the moment it finished.
+	result := EvaluateReadiness(fileBackupReadiness("pgbackrest", started, finished))
+	if readinessHas(result, EventDataDamage, "freshness.over-rpo") {
+		t.Fatalf("a pgBackRest copy that finished 30 minutes ago read as past a 60 minute objective\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if readinessHas(result, EventDataDamage, "freshness.point-approximate") {
+		t.Fatal("a pgBackRest copy's recovery point was called approximate")
+	}
+}
+
+// A copy that records only when it finished cannot be placed exactly, because
+// the point it would restore to is earlier than that by however long it ran and
+// nothing says how long that was. The point is still shown, and it is said to be
+// approximate rather than quietly taken as exact.
+func TestReadinessACopyWithOnlyAFinishTimeIsAnApproximatePoint(t *testing.T) {
+	now := readinessNow()
+	in := fileBackupReadiness("restic", nil, timeOf(now.Add(-30*time.Minute)))
+	result := EvaluateReadiness(in)
+
+	finding := readinessFindingOf(t, result, EventDataDamage, "freshness.point-approximate")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an approximate recovery point reads %q, want unknown", finding.Verdict)
+	}
+	if got := readinessItemOf(t, result, EventDataDamage, ItemFreshness).Verdict; got != ReadinessUnknown {
+		t.Fatalf("freshness reads %q for a point nobody can place exactly, want unknown\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+	// Still shown: the finish time is the only reading there is, and a reader
+	// needs the number even when it is a bound rather than a point.
+	if !readinessHas(result, EventDataDamage, "freshness.point-approximate") {
+		t.Fatal("nothing said the point was approximate")
+	}
+}
+
+// A start time ahead of the reading that found it is a wrong clock, exactly as a
+// finish time ahead of it is, and now that the start time is a recovery point it
+// has to be caught by the same rule.
+func TestReadinessACopyThatStartedAfterTheReadingThatFoundItIsNotEvidence(t *testing.T) {
+	now := readinessNow()
+	in := fileBackupReadiness("restic", timeOf(now.Add(10*24*time.Hour)), timeOf(now.Add(-30*time.Minute)))
+	result := EvaluateReadiness(in)
+
+	if !readinessHas(result, EventDataDamage, "copy.future-dated") {
+		t.Fatalf("a copy that started ten days from now was read as evidence\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+}

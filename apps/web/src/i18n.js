@@ -2331,6 +2331,10 @@ export const ko = {
     "이 보호 수단에서 가장 최근에 검증된 사본의 검증 시점이, 사본을 검증하지 않고 두어도 되는 기간보다 오래되었습니다",
   "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running":
     "백업이 마지막 결과를 기록한 시점이 운영자가 직접 선언한 주기보다 오래되었으며, 이는 백업이 중단되었다는 증거입니다",
+  "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown":
+    "이 사본에는 끝난 시각만 기록되어 있고, 이 도구는 파일이 바뀌는 동안 복사하므로, 복구가 도달하는 시점은 표시된 시각보다 이릅니다",
+  "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.":
+    "이 사본이 시작된 시각을 기록하십시오. 파일을 복사하는 도구는 시작 시점의 파일을 복사하므로 복구는 그 시점에 도달하며, 복사가 얼마나 걸렸는지는 여기에서 알 수 없습니다.",
   "A copy states what it would restore, and what it states does not include the data this source is declared to protect":
     "사본이 복원 대상으로 밝힌 범위에, 이 보호 수단이 보호하도록 선언된 데이터가 포함되어 있지 않습니다",
   "The primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say":

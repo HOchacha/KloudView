@@ -623,6 +623,12 @@ var ReadinessRules = []ReadinessRule{
 		},
 	},
 	{
+		Code: "freshness.point-approximate", Item: ItemFreshness, Verdict: ReadinessUnknown,
+		Summary:  "the copy this recovery point was read from records only when it finished, and its tool does not promise the data is consistent at that moment, so the real point is earlier by however long the copy ran",
+		NextStep: "Record when this copy started. A tool that copies files copies them as they were when it began, so the moment a recovery lands on is the start and not the finish, and nothing here says how long the run took.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
 		Code: "freshness.result-file-stale", Item: ItemFreshness, Verdict: ReadinessNeedsWork,
 		Summary:  "a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
 		NextStep: "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
@@ -1294,6 +1300,16 @@ func (s readinessSource) subject() string {
 	return fmt.Sprintf("%s %s on %s", s.source.Kind, s.source.Name, s.nodeName)
 }
 
+// tool is the backup tool the node reported for this source, or the kind the
+// group declared where no report named one. Which of a copy's two times is its
+// recovery point turns on it.
+func (s readinessSource) tool() string {
+	if s.backup != nil && s.backup.Tool != "" {
+		return s.backup.Tool
+	}
+	return string(s.source.Kind)
+}
+
 // readSources reads every declared source's evidence and runs the usability
 // filter over it, so that every item below reads only what is left.
 func (e *readinessEval) readSources(nodes map[string]readinessNodeState) []readinessSource {
@@ -1551,10 +1567,14 @@ func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBac
 				map[string]int64{"sizeBytes": 0}, evidence)
 			keep = false
 		}
-		if copied.FinishedAt != nil && copied.FinishedAt.After(observedAt) {
+		// Both of a copy's times are read against the reading that found it,
+		// because both of them are recovery points: a file copy restores to the
+		// moment it started, so a start time dated after the reading is the same
+		// wrong clock as a finish time dated after it.
+		if dated := copyDatedAfter(copied, observedAt); dated != nil {
 			e.add("copy.future-dated", subject,
 				fmt.Sprintf("copy %s of %s is dated %s, after the reading that found it, so a clock is wrong",
-					copied.ID, read.source.Name, copied.FinishedAt.UTC().Format(time.RFC3339)), nil, evidence)
+					copied.ID, read.source.Name, dated.UTC().Format(time.RFC3339)), nil, evidence)
 			keep = false
 		}
 		if e.baseMissing(backup, copied) {
@@ -1606,6 +1626,66 @@ func (e *readinessEval) baseMissing(backup *ProtectionBackup, copied ProtectionC
 		}
 	}
 	return true
+}
+
+// copyDatedAfter is the time on a copy that is later than the reading that found
+// it, or nil where neither is. The earlier of the two is reported where both
+// are, because the first wrong figure is the one somebody looks at.
+func copyDatedAfter(copied ProtectionCopy, observedAt time.Time) *time.Time {
+	var dated *time.Time
+	for _, at := range []*time.Time{copied.StartedAt, copied.FinishedAt} {
+		if at == nil || !at.After(observedAt) {
+			continue
+		}
+		if dated == nil || at.Before(*dated) {
+			dated = at
+		}
+	}
+	return dated
+}
+
+// copyRecoveryPoint is the moment a copy would restore a member to, which is not
+// always the moment the copy finished.
+//
+// A tool that copies files copies them as they were when it started. restic
+// walks a tree while the tree is being written to, and a result file carries
+// whatever word a script chose, so data written after the copy began may be in
+// it and may not, and the finish time is a recovery point newer than anything
+// the copy can deliver. The start time is the point such a copy is certain of.
+//
+// pgBackRest is the exception and the reason is the tool's own promise rather
+// than this product's opinion: a backup carries the write-ahead log needed to
+// make the cluster consistent at its stop point, so a restore of it lands on the
+// moment it finished.
+//
+// A copy that records only a finish time is placed at it and said to be
+// approximate, because the real point is earlier by however long the run took
+// and nothing in the evidence says how long that was.
+func copyRecoveryPoint(tool string, copied ProtectionCopy) (at time.Time, approximate, ok bool) {
+	if toolConsistentAtFinish(tool) {
+		if copied.FinishedAt != nil {
+			return *copied.FinishedAt, false, true
+		}
+		if copied.StartedAt != nil {
+			return *copied.StartedAt, false, true
+		}
+		return time.Time{}, false, false
+	}
+	if copied.StartedAt != nil {
+		return *copied.StartedAt, false, true
+	}
+	if copied.FinishedAt != nil {
+		return *copied.FinishedAt, true, true
+	}
+	return time.Time{}, false, false
+}
+
+// toolConsistentAtFinish is a tool whose copy is consistent at the moment it
+// finished. pgBackRest is the only one this product knows to promise it; every
+// other tool, and every tool this product does not know, is read as copying
+// files while they change.
+func toolConsistentAtFinish(tool string) bool {
+	return strings.EqualFold(strings.TrimSpace(tool), "pgbackrest")
 }
 
 // copyBaseLabel is the full backup an incremental was taken against, which
@@ -2175,7 +2255,14 @@ func (e *readinessEval) judgeFreshness(members []readinessMember, sources []read
 // judgeMemberFreshness asks, of one event, how far back a recovery of this
 // member would have to go.
 func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []readinessSource, event RecoveryEvent) {
-	point, evidence, found := e.recoveryPoint(member, covering, event)
+	point := e.recoveryPoint(member, covering, event)
+	evidence, found := point.evidence, point.found
+	if found && point.approximate {
+		e.addForEvent(event, "freshness.point-approximate", point.subject,
+			fmt.Sprintf("the newest recovery point for %s against %s was read from the finish time of %s, which its tool does not promise the data is consistent at, so the real point is earlier by however long the copy ran",
+				member.subject(), readinessEventWords(event), point.subject),
+			nil, append(append([]ReadinessEvidence{}, evidence...), member.evidence()...))
+	}
 	if !found {
 		if e.coverIncomplete(covering, event) {
 			// Something declared to cover this could not be read. "No usable
@@ -2201,7 +2288,7 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 	// A point in the future is past no objective by arithmetic and is not a
 	// recovery point at all. The copy filter should have excluded it, and this
 	// is the second lock on the same door rather than the first.
-	elapsed := e.in.Now.Sub(point)
+	elapsed := e.in.Now.Sub(point.at)
 	limit := time.Duration(*e.in.Group.RPOMinutes) * time.Minute
 	if elapsed >= 0 && elapsed <= limit {
 		return
@@ -2225,41 +2312,84 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 		append(evidence, member.evidence()...))
 }
 
+// readinessPoint is the newest moment one member could be recovered to for one
+// event: what it was read from, and whether the reading places it exactly.
+type readinessPoint struct {
+	at    time.Time
+	found bool
+	// approximate marks a point read from a copy's finish time alone, where the
+	// tool promises nothing about that moment, so the real point is earlier.
+	approximate bool
+	// subject is the copy or replica the point was read from, for the finding
+	// that says the point is approximate.
+	subject  string
+	evidence []ReadinessEvidence
+}
+
+// take keeps the later of two readings, so the point is the newest one anything
+// offers.
+func (p *readinessPoint) take(other readinessPoint) {
+	if !other.found {
+		return
+	}
+	if !p.found || other.at.After(p.at) {
+		*p = other
+	}
+}
+
 // recoveryPoint is the newest point this member could be recovered to for one
-// event: the finish time of its newest usable copy, and now for a standby that
-// is connected and caught up.
+// event: the recovery point of its newest usable copy, and the standby's own
+// position for a replica that is placed in time.
 //
 // A replica is no recovery point for data damage at all. It holds the current
 // state of the data, and the current state of the data is what the damage is.
 func (e *readinessEval) recoveryPoint(member readinessMember, covering []readinessSource,
-	event RecoveryEvent) (time.Time, []ReadinessEvidence, bool) {
-	newest, evidence, found := time.Time{}, []ReadinessEvidence{}, false
+	event RecoveryEvent) readinessPoint {
+	point := readinessPoint{evidence: []ReadinessEvidence{}}
 	for _, source := range covering {
 		for _, copied := range e.usableForMember(source, member) {
-			if copied.FinishedAt == nil {
+			at, approximate, ok := copyRecoveryPoint(source.tool(), copied)
+			if !ok {
 				continue
 			}
-			if !found || copied.FinishedAt.After(newest) {
-				newest, found = *copied.FinishedAt, true
-				evidence = []ReadinessEvidence{{
+			point.take(readinessPoint{
+				at: at, found: true, approximate: approximate,
+				subject: e.copySubject(source, copied),
+				evidence: []ReadinessEvidence{{
 					Kind: EvidenceCopy, NodeID: source.nodeID, Name: copied.ID,
-					Source: copied.Repository, ObservedAt: copied.FinishedAt,
-				}}
-			}
+					Source: copied.Repository, ObservedAt: timePointer(at),
+					Detail: copyPointWords(source.tool(), copied),
+				}},
+			})
 		}
 		if event == EventDataDamage || source.replica == nil {
 			continue
 		}
-		if source.replica.usable && source.replica.current && (!found || e.in.Now.After(newest)) {
-			newest, found = e.in.Now, true
-			evidence = []ReadinessEvidence{{
-				Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
-				ObservedAt: timePointer(e.in.Now),
-				Detail:     "a standby with a running receiver and nothing waiting to be replayed",
-			}}
+		if source.replica.usable && source.replica.current {
+			point.take(readinessPoint{
+				at: e.in.Now, found: true, subject: source.subject(),
+				evidence: []ReadinessEvidence{{
+					Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
+					ObservedAt: timePointer(e.in.Now),
+					Detail:     "a standby with a running receiver and nothing waiting to be replayed",
+				}},
+			})
 		}
 	}
-	return newest, evidence, found
+	return point
+}
+
+// copyPointWords says which of a copy's two times the recovery point was read
+// from, so a reader checking the verdict knows which number to look at.
+func copyPointWords(tool string, copied ProtectionCopy) string {
+	if toolConsistentAtFinish(tool) {
+		return "this copy's recovery point is when it finished: " + tool +
+			" carries the write-ahead log that makes the cluster consistent at that moment"
+	}
+	if copied.StartedAt != nil {
+		return "this copy's recovery point is when it started: data written after that may not be in it"
+	}
+	return "this copy records only when it finished, so its recovery point is approximate"
 }
 
 // coverIncomplete reports whether anything that could have answered this event's
