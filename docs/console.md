@@ -14,6 +14,7 @@ A deep link visited while signed out returns to that link after login.
 | `/resources/{id}?tab=` | Resource detail; `tab` is `overview`, `sub`, `hardware`, or `runtime` |
 | `/agents/{id}` | Agent inventory |
 | `/incidents/{id}` | Incident detail |
+| `/failover-plan/{groupId}` | One protection group's failover plan, and the failover while it runs |
 
 ## Pages
 
@@ -650,16 +651,24 @@ and delivery), and the Audit log.
 - **Pagination** — page size is derived from the viewport, so a table fills the
   window without a long scroll and re-fits on resize.
 - **Permissions** — a control whose action the identity lacks is disabled rather than
-  failing on submit. The mapping lives in `src/policy.js`.
+  failing on submit. The mapping lives in `src/policy.js`. Starting a failover is the
+  one action the console does not gate from that map, because it needs the grant for
+  every server step the procedure carries and no reader can work that set out from the
+  outside: the plan route answers `mayStart` for the reader who asked, and the page
+  shows the server's refusal in place of the button.
 - **Status without colour** — every status dot carries a glyph for its tone (`✓` ok,
   `!` warning, `✕` critical, `?` unknown, `▸` information), and a verdict is a word
   before it is a colour. Where telling two answers apart decides whether a replacement
   may be started — the four answers a fence can end on, the three a traffic switch can,
-  the three a service check can, and the two markers for a check that is declared and
-  not asked — the console adds a bracketed text marker whose opening character differs
-  and a border shape of its own, so a printed page carries the difference. The markers
-  share one class, `.fence-mark`, because there is one way this console draws a verdict
-  and a reader who has learnt one marker has learnt them all.
+  the three a service check can, the three a failover step can be in (proven, attested,
+  not known), the step a failover has no way back from, and the two markers for a check
+  that is declared and not asked — the console adds a bracketed text marker whose
+  opening character differs and a border shape of its own, so a printed page carries the
+  difference. The markers share one class, `.fence-mark`, because there is one way this
+  console draws a verdict and a reader who has learnt one marker has learnt them all.
+  DRILL and REAL are the same pair of signals used for the one distinction that is not a
+  verdict, and they may never share a shape: a drill mistaken for a real failover, or a
+  real one mistaken for a drill, is the worst thing these screens could do.
 - **Scope** — taken at sign-in from the paths `auth/me` reports for the identity, and
   sent on every request. A remembered choice is kept while it is still one of them.
 - **LIVE / OFFLINE** — reachability, not permission: the badge turns only when nothing
@@ -688,6 +697,7 @@ and delivery), and the Audit log.
 | `src/power-fencing.js` | Management-controller views, the four fence answers and their markers, attestation and declarer views |
 | `src/traffic-switch.js` | A group's traffic switch: the plan, the three answers and their markers, and what each name answers from outside |
 | `src/service-checks.js` | How a group's services are proved to answer: the declarations, the three answers and the two markers for a check that is not asked |
+| `src/dr-failover.js` | A group's failover: the one next step as an ordered table, the three certainty answers, the drill marking, the procedure with what each step leaves behind, and the declaration forms |
 | `src/policy.js` | Action-to-permission mapping |
 | `src/api.js` | Fetch wrapper and cursor-following collection loader |
 | `src/i18n.js` | Korean dictionary and dynamic patterns |
