@@ -13,6 +13,17 @@ test("action map covers destructive resource controls", () => {
   assert.deepEqual(actionPermissions["approve-terminal"], ["terminal", "approve"]);
 });
 
+// An action the map does not hold is left pressable for everyone. Recording
+// what a person found is the server's runbook-runs:approve, the same as
+// approving the run, so the console must gate it the same way.
+test("a person's reading of a handed-over run is gated like approving one", () => {
+  assert.deepEqual(actionPermissions["observe-runbook-run"], ["runbook-runs", "approve"]);
+  assert.deepEqual(
+    actionPermissions["observe-runbook-run"],
+    actionPermissions["approve-runbook-run"],
+  );
+});
+
 test("explicit denial disables a permission", () => {
   assert.equal(hasPermission({ "resources:update": false }, "resources", "update"), false);
   assert.equal(hasPermission({ "resources:update": true }, "resources", "update"), true);

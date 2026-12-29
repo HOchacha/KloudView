@@ -35,6 +35,17 @@ func main() {
 		os.Exit(1)
 	}
 	trustedProxies, proxiesErr := api.ParseTrustedProxies(os.Getenv("KLOUDVIEW_TRUSTED_PROXIES"))
+	runLimits, runLimitsErr := api.ParseRunLimits(
+		os.Getenv("KLOUDVIEW_RUN_ACTIONS_PER_HOUR"),
+		os.Getenv("KLOUDVIEW_RUN_PARALLEL"),
+		os.Getenv("KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS"),
+		os.Getenv("KLOUDVIEW_RUN_TIMEOUT_SECONDS"),
+		os.Getenv("KLOUDVIEW_RUN_APPROVAL_SECONDS"),
+	)
+	if runLimitsErr != nil {
+		slog.Error("invalid procedure engine limit", "error", runLimitsErr)
+		os.Exit(1)
+	}
 	if proxiesErr != nil {
 		slog.Error("invalid KLOUDVIEW_TRUSTED_PROXIES", "error", proxiesErr)
 		os.Exit(1)
@@ -142,9 +153,10 @@ func main() {
 	apiServer := api.NewWithAccess(memory, accessEngine, token, webRoot).WithAgentCredentialKey(credentialKey).WithVersion(version).WithDevHeaderAuth(devHeaderAuth).WithAgentReleases(os.Getenv("KLOUDVIEW_AGENT_RELEASE_PATH"), os.Getenv("KLOUDVIEW_AGENT_TARGET_VERSION")).
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
 		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies).
+		WithRunLimits(runLimits).
 		WithSiteTimezone(siteTimezone)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets())
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets()).WithRunbookRuns(database.Runs())
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -180,6 +192,10 @@ func main() {
 			writeLogHistory(ctx, apiServer, memory, database)
 		}()
 		go apiServer.BuildJudgementSheets(ctx, judgementSheetInterval)
+		// Pick up where a restart left off before the sweep starts, so a step
+		// the record says went out is asked about rather than sent again.
+		apiServer.ResumeRunbookRuns(ctx)
+		go apiServer.SweepRunbookRuns(ctx, runbookSweepInterval)
 	}
 	errors := make(chan error, 1)
 	slog.Info("server started", "address", addr)
@@ -456,6 +472,12 @@ const judgementSheetInterval = 10 * time.Minute
 // moment it was judged is on the screen beside it, so a minute is how stale the
 // answer to "can we recover this now" is ever allowed to be.
 const readinessInterval = 1 * time.Minute
+
+// runbookSweepInterval is how often the engine looks at every live execution.
+// Five seconds is short enough that a wait, an approval that ran out and a
+// node that went quiet are all noticed while an operator is still watching,
+// and long enough that eight runs cost the database almost nothing.
+const runbookSweepInterval = 5 * time.Second
 
 func purgeAlertHistory(ctx context.Context, memory *store.Memory, every time.Duration) {
 	ticker := time.NewTicker(every)

@@ -34,7 +34,8 @@ func validateAgentMetadata(hostname, version, protocol string, capabilities []st
 	}
 	// Every capability an agent can advertise. A missing name fails the whole
 	// heartbeat, freezing the agent record while its other reports continue.
-	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true, "services": true, "protection": true}
+	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true, "services": true, "protection": true,
+		domain.RunbookCapability: true, domain.RunbookSafeCapability: true}
 	seen := map[string]bool{}
 	for _, capability := range capabilities {
 		if !allowedCapabilities[capability] || seen[capability] {
@@ -81,6 +82,10 @@ func validateRole(role access.Role) error {
 	allowedActions := map[string]bool{
 		"*": true, "read": true, "create": true, "update": true, "delete": true,
 		"execute": true, "approve": true, "close": true,
+		// Ending an execution that is already under way. Kept apart from
+		// starting one: stopping is the safe direction, and an operator who
+		// may not start a procedure should still be able to end one.
+		"stop": true,
 		// Signing off a judgement sheet, kept apart from creating one so the
 		// person on duty can be the only one who confirms a day.
 		"confirm": true,
@@ -856,10 +861,38 @@ func validateRunbook(runbook domain.Runbook) error {
 	if len(runbook.Steps) > 20 {
 		return fmt.Errorf("runbook supports at most 20 steps")
 	}
+	named := map[string]bool{}
 	for _, step := range runbook.Steps {
 		if err := validateName(step.Name); err != nil {
 			return fmt.Errorf("step %s", err)
 		}
+		// A branch names the step it goes to, so two steps sharing a name
+		// would leave a procedure that cannot say where it is going.
+		if named[step.Name] {
+			return fmt.Errorf("two steps are both called %q", step.Name)
+		}
+		named[step.Name] = true
+		if err := validateRunbookStep(runbook, step); err != nil {
+			return err
+		}
+	}
+	return validateRunbookBranches(runbook.Steps)
+}
+
+// runbookStepTimeoutLimit bounds a step's own time limit. An hour is the whole
+// run's limit, so a step may not ask for more than the run can give.
+const runbookStepTimeoutLimit = 3600
+
+// validateRunbookStep is everything one step must satisfy to be stored. The
+// three action checks are exactly the ones a runbook has always had; the rest
+// cover the kinds the execution engine added.
+func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error {
+	kind := domain.RunStepKind(step)
+	if step.TimeoutSeconds < 0 || step.TimeoutSeconds > runbookStepTimeoutLimit {
+		return fmt.Errorf("a step's time limit must be between 1 and %d seconds", runbookStepTimeoutLimit)
+	}
+	switch kind {
+	case domain.RunStepAction:
 		if step.Operation != "inventory.refresh" && step.Operation != "service.status" && step.Operation != "service.restart" {
 			return fmt.Errorf("unsupported operation")
 		}
@@ -868,6 +901,134 @@ func validateRunbook(runbook domain.Runbook) error {
 		}
 		if err := validateOperationParameters(step.Operation, step.Parameters); err != nil {
 			return err
+		}
+		// Every parameter key an action takes is declared. A key that is not
+		// declared is refused, so a command, a script or any other free text
+		// cannot be stored in a procedure under a name nobody reads.
+		if err := domain.CheckActionParameters(step.Operation, step.Parameters); err != nil {
+			return err
+		}
+	case domain.RunStepWait, domain.RunStepVerify:
+		if step.Condition == nil {
+			return fmt.Errorf("a %s step has to say what it checks", kind)
+		}
+		if err := validateRunCondition(*step.Condition); err != nil {
+			return err
+		}
+	case domain.RunStepBranch:
+		if step.Branch == nil {
+			return fmt.Errorf("a branch step has to say where it goes")
+		}
+		if step.Condition != nil {
+			if err := validateRunCondition(*step.Condition); err != nil {
+				return err
+			}
+		}
+	case domain.RunStepApproval:
+		if step.Operation != "" || step.Condition != nil {
+			return fmt.Errorf("an approval step waits for a person and does nothing else")
+		}
+	case domain.RunStepNotify:
+		if len(step.NotifyRouteIDs) == 0 || len(step.NotifyRouteIDs) > 16 {
+			return fmt.Errorf("a notify step names between 1 and 16 notification routes")
+		}
+		if len(step.NotifyMessage) > ruleValueLimit {
+			return fmt.Errorf("the message is longer than %d characters", ruleValueLimit)
+		}
+	case domain.RunStepServer:
+		// Declared so a procedure can name the step a later item will add. It
+		// is refused rather than stored as a step the engine would skip.
+		return fmt.Errorf("a server step is declared but not yet carried out; it cannot be stored")
+	default:
+		return fmt.Errorf("%s is not a step kind", kind)
+	}
+
+	switch domain.RunStepFailurePolicy(step) {
+	case domain.OnFailureHandover, domain.OnFailureStop:
+		if step.UndoOperation != "" {
+			return fmt.Errorf("an undo is declared on a step that would not run one")
+		}
+	case domain.OnFailureUndo:
+		if step.UndoOperation == "" {
+			return fmt.Errorf("a step that undoes itself has to say what its undo is")
+		}
+		if step.UndoOperation == "service.restart" && runbook.Risk != "high" {
+			return fmt.Errorf("service restart requires high risk")
+		}
+		if err := validateOperationParameters(step.UndoOperation, step.UndoParameters); err != nil {
+			return err
+		}
+		if err := domain.CheckActionParameters(step.UndoOperation, step.UndoParameters); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("on failure must be stop, handover or undo")
+	}
+	return nil
+}
+
+// validateRunCondition refuses a condition the engine could not read. A fact
+// outside the closed list, or one missing the field it rests on, would be
+// stored as a check that is always unknown.
+func validateRunCondition(condition domain.RunCondition) error {
+	if condition.MaxAgeSeconds < 0 || condition.MaxAgeSeconds > runbookStepTimeoutLimit {
+		return fmt.Errorf("a reading may be held current for between 1 and %d seconds", runbookStepTimeoutLimit)
+	}
+	switch condition.Fact {
+	case domain.FactServiceState:
+		if strings.TrimSpace(condition.Unit) == "" {
+			return fmt.Errorf("a service check has to name a unit")
+		}
+		if err := validateOperationParameters("service.status", map[string]string{"service": condition.Unit}); err != nil {
+			return err
+		}
+		switch domain.ServiceState(condition.Expect) {
+		case domain.ServiceActive, domain.ServiceInactive, domain.ServiceFailed, domain.ServiceAbsent:
+		default:
+			return fmt.Errorf("a service check expects active, inactive, failed or absent")
+		}
+	case domain.FactPortListening:
+		if condition.Port < 1 || condition.Port > 65535 {
+			return fmt.Errorf("a port check has to name a port between 1 and 65535")
+		}
+	case domain.FactMetricThreshold:
+		if _, ok := domain.LookupMetric(condition.Metric); !ok {
+			return fmt.Errorf("%s is not a reading the product collects", condition.Metric)
+		}
+		switch condition.Compare {
+		case domain.CompareAbove, domain.CompareBelow, domain.CompareEquals:
+		default:
+			return fmt.Errorf("a reading is compared above, below or equals")
+		}
+	case domain.FactAgentOnline:
+	default:
+		return fmt.Errorf("%s is not a fact the engine reads", condition.Fact)
+	}
+	if condition.TargetID != "" && strings.ContainsAny(condition.TargetID, "/\\ \t\r\n") {
+		return fmt.Errorf("the node a check names is not a node id")
+	}
+	return nil
+}
+
+// validateRunbookBranches refuses a branch that points anywhere but forward.
+// Forward only is what makes a procedure end: a branch that could point back
+// would let a recovery loop over a node for as long as its limits allowed.
+func validateRunbookBranches(steps []domain.RunbookStep) error {
+	for index, step := range steps {
+		if step.Branch == nil {
+			continue
+		}
+		for _, target := range []string{step.Branch.OnTrue, step.Branch.OnFalse, step.Branch.OnUnknown} {
+			if target == "" {
+				continue
+			}
+			at, ok := domain.StepIndexByName(steps, target)
+			if !ok {
+				return fmt.Errorf("%q names a step called %q, which this procedure does not have", step.Name, target)
+			}
+			if at <= index {
+				return fmt.Errorf("%q branches back to %q; a branch only goes forward, so a procedure always ends", step.Name, target)
+			}
 		}
 	}
 	return nil

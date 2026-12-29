@@ -25,6 +25,12 @@ type Request struct {
 	Stream string          `json:"stream"`
 	At     time.Time       `json:"at"`
 	Body   json.RawMessage `json:"body"`
+	// FactsToken is the token the agent held when it took these readings. It
+	// travels with the request rather than being set when the request is sent,
+	// because it says when the readings were collected, and a request held
+	// here through an outage is sent long after that. A request written before
+	// this field carries none, which claims nothing.
+	FactsToken string `json:"factsToken,omitempty"`
 }
 
 // Drops counts the requests the spool gave up on, by reason.

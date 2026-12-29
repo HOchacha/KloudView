@@ -1754,8 +1754,13 @@ func (s *Memory) PutRunbook(runbook domain.Runbook) domain.Runbook {
 	now := time.Now().UTC()
 	if previous, ok := s.runbooks[runbook.ID]; ok {
 		runbook.CreatedAt = previous.CreatedAt
+		// The version counts the writes. An approval of a procedure binds to
+		// it, so an edit after the procedure was shown is approved again
+		// rather than run. The caller never sets it.
+		runbook.Version = domain.RunbookVersion(previous) + 1
 	} else {
 		runbook.CreatedAt = now
+		runbook.Version = 1
 	}
 	runbook.UpdatedAt = now
 	s.runbooks[runbook.ID] = runbook

@@ -230,6 +230,48 @@ records when.
 **Automations** — runbooks and their executions. An execution shows each step's
 outcome with the agent's raw payload behind a one-line summary.
 
+**Runs** — a written procedure being carried out, for an operator who is already under
+pressure. The list puts live runs first whatever their timestamps say, and each row says
+what state the run is in, which step is happening now, and which nodes it touches.
+
+A run's own page answers four questions without scrolling: what is happening, what is
+next, what needs you, and how to stop. While the run is live a bar stays at the top of the
+page carrying the state, the current step and a red **Stop the run**, so the stop button
+is never somewhere an operator has to go looking for. The bar disappears once the run has
+finished, because there is nothing left to stop.
+
+Below it, *Where this run stands* gives the procedure's version, the targets, who asked
+and why, and the current and next step. When the run is waiting at an approval gate, the
+approval card repeats the version, the targets and the expiry, and the dialog repeats them
+again, so what is being approved is on screen at the moment of approving rather than
+remembered from a previous page. Each step block carries its number, its kind, its state
+and, for the step happening now, what it will do if it fails. Finished steps carry the
+node's own answer as evidence.
+
+A check that follows an action is marked **Waiting for a new reading** rather than drawn as
+though something were wrong: the engine will not read such a check off a fact the node
+collected before the action, so it rests until the node reports again, which is about
+twenty seconds. Its evidence line is labelled *Waiting for* in place of *Evidence*, because
+it says what the step is waiting for rather than what it found. The dry run marks the same
+checks, since the wait is time the operator will be spending.
+
+A run the engine handed over leads with **A person has to decide**: the step it stopped on,
+the last thing the node said about it, when that was, and the three choices beside that
+reading — carry on from the next step, run this step on the host again, or record this and
+stop. Each button carries the line that says what it does to the host, because "again"
+really does send the action a second time. The dialog repeats the reading and asks what was
+found on the host; nothing is recorded without it. Where the run has passed its time limit
+the dialog also asks how many seconds to give it, within the four-hour cap.
+
+A run whose record touches a node outside the reader's scope is marked **Parts hidden**
+with a count, rather than being drawn as though it were complete. The record downloads as
+JSON or CSV from the same page.
+
+**Dry run** shows the whole procedure — every step, its targets, what it would check, what
+it would do on failure, and anything that would be refused — under the heading *Nothing
+has been started*. It is the way to read a procedure against a real fleet without touching
+it.
+
 **Task history** — every operation run through an agent, filterable by status from
 the KPI tiles and by task, target, requester, or reason.
 

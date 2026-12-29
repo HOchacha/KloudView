@@ -28,6 +28,7 @@ export const nav = [
   { label: "Operations" },
   { page: "terminal", icon: "terminal", name: "Remote shell" },
   { page: "runbooks", icon: "runbooks", name: "Automations" },
+  { page: "runbook-runs", icon: "jobs", name: "Runs" },
   { page: "jobs", icon: "jobs", name: "Task history" },
 
   { label: "Settings" },
@@ -80,6 +81,7 @@ const detailSections = [
   ["selectedResourceId", "infrastructure"],
   ["judgementSheetDate", "judgement-sheets"],
   ["drSheetDate", "dr-readiness"],
+  ["selectedRunbookRunId", "runbook-runs"],
 ];
 
 // The sidebar page the current route belongs to.
