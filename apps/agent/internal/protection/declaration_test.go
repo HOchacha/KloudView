@@ -35,6 +35,19 @@ const exampleDeclaration = `{
       "user": "kloudview"
     }
   ],
+  "mysql": [
+    {
+      "name": "card-switch",
+      "socket": "/var/run/mysqld/mysqld.sock",
+      "user": "kloudview_monitor"
+    },
+    {
+      "name": "card-switch-replica",
+      "host": "192.0.2.31",
+      "port": 3307,
+      "user": "kloudview_monitor"
+    }
+  ],
   "backups": [
     {
       "name": "core-banking",
@@ -115,6 +128,18 @@ func TestADeclarationIsReadWithEverythingItNames(t *testing.T) {
 			t.Errorf("database %d is %+v, want %+v", i, declared.Postgres[i], want)
 		}
 	}
+	wantMySQL := []protection.DeclaredMySQL{
+		{Name: "card-switch", Socket: "/var/run/mysqld/mysqld.sock", Port: 3306, User: "kloudview_monitor"},
+		{Name: "card-switch-replica", Host: "192.0.2.31", Port: 3307, User: "kloudview_monitor"},
+	}
+	if len(declared.MySQL) != len(wantMySQL) {
+		t.Fatalf("got %d MySQL servers, want %d", len(declared.MySQL), len(wantMySQL))
+	}
+	for i, want := range wantMySQL {
+		if declared.MySQL[i] != want {
+			t.Errorf("MySQL server %d is %+v, want %+v", i, declared.MySQL[i], want)
+		}
+	}
 	wantBackups := []protection.DeclaredBackup{
 		{Name: "core-banking", Tool: "pgbackrest", Stanza: "corebank", ConfigPath: "/etc/pgbackrest/pgbackrest.conf"},
 		{Name: "file-share", Tool: "restic", RepositoryFile: "/etc/kloudview/restic-repository", PasswordFile: "/etc/kloudview/restic-password"},
@@ -145,6 +170,36 @@ func TestADeclarationThatLeavesOutAPortAndAWindowGetsTheDefaults(t *testing.T) {
 	}
 	if got := declared.Backups[0].MaxAgeSeconds; got != 26*60*60 {
 		t.Errorf("window %d seconds, want the default 26 hours", got)
+	}
+}
+
+func TestAMySQLServerThatLeavesOutAPortGetsTheDefault(t *testing.T) {
+	declared := loadRootOwned(t, writeDeclaration(t, `{
+	  "version": 1,
+	  "mysql": [{"name": "switch", "socket": "/var/run/mysqld/mysqld.sock", "user": "kloudview_monitor"}]
+	}`))
+
+	if declared.State != "read" {
+		t.Fatalf("state %q reason %q, want read", declared.State, declared.Reason)
+	}
+	if got := declared.MySQL[0].Port; got != 3306 {
+		t.Errorf("port %d, want the default 3306", got)
+	}
+}
+
+// The two engines share one cap because they share one round. A round reads
+// its sources one after another, and the staleness limit whatever judges this
+// evidence applies is derived from how many sources a round can hold, so a
+// second cap of its own would quietly make the worst round longer than the
+// contract says it is.
+func TestTheDatabaseCapCountsBothEnginesTogether(t *testing.T) {
+	declared := loadRootOwned(t, writeDeclaration(t, manyDatabasesAcrossEngines(protection.MaxDatabases)))
+
+	if declared.State != "read" {
+		t.Fatalf("state %q reason %q, want read at exactly the cap", declared.State, declared.Reason)
+	}
+	if got := len(declared.Postgres) + len(declared.MySQL); got != protection.MaxDatabases {
+		t.Errorf("read %d databases, want %d", got, protection.MaxDatabases)
 	}
 }
 
@@ -356,6 +411,35 @@ func TestAMalformedDeclarationRefusesTheWholeDocument(t *testing.T) {
 		{"a socket directory that is relative", `{"version": 1, "postgres": [{"name": "core", "socketDir": "run/` + token + `", "database": "a", "user": "kv"}]}`},
 		{"more databases than the cap", manyDatabases(protection.MaxDatabases + 1)},
 		{"more backups than the cap", manyBackups(protection.MaxBackups + 1)},
+		{"a MySQL server with neither a socket nor a host", `{"version": 1, "mysql": [{"name": "core", "user": "` + token + `"}]}`},
+		{"a MySQL server with both a socket and a host", `{"version": 1, "mysql": [{"name": "core", "socket": "/var/run/mysqld/mysqld.sock", "host": "192.0.2.31", "user": "` + token + `"}]}`},
+		{"a MySQL socket that is relative", `{"version": 1, "mysql": [{"name": "core", "socket": "run/` + token + `.sock", "user": "kv"}]}`},
+		{"a MySQL socket that is a flag", `{"version": 1, "mysql": [{"name": "core", "socket": "--socket=/var/run/` + token + `.sock", "user": "kv"}]}`},
+		{"a MySQL host that is a flag", `{"version": 1, "mysql": [{"name": "core", "host": "-h192.0.2.31", "user": "` + token + `"}]}`},
+		{"a MySQL port above the range", `{"version": 1, "mysql": [{"name": "core", "host": "192.0.2.31", "port": 65536, "user": "` + token + `"}]}`},
+		{"a MySQL user that could carry a keyword", `{"version": 1, "mysql": [{"name": "core", "socket": "/var/run/mysqld/mysqld.sock", "user": "kv password=` + token + `"}]}`},
+		{"a MySQL server with no user", `{"version": 1, "mysql": [{"name": "` + token + `", "socket": "/var/run/mysqld/mysqld.sock"}]}`},
+		// A password is not a field this format has. The refusal is the
+		// decoder's unknown-field rule, which is what keeps a credential out
+		// of the one document that says what to read.
+		{"a MySQL server carrying a password", `{"version": 1, "mysql": [{"name": "core", "socket": "/var/run/mysqld/mysqld.sock", "user": "kv", "password": "` + token + `"}]}`},
+		{"a MySQL server carrying a password file", `{"version": 1, "mysql": [{"name": "core", "socket": "/var/run/mysqld/mysqld.sock", "user": "kv", "passwordFile": "/etc/` + token + `"}]}`},
+		// socketDir and database belong to the PostgreSQL entry. A MySQL
+		// socket is a file and not a directory, and no schema is read, so
+		// either field is a document whose writer thought they declared
+		// something this agent would act on.
+		{"a MySQL server given PostgreSQL's socket directory", `{"version": 1, "mysql": [{"name": "core", "socketDir": "/var/run/` + token + `", "user": "kv"}]}`},
+		{"a MySQL server given a database", `{"version": 1, "mysql": [{"name": "core", "socket": "/var/run/mysqld/mysqld.sock", "database": "` + token + `", "user": "kv"}]}`},
+		{"a duplicate MySQL name", `{"version": 1, "mysql": [
+			{"name": "core", "socket": "/var/run/mysqld/a.sock", "user": "kv"},
+			{"name": "core", "socket": "/var/run/mysqld/` + token + `.sock", "user": "kv"}]}`},
+		// One report lists every database under one name, so a name used
+		// twice across the two engines would be two readings a reader of the
+		// evidence could not tell apart.
+		{"a name used by a PostgreSQL cluster and a MySQL server", `{"version": 1,
+			"postgres": [{"name": "core", "socketDir": "/var/run/postgresql", "database": "` + token + `", "user": "kv"}],
+			"mysql": [{"name": "core", "socket": "/var/run/mysqld/mysqld.sock", "user": "kv"}]}`},
+		{"more databases than the cap across both engines", manyDatabasesAcrossEngines(protection.MaxDatabases + 1)},
 	}
 
 	for _, test := range cases {
@@ -371,8 +455,9 @@ func TestAMalformedDeclarationRefusesTheWholeDocument(t *testing.T) {
 			if strings.Contains(declared.Reason, token) {
 				t.Errorf("reason %q quotes the file's own content", declared.Reason)
 			}
-			if declared.Postgres != nil || declared.Backups != nil {
-				t.Errorf("a refused declaration still declared %d databases and %d backups", len(declared.Postgres), len(declared.Backups))
+			if declared.Postgres != nil || declared.MySQL != nil || declared.Backups != nil {
+				t.Errorf("a refused declaration still declared %d clusters, %d MySQL servers and %d backups",
+					len(declared.Postgres), len(declared.MySQL), len(declared.Backups))
 			}
 			if declared.Digest == "" {
 				t.Error("a refused declaration has no digest, so a reader cannot see it change")
@@ -411,6 +496,32 @@ func manyDatabases(n int) string {
 	}
 	b.WriteString(`]}`)
 	return b.String()
+}
+
+// manyDatabasesAcrossEngines splits n databases between the two engines, so
+// neither list alone reaches the cap.
+func manyDatabasesAcrossEngines(n int) string {
+	var b strings.Builder
+	b.WriteString(`{"version": 1, "postgres": [`)
+	for i := range n / 2 {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"name": "pg-` + suffix(i) + `", "socketDir": "/var/run/postgresql", "database": "corebank", "user": "kv"}`)
+	}
+	b.WriteString(`], "mysql": [`)
+	for i := range n - n/2 {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		b.WriteString(`{"name": "my-` + suffix(i) + `", "socket": "/var/run/mysqld/mysqld.sock", "user": "kv"}`)
+	}
+	b.WriteString(`]}`)
+	return b.String()
+}
+
+func suffix(i int) string {
+	return string(rune('a'+i%26)) + string(rune('a'+i/26))
 }
 
 func manyBackups(n int) string {

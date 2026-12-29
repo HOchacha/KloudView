@@ -87,7 +87,7 @@ func (r *Runner) round(ctx context.Context) {
 		ObservedAt: r.clock(),
 		Declaration: Declaration{
 			Path: r.path, State: declared.State, Digest: declared.Digest,
-			Reason: declared.Reason, Sources: len(declared.Postgres) + len(declared.Backups),
+			Reason: declared.Reason, Sources: len(declared.Postgres) + len(declared.MySQL) + len(declared.Backups),
 		},
 		Databases: []Database{},
 		Backups:   []Backup{},
