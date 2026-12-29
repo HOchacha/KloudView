@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"os/user"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -182,6 +183,12 @@ func listen(path string) (net.Listener, error) {
 // checkMain prints what this host allows and why, and fails when the
 // declaration is one the actuator would refuse. The installer runs it, and so
 // does an operator who has just written the file.
+//
+// checkLoader is the seam a test replaces: a temporary file cannot be owned by
+// root, and what is under test here is what the check says, not the ownership
+// rule the declaration tests already cover.
+var checkLoader = Loader{}
+
 func checkMain(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("check", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -190,7 +197,7 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	declared := (Loader{}).Load(*declaration)
+	declared := checkLoader.Load(*declaration)
 	fmt.Fprintf(stdout, "declaration: %s\nstate: %s\n", *declaration, declared.State)
 	if declared.Digest != "" {
 		fmt.Fprintf(stdout, "digest: %s\n", declared.Digest)
@@ -198,10 +205,24 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	if declared.Reason != "" {
 		fmt.Fprintf(stdout, "reason: %s\n", declared.Reason)
 	}
+	// Whether each declared unit can actually be held down, asked of systemd
+	// now rather than found out during a failover. A unit whose own file is at
+	// /etc/systemd/system/<unit> cannot be masked, so it cannot be fenced, and
+	// the operator has to move it before the declaration means what it says.
+	cannotHold := []string{}
+	inTheWay := false
 	for _, service := range declared.Services {
 		fmt.Fprintf(stdout, "service: %s %v", service.Unit, service.Verbs())
 		if service.Fence {
 			fmt.Fprintf(stdout, " ports=%s", orNone(joinInts(service.FencePorts())))
+			if path, reason := fenceObstacle(service.Unit); reason != "" {
+				fmt.Fprintf(stdout, " CANNOT BE HELD (%s)", reason)
+				line := service.Unit + ": " + reason
+				if path != "" {
+					line, inTheWay = fmt.Sprintf("%s: its own unit file %s is where the mask would go", service.Unit, path), true
+				}
+				cannotHold = append(cannotHold, line)
+			}
 		}
 		fmt.Fprintln(stdout)
 	}
@@ -218,12 +239,50 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	if len(declared.Services) == 0 && len(declared.Postgres) == 0 && len(declared.VIPs) == 0 {
 		fmt.Fprintln(stdout, "this host allows nothing; every action will be refused")
 	}
+	if len(cannotHold) > 0 {
+		fmt.Fprintf(stdout, "\nThese units are declared for fencing and cannot be held down:\n")
+		for _, line := range cannotHold {
+			fmt.Fprintf(stdout, "  %s\n", line)
+		}
+		if inTheWay {
+			fmt.Fprintf(stdout, "A hold is a mask, which is a symlink at %s<unit>, and systemd will not put\n"+
+				"one over the unit's own file. Move such a unit to /usr/lib/systemd/system and keep\n"+
+				"only a drop-in in %s<unit>.d/, then run this again.\n", etcUnitDir, etcUnitDir)
+		}
+		fmt.Fprintln(stdout, "Until then a fence of these units is refused and the host is left as it was.")
+	}
 	switch declared.State {
 	case DeclarationRead, DeclarationMissing:
 		return 0
 	default:
 		return 1
 	}
+}
+
+// fenceObstacle is what stands between a unit and a hold, asked of systemd. It
+// answers the unit's own file and a reason when there is one, and two empty
+// strings when the unit can be held or when systemd cannot be reached at all:
+// a check that could not ask is not a check that found a problem.
+func fenceObstacle(unit string) (string, string) {
+	// No fence record is read or written here: this only reads a unit.
+	host := newHostOps(&fenceStore{}, time.Now)
+	if host.systemctlReady() != nil {
+		return "", ""
+	}
+	properties, err := host.unitFacts(context.Background(), unit)
+	if err != nil {
+		return "", ""
+	}
+	if properties["LoadState"] == "not-found" {
+		return "", "systemd does not know this unit"
+	}
+	if strings.HasPrefix(properties["UnitFileState"], "masked") {
+		return properties["FragmentPath"], ""
+	}
+	if strings.HasPrefix(properties["FragmentPath"], etcUnitDir) {
+		return properties["FragmentPath"], "its own unit file is where the mask would go"
+	}
+	return "", ""
 }
 
 // releaseMain lets go of every unit this actuator is holding down. The

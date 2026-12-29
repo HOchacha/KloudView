@@ -298,12 +298,38 @@ brings the service straight back.
 Before it masks anything it writes down what the unit's state was, so an unfence
 can put back exactly what the fence changed and nothing else.
 
+#### A unit this cannot hold
+
+A mask is a symlink at `/etc/systemd/system/<unit>`. When the unit's own file is
+already at that path, systemd will not put the symlink over it, and there is no
+second place to put one: `/etc/systemd/system` outranks `/run/systemd/system`, so
+a runtime mask of such a unit has no effect at all. Both were measured on a live
+host running systemd 255.
+
+So a unit whose own file is in `/etc/systemd/system` cannot be held down, and the
+fence refuses it and leaves the host exactly as it found it. The refusal names
+the file that is in the way and what to do about it: move the unit to
+`/usr/lib/systemd/system` and keep only a drop-in in
+`/etc/systemd/system/<unit>.d/`.
+
+Stopping the service anyway would be worse than refusing. A timer, a dependency
+or `Restart=` brings it back seconds later while the procedure carries on
+believing it is down, and a failover that believes the old primary cannot write
+is the failure this helper exists to prevent.
+
+This affects units an operator wrote by hand and units a product installed into
+`/etc/systemd/system`. A unit a package installed, which is where a bank's
+database, web server and application servers normally live, masks normally. Run
+`kloudview-actuator actuator check` after writing the declaration and before the
+first failover: it reads each declared unit and says which of them cannot be
+held, so this is found at install time rather than during a recovery.
+
 Then it proves it. Four proofs, each a fact in the answer whether it holds or not.
 
 | Proof | Fact | What it reads |
 |---|---|---|
 | The unit is down | `proofInactive` | `ActiveState` is `inactive` or `failed`. |
-| The hold is in force | `proofHeld` | `UnitFileState` starts with `masked` **and** `FragmentPath` is `/dev/null`. The mask has to be the file systemd actually loads. A unit in `/run/systemd/system` takes precedence over the mask in `/etc`, so a mask that was accepted and has no effect is a real state, and a fence must never report it as held. |
+| The hold is in force | `proofHeld` | `LoadState` is `masked`. That is systemd's own answer to "what would I load for this unit", so it reads `masked` only when the unit it would load is the mask. The exit code of the mask is not the test, and neither is `FragmentPath`: on systemd 255 that is the symlink's own path and never `/dev/null`, which a live host settled. |
 | Nothing of it is still running | `proofNoProcesses` | Every process in the unit's control group, the group itself and anything below it. systemd removes the directory when the last process goes, so this asks the kernel rather than a pid file. |
 | The declared ports have no listener | `proofPortsClosed` | `/proc/net/tcp`, `tcp6`, `udp` and `udp6`. For TCP only a socket in the listen state counts. A UDP socket has no listen state, so a bound one counts. Read from the kernel's own table, so there is nothing to install. |
 
