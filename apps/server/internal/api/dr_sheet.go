@@ -110,8 +110,7 @@ func (s *Server) drSheetGroupReadable(r *http.Request, group store.DRSheetGroup)
 // one nobody had judged, never as one with nothing wrong.
 func (s *Server) drSheetGroupBody(group store.DRSheetGroup, visible func(string) bool) groupReadinessBody {
 	if group.Status != store.ReadinessEvaluated {
-		body := awaitingReadiness(domain.ProtectionGroup{ID: group.Readiness.GroupID, Name: group.Readiness.GroupName})
-		return body
+		return awaitingReadiness(domain.ProtectionGroup{ID: group.Readiness.GroupID, Name: group.Readiness.GroupName})
 	}
 	return visibleReadiness(group.Readiness, visible)
 }

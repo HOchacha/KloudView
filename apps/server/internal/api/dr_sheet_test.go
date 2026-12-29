@@ -146,7 +146,7 @@ func TestADRSheetConfirmationIsBoundToTheSnapshotThatWasShown(t *testing.T) {
 func TestTheDRSheetDownloadsAsACSVWithItsByteOrderMark(t *testing.T) {
 	f := newDRSheetFixture(t)
 	f.judge()
-	taken := f.take("admin")
+	f.take("admin")
 
 	got := f.as("admin", http.MethodGet, "/api/v1/dr-sheets/"+f.today+"?format=csv", "")
 	if got.Code != http.StatusOK {
@@ -179,7 +179,6 @@ func TestTheDRSheetDownloadsAsACSVWithItsByteOrderMark(t *testing.T) {
 	if !strings.Contains(body, "restore-test.not-recorded") || !strings.Contains(body, "KloudView's own rule") {
 		t.Fatalf("the CSV carries no findings with their basis: %q", body)
 	}
-	_ = taken
 }
 
 // A confirmation stands behind every group the day holds, while a scoped reader
