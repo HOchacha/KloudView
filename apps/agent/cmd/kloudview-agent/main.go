@@ -20,6 +20,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 	"github.com/kloudview/kloudview/apps/agent/internal/probe"
+	"github.com/kloudview/kloudview/apps/agent/internal/protection"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
 	"github.com/kloudview/kloudview/apps/agent/internal/spool"
 )
@@ -37,6 +38,12 @@ func main() {
 	applied := &probe.Applied{}
 	pings := probe.NewRunner()
 	go pings.Run(ctx)
+	// Recovery evidence is read on a goroutine of its own, because a wedged
+	// database or a backup repository on the far side of a WAN link would
+	// otherwise stop this loop sending the heartbeat that decides whether
+	// the node looks alive.
+	protections := protection.NewRunner()
+	go protections.Run(ctx)
 	host := collectInventory(applied, pings)
 	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
@@ -152,6 +159,21 @@ func main() {
 				writeJournalCursor(cursorPath, batch.Cursor)
 			}
 			lastLogReport = time.Now()
+		}
+		if report, ok := protections.Pending(); ok {
+			switch {
+			case !protection.Fits(report):
+				// Sending it would be refused every round for as long as the
+				// node declares this much, so it is said once here instead.
+				slog.Warn("protection report is larger than the server takes and was not sent", "databases", len(report.Databases), "backups", len(report.Backups))
+				protections.Delivered(report.ObservedAt)
+			default:
+				if err := api.Protection(agentID, nodeID, report); err != nil {
+					slog.Warn("protection report failed", "error", err)
+				} else {
+					protections.Delivered(report.ObservedAt)
+				}
+			}
 		}
 		if pings.Changed() || time.Since(lastInventory) >= 5*time.Minute {
 			host = collectInventory(applied, pings)

@@ -842,6 +842,67 @@
         ]
       }
     },
+    "/api/v1/agents/{id}/protection": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "postApiV1AgentsIdProtection",
+        "summary": "POST /api/v1/agents/{id}/protection",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_request: the body or the report is not one this server reads; a report is refused whole, and the message names the field"
+          },
+          "403": {
+            "description": "resource_ownership_mismatch: another agent manages that node"
+          },
+          "404": {
+            "description": "resource_not_found: the node is not registered"
+          },
+          "502": {
+            "description": "protection_not_saved: the node's evidence could not be stored"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "agentBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/agents/{id}/terminal/claim": {
       "post": {
         "tags": [
@@ -3819,6 +3880,44 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection": {
+      "get": {
+        "tags": [
+          "protection"
+        ],
+        "operationId": "getApiV1Protection",
+        "summary": "GET /api/v1/protection",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the node nodeId names is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: nodeId names no node of this fleet"
+          },
+          "502": {
+            "description": "protection_unreadable: the fleet's evidence could not be read"
           },
           "default": {
             "content": {
