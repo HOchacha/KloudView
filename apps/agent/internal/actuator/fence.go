@@ -42,9 +42,6 @@ const (
 	HoldUnknown = "unknown"
 )
 
-// Holds is every hold this build can put on, in the order a fence tries them.
-func Holds() []string { return []string{HoldMask, HoldControlMask} }
-
 // FenceRecord is what one fence changed, kept so an unfence can put back
 // exactly that and nothing else.
 type FenceRecord struct {
