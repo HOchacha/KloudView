@@ -102,6 +102,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Agent | `/api/v1/agents`, `/inventories` | Enrollment, heartbeat, inventory, and fleet management |
 | Sites | `/api/v1/sites` | Where nodes run: site records, their roles, and which nodes each holds |
 | Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
+| Protection | `/api/v1/agents/{id}/protection`, `/api/v1/protection` | A node's recovery evidence: what the agent read of PostgreSQL replication and of the backups taken, and since when it has read the same |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
 | Audit | `GET /api/v1/audit-events` | Mutation and approval audit records |
 
@@ -633,6 +634,69 @@ A confirmed service the report still **lists** but no longer **describes** has n
 | `404 not_found` | no such node |
 
 Confirming also writes its own audit event, `service-decision`, beside the request's own: the request event says a `PUT` succeeded, and this one says which fields the operator corrected and what each changed from, as a rule change does. Its metadata carries `resourceId`, `service`, `change` (`confirmed` or `updated`) and `fields`.
+
+## Recovery evidence
+
+Before a failover someone has to answer one question: if this service fails now, can it be recovered, and to what point in time? The agent reads that off each node — the state of PostgreSQL replication and of the backups that have been taken — and posts it here. **It is facts and never a verdict.** Nothing on these routes says whether a node is protected well enough; that is a judgement, and a judgement needs to know how long the node has been the way it is, which is what `since` is for.
+
+### Reporting protection
+
+`POST /api/v1/agents/{id}/protection` takes one node's reading. It is an agent route and carries the agent's bearer credential, as the metrics and log routes do; it is audited as telemetry, which is to say only when it fails.
+
+```json
+{"nodeId": "node-r1n10", "report": {"schema": 1, "observedAt": "2026-12-29T05:27:03Z",
+  "declaration": {"path": "/etc/kloudview/protection.json", "state": "read", "digest": "d41d8c", "sources": 2},
+  "databases": [{"name": "main", "source": "/var/run/postgresql:5432", "observedAt": "...", "durationMs": 12,
+    "state": "read", "cluster": {"role": "primary", "systemIdentifier": "7311...", "timelineId": 1,
+      "version": "16.2", "serverVersionNum": 160002, "databaseName": "postgres",
+      "primary": {"currentLsn": "0/3000000",
+        "standbys": [{"applicationName": "r1n11", "clientAddress": "192.0.2.11", "state": "streaming", "syncState": "async"}],
+        "slots": [{"name": "r1n11", "type": "physical", "active": true, "walStatus": "reserved"}],
+        "archive": {"mode": "on", "archivedCount": 42, "failedCount": 0}}}}],
+  "backups": [{"name": "main", "source": "/etc/pgbackrest/pgbackrest.conf", "observedAt": "...", "state": "read",
+    "tool": "pgbackrest", "repository": "repo1",
+    "copies": [{"id": "20261228-010000F", "type": "full", "finishedAt": "2026-12-28T01:10:00Z",
+      "covers": {"database": "main"}, "location": {"site": "seoul-idc", "medium": "nfs"}}]}]}}
+```
+
+The answer is `202` with `{"accepted": true, "signature": "...", "since": "..."}`. Every closed vocabulary in the report — declaration and observation states, unreadable reasons, cluster roles, backup tools, result file states — and every cap on it is listed in `docs/contracts/agent-server.json`, and both sides test against that file.
+
+**A report is kept whole or refused whole.** Every refusal is `400 invalid_request` with a message naming the field, because a partly accepted report is evidence with a hole in it that nothing names, and a verdict read off it would be about a node that does not exist. A report is refused for an unknown field, a `schema` this server does not read, no `observedAt`, a value outside any of the vocabularies, more sources than the caps allow, a database that was read and carries no cluster or was not read and carries one, or a body over 512 KB. The route's own body limit is that cap rather than the usual 1 MB.
+
+| Refusal | Why |
+|---|---|
+| `400 invalid_request` | the body or the report is not one this server reads; the message names the field |
+| `401 agent_authentication_failed` | no valid agent credential |
+| `403 resource_ownership_mismatch` | another agent manages that node, so this agent never read it |
+| `404 resource_not_found` | the node is not registered |
+| `502 protection_not_saved` | the evidence could not be stored |
+
+**A delayed report never rolls the evidence backwards.** Agents retry, so a report can arrive after a newer one has landed. One whose `observedAt` is older than the stored reading is accepted and leaves the stored evidence alone, and the `signature` and `since` in the answer are the ones the server holds rather than the ones just sent — so an agent that retries learns what the server has rather than overwriting it.
+
+### Reading protection
+
+`GET /api/v1/protection` is the latest reading of every node the caller may see, with `resources:read` and filtered per node. `?nodeId=` narrows it to one node, which is `404 not_found` if the fleet does not have it and `403 access_denied` if the caller's scope does not admit it. There is one read route and no second one for the change history: `since` already answers the question an operator asks of it, and whatever turns this evidence into a verdict reads the history from the database.
+
+```json
+{"items": [
+  {"nodeId": "node-r1n10", "agentId": "agent-r1n10", "status": "ok",
+   "observedAt": "2026-12-29T05:27:03Z", "receivedAt": "2026-12-29T05:27:04Z",
+   "signature": "9f79e6e1ad689432244ba3c44f8dfb88", "since": "2026-12-27T21:00:00Z", "report": {"...": "as sent"}},
+  {"nodeId": "node-r1n11", "agentId": "agent-r1n11", "status": "awaiting-report"},
+  {"nodeId": "node-r1n12", "agentId": "agent-r1n12", "status": "not-reported"}]}
+```
+
+`status` is what the server can say about a node, in one word, because "does an empty answer mean this node is unprotected" has one answer and the server is the one that knows it:
+
+| `status` | What it means |
+|---|---|
+| `ok` | the server holds a reading. Only here are `observedAt`, `receivedAt`, `signature`, `since` and `report` present |
+| `not-reported` | **the node's agent does not read protection at all**: one older than this, or one the `protection` capability was not turned on for. Its node is not a node with nothing to protect, it is a node nobody asked |
+| `awaiting-report` | an agent that reads protection and has sent nothing yet: enrolled a moment ago, or failing to report |
+
+An agent counts as reading protection when it advertises the `protection` capability, the way service discovery is read off the `services` one. Only a `node` or `hypervisor` with an agent is listed: every process, container and VM an inventory materializes carries its node's agent id, so listing them would repeat one node's evidence under each of its processes.
+
+**`since` is the heart of it.** `signature` is a digest of the part of a reading that a person would call a change: which side of replication a cluster is on, whether its upstream is connected, whether archiving is on and whether it is failing, which standbys and slots exist and in what state, whether each source could be read and why not, and which copy is newest. It deliberately leaves out everything that moves on its own — LSNs, byte counts, lag, archived counts, copy sizes, every timestamp. `since` is when the current signature was first seen, so a node streaming cleanly for three days reads `since` three days ago rather than `since` the last report. The history behind it holds one row per time a node's signature moved, at most 100 per node, newest kept; `observedAt` is when the agent took the reading and `receivedAt` when the server got it, so a clock that disagrees is visible rather than hidden.
 
 ## Inspection exports
 

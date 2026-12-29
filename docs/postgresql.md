@@ -12,6 +12,18 @@ KloudView Server uses the PostgreSQL adapter when `KLOUDVIEW_DATABASE_URL` is se
 | `metric_rollup` | One-minute mean and peak of the same series, for long windows |
 | `resources` | One row per resource, written by what changed |
 | `agent_inventories` | Each agent's latest host report |
+| `protection_reports` | Each node's latest recovery evidence, with the signature it is in and since when |
+| `protection_changes` | One row per time a node's protection signature moved, newest 100 per node |
+
+A node's recovery evidence is kept twice on purpose. `protection_reports` answers what
+a node holds now, one row per node replaced by every report; `protection_changes`
+answers since when, one row per time the signature moved. A row per report would be a
+sample log, and "how long has it been like this" would always answer "a few seconds".
+Both hold the report as `jsonb`, because it is read whole or not at all and its shape
+grows with what agents learn to read. `protection_reports.since` repeats the newest
+change row's time so a fleet read is one row per node rather than a join over the
+history. Statements on both are cut off after 10 seconds, so a slow read cannot hold a
+pool connection the state save needs.
 
 Resources and agent inventories live in their own tables rather than the state
 document, because the document is rewritten whole on every save and a fleet reporting

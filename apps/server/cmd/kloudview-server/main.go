@@ -144,7 +144,7 @@ func main() {
 		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies).
 		WithSiteTimezone(siteTimezone)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets())
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection())
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}

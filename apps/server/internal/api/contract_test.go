@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
 // The server half of docs/contracts/agent-server.json. The agent half is in
@@ -17,6 +21,17 @@ type agentContract struct {
 	LogCaptureSources    []string `json:"logCaptureSources"`
 	LogCapturePriorities []string `json:"logCapturePriorities"`
 	TerminalMessages     []string `json:"terminalMessageTypes"`
+	// The closed vocabularies of a protection report. A value the agent sends
+	// and the server refuses loses a whole report, which is a node with no
+	// recovery evidence at all.
+	ProtectionSchema            int              `json:"protectionSchema"`
+	ProtectionDeclarationStates []string         `json:"protectionDeclarationStates"`
+	ProtectionStates            []string         `json:"protectionStates"`
+	ProtectionReasons           []string         `json:"protectionUnreadableReasons"`
+	ProtectionRoles             []string         `json:"protectionRoles"`
+	ProtectionBackupTools       []string         `json:"protectionBackupTools"`
+	ProtectionFileStates        []string         `json:"protectionFileStates"`
+	ProtectionLimits            map[string]int64 `json:"protectionLimits"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
@@ -167,4 +182,151 @@ func TestLogCapturePrioritiesMatchTheContract(t *testing.T) {
 			t.Errorf("contract lists band %q but the server refuses it", band)
 		}
 	}
+}
+
+// A protection report is refused whole, so one value the agent may send and
+// the server does not read costs a node its entire recovery evidence. Each
+// vocabulary is checked in the position a report carries it, with a value the
+// contract lists and one outside it.
+func TestServerReadsEveryProtectionValueTheContractLists(t *testing.T) {
+	contract := loadContract(t)
+	if contract.ProtectionSchema != domain.ProtectionSchema {
+		t.Fatalf("server reads schema %d, contract says %d", domain.ProtectionSchema, contract.ProtectionSchema)
+	}
+	for _, vocabulary := range protectionVocabularies(contract) {
+		if len(vocabulary.listed) == 0 {
+			t.Fatalf("the contract lists no %s", vocabulary.name)
+		}
+		// Each on its own, so a failure names the offending value.
+		for _, value := range vocabulary.listed {
+			if err := domain.CheckProtectionReport(vocabulary.report(value)); err != nil {
+				t.Errorf("%s %q rejected: %v", vocabulary.name, value, err)
+			}
+		}
+		if err := domain.CheckProtectionReport(vocabulary.report("shrugged")); err == nil {
+			t.Errorf("an unlisted %s was accepted", vocabulary.name)
+		}
+		// And the lists themselves, so a value one side gains and the other
+		// does not is caught here rather than on a node.
+		if len(vocabulary.served) != len(vocabulary.listed) {
+			t.Errorf("server reads %d values of %s, contract lists %d", len(vocabulary.served), vocabulary.name, len(vocabulary.listed))
+		}
+		for _, value := range vocabulary.listed {
+			if !slices.Contains(vocabulary.served, value) {
+				t.Errorf("contract lists %s %q, the server does not read it", vocabulary.name, value)
+			}
+		}
+	}
+}
+
+// The caps are the same number on both sides: an agent that bounds its report
+// at a larger one writes reports this server throws away whole.
+func TestProtectionLimitsMatchTheContract(t *testing.T) {
+	contract := loadContract(t)
+	served := map[string]int64{
+		"reportBytes": domain.MaxProtectionBytes, "databases": domain.MaxProtectionDatabases,
+		"backups": domain.MaxProtectionBackups, "copies": domain.MaxProtectionCopies,
+		"standbys": domain.MaxProtectionStandbys, "slots": domain.MaxProtectionSlots,
+		"paths": domain.MaxProtectionPaths, "nameChars": domain.MaxProtectionName,
+		"textChars": domain.MaxProtectionText, "historyChanges": domain.MaxProtectionHistory,
+	}
+	for name, limit := range served {
+		listed, ok := contract.ProtectionLimits[name]
+		if !ok {
+			t.Errorf("the contract lists no limit %q", name)
+			continue
+		}
+		if listed != limit {
+			t.Errorf("server bounds %s at %d, contract says %d", name, limit, listed)
+		}
+	}
+}
+
+// protectionVocabulary is one closed set of values, the values the server reads,
+// and a report that carries one of them where a report carries it.
+type protectionVocabulary struct {
+	name   string
+	listed []string
+	served []string
+	report func(value string) domain.ProtectionReport
+}
+
+func protectionVocabularies(contract agentContract) []protectionVocabulary {
+	at := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
+	base := func() domain.ProtectionReport {
+		return domain.ProtectionReport{
+			Schema: domain.ProtectionSchema, ObservedAt: at,
+			Declaration: domain.ProtectionDeclaration{Path: "/etc/kloudview/protection.json", State: "read", Sources: 1},
+		}
+	}
+	observation := func(state, reason string) domain.ProtectionObservation {
+		return domain.ProtectionObservation{Name: "main", Source: "/var/run/postgresql:5432", ObservedAt: at, State: state, Reason: reason}
+	}
+	primary := func() *domain.ProtectionCluster {
+		return &domain.ProtectionCluster{
+			Role: domain.ProtectionRolePrimary, SystemIdentifier: "7311", TimelineID: 1, Version: "16.2",
+			ServerVersionNum: 160002, DatabaseName: "postgres", Primary: &domain.ProtectionPrimary{Archive: domain.ProtectionArchive{Mode: "on"}},
+		}
+	}
+	return []protectionVocabulary{{
+		name: "declaration state", listed: contract.ProtectionDeclarationStates, served: domain.ProtectionDeclarationStates,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			report.Declaration.State = value
+			return report
+		},
+	}, {
+		name: "observation state", listed: contract.ProtectionStates, served: domain.ProtectionStates,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			database := domain.ProtectionDatabase{ProtectionObservation: observation(value, "")}
+			// A read database carries its cluster and an unreadable one a
+			// reason; the check holds both, so the value under test is the
+			// only thing that can refuse the report.
+			switch value {
+			case domain.ProtectionRead:
+				database.Cluster = primary()
+			default:
+				database.Reason = "missing"
+			}
+			report.Databases = []domain.ProtectionDatabase{database}
+			return report
+		},
+	}, {
+		name: "unreadable reason", listed: contract.ProtectionReasons, served: domain.ProtectionUnreadableReasons,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			report.Databases = []domain.ProtectionDatabase{{ProtectionObservation: observation(domain.ProtectionUnreadable, value)}}
+			return report
+		},
+	}, {
+		name: "cluster role", listed: contract.ProtectionRoles, served: domain.ProtectionRoles,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			cluster := primary()
+			cluster.Role = value
+			if value == domain.ProtectionRoleStandby {
+				cluster.Primary, cluster.Standby = nil, &domain.ProtectionStandby{}
+			}
+			report.Databases = []domain.ProtectionDatabase{{ProtectionObservation: observation(domain.ProtectionRead, ""), Cluster: cluster}}
+			return report
+		},
+	}, {
+		name: "backup tool", listed: contract.ProtectionBackupTools, served: domain.ProtectionBackupTools,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			report.Backups = []domain.ProtectionBackup{{ProtectionObservation: observation(domain.ProtectionRead, ""), Tool: value}}
+			return report
+		},
+	}, {
+		name: "result file state", listed: contract.ProtectionFileStates, served: domain.ProtectionFileStates,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			report.Backups = []domain.ProtectionBackup{{
+				ProtectionObservation: observation(domain.ProtectionRead, ""), Tool: "result-file",
+				File: &domain.ProtectionFile{State: value, Version: 1},
+			}}
+			return report
+		},
+	}}
 }
