@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sync/atomic"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/agent/internal/ledger"
@@ -102,6 +103,19 @@ type Actuator struct {
 	// state nobody can recover from, and the actions here are rare enough that
 	// a second one waiting costs nothing.
 	lock chan struct{}
+
+	// lastRequest is when something last asked for anything, so a host that
+	// recovers nothing for weeks runs no privileged process in between.
+	lastRequest atomic.Int64
+}
+
+// LastRequest is when this actuator last answered anything.
+func (a *Actuator) LastRequest() time.Time {
+	at := a.lastRequest.Load()
+	if at == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, at)
 }
 
 // New opens an actuator's state and fails when it cannot: a helper that cannot
@@ -131,7 +145,7 @@ func New(config Config) (*Actuator, error) {
 	if host == nil {
 		host = newHostOps(fences, now)
 	}
-	return &Actuator{
+	act := &Actuator{
 		declarationPath: declaration,
 		loader:          config.Loader,
 		host:            host,
@@ -141,7 +155,9 @@ func New(config Config) (*Actuator, error) {
 		journal:         &journal{path: filepath.Join(state, journalName), now: now},
 		fences:          fences,
 		lock:            make(chan struct{}, 1),
-	}, nil
+	}
+	act.lastRequest.Store(now().UnixNano())
+	return act, nil
 }
 
 // Close releases what New opened.
@@ -237,6 +253,7 @@ func writeResponse(conn net.Conn, answer Response) {
 // It is the whole of the actuator's policy and it is a plain function of its
 // inputs, so every rule in it is testable without a socket, a unit or root.
 func (a *Actuator) Handle(ctx context.Context, request Request, uid uint32) Response {
+	a.lastRequest.Store(time.Now().UnixNano())
 	if uid != 0 && uid != a.peerUID {
 		return refused("uid %d is not the account this actuator serves", uid)
 	}

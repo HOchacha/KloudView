@@ -68,11 +68,12 @@ func loadContract(t *testing.T) agentContract {
 
 // configuration is one setting of every flag capabilities() reads.
 type configuration struct {
-	terminal, logs, runbook bool
+	terminal, logs, runbook, actuator bool
 }
 
 func (f configuration) client() *Client {
-	return New("http://localhost", "token", "0.0.0", f.terminal, f.logs, Trust{}).WithRunbookLedger(f.runbook)
+	return New("http://localhost", "token", "0.0.0", f.terminal, f.logs, Trust{}).
+		WithRunbookLedger(f.runbook).WithActuator(f.actuator)
 }
 
 // everyConfiguration is every combination of those flags, so a capability no
@@ -82,7 +83,9 @@ func everyConfiguration() []configuration {
 	for _, terminal := range []bool{false, true} {
 		for _, logs := range []bool{false, true} {
 			for _, runbook := range []bool{false, true} {
-				all = append(all, configuration{terminal: terminal, logs: logs, runbook: runbook})
+				for _, actuator := range []bool{false, true} {
+					all = append(all, configuration{terminal: terminal, logs: logs, runbook: runbook, actuator: actuator})
+				}
 			}
 		}
 	}

@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kloudview/kloudview/apps/agent/internal/actuator"
 )
 
 type Config struct {
@@ -36,6 +38,12 @@ type Config struct {
 	// off, because on that connection anyone on the path can read the agent's
 	// credential and hand it commands or a binary.
 	AllowInsecureHTTP bool
+	// ActuatorSocket is where the privileged helper listens. It is settable
+	// only so a test can point at a socket of its own; what it may do is
+	// decided by a root-owned file on the host, not by this, so pointing the
+	// agent somewhere else gains nothing -- a socket the agent could stand up
+	// itself would answer with no privilege at all.
+	ActuatorSocket string
 }
 
 func Load() Config {
@@ -62,7 +70,7 @@ func Load() Config {
 	if err != nil || ledgerMax < 0 {
 		ledgerMax = 2000
 	}
-	return Config{SpoolMaxBytes: spoolMB << 20, RunbookLedgerMax: ledgerMax, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false"), ServerCAPath: strings.TrimSpace(os.Getenv("KLOUDVIEW_SERVER_CA")), AllowInsecureHTTP: strings.EqualFold(os.Getenv("KLOUDVIEW_ALLOW_INSECURE_HTTP"), "true")}
+	return Config{SpoolMaxBytes: spoolMB << 20, RunbookLedgerMax: ledgerMax, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false"), ServerCAPath: strings.TrimSpace(os.Getenv("KLOUDVIEW_SERVER_CA")), AllowInsecureHTTP: strings.EqualFold(os.Getenv("KLOUDVIEW_ALLOW_INSECURE_HTTP"), "true"), ActuatorSocket: getenv("KLOUDVIEW_ACTUATOR_SOCKET", actuator.SocketPath)}
 }
 
 func getenv(key, fallback string) string {

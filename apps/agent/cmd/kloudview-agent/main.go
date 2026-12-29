@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/kloudview/kloudview/apps/agent/internal/actuator"
 	"github.com/kloudview/kloudview/apps/agent/internal/client"
 	"github.com/kloudview/kloudview/apps/agent/internal/config"
 	"github.com/kloudview/kloudview/apps/agent/internal/executor"
@@ -33,6 +34,14 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "--version" {
 		fmt.Println(version)
 		return
+	}
+	// The privileged helper. This is the same binary: the installer copies it
+	// to a root-owned path the agent account cannot write and runs it from a
+	// root-owned unit, which is why the agent's self-update cannot replace it.
+	// Nothing below this line runs in that process, and nothing in that
+	// process talks to the server.
+	if len(os.Args) > 1 && os.Args[1] == "actuator" {
+		os.Exit(actuator.Main(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	cfg := config.Load()
 	// Before anything reaches the network: who the server is, and whether this
@@ -74,8 +83,21 @@ func main() {
 	// The ledger opens before the first report: whether it is open decides a
 	// capability, and the capability travels with the enrollment.
 	book := openLedger(cfg)
-	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled, trust).WithRunbookLedger(book != nil)
-	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
+	// Whether this host has a privileged helper decides a capability too, and
+	// so decides whether the server will send it a procedure that needs one.
+	// A host without it is refused before a run starts, with what to install.
+	helper := actuator.NewClient(cfg.ActuatorSocket)
+	installed := helper.Installed()
+	if !installed {
+		helper = nil
+		slog.Info("no actuator on this host; procedures that stop a service, promote a standby or move an address will be refused before they start",
+			"socket", cfg.ActuatorSocket, "install", "reinstall the agent with --actuator")
+	} else {
+		slog.Info("actuator found", "socket", cfg.ActuatorSocket)
+	}
+	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled, trust).
+		WithRunbookLedger(book != nil).WithActuator(installed)
+	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser).WithActuator(helper)
 	collector := metrics.NewCollector()
 	agentID, nodeID := establishIdentity(ctx, api, host, cfg)
 	if cfg.TerminalEnabled {

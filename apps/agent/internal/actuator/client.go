@@ -1,0 +1,163 @@
+package actuator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"sort"
+	"strings"
+	"time"
+)
+
+// The agent's side of the socket.
+//
+// The agent holds no privilege of its own: it asks, and it is told what
+// happened. Everything it can ask for is in /etc/kloudview/actions.json, which
+// it cannot read and cannot write, so what this client can do is decided by a
+// file on the host and not by anything the agent or the server holds.
+
+// DialTimeout bounds opening the socket. A socket activation that does not
+// come up is a configuration problem on the host, answered quickly rather than
+// waited out inside a recovery step.
+const DialTimeout = 10 * time.Second
+
+// ClientTimeout bounds one request end to end. It is longer than the engine's
+// own step limit on purpose: a promote waits for a cluster to accept writes,
+// and the actuator answering late is better than the agent giving up on an
+// action that is still under way.
+const ClientTimeout = 5 * time.Minute
+
+// Unknown is what the agent reports when the actuator says the host may or may
+// not carry the change. It travels to the server as an outcome nobody knows,
+// which is a step a person looks at rather than one anything retries.
+type Unknown struct{ Detail string }
+
+func (u Unknown) Error() string { return u.Detail }
+
+// Client asks one host's actuator to do something.
+type Client struct {
+	socket string
+	// dial is a seam for tests. Nil dials the real socket.
+	dial func(ctx context.Context) (net.Conn, error)
+}
+
+// NewClient points at a socket. The default is the one the installer creates.
+func NewClient(socket string) *Client {
+	if socket == "" {
+		socket = SocketPath
+	}
+	return &Client{socket: socket}
+}
+
+// Installed reports whether this host has an actuator to ask. It is what
+// decides the agent's "actuator" capability, and so what decides whether the
+// server will send this host a procedure that needs one. A stat and not a
+// handshake: a handshake at every agent start would write a line into the
+// host's journal for every restart of the agent, and what the capability
+// claims is that the socket is there, which is exactly what this reads.
+func (c *Client) Installed() bool {
+	info, err := os.Lstat(c.socket)
+	if err != nil {
+		return false
+	}
+	return info.Mode()&fs.ModeSocket != 0
+}
+
+// Act sends one action and returns the result as the agent reports it: the
+// facts as a compact object, and an error for anything that is not a success.
+//
+// A refusal and a failure both come back as errors, because from the engine's
+// point of view the step did not do what it said. Which it was is in the text,
+// and the facts travel either way: a fence that did not hold has to be able to
+// say what is still alive.
+func (c *Client) Act(ctx context.Context, request Request) (string, error) {
+	request.Protocol = Protocol
+	answer, err := c.send(ctx, request)
+	if err != nil {
+		return "", err
+	}
+	result := formatFacts(answer)
+	switch answer.Status {
+	case StatusSucceeded:
+		return result, nil
+	case StatusUnknown:
+		return result, Unknown{Detail: answer.Reason}
+	case StatusRefused:
+		return result, fmt.Errorf("the actuator on this host refused it: %s", answer.Reason)
+	case StatusFailed:
+		return result, errors.New(answer.Reason)
+	default:
+		return result, fmt.Errorf("the actuator answered with a status this agent does not read: %q", clip(answer.Status))
+	}
+}
+
+func (c *Client) send(ctx context.Context, request Request) (Response, error) {
+	ctx, cancel := context.WithTimeout(ctx, ClientTimeout)
+	defer cancel()
+	conn, err := c.open(ctx)
+	if err != nil {
+		return Response{}, fmt.Errorf("the actuator on this host could not be reached at %s, so nothing was done: %w", c.socket, err)
+	}
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return Response{}, err
+	}
+	if _, err := conn.Write(append(raw, '\n')); err != nil {
+		return Response{}, fmt.Errorf("the request could not be sent to the actuator: %w", err)
+	}
+	var answer Response
+	if err := json.NewDecoder(conn).Decode(&answer); err != nil {
+		// The request went out and no answer came back. The host may already
+		// carry the change, and the actuator's own record is what will say so
+		// when the step is delivered again.
+		return Response{}, Unknown{Detail: fmt.Sprintf(
+			"this agent sent %s to the actuator and read no answer back (%v), so the host may or may not carry the change; the actuator's own record is what decides if this step arrives again",
+			request.Action, err)}
+	}
+	if answer.Protocol != Protocol {
+		return Response{}, fmt.Errorf("the actuator speaks protocol %d and this agent speaks %d; reinstall the actuator with the agent installer so the two match", answer.Protocol, Protocol)
+	}
+	return answer, nil
+}
+
+func (c *Client) open(ctx context.Context) (net.Conn, error) {
+	if c.dial != nil {
+		return c.dial(ctx)
+	}
+	dialer := net.Dialer{Timeout: DialTimeout}
+	return dialer.DialContext(ctx, "unix", c.socket)
+}
+
+// formatFacts is the result line the engine keeps and the console shows. Sorted
+// so the same answer reads the same way twice, and compact because a step's
+// result is read in a timeline.
+func formatFacts(answer Response) string {
+	if len(answer.Facts) == 0 {
+		if answer.Repeat {
+			return "answered from the actuator's own record; nothing on this host moved"
+		}
+		return ""
+	}
+	keys := make([]string, 0, len(answer.Facts))
+	for key := range answer.Facts {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys)+1)
+	for _, key := range keys {
+		parts = append(parts, key+"="+answer.Facts[key])
+	}
+	line := strings.Join(parts, " ")
+	if answer.Repeat {
+		line += " (answered from the actuator's own record; nothing on this host moved)"
+	}
+	return line
+}
