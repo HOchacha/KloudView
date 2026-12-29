@@ -35,15 +35,9 @@ import (
 // anything has happened, and again inside the step, because a run reaching the
 // engine by any other road must not be the exception.
 var serverStepGrants = map[string]string{
-	ServerStepPowerFenceGrant: powerFencingFence,
-	ServerStepAttestedGrant:   powerFencingRead,
+	domain.ServerStepPowerFence:    powerFencingFence,
+	domain.ServerStepFenceAttested: powerFencingRead,
 }
-
-// The two keys above, named so the map reads as the pairing it is.
-const (
-	ServerStepPowerFenceGrant = domain.ServerStepPowerFence
-	ServerStepAttestedGrant   = domain.ServerStepFenceAttested
-)
 
 // serverStepsRefused is why a person may not ask for this procedure, empty
 // where they may. Every server step the procedure holds is checked against the
