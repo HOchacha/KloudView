@@ -86,8 +86,8 @@ func (l protectionList) node(nodeID string) (protectionItem, bool) {
 	return protectionItem{}, false
 }
 
-// protectionFixture is a server with one node whose agent reads protection.
-type protectionFixture struct {
+// evidenceFixture is a server with one node whose agent reads protection.
+type evidenceFixture struct {
 	t       *testing.T
 	memory  *store.Memory
 	server  *Server
@@ -96,18 +96,18 @@ type protectionFixture struct {
 	nodeID  string
 }
 
-func newProtectionFixture(t *testing.T) *protectionFixture {
+func newEvidenceFixture(t *testing.T) *evidenceFixture {
 	t.Helper()
 	memory := store.NewMemory()
 	server := New(memory, "test-token", "")
-	f := &protectionFixture{t: t, memory: memory, server: server, handler: server.Handler()}
+	f := &evidenceFixture{t: t, memory: memory, server: server, handler: server.Handler()}
 	f.agent = f.enrol("node-01", `["inventory","protection"]`)
 	f.nodeID = f.agent.Agent.NodeID
 	return f
 }
 
 // enrol brings up an agent, advertising the capabilities given.
-func (f *protectionFixture) enrol(hostname, capabilities string) enrollResponse {
+func (f *evidenceFixture) enrol(hostname, capabilities string) enrollResponse {
 	f.t.Helper()
 	body := `{"token":"test-token","hostname":"` + hostname + `","version":"0.1.0","protocolVersion":"1","capabilities":` + capabilities + `}`
 	recorder := httptest.NewRecorder()
@@ -123,7 +123,7 @@ func (f *protectionFixture) enrol(hostname, capabilities string) enrollResponse 
 }
 
 // post sends one body to an agent's protection route as that agent.
-func (f *protectionFixture) post(agent enrollResponse, body string) *httptest.ResponseRecorder {
+func (f *evidenceFixture) post(agent enrollResponse, body string) *httptest.ResponseRecorder {
 	f.t.Helper()
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+agent.Agent.ID+"/protection", strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+agent.Credential)
@@ -133,7 +133,7 @@ func (f *protectionFixture) post(agent enrollResponse, body string) *httptest.Re
 }
 
 // report sends one report of f's node and insists it was accepted.
-func (f *protectionFixture) report(report string) protectionAnswer {
+func (f *evidenceFixture) report(report string) protectionAnswer {
 	f.t.Helper()
 	recorder := f.post(f.agent, `{"nodeId":"`+f.nodeID+`","report":`+report+`}`)
 	if recorder.Code != http.StatusAccepted {
@@ -151,7 +151,7 @@ func (f *protectionFixture) report(report string) protectionAnswer {
 
 // read is the protection route as a subject with a scope: "admin" plain, or
 // "reader /site" to ask within one scope path.
-func (f *protectionFixture) read(subject, query string) *httptest.ResponseRecorder {
+func (f *evidenceFixture) read(subject, query string) *httptest.ResponseRecorder {
 	f.t.Helper()
 	name, scope, _ := strings.Cut(subject, " ")
 	request := httptest.NewRequest(http.MethodGet, "/api/v1/protection"+query, nil)
@@ -164,7 +164,7 @@ func (f *protectionFixture) read(subject, query string) *httptest.ResponseRecord
 	return recorder
 }
 
-func (f *protectionFixture) list(query string) protectionList {
+func (f *evidenceFixture) list(query string) protectionList {
 	f.t.Helper()
 	recorder := f.read("admin", query)
 	if recorder.Code != http.StatusOK {
@@ -181,7 +181,7 @@ func (f *protectionFixture) list(query string) protectionList {
 // it read it, and how long the node has been in that state. The whole report
 // comes back as it was sent, because the evidence is the answer.
 func TestAProtectionReportComesBackAsItWasSent(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	observedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	answer := f.report(aProtectionReport(observedAt, "on", 42, "0/3000000"))
 
@@ -239,7 +239,7 @@ func TestAProtectionReportComesBackAsItWasSent(t *testing.T) {
 // rather than resetting on every report. A reading that does differ moves it,
 // and to its own arrival time.
 func TestSinceMovesOnlyWhenTheStateMoves(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	start := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
 
 	first := f.report(aProtectionReport(start, "on", 40, "0/3000000"))
@@ -276,7 +276,7 @@ func TestSinceMovesOnlyWhenTheStateMoves(t *testing.T) {
 // and roll the evidence backwards: the node would read as having changed twice
 // and "since" would say the newest state began before it did.
 func TestADelayedReportDoesNotRollTheEvidenceBackwards(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	start := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
 
 	stale := aProtectionReport(start, "on", 40, "0/3000000")
@@ -303,7 +303,7 @@ func TestADelayedReportDoesNotRollTheEvidenceBackwards(t *testing.T) {
 // would be evidence with a hole in it that nothing names. Each refusal leaves
 // what the server already holds exactly as it was.
 func TestABadReportIsRefusedWholeAndChangesNothing(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	observedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
 	good := f.report(aProtectionReport(observedAt, "on", 42, "0/3000000"))
 
@@ -346,7 +346,7 @@ func TestABadReportIsRefusedWholeAndChangesNothing(t *testing.T) {
 // A report past the cap is refused rather than truncated: half a report is a
 // different state from the one the node is in.
 func TestAProtectionBodyPastTheCapIsRefused(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	observedAt := time.Now().UTC().Truncate(time.Second)
 	f.report(aProtectionReport(observedAt, "on", 42, "0/3000000"))
 
@@ -366,7 +366,7 @@ func TestAProtectionBodyPastTheCapIsRefused(t *testing.T) {
 // A node is evidence about one agent's host. An agent reporting another
 // agent's node would be writing evidence it never read.
 func TestAProtectionReportOnlyComesFromTheAgentThatManagesTheNode(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	other := f.enrol("node-02", `["inventory","protection"]`)
 	report := aProtectionReport(time.Now().UTC(), "on", 42, "0/3000000")
 
@@ -386,7 +386,7 @@ func TestAProtectionReportOnlyComesFromTheAgentThatManagesTheNode(t *testing.T) 
 
 // An unenrolled caller cannot write evidence at all.
 func TestTheProtectionRouteNeedsAnAgentCredential(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	body := `{"nodeId":"` + f.nodeID + `","report":` + aProtectionReport(time.Now().UTC(), "on", 42, "0/3000000") + `}`
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/protection", strings.NewReader(body))
 	recorder := httptest.NewRecorder()
@@ -401,7 +401,7 @@ func TestTheProtectionRouteNeedsAnAgentCredential(t *testing.T) {
 // read protection says so in one word, and one that reads it and has not
 // reported yet says something different.
 func TestANodeNobodyReadsIsNotANodeWithNothingToProtect(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	old := f.enrol("node-02", `["inventory"]`)
 	reading := f.enrol("node-03", `["inventory","protection"]`)
 	f.report(aProtectionReport(time.Now().UTC(), "on", 42, "0/3000000"))
@@ -432,7 +432,7 @@ func TestANodeNobodyReadsIsNotANodeWithNothingToProtect(t *testing.T) {
 
 // One node at a time, for the console's node page.
 func TestTheProtectionReadFiltersToOneNode(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	other := f.enrol("node-02", `["inventory","protection"]`)
 	f.report(aProtectionReport(time.Now().UTC(), "on", 42, "0/3000000"))
 
@@ -456,7 +456,7 @@ func TestTheProtectionReadFiltersToOneNode(t *testing.T) {
 // admits and is refused the ones it does not, rather than reading an empty
 // report of a node they may not see.
 func TestProtectionIsScopedPerNode(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	other := f.enrol("node-02", `["inventory","protection"]`)
 	f.report(aProtectionReport(time.Now().UTC(), "on", 42, "0/3000000"))
 
@@ -485,7 +485,7 @@ func TestProtectionIsScopedPerNode(t *testing.T) {
 // An agent that reads no protection at all keeps working exactly as it did:
 // nothing added here may make its heartbeat or its inventory fail.
 func TestAnAgentThatReportsNoProtectionKeepsWorking(t *testing.T) {
-	f := newProtectionFixture(t)
+	f := newEvidenceFixture(t)
 	old := f.enrol("node-02", `["inventory"]`)
 
 	asAgent := func(path, body string) *httptest.ResponseRecorder {
@@ -526,7 +526,7 @@ func TestSinceMovesOnlyWhenTheStateMovesOnADatabaseServer(t *testing.T) {
 
 	memory := store.NewMemory()
 	server := New(memory, "test-token", "").WithProtection(database.Protection())
-	f := &protectionFixture{t: t, memory: memory, server: server, handler: server.Handler()}
+	f := &evidenceFixture{t: t, memory: memory, server: server, handler: server.Handler()}
 	f.agent = f.enrol("node-01", `["inventory","protection"]`)
 	f.nodeID = f.agent.Agent.NodeID
 
