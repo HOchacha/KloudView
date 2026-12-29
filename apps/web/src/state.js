@@ -21,6 +21,12 @@ export const state = {
   resourceMetrics: [],
   // What the selected node's rules watch on it: { items, observedAt }.
   resourceWatches: { items: [], observedAt: null },
+  // What the selected node runs, as its agent discovered it:
+  // { resourceId, items, observedAt, status, truncated }. Only status "ok" is
+  // an answer; with any other status, or none at all because nothing has been
+  // read yet, the services table falls back to the units in the last
+  // inventory and says why.
+  resourceServices: { items: [], observedAt: null, status: "", truncated: false },
   detailTab: "summary",
   agentTab: "hardware",
   subFilter: "",
@@ -168,6 +174,9 @@ export const state = {
   auth: { authenticated: false },
   liveUsers: [],
   liveTeams: [],
+  // Sites: where nodes are, and which site recovers for which. Needs its read
+  // permission; an identity without it sees none rather than an error.
+  liveSites: [],
   // Timeline entries from before the incident was declared are folded away:
   // the default question is "what have we done about this", and the evidence
   // from before is one click behind it.

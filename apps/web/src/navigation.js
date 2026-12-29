@@ -10,6 +10,7 @@ export const nav = [
   { label: "Infrastructure" },
   { page: "infra-map", icon: "infra", name: "Infrastructure Map" },
   { page: "infrastructure", icon: "inventory", name: "Resources" },
+  { page: "sites", icon: "groups", name: "Sites" },
   { page: "utilization", icon: "activity", name: "Utilization" },
   { page: "logs", icon: "audit", name: "Logs" },
   { page: "fleet", icon: "fleet", name: "Agents" },
