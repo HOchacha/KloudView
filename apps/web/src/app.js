@@ -3951,6 +3951,8 @@ const READINESS_REASONS = {
   "evidence.source-not-reported":
     "This group names something that protects it, and the node reported nothing about it",
   "evidence.source-unreadable": "The node could not read what this protection source did",
+  "evidence.source-errored":
+    "The tool listed this source's copies and reported an error about the repository itself alongside them",
   "evidence.services-unreadable":
     "What this node runs could not be read, so what is covered is unknown",
   // The same sentence the protection group page shows for a pinned version
@@ -3968,6 +3970,8 @@ const READINESS_REASONS = {
   "coverage.member-missing": "This group names a service the node does not report",
   "coverage.replica-only":
     "Only a replica covers this service, and a replica copies a deletion as fast as it copies anything else",
+  "coverage.nothing-to-check":
+    "No member of this group names a data path, a configuration path or a database, so there was nothing to check for cover",
   "coverage.source-other":
     "The only thing covering this service is outside KloudView, so nothing here can read whether it worked",
   "freshness.no-rpo":
@@ -3978,6 +3982,10 @@ const READINESS_REASONS = {
     "The newest thing this service could be recovered from is older than this group allows",
   "freshness.archive-off":
     "This database is not keeping its write-ahead log, so between copies there is no moment to go back to",
+  "freshness.archive-stalled":
+    "WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike",
+  "freshness.point-in-future":
+    "The newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is",
   "freshness.archive-failing":
     "This database's write-ahead log is failing to archive, so the moments between copies are being lost",
   "freshness.no-point-in-time":
@@ -3988,6 +3996,14 @@ const READINESS_REASONS = {
   "integrity.verification-stale":
     "The newest copy of this source that was read back was read back longer ago than a copy should go unverified",
   "integrity.latest-failed": "The newest copy of this source failed its own check",
+  "integrity.no-copies":
+    "This source was read and holds no copies at all, so there is nothing whose soundness could be checked",
+  "integrity.verification-failed":
+    "A copy of this source was read back, the read-back failed, and no copy of it has ever been read back successfully",
+  "integrity.size-unknown":
+    "The newest usable copy of this source reports no size, so nothing says whether it holds as much as the copies before it",
+  "integrity.size-history-truncated":
+    "This source holds more copies than the agent reported, so the earlier sizes needed to judge the newest one may be among those left out",
   "integrity.size-drop": "The newest copy is far smaller than the copies before it",
   "copy.undated":
     "A copy of this source does not say when it finished, so it cannot be counted as a recovery point",
@@ -4012,6 +4028,8 @@ const READINESS_REASONS = {
   "replica.absent": "The primary reports no standby by this name",
   "location.off-server-unknown":
     "Every usable copy of this service is on the server that runs it, and nothing says a copy is kept anywhere else",
+  "location.member-site-unknown":
+    "Nothing records which site this member is at, so nothing can say any copy of it is kept at another one",
   "location.off-site-unknown":
     "Nothing says a copy of this service is kept at another site",
   "location.same-site":
@@ -4035,6 +4053,8 @@ const READINESS_NEXT_STEPS = {
     "Fix the protection declaration file on this node so it can be read.",
   "evidence.source-not-reported":
     "Check the tool named here runs on this node and records what it did.",
+  "evidence.source-errored":
+    "Read the error the tool reported. A repository that lists copies and reports a problem is reporting a problem: the list is not an answer to it.",
   "evidence.source-unreadable":
     "Read the reason below on the node, and make this source readable.",
   "evidence.services-unreadable":
@@ -4053,6 +4073,8 @@ const READINESS_NEXT_STEPS = {
     "Check this service still exists on the node, or take it out of the group.",
   "coverage.replica-only":
     "Add a backup of this service, so there is a copy a deletion does not reach.",
+  "coverage.nothing-to-check":
+    "Check that this group holds the members you meant it to, and that their services report their paths. An answer about cover means nothing until something is there to cover.",
   "coverage.source-other":
     "Record how this cover is checked, or add one KloudView can read.",
   "freshness.no-rpo": "Set this group's recovery point.",
@@ -4061,6 +4083,10 @@ const READINESS_NEXT_STEPS = {
   "freshness.over-rpo":
     "Copy this service's data more often, or loosen the group's recovery point to what is actually met.",
   "freshness.archive-off": "Turn on write-ahead log archiving for this database.",
+  "freshness.archive-stalled":
+    "Check that archive_command still completes, and compare against whether anything has been written to this database. Setting archive_timeout makes an idle primary archive anyway, which is what tells the two apart.",
+  "freshness.point-in-future":
+    "Fix the clock on the node that wrote this copy, or on this server. A recovery point dated ahead of now is inside every objective by arithmetic and tells you nothing.",
   "freshness.archive-failing": "Read the archive command's own error on the node, and fix it.",
   "freshness.no-point-in-time":
     "Check write-ahead log archiving is working on this database and is reported here.",
@@ -4071,6 +4097,14 @@ const READINESS_NEXT_STEPS = {
     "Verify a copy of this source again and record the result. A copy that restored a year ago is not evidence that today's copy restores.",
   "integrity.latest-failed":
     "Read this source's own log on the node, and make a copy that passes.",
+  "integrity.no-copies":
+    "Find out why this repository is empty. Whether its copies would restore is a question with no answer here, and the freshness of this group says what the emptiness costs.",
+  "integrity.verification-failed":
+    "Treat this repository as holding nothing you can restore until a read-back of it passes. A failed verification is the tool telling you the copy does not restore, which is worse news than never having tried.",
+  "integrity.size-unknown":
+    "Check why the tool reports no size for this copy. A copy of unknown size cannot be compared against the ones before it, which is how a backup that silently stopped including something is caught.",
+  "integrity.size-history-truncated":
+    "Reduce the retention this source reports, or read the repository directly, if you need the size comparison. This is a limit of what was read, not a finding about the repository.",
   "integrity.size-drop":
     "Check what this source copied, and whether it is still copying everything.",
   "copy.undated": "Check this source records when each copy finished.",
@@ -4092,6 +4126,8 @@ const READINESS_NEXT_STEPS = {
   "replica.absent":
     "Check this standby's name on the primary, and record it as the primary names it.",
   "location.off-server-unknown": "Keep a copy off this server, and record where it is kept.",
+  "location.member-site-unknown":
+    "Record the site of this member's node, and the group's primary site. Until one of them is known, a copy that names its own site cannot be compared against anything.",
   "location.off-site-unknown": "Keep a copy at another site, and record where it is kept.",
   "location.same-site":
     "Keep a copy at a site the same disaster would not reach, and record where it is kept.",

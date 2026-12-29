@@ -2342,6 +2342,42 @@ export const ko = {
   "A copy of this source does not say when it finished, so it cannot be counted as a recovery point":
     "이 보호 수단의 사본에 끝난 시각이 없어, 복구 시점으로 셀 수 없습니다",
   "A copy of this source failed": "이 보호 수단의 사본 생성이 실패했습니다",
+  "No member of this group names a data path, a configuration path or a database, so there was nothing to check for cover":
+    "이 그룹의 어떤 구성원도 데이터 경로, 설정 경로, 데이터베이스를 지정하지 않아, 보호 범위를 확인할 대상 자체가 없었습니다",
+  "Check that this group holds the members you meant it to, and that their services report their paths. An answer about cover means nothing until something is there to cover.":
+    "이 그룹에 의도한 구성원이 들어 있는지, 그리고 해당 서비스가 경로를 보고하는지 확인하세요. 보호할 대상이 있어야 보호 범위에 대한 답도 의미가 있습니다.",
+  "The tool listed this source's copies and reported an error about the repository itself alongside them":
+    "도구가 이 보호 수단의 사본 목록을 제시하면서, 저장소 자체에 대한 오류도 함께 보고했습니다",
+  "Read the error the tool reported. A repository that lists copies and reports a problem is reporting a problem: the list is not an answer to it.":
+    "도구가 보고한 오류를 확인하세요. 사본 목록을 제시하면서 문제도 함께 보고하는 저장소는 문제를 보고하고 있는 것이며, 목록이 그 문제에 대한 답은 아닙니다.",
+  "WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike":
+    "WAL 아카이빙이 켜져 있으나 이 그룹이 허용하는 기간보다 오래 아카이브된 세그먼트가 기록되지 않았으며, 이는 아카이버가 멈춘 경우와 아무도 기록하지 않은 데이터베이스가 똑같이 보이는 상태입니다",
+  "Check that archive_command still completes, and compare against whether anything has been written to this database. Setting archive_timeout makes an idle primary archive anyway, which is what tells the two apart.":
+    "archive_command 가 여전히 정상 완료되는지 확인하고, 이 데이터베이스에 기록된 내용이 있는지와 함께 비교하세요. archive_timeout 을 설정하면 유휴 상태의 주 서버도 아카이빙을 수행하므로, 이것이 둘을 구분하는 방법입니다.",
+  "The newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is":
+    "이 구성원의 가장 최근 복구 시점이 미래로 기록되어 있어, 실제 최신 복구 시점이 얼마나 오래되었는지는 여기서 알 수 없습니다",
+  "Fix the clock on the node that wrote this copy, or on this server. A recovery point dated ahead of now is inside every objective by arithmetic and tells you nothing.":
+    "이 사본을 기록한 노드 또는 이 서버의 시각을 바로잡으세요. 현재보다 앞선 시점으로 기록된 복구 시점은 계산상 모든 목표를 만족하므로 아무것도 말해 주지 않습니다.",
+  "This source was read and holds no copies at all, so there is nothing whose soundness could be checked":
+    "이 보호 수단은 읽혔으나 사본을 하나도 갖고 있지 않아, 건전성을 확인할 대상이 없습니다",
+  "Find out why this repository is empty. Whether its copies would restore is a question with no answer here, and the freshness of this group says what the emptiness costs.":
+    "이 저장소가 비어 있는 이유를 확인하세요. 사본이 복원되는지는 여기서 답할 수 없는 질문이며, 비어 있다는 사실의 대가는 이 그룹의 최신성 항목이 말해 줍니다.",
+  "A copy of this source was read back, the read-back failed, and no copy of it has ever been read back successfully":
+    "이 보호 수단의 사본을 되읽어 검증했으나 실패했고, 되읽기에 성공한 사본이 한 번도 없습니다",
+  "Treat this repository as holding nothing you can restore until a read-back of it passes. A failed verification is the tool telling you the copy does not restore, which is worse news than never having tried.":
+    "되읽기 검증에 성공할 때까지 이 저장소에는 복원 가능한 것이 없다고 보십시오. 검증 실패는 해당 사본이 복원되지 않는다는 도구의 통보이며, 한 번도 시도하지 않은 것보다 나쁜 소식입니다.",
+  "The newest usable copy of this source reports no size, so nothing says whether it holds as much as the copies before it":
+    "이 보호 수단에서 사용 가능한 최신 사본이 크기를 보고하지 않아, 이전 사본들만큼의 내용을 담고 있는지 알 수 없습니다",
+  "Check why the tool reports no size for this copy. A copy of unknown size cannot be compared against the ones before it, which is how a backup that silently stopped including something is caught.":
+    "도구가 이 사본의 크기를 보고하지 않는 이유를 확인하세요. 크기를 알 수 없는 사본은 이전 사본들과 비교할 수 없으며, 그 비교가 백업이 조용히 일부를 빠뜨리기 시작한 것을 잡아내는 방법입니다.",
+  "This source holds more copies than the agent reported, so the earlier sizes needed to judge the newest one may be among those left out":
+    "이 보호 수단은 에이전트가 보고한 것보다 많은 사본을 갖고 있어, 최신 사본을 판단하는 데 필요한 이전 크기들이 누락된 쪽에 있을 수 있습니다",
+  "Reduce the retention this source reports, or read the repository directly, if you need the size comparison. This is a limit of what was read, not a finding about the repository.":
+    "크기 비교가 필요하다면 이 보호 수단이 보고하는 보존 개수를 줄이거나, 저장소를 직접 확인하세요. 이는 읽어 온 범위의 한계이지 저장소에 대한 판정이 아닙니다.",
+  "Nothing records which site this member is at, so nothing can say any copy of it is kept at another one":
+    "이 구성원이 어느 사이트에 있는지 기록되어 있지 않아, 그 사본이 다른 사이트에 보관되어 있다고 말할 근거가 없습니다",
+  "Record the site of this member's node, and the group's primary site. Until one of them is known, a copy that names its own site cannot be compared against anything.":
+    "이 구성원 노드의 사이트와 그룹의 주 사이트를 기록하세요. 둘 중 하나라도 알기 전에는, 사본이 밝힌 사이트를 비교할 대상이 없습니다.",
   "The tool recorded an error against this copy, whatever it recorded as its result":
     "결과값과 무관하게, 도구가 이 사본에 오류를 기록했습니다",
   "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.":
