@@ -637,6 +637,12 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{generalRule("제19조제4항"), nist209("RA-SS-R8")},
 	},
 	{
+		Code: "copy.errored", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
+		Summary:  "the tool recorded an error against this copy, whatever it recorded as its result",
+		NextStep: "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
 		Code: "copy.result-unrecognised", Item: ItemIntegrity, Verdict: ReadinessUnknown,
 		Summary:  "a copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
 		NextStep: "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. A backup tool's own word is yours to choose, and this product reads these.",
@@ -1114,6 +1120,16 @@ const (
 	copyResultUnrecognised = "unrecognised"
 )
 
+// errorWords carries the tool's own error into a sentence a person reads. It is
+// sanitized and capped by the agent before it leaves the node, so it travels
+// into the finding as the tool wrote it.
+func errorWords(reported string) string {
+	if reported == "" {
+		return ""
+	}
+	return ", and the tool reported: " + reported
+}
+
 // readCopyResult reads the tool's own word for a copy, case ignored and spaces
 // trimmed, as the contract says to compare it.
 func readCopyResult(result string) string {
@@ -1311,13 +1327,40 @@ func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBac
 					copied.ID, read.source.Name), nil, evidence)
 			keep = false
 		}
-		switch readCopyResult(copied.Result) {
-		case copyResultFailed:
+		// What the tool said about this copy, read from two fields that can
+		// disagree. The result word is the tool's verdict and the error is its
+		// own error channel, and a copy carrying an error is not evidence of a
+		// recovery whatever its result says: a result file that says succeeded
+		// and carries an error string is contradictory evidence, and the only
+		// safe reading of a contradiction is that the error wins.
+		//
+		// This is not a corner. pgBackRest sets no result on any copy and
+		// reports a copy's trouble in its error field alone, so for the
+		// flagship backup tool the error is the only thing that ever says a
+		// copy went wrong.
+		result := readCopyResult(copied.Result)
+		switch {
+		case result == copyResultFailed:
+			// copy.failed and copy.errored are the same news -- the tool says
+			// this copy went wrong -- so only the tool's own verdict is
+			// reported, carrying the error text it came with.
 			e.add("copy.failed", subject,
-				fmt.Sprintf("the tool recorded copy %s of %s as %q", copied.ID, read.source.Name, copied.Result),
+				fmt.Sprintf("the tool recorded copy %s of %s as %q%s",
+					copied.ID, read.source.Name, copied.Result, errorWords(copied.Error)),
 				nil, evidence)
 			keep = false
-		case copyResultUnrecognised:
+		case copied.Error != "":
+			e.add("copy.errored", subject,
+				fmt.Sprintf("the tool recorded an error against copy %s of %s%s",
+					copied.ID, read.source.Name, errorWords(copied.Error)),
+				nil, evidence)
+			keep = false
+		}
+		// Whether the result is a word this product reads is a different
+		// question from whether the tool reported an error, and it asks the
+		// operator for a different thing, so it is reported beside the error
+		// rather than instead of it.
+		if result == copyResultUnrecognised {
 			e.add("copy.result-unrecognised", subject,
 				fmt.Sprintf("the tool recorded copy %s of %s as %q, which is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
 					copied.ID, read.source.Name, copied.Result),
@@ -1466,6 +1509,15 @@ func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeSt
 	if standby.PendingReplayBytes == nil {
 		// Connected, and nothing said how far behind. That is neither current
 		// nor behind, and the difference matters too much to guess at.
+		replica.unknown = true
+		return replica
+	}
+	if standby.ReplayPaused {
+		// A standby with replay paused is deliberately not applying what it
+		// receives, so "everything received has been applied" is not true of
+		// it however few bytes are waiting. Pause an idle primary's standby
+		// and it reports zero pending for as long as the primary stays idle,
+		// which is the same reading as a byte-for-byte current one.
 		replica.unknown = true
 		return replica
 	}

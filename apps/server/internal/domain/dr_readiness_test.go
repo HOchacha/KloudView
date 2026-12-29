@@ -1303,6 +1303,100 @@ func TestReadinessACopyWithNoResultIsTheNormalCaseForTheRealTools(t *testing.T) 
 	}
 }
 
+// pgBackRest sets no result on any copy and reports a copy's trouble in its
+// own error field alone, so for the flagship backup tool the error is the only
+// thing that ever says a copy went wrong. A copy carrying one is not evidence
+// of a recovery.
+func TestReadinessACopyTheToolRecordedAnErrorAgainstIsNotEvidence(t *testing.T) {
+	in := readinessWithCopyResult("")
+	backup := in.Evidence[readyBackup].Report
+	backup.Report.Backups[0].Copies[0].Error = "pgbackrest recorded an error in this backup"
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "copy.errored")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a copy the tool recorded an error against is %q, want needs-work", finding.Verdict)
+	}
+	if !strings.Contains(finding.Reason, "pgbackrest recorded an error in this backup") {
+		t.Fatalf("the reason does not carry the tool's own error: %q", finding.Reason)
+	}
+	if !strings.Contains(finding.Subject, "20261229-110000F") {
+		t.Fatalf("the finding does not name the copy it is about: %q", finding.Subject)
+	}
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatalf("a copy with an error against it was still counted as a recovery point:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+
+	// The error wins over the result. A copy that says it succeeded and
+	// carries an error is contradictory evidence, and the only safe reading of
+	// a contradiction is the one that does not promise a recovery.
+	contradictory := readinessWithCopyResult("succeeded")
+	report := contradictory.Evidence[readyBackup].Report
+	report.Report.Backups[0].Copies[0].Error = "checksum mismatch on 3 files"
+	if !readinessHas(EvaluateReadiness(contradictory), EventServerFailure, "copy.errored") {
+		t.Fatal("a copy that claimed success and carried an error was read as a copy that worked")
+	}
+
+	// A copy the tool itself called failed is not reported twice. The result
+	// word and the error are the same news there, so the tool's own verdict is
+	// what is reported, carrying the error it came with.
+	both := readinessWithCopyResult("failed")
+	report = both.Evidence[readyBackup].Report
+	report.Report.Backups[0].Copies[0].Error = "repository is full"
+	failed := EvaluateReadiness(both)
+	if readinessHas(failed, EventServerFailure, "copy.errored") {
+		t.Fatal("a copy the tool called failed was reported as both failed and errored")
+	}
+	if !strings.Contains(readinessFindingOf(t, failed, EventServerFailure, "copy.failed").Reason, "repository is full") {
+		t.Fatal("the failed copy's finding dropped the error the tool reported with it")
+	}
+
+	// An unrecognised word and an error are different news asking for
+	// different things, so both are reported.
+	muddled := readinessWithCopyResult("complete")
+	report = muddled.Evidence[readyBackup].Report
+	report.Report.Backups[0].Copies[0].Error = "tar exited 2"
+	muddy := EvaluateReadiness(muddled)
+	if !readinessHas(muddy, EventServerFailure, "copy.errored") ||
+		!readinessHas(muddy, EventServerFailure, "copy.result-unrecognised") {
+		t.Fatalf("an unrecognised word with an error against it reported only one of the two:\n%s",
+			strings.Join(readinessCodes(muddy), "\n"))
+	}
+}
+
+// A standby with replay paused is deliberately not applying what it receives,
+// so it is not current however few bytes are waiting. Pause an idle primary's
+// standby and it reports zero pending for as long as the primary stays idle,
+// which is the same reading as a byte-for-byte current one.
+func TestReadinessAStandbyWithReplayPausedIsNotCurrent(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{{
+		ID: "src-standby", Kind: SourcePostgreSQLReplication, NodeID: readyBackup,
+		Name: "ledger", Paths: []string{readyDataPath, "/etc/postgresql"},
+	}}
+	primary := readyPrimaryReport(in.Now)
+	primary.Report.Backups = nil
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: primary}
+	standby := readyBackupReport(in.Now)
+	standby.Report.Databases[0].Cluster.Standby.ReplayPaused = true
+	standby.Report.Databases[0].Cluster.Standby.ReplayPausedState = "paused"
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: standby}
+
+	result := EvaluateReadiness(in)
+	for _, event := range []RecoveryEvent{EventServerFailure, EventSiteDisaster} {
+		if readinessItemOf(t, result, event, ItemFreshness).Verdict == ReadinessReady {
+			t.Fatalf("%s: freshness reads ready with a standby that is not applying what it receives", event)
+		}
+		if readinessItemOf(t, result, event, ItemLocation).Verdict == ReadinessReady {
+			t.Fatalf("%s: a paused standby was counted as a cover in another place", event)
+		}
+	}
+	if result.Verdict == ReadinessReady {
+		t.Fatal("a group whose only cover has replay paused reads ready")
+	}
+}
+
 // The server half of protectionCopyResults in docs/contracts/agent-server.json.
 // The lists are a reading of an open vocabulary rather than the vocabulary
 // itself, and they live in the contract because the script that writes a result
@@ -1959,6 +2053,16 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 	add("write a result word nobody reads", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
 			report.Report.Backups[0].Copies[0].Result = "complete"
+		})
+	})
+	add("record an error against the copy", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Error = "pgbackrest recorded an error in this backup"
+		})
+	})
+	add("pause the standby's replay", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Databases[0].Cluster.Standby.ReplayPaused = true
 		})
 	})
 	add("fail the copy", func(in *ReadinessInput) {
