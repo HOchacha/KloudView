@@ -67,6 +67,12 @@ func (s *Memory) DeleteSite(id string, expected []string) error {
 	if !sameNodes(s.siteNodesLocked(id), expected) {
 		return ErrChanged
 	}
+	// A protection group names where its services run and where they come
+	// back. Deleting a site out from under one would leave it pointing at a
+	// place nobody can open, so the delete is refused and names the group.
+	if err := s.protectionUseOfSiteLocked(id); err != nil {
+		return err
+	}
 	delete(s.sites, id)
 	for nodeID, siteID := range s.siteNodes {
 		if siteID == id {

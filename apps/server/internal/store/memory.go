@@ -55,7 +55,12 @@ type Memory struct {
 	// domain.ServiceDecisionKey. Only their decisions live here; every
 	// discovered fact is read from the node's latest inventory.
 	serviceDecisions map[string]domain.ServiceDecision
-	pendingMetrics   []domain.MetricSample
+	protectionGroups map[string]domain.ProtectionGroup
+	// protectionMembers is each service's protection group, by
+	// domain.ProtectionMemberKey. A service cannot be in two groups because
+	// this map cannot hold two values for it.
+	protectionMembers map[string]domain.ProtectionMember
+	pendingMetrics    []domain.MetricSample
 	// pendingMetricsBase is how many samples have ever left the front of the
 	// queue, written or dropped: the position of pendingMetrics[0] in the
 	// stream of every sample added.
@@ -90,7 +95,7 @@ type Memory struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
+	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, protectionGroups: map[string]domain.ProtectionGroup{}, protectionMembers: map[string]domain.ProtectionMember{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
 }
 
 func (s *Memory) UpsertAgent(agent domain.Agent) domain.Agent {
@@ -136,6 +141,13 @@ func (s *Memory) DeleteAgent(id string) error {
 	agent, ok := s.agents[id]
 	if !ok {
 		return ErrNotFound
+	}
+	// Removing the agent removes its node, and a node a protection group
+	// names is one a recovery would start. Nothing is touched: the refusal
+	// names the group, and taking the node out of it is a change somebody
+	// makes and the audit log keeps.
+	if err := s.protectionUseOfNodeLocked(agent.NodeID); err != nil {
+		return err
 	}
 	delete(s.agents, id)
 	delete(s.inventories, id)
@@ -427,6 +439,9 @@ func (s *Memory) DeleteResource(id string) error {
 	defer s.mu.Unlock()
 	if _, ok := s.resources[id]; !ok {
 		return ErrNotFound
+	}
+	if err := s.protectionUseOfNodeLocked(id); err != nil {
+		return err
 	}
 	delete(s.resources, id)
 	delete(s.metrics, id)
