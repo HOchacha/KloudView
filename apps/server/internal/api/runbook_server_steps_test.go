@@ -1,0 +1,267 @@
+package api
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+)
+
+// A procedure that cuts a server's power and settles whether it is off. The
+// steps are the engine's reserved server kind, and they obey the engine's two
+// rules without being let off either: an outcome nobody can establish is never
+// turned into a guess, and a request whose answer was lost is settled by
+// reading the state rather than by sending it again.
+
+const stepFence = `{"name":"Cut the power","kind":"server","operation":"power.fence"}`
+const stepAttested = `{"name":"Two people look","kind":"server","operation":"fence.attested"}`
+
+// serverStepFixture is the engine fixture with a management controller on the
+// run's node, pointing at a fake, and the node's interfaces reported so the
+// controller can be tied to it.
+type serverStepFixture struct {
+	*engineFixture
+	fake *redfishFake
+}
+
+func newServerStepFixture(t *testing.T) *serverStepFixture {
+	t.Helper()
+	f := newEngineFixture(t)
+	f.server.outbound = loopbackGuard()
+	f.server.fenceSettle = 5 * time.Millisecond
+	fake := startRedfishFake(t, nodeMAC)
+	f.server.credentials = credentialDir(t, map[string]string{
+		"bmc-seoul":    "username = kloudview-fence\npassword = " + controllerPassword + "\n",
+		"bmc-seoul-ca": string(fake.CAPEM),
+	})
+	f.memory.PutInventory(domain.AgentInventory{
+		AgentID: "agent-01", NodeID: engineNode, ObservedAt: time.Now().UTC(),
+		Data: map[string]any{"interfaces": []any{map[string]any{"name": "eno1", "mac": nodeMAC}}},
+	})
+	f.memory.PutPowerController(domain.PowerController{
+		NodeID: engineNode, Kind: domain.ControllerRedfish, Address: strings.TrimPrefix(fake.URL, "https://"),
+		Verify: domain.PowerVerifyCA, CARef: "bmc-seoul-ca", ServerName: "bmc.example.invalid", CredentialRef: "bmc-seoul",
+	})
+	return &serverStepFixture{engineFixture: f, fake: fake}
+}
+
+// silent makes the run's node look as though it has stopped reporting, which
+// is the fourth leg of a proven fence.
+func (f *serverStepFixture) silent(ago time.Duration) {
+	f.t.Helper()
+	agent, ok := f.memory.Agent("agent-01")
+	if !ok {
+		f.t.Fatal("no agent")
+	}
+	agent.LastSeenAt = time.Now().UTC().Add(-ago)
+	f.memory.UpsertAgent(agent)
+}
+
+// A procedure cuts the power and the step is done only because the fence was
+// proven.
+func TestAProcedureCutsThePowerAndFinishesOnlyOnAProvenFence(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	run := f.start(f.procedure("high", stepFence), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+
+	after := f.read(run.ID)
+	if after.Steps[0].Status != domain.RunStepSucceeded {
+		t.Fatalf("step = %s, evidence %q, error %q", after.Steps[0].Status, after.Steps[0].Evidence, after.Steps[0].Error)
+	}
+	if after.Status != domain.RunSucceeded {
+		t.Fatalf("run = %s", after.Status)
+	}
+	if !strings.Contains(after.Steps[0].Evidence, domain.FenceProven) {
+		t.Fatalf("evidence = %q", after.Steps[0].Evidence)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+}
+
+// A controller that takes the request and leaves the server running. The step
+// rests unknown, the procedure stops there, and a person is asked -- which is
+// the whole difference between this product and a script.
+func TestAFenceThatProvesNothingAsksAPersonAndIsNotRepeated(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.acceptAndDoNothing = true })
+	run := f.start(f.procedure("high", stepFence, stepStatus), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+
+	after := f.read(run.ID)
+	if after.Steps[0].Status != domain.RunStepUnknown {
+		t.Fatalf("step = %s, evidence %q", after.Steps[0].Status, after.Steps[0].Evidence)
+	}
+	if after.Status != domain.RunNeedsPerson {
+		t.Fatalf("run = %s, want %s", after.Status, domain.RunNeedsPerson)
+	}
+	// The step after it never starts: a procedure does not go past a power cut
+	// nobody can account for.
+	if after.Steps[1].Status != domain.RunStepPending {
+		t.Fatalf("the next step is %s", after.Steps[1].Status)
+	}
+	// And advancing again does not send a second power cut.
+	f.server.advanceRun(context.Background(), run.ID)
+	if resets := f.fake.sawResets(); len(resets) != 1 {
+		t.Fatalf("the controller was asked for %v; a fence nobody could account for was sent again", resets)
+	}
+}
+
+// The restart case. A server that dies between cutting the power and recording
+// it leaves the step pending, and the run is in Postgres, so the step runs
+// again -- against a controller that now reports the power off. What must not
+// happen then is a second power cut on a server somebody may by then have
+// brought back up on purpose. This is that state: the fence finds the power
+// already off, sends nothing, and proves it from the readings.
+func TestAFenceThatFindsThePowerAlreadyOffSendsNothing(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.state = "Off" })
+	run := f.start(f.procedure("high", stepFence), "alice")
+
+	f.server.advanceRun(context.Background(), run.ID)
+	after := f.read(run.ID)
+	if after.Steps[0].Status != domain.RunStepSucceeded {
+		t.Fatalf("step = %s, evidence %q, error %q", after.Steps[0].Status, after.Steps[0].Evidence, after.Steps[0].Error)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("a server already off was asked for %v; the state is read, not cut again", resets)
+	}
+	if !strings.Contains(after.Steps[0].Evidence, "already") {
+		t.Fatalf("evidence = %q; the record does not say nothing was sent", after.Steps[0].Evidence)
+	}
+}
+
+// A node with no controller at all. The step does not fail, because a failure
+// is something a procedure's policy acts on and this needs a person: the other
+// way to settle it is two people's word.
+func TestAFenceWithNoControllerAsksAPersonAndSaysWhatElseThereIs(t *testing.T) {
+	f := newServerStepFixture(t)
+	if err := f.memory.DeletePowerController(engineNode); err != nil {
+		t.Fatal(err)
+	}
+	run := f.start(f.procedure("high", stepFence), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+	after := f.read(run.ID)
+	if after.Steps[0].Status != domain.RunStepUnknown {
+		t.Fatalf("step = %s", after.Steps[0].Status)
+	}
+	if !strings.Contains(after.Steps[0].Error, "word") {
+		t.Fatalf("error = %q; it does not say what else there is", after.Steps[0].Error)
+	}
+}
+
+// The attested step waits while people look, and finishes when two of them
+// have -- as attested, which the record says in as many words.
+func TestTheAttestedStepWaitsForTwoPeopleAndSaysItIsNotProven(t *testing.T) {
+	f := newServerStepFixture(t)
+	run := f.start(f.procedure("high", stepAttested), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+	if after := f.read(run.ID); after.Steps[0].Status != domain.RunStepRunning {
+		t.Fatalf("step = %s with nobody having looked", after.Steps[0].Status)
+	}
+
+	attest := func(who, method, checked string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"nodeId":%q,"state":"off","method":%q,"checked":%q}`, engineNode, method, checked)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	attest("alice", "pdu", "outlet 14 in rack B7 reads 0 W")
+	f.server.advanceRun(context.Background(), run.ID)
+	if after := f.read(run.ID); after.Steps[0].Status != domain.RunStepRunning {
+		t.Fatalf("step = %s with one person having looked", after.Steps[0].Status)
+	}
+
+	attest("bob", "at-the-rack", "the chassis lights are out")
+	f.server.advanceRun(context.Background(), run.ID)
+	after := f.read(run.ID)
+	if after.Steps[0].Status != domain.RunStepSucceeded {
+		t.Fatalf("step = %s, evidence %q", after.Steps[0].Status, after.Steps[0].Evidence)
+	}
+	if !strings.Contains(after.Steps[0].Decision, "attested") || !strings.Contains(after.Steps[0].Decision, "not proven") {
+		t.Fatalf("decision = %q; a later reader cannot tell this from a proven fence", after.Steps[0].Decision)
+	}
+	if !strings.Contains(after.Steps[0].Evidence, "pdu") || !strings.Contains(after.Steps[0].Evidence, "outlet 14") {
+		t.Fatalf("evidence = %q; it does not carry what was checked", after.Steps[0].Evidence)
+	}
+}
+
+// What a procedure may hold. A server step names something this server does,
+// takes only the parameters that step takes, and nothing can be smuggled in
+// beside them.
+func TestOnlyTheServerStepsThisServerDoesCanBeStored(t *testing.T) {
+	f := newServerStepFixture(t)
+	refused := []string{
+		`{"name":"Bare","kind":"server"}`,
+		`{"name":"Invented","kind":"server","operation":"power.obliterate"}`,
+		`{"name":"An agent action","kind":"server","operation":"service.restart","parameters":{"service":"sshd"}}`,
+		`{"name":"Smuggled","kind":"server","operation":"power.fence","parameters":{"address":"169.254.169.254"}}`,
+		`{"name":"A credential","kind":"server","operation":"power.fence","parameters":{"password":"hunter2"}}`,
+		`{"name":"Another node","kind":"server","operation":"power.fence","parameters":{"nodeId":"node-other"}}`,
+		`{"name":"A bad state","kind":"server","operation":"fence.attested","parameters":{"state":"probably off"}}`,
+	}
+	for _, step := range refused {
+		body := fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s]}`, time.Now().UnixNano(), step)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "", body)); code != http.StatusBadRequest {
+			t.Errorf("%s was accepted: %d %s", step, code, raw)
+		}
+	}
+	// And the two that are real, with the one parameter one of them takes.
+	for _, step := range []string{stepFence, stepAttested, `{"name":"Off, not merely cut off","kind":"server","operation":"fence.attested","parameters":{"state":"off"}}`} {
+		body := fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s]}`, time.Now().UnixNano(), step)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "", body)); code != http.StatusCreated {
+			t.Errorf("%s was refused: %d %s", step, code, raw)
+		}
+	}
+}
+
+// A procedure that insists on the power being off is not satisfied by two
+// people saying the server is merely cut off from its storage and network.
+func TestAProcedureMayInsistOnOffRatherThanIsolated(t *testing.T) {
+	f := newServerStepFixture(t)
+	run := f.start(f.procedure("high", `{"name":"Two people look","kind":"server","operation":"fence.attested","parameters":{"state":"off"}}`), "alice")
+	for _, who := range []string{"alice", "bob"} {
+		body := fmt.Sprintf(`{"nodeId":%q,"state":"isolated","method":"switch-port","checked":"both uplinks are shut"}`, engineNode)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	f.server.advanceRun(context.Background(), run.ID)
+	after := f.read(run.ID)
+	if after.Steps[0].Status == domain.RunStepSucceeded {
+		t.Fatalf("isolated satisfied a step that asks for off: %q", after.Steps[0].Evidence)
+	}
+	if !strings.Contains(after.Steps[0].Evidence, "off") {
+		t.Fatalf("evidence = %q; it does not say what the procedure asks for", after.Steps[0].Evidence)
+	}
+}
+
+// Nothing a fence step writes into a run carries the controller's login, and a
+// run is the most widely read record this product keeps.
+func TestNothingAFenceStepWritesIntoARunCarriesTheLogin(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.unauthorised = true })
+	run := f.start(f.procedure("high", stepFence), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+	_, raw := send(f.handler, asSubject(http.MethodGet, "/api/v1/runbook-runs/"+run.ID, "alice", "", ""))
+	for _, secret := range []string{controllerPassword, "kloudview-fence"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("the run carries %q: %s", secret, raw)
+		}
+	}
+	_, timeline := send(f.handler, asSubject(http.MethodGet, "/api/v1/runbook-runs/"+run.ID+"/timeline", "alice", "", ""))
+	for _, secret := range []string{controllerPassword, "kloudview-fence"} {
+		if strings.Contains(timeline, secret) {
+			t.Fatalf("the timeline carries %q: %s", secret, timeline)
+		}
+	}
+}

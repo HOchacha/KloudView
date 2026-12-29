@@ -949,9 +949,10 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 			return fmt.Errorf("the message is longer than %d characters", ruleValueLimit)
 		}
 	case domain.RunStepServer:
-		// Declared so a procedure can name the step a later item will add. It
-		// is refused rather than stored as a step the engine would skip.
-		return fmt.Errorf("a server step is declared but not yet carried out; it cannot be stored")
+		// Work the KloudView server does itself, from outside a host that may
+		// not be answering, named in the step's operation field. The vocabulary
+		// and the parameter checks are in domain/runbook_server_steps.go.
+		return domain.ValidateServerStep(step)
 	default:
 		return fmt.Errorf("%s is not a step kind", kind)
 	}
