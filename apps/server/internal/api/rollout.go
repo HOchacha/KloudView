@@ -63,6 +63,9 @@ type rolloutState struct {
 	Withheld bool `json:"withheld,omitempty"`
 	// Built is the version the published binaries carry, when it disagrees.
 	Built string `json:"built,omitempty"`
+	// Unsigned says the target is withheld because the published build has no
+	// signature beside it, rather than because it carries the wrong version.
+	Unsigned bool `json:"unsigned,omitempty"`
 }
 
 // isCanary matches on either identifier so an operator can name the node the
@@ -231,6 +234,10 @@ func (s *Server) rollout(now time.Time) rolloutState {
 	if manifest.Version != "" && manifest.Built != "" && manifest.Built != manifest.Version {
 		state.Withheld = true
 		state.Built = manifest.Built
+	}
+	if manifest.Version != "" && manifest.Unsigned {
+		state.Withheld, state.Unsigned = true, true
+		state.Reason = "the published build is not signed, so nothing is being served"
 	}
 	return state
 }

@@ -19,6 +19,12 @@ type agentRelease struct {
 	SHA256 string `json:"sha256"`
 	Size   int64  `json:"size"`
 	URL    string `json:"url"`
+	// Signature is the offline release key's signature over this build, read
+	// from the .sig file the signing step wrote beside it and relayed
+	// unchanged. The server holds no key: it can neither produce one of these
+	// nor check one, which is exactly why signing survives this server being
+	// taken over.
+	Signature string `json:"signature,omitempty"`
 }
 
 type releaseManifest struct {
@@ -27,6 +33,9 @@ type releaseManifest struct {
 	// Version stamped on the binaries on disk; nothing is served while it
 	// disagrees with the target.
 	Built string `json:"-"`
+	// Unsigned marks a published build with no signature beside it. Agents
+	// refuse such a build, so nothing is served and the rollout says why.
+	Unsigned bool `json:"-"`
 	// When this build was published, taken from the file the build stamped.
 	// The rollout window counts from here rather than from anything an agent
 	// reports, so a canary that was already on the version before it became
@@ -35,6 +44,9 @@ type releaseManifest struct {
 }
 
 const releaseFilePrefix = "kloudview-agent-linux-"
+
+// releaseSignatureSuffix names the signature file published beside a build.
+const releaseSignatureSuffix = ".sig"
 
 // releaseVersionFile records the version `make verify-agent-binaries` stamped
 // into the binaries beside it.
@@ -92,6 +104,12 @@ func (s *Server) agentReleases() releaseManifest {
 			continue
 		}
 		arch := strings.TrimPrefix(entry.Name(), releaseFilePrefix)
+		// Only an architecture follows the prefix. The signature files share
+		// it, and a dotted name read as an architecture would be advertised to
+		// agents as a build they could ask for.
+		if arch == "" || strings.Contains(arch, ".") {
+			continue
+		}
 		info, err := entry.Info()
 		if err != nil {
 			continue
@@ -100,15 +118,44 @@ func (s *Server) agentReleases() releaseManifest {
 		if err != nil {
 			continue
 		}
+		signature := ""
+		if raw, err := os.ReadFile(filepath.Join(s.releaseDir, entry.Name()+releaseSignatureSuffix)); err == nil {
+			signature = strings.TrimSpace(string(raw))
+		}
+		if signature == "" {
+			manifest.Unsigned = true
+		}
 		manifest.Releases = append(manifest.Releases, agentRelease{
-			Arch:   arch,
-			SHA256: sum,
-			Size:   info.Size(),
-			URL:    "/api/v1/agent-releases/" + arch,
+			Arch:      arch,
+			SHA256:    sum,
+			Size:      info.Size(),
+			URL:       "/api/v1/agent-releases/" + arch,
+			Signature: signature,
 		})
+	}
+	if s.releaseVersion != "" && manifest.Unsigned {
+		slog.Warn("agent releases withheld: the published build is not signed",
+			"target", s.releaseVersion)
 	}
 	s.releases.manifest, s.releases.loadedAt = manifest, time.Now()
 	return manifest
+}
+
+// offerable is what an agent may be handed. It is not the same question as
+// what is on disk: a build with no signature beside it is one every agent
+// refuses, so offering it buys nothing and costs a download on each host that
+// has self-update on, while the same file is still exactly what installs an
+// agent for the first time. First install cannot be helped by a signature
+// anyway -- it fetches the script and the binary from the same server -- so
+// the installer reads Releases and the heartbeat reads this.
+//
+// Only when a target is named: with none configured no update is advertised,
+// so there is nothing to withhold.
+func (m releaseManifest) offerable() []agentRelease {
+	if m.Version != "" && m.Unsigned {
+		return nil
+	}
+	return m.Releases
 }
 
 func fileSHA256(path string) (string, error) {

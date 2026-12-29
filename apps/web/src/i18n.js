@@ -2102,6 +2102,10 @@ const patterns = [
     (m) => `${m[1]}을 받을 수 있는 에이전트가 없습니다`,
   ],
   [
+    /^the published build is not signed, so nothing is being served; publish a signed (.+) or change the target$/,
+    (m) => `배포된 빌드에 서명이 없으므로 아무것도 제공되지 않습니다. 서명된 ${m[1]}을 배포하거나 목표 버전을 변경하세요`,
+  ],
+  [
     /^the published build is (.+), so nothing is being served; publish (.+) or change the target$/,
     (m) => `배포된 빌드가 ${m[1]}이므로 아무것도 제공되지 않습니다. ${m[2]}을 배포하거나 목표 버전을 변경하세요`,
   ],
