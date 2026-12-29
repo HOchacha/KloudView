@@ -153,6 +153,39 @@ var documentedResponses = map[string]map[string]any{
 		"404": map[string]any{"description": "not_found: no such site"},
 		"409": map[string]any{"description": "site_changed: the site's nodes changed since they were read; nothing was written"},
 	},
+	"post /api/v1/runbook-runs": {
+		"400": map[string]any{"description": "fields_required, invalid_reason, invalid_target or invalid_request: no runbook, no targets, no reason, or a target no agent manages"},
+		"403": map[string]any{"description": "access_denied: a node this execution would touch is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such runbook"},
+		"409": map[string]any{"description": "run_refused or run_in_flight: a limit or a check refused it, and the body's refusals say which; the node may already be carrying out a procedure"},
+		"503": map[string]any{"description": "runs_unavailable: executions are kept in the database, and this server keeps none"},
+	},
+	"post /api/v1/runbook-runs/plan": {
+		"403": map[string]any{"description": "access_denied: a node the dry run names is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such runbook"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
+	"post /api/v1/runbook-runs/{id}/approve": {
+		"403": map[string]any{"description": "access_denied: a node this execution touches is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such execution, or none the caller may read"},
+		"409": map[string]any{"description": "run_not_awaiting_approval, self_approval_refused, approval_expired or approval_stale: nothing to decide, the requester approving alone without runbook-runs:approve-self, an approval past its validity, or a procedure or target set changed since it was shown"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
+	"post /api/v1/runbook-runs/{id}/stop": {
+		"403": map[string]any{"description": "access_denied: a node this execution touches is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such execution, or none the caller may read"},
+		"409": map[string]any{"description": "run_finished: the execution already ended, and what it did stays recorded"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
+	"get /api/v1/runbook-runs/{id}/timeline": {
+		"400": map[string]any{"description": "invalid_export: format must be csv or json"},
+		"403": map[string]any{"description": "access_denied: a node this record names is outside the caller's scope, and a record is answered whole or not at all"},
+		"404": map[string]any{"description": "not_found: no such execution"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
+	"post /api/v1/runbooks/{id}/execute": {
+		"409": map[string]any{"description": "engine_runbook: the procedure has a typed step and is carried out by POST /api/v1/runbook-runs instead"},
+	},
 	"put /api/v1/resources/{id}/services/{service}": {
 		"400": map[string]any{"description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"},
 		"404": map[string]any{"description": "not_found: no such node"},

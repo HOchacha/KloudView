@@ -121,6 +121,33 @@ records when.
 **Automations** — runbooks and their executions. An execution shows each step's
 outcome with the agent's raw payload behind a one-line summary.
 
+**Runs** — a written procedure being carried out, for an operator who is already under
+pressure. The list puts live runs first whatever their timestamps say, and each row says
+what state the run is in, which step is happening now, and which nodes it touches.
+
+A run's own page answers four questions without scrolling: what is happening, what is
+next, what needs you, and how to stop. While the run is live a bar stays at the top of the
+page carrying the state, the current step and a red **Stop the run**, so the stop button
+is never somewhere an operator has to go looking for. The bar disappears once the run has
+finished, because there is nothing left to stop.
+
+Below it, *Where this run stands* gives the procedure's version, the targets, who asked
+and why, and the current and next step. When the run is waiting at an approval gate, the
+approval card repeats the version, the targets and the expiry, and the dialog repeats them
+again, so what is being approved is on screen at the moment of approving rather than
+remembered from a previous page. Each step block carries its number, its kind, its state
+and, for the step happening now, what it will do if it fails. Finished steps carry the
+node's own answer as evidence.
+
+A run whose record touches a node outside the reader's scope is marked **Parts hidden**
+with a count, rather than being drawn as though it were complete. The record downloads as
+JSON or CSV from the same page.
+
+**Dry run** shows the whole procedure — every step, its targets, what it would check, what
+it would do on failure, and anything that would be refused — under the heading *Nothing
+has been started*. It is the way to read a procedure against a real fleet without touching
+it.
+
 **Task history** — every operation run through an agent, filterable by status from
 the KPI tiles and by task, target, requester, or reason.
 

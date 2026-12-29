@@ -62,10 +62,10 @@ Agent labels never set, change or clear such a key: a host does not decide whose
 in. The operator's value stays, the label is ignored, and the server logs a warning once per
 agent and key.
 
-Three actions wait for a second person: approving a terminal session, a `risk: high`
-runbook execution, and a `service.restart` operation. The requester is not that person
-unless a role names `terminal:approve-self`, `runbooks:approve-self` or
-`operations:approve-self`. **A wildcard does not carry these.** `*:*` grants every other
+Four actions wait for a second person: approving a terminal session, a `risk: high`
+runbook execution, a `service.restart` operation, and an approval gate in a runbook run.
+The requester is not that person unless a role names `terminal:approve-self`,
+`runbooks:approve-self`, `operations:approve-self` or `runbook-runs:approve-self`. **A wildcard does not carry these.** `*:*` grants every other
 action and still refuses self-approval, because acting alone is a statement about trust
 in one person rather than a degree of access, and it should be written down deliberately.
 
@@ -98,6 +98,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Alerting | `/api/v1/alerts`, `/alert-rules`, `/alert-silences`, `/alert-inhibitions`, `/incidents` | Alerts, silences, inhibitions, and Incident lifecycle |
 | Notifications | `/api/v1/notification-channels`, `/notification-routes`, `/notification-deliveries` | Webhook channels, routing, and delivery results. The channel list masks each URL's path and query, header values and body template as `***` for every caller; a `PUT` that sends a masked value back keeps the stored one |
 | Operations | `/api/v1/operations`, `/operation-batches`, `/runbooks`, `/runbook-executions` | Agent operations, batches across many hosts, and approved executions |
+| Runbook runs | `/api/v1/runbook-runs` | A written procedure carried out step by step, with its approval, its limits and its record |
 | Terminal | `/api/v1/terminal-sessions`, `/terminal-sessions/{id}/stream` | Request, independent approval, WebSocket PTY relay, termination |
 | Agent | `/api/v1/agents`, `/inventories` | Enrollment, heartbeat, inventory, and fleet management |
 | Sites | `/api/v1/sites` | Where nodes run: site records, their roles, and which nodes each holds |
@@ -859,3 +860,140 @@ The Agent runs `/bin/sh` in a real PTY and handles input, output, and terminal r
 ## Operation execution
 
 Operations and Runbook executions currently target a single Agent-managed node. A claim is granted a 45-second lease and, if no response is received, is reassigned up to 3 times. A completion request can be submitted only by the Agent that owns the node. Batch execution across multiple nodes will be supported after adding per-execution fan-out and result aggregation.
+
+## Runbook runs
+
+A runbook run is the engine carrying out a written procedure: step by step, checking each
+result, stopping safely when something is wrong, and leaving a record. It is what service
+recovery and, later, server failover are built on.
+
+`POST /api/v1/runbooks` stores the procedure. A procedure written before the engine
+existed keeps working on `POST /api/v1/runbooks/{id}/execute` exactly as before. A
+procedure carrying any typed step — a `kind` other than an agent action, a branch, a
+condition, an `onFailure` policy or a declared undo — is refused there with `409
+engine_runbook` and runs here instead, so a procedure with guarantees never runs under
+the route that cannot keep them.
+
+| Route | Permission | What it does |
+|---|---|---|
+| `GET /api/v1/runbook-runs` | `runbook-runs:read` | Live runs first, then finished ones |
+| `POST /api/v1/runbook-runs` | `runbook-runs:create` | Asks for a run; a person only |
+| `POST /api/v1/runbook-runs/plan` | `runbook-runs:read` | Dry run; changes nothing |
+| `GET /api/v1/runbook-runs/{id}` | `runbook-runs:read` | One run and its steps |
+| `POST /api/v1/runbook-runs/{id}/approve` | `runbook-runs:approve` | Grants the gate the run waits at |
+| `POST /api/v1/runbook-runs/{id}/stop` | `runbook-runs:stop` | Stops it where it is |
+| `GET /api/v1/runbook-runs/{id}/timeline` | `runbook-runs:read` | The record, as JSON or CSV |
+
+Four permissions, because editing a procedure, asking for it to run, approving it and
+stopping it are four decisions about one person's authority. `runbooks:update` edits the
+procedure and grants nothing here; a person who may edit cannot thereby approve their own
+edit where the separation rule is on. Stopping is deliberately the cheapest to grant: it
+only ever moves a fleet towards doing less.
+
+### State machine
+
+A run is in one of seven states. Three are live — `awaiting_approval`, `running`,
+`waiting` — and the engine keeps moving them. Three are finished and never move again:
+`succeeded`, `failed`, `stopped`. The seventh, `needs_person`, is where a run goes when
+the product cannot honestly say what happened, and the only way out of it is a person
+pressing stop.
+
+```
+awaiting_approval --approved-------> running
+awaiting_approval --expired--------> failed
+awaiting_approval --timed out-----> needs_person
+running           --step done-----> running
+running           --wait----------> waiting
+running           --gate----------> awaiting_approval
+running           --last step-----> succeeded
+running           --failed(stop)--> failed
+running           --failed(undo)--> running, then failed if the undo worked
+running           --unknown-------> needs_person
+waiting           --condition----> running
+waiting           --out of time--> needs_person
+any live state    --stop---------> stopped
+needs_person      --stop---------> stopped
+```
+
+A step that fails does one of three things, declared per step: `stop` ends the run,
+`handover` asks a person, `undo` runs the step's declared undo and then ends the run. The
+default is `handover`, and nothing continues silently. An undo that fails asks a person,
+because a node left half undone is the one case somebody has to look at.
+
+### Step kinds
+
+`action` sends a typed operation to the node's agent. `wait` holds until a condition is
+true or its time runs out. `verify` checks a condition once. `approval` stops for a
+person. `branch` chooses the next step from a condition or the step before it, and may
+only point forwards, so a procedure always ends. `notify` sends to a route and never
+fails the run. A `server` kind is reserved and refused: nothing server-side is carried out
+yet.
+
+A step's parameters are validated against a per-action allow list. There is no shell, no
+command string and no script text anywhere in a procedure, and none can be stored:
+`POST /api/v1/runbooks` refuses a parameter the action does not declare.
+
+### Conditions
+
+A condition reads only a fact the product already collects: `service_state`,
+`port_listening`, `metric_threshold`, `agent_online`. **A fact that is missing or old is
+not true.** Each is held to the age the rest of the product already uses — ten minutes for
+anything from an inventory, two minutes for a metric, thirty seconds for whether an agent
+is online — and a reading older than that reads as unknown, not as false and never as
+true. Negating a condition does not turn an absent fact into a present one.
+
+### Approval
+
+An approval records who approved and why. It binds to the procedure's version and to the
+exact targets that were shown, both as fingerprints; if either changed, it is refused with
+`409 approval_stale` and a fresh one is asked for. It expires after
+`KLOUDVIEW_RUN_APPROVAL_SECONDS`, and a run nobody approved in time fails rather than
+waiting indefinitely. The requester is not the approver unless a role names
+`runbook-runs:approve-self`; as everywhere else, a wildcard does not carry it.
+
+The decision and the move it authorises are written in one transaction, so the record can
+never say one person approved while the approval names another.
+
+### Limits
+
+Every refusal names the limit it hit, in a `refusals` list on the 409.
+
+| Limit | Default | Environment | Why |
+|---|---:|---|---|
+| Runs per target | 1 | not configurable | Two procedures on one node can undo each other's work. A run in `needs_person` still holds its node, so a half-recovered node gets no second procedure before somebody has looked. |
+| Same action per target per hour | 4 | `KLOUDVIEW_RUN_ACTIONS_PER_HOUR` | A restart loop is the failure mode a recovery product has to not have. Four is enough for a real incident and far short of a loop. |
+| Parallel runs | 8 | `KLOUDVIEW_RUN_PARALLEL` | Bounds how much of a fleet can be in motion at once, so one bad procedure cannot reach everything before a person notices. |
+| Step time limit | 300s | `KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS` | Longer than any action the agent carries out, short enough that a lost agent is noticed while an operator is still watching. |
+| Run time limit | 3600s | `KLOUDVIEW_RUN_TIMEOUT_SECONDS` | An hour is a long incident; past it, the procedure is no longer the thing that will fix this. |
+| Approval validity | 900s | `KLOUDVIEW_RUN_APPROVAL_SECONDS` | An approval speaks for a fleet as it was. Fifteen minutes later it is speaking about a fleet nobody has looked at. |
+
+A step time limit longer than the run's is refused at startup rather than silently capped.
+
+### Resume, duplicates and the unknown
+
+Every step has a stable idempotency key, derived from the run, the step's position and the
+procedure's version. A step that already carries an operation is never sent again, whatever
+restarts in between. The agent keeps its own ledger of finished keys, refuses a repeat and
+answers with the result it recorded, so a duplicate delivery cannot act twice. A result
+that arrives for a step the record already closed changes nothing: the first answer stands.
+
+When a step passes its time limit with no answer, the product does not guess and does not
+retry. The step is recorded as `unknown`, its operation is closed so no agent can pick it
+up afterwards, and the run goes to `needs_person`.
+
+### The record
+
+Every run keeps a timeline in PostgreSQL: who asked, who approved and why, the procedure's
+version, and each step's start, end, result, evidence and the next decision. The rows
+cannot be updated, deleted or truncated — a trigger refuses — and they survive a restart.
+`GET /api/v1/runbook-runs/{id}/timeline` serves it as JSON or, with `?format=csv`, as CSV.
+A reader without scope on every node a run touches cannot read the record at all, rather
+than being shown one that looks complete.
+
+### Agents
+
+A step is refused before the run starts if the node's agent cannot refuse a repeated one,
+and the refusal names the host. An agent declares this with the `runbook` capability.
+Agents that predate the engine keep working for everything else; they are simply not given
+procedures. The agent validates every action against its own allow list and does not take
+the server's word for it.
