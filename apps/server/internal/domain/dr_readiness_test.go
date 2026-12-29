@@ -2325,6 +2325,20 @@ func readinessMutations() []readinessMutation {
 			report.Report.Backups[0].Copies[0].Location = ProtectionLocation{}
 		})
 	})
+	// Moving a copy closer to the event is the other direction the property runs
+	// in, and it is the one the survival rules were written for: a copy that
+	// moves to the site the disaster takes, or a standby that moves to the
+	// server that fails, can only make the answer worse or leave it alone.
+	add("move the copy to the member's own site", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Location.Site = readySeoul
+		})
+	})
+	add("move the other node to the member's own site", func(in *ReadinessInput) {
+		node := in.Nodes[readyBackup]
+		node.SiteID = readySeoul
+		in.Nodes[readyBackup] = node
+	})
 	add("blank a verification", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
 			report.Report.Backups[0].Copies[0].Verification = nil
@@ -2546,6 +2560,7 @@ func readinessMutations() []readinessMutation {
 			"take the date off the verification", "fail the read-back"},
 		"backup reading": {"date the backup's reading in the future", "make the source unreadable"},
 		"copy error":     {"record an error against the copy", "record an error against the newest copy only"},
+		"copy location":  {"blank a location", "move the copy to the member's own site"},
 	} {
 		for _, name := range names {
 			found := false
@@ -3477,5 +3492,228 @@ func TestReadinessAPairThatGetsWorseIsReportedAtOnceAndWithdrawnOnlyOnceClear(t 
 	// evidence in front of it.
 	if readinessHas(lagging(nil, 9*time.Minute), EventServerFailure, "freshness.over-rpo") {
 		t.Fatal("a point inside the objective was reported as missing it with nothing held over from before")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Whether a copy is still there after the event it is judged against.
+// ---------------------------------------------------------------------------
+
+// readinessCopy is one sound, verified pgBackRest copy of the member's data,
+// finished at a given moment and kept at a given site.
+func readinessCopy(id string, at time.Time, site string) ProtectionCopy {
+	return ProtectionCopy{
+		ID: id, Type: "full",
+		StartedAt: timeOf(at.Add(-10 * time.Minute)), FinishedAt: timeOf(at),
+		SizeBytes: bytesOf(800 << 30), Result: "succeeded",
+		Covers:       ProtectionCovers{Paths: []string{readyDataPath}, Database: "ledger"},
+		Location:     ProtectionLocation{Site: site, Medium: "nfs"},
+		Verification: &ProtectionVerification{Result: "passed", At: timeOf(at.Add(5 * time.Minute))},
+	}
+}
+
+// twoCopyReadiness is the group with one repository holding the copies given,
+// oldest first, and no standby. It is the shape the engine used to get wrong:
+// the newest copy anywhere read as the recovery point for every event, whatever
+// the event itself would have done to that copy.
+func twoCopyReadiness(copies ...ProtectionCopy) ReadinessInput {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-main", Kind: SourcePgBackRest, NodeID: readyBackup, Name: "main",
+			Paths: []string{readyDataPath}, Database: "ledger", RetentionDays: 28},
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{"/etc/postgresql"}},
+	}
+	report := in.Evidence[readyBackup].Report
+	report.Report.Databases = nil
+	report.Report.Backups[0].Copies = copies
+	return in
+}
+
+// nearCopyReadiness is the group with the member's data covered by one
+// repository on the member's own node, holding one copy placed as the test says.
+func nearCopyReadiness(copies ...ProtectionCopy) ReadinessInput {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{readyDataPath, "/etc/postgresql"}},
+	}
+	delete(in.Nodes, readyBackup)
+	delete(in.Evidence, readyBackup)
+	report := in.Evidence[readyPrimary].Report
+	report.Report.Backups[0].Copies = copies
+	return in
+}
+
+// An hour-old copy at the site the disaster takes, beside a ten-day-old copy at
+// the other site, used to read as a group well inside its objective for every
+// event. A site disaster leaves the ten-day-old one, and that is what a bank
+// would actually be recovering from.
+func TestReadinessACopyTheDisasterTakesIsNoRecoveryPointForIt(t *testing.T) {
+	now := readinessNow()
+	in := twoCopyReadiness(
+		readinessCopy("20261219-120000F", now.Add(-10*24*time.Hour), readyBusan),
+		readinessCopy("20261229-113000F", now.Add(-30*time.Minute), readySeoul),
+	)
+
+	result := EvaluateReadiness(in)
+	// Losing the server leaves both: the repository is read from the other node.
+	if readinessHas(result, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("a copy read from another node was not counted against losing the server\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	// Losing the site leaves the ten-day-old one.
+	over := readinessFindingOf(t, result, EventSiteDisaster, "freshness.over-rpo")
+	if over.Figures["ageMinutes"] != 10*24*60 {
+		t.Fatalf("the surviving recovery point is %d minutes old, want the ten days of the copy at the other site\n%s",
+			over.Figures["ageMinutes"], strings.Join(readinessCodes(result), "\n"))
+	}
+	if got := readinessEventOf(t, result, EventSiteDisaster).Verdict; got.Rank() > ReadinessMissesTarget.Rank() {
+		t.Fatalf("a site disaster reads %q on a group whose surviving copy is ten days old", got)
+	}
+}
+
+// The same fault one event along: a recent copy in a repository on the member's
+// own node, and the only copy read from anywhere else ten days old. Nobody can
+// say a repository on that node is not on that node's own disk, so the recent
+// copy is a question and the ten-day-old one is the answer.
+func TestReadinessACopyOnTheMembersOwnNodeIsNoCertainRecoveryPointForLosingIt(t *testing.T) {
+	now := readinessNow()
+	in := twoCopyReadiness(readinessCopy("20261219-120000F", now.Add(-10*24*time.Hour), readyBusan))
+	in.Group.Sources = append(in.Group.Sources, ProtectionSource{
+		ID: "src-near", Kind: SourceRestic, NodeID: readyPrimary, Name: "near",
+		Paths: []string{readyDataPath},
+	})
+	near := readinessCopy("20261229-113000F", now.Add(-30*time.Minute), "")
+	near.Location = ProtectionLocation{}
+	primary := in.Evidence[readyPrimary].Report
+	nearBackup := primary.Report.Backups[0]
+	nearBackup.Name, nearBackup.Tool = "near", "restic"
+	nearBackup.Copies = []ProtectionCopy{near}
+	primary.Report.Backups = append(primary.Report.Backups, nearBackup)
+
+	result := EvaluateReadiness(in)
+	over := readinessFindingOf(t, result, EventServerFailure, "freshness.over-rpo")
+	if over.Figures["ageMinutes"] != 10*24*60 {
+		t.Fatalf("the certain recovery point is %d minutes old, want the ten days of the copy on the other node\n%s",
+			over.Figures["ageMinutes"], strings.Join(readinessCodes(result), "\n"))
+	}
+	// And the nearer copy is a stated question rather than a silent assumption
+	// in either direction.
+	question := readinessFindingOf(t, result, EventServerFailure, "freshness.survival-unknown")
+	if question.Verdict != ReadinessUnknown {
+		t.Fatalf("an unplaced copy reads %q, want unknown", question.Verdict)
+	}
+}
+
+// A copy nobody has placed is not a copy that survives, and it is not a copy
+// that is gone either. Reading it as gone would tell a bank with a good copy
+// that it cannot be recovered at all.
+func TestReadinessACopyNobodyHasPlacedIsNeitherSurvivingNorGone(t *testing.T) {
+	now := readinessNow()
+	unplaced := readinessCopy("20261229-113000F", now.Add(-30*time.Minute), "")
+	unplaced.Location = ProtectionLocation{}
+	result := EvaluateReadiness(nearCopyReadiness(unplaced))
+
+	for _, event := range []RecoveryEvent{EventServerFailure, EventSiteDisaster} {
+		if readinessHas(result, event, "freshness.no-usable-copy") {
+			t.Fatalf("%s: a copy nobody has placed was read as no copy at all\n%s",
+				event, strings.Join(readinessCodes(result), "\n"))
+		}
+		finding := readinessFindingOf(t, result, event, "freshness.survival-unknown")
+		if finding.Verdict != ReadinessUnknown {
+			t.Fatalf("%s: an unplaced copy reads %q, want unknown", event, finding.Verdict)
+		}
+		if got := readinessItemOf(t, result, event, ItemFreshness).Verdict; got != ReadinessUnknown {
+			t.Fatalf("%s: freshness reads %q with nothing known to survive it, want unknown\n%s",
+				event, got, strings.Join(readinessCodes(result), "\n"))
+		}
+	}
+	// Data damage does not ask where a copy is kept: a copy on the same disk
+	// still undoes a deletion.
+	if readinessHas(result, EventDataDamage, "freshness.survival-unknown") {
+		t.Fatal("where a copy is kept was asked of a deletion, which takes the data and not the hardware")
+	}
+}
+
+// A verified copy at the site the disaster takes does not vouch for the
+// unverified one at the other site. A rule that reads a whole repository at once
+// hides exactly that, and it is the one copy a bank would actually reach for.
+func TestReadinessAVerifiedCopyTheDisasterTakesDoesNotVouchForTheSurvivingOne(t *testing.T) {
+	now := readinessNow()
+	far := readinessCopy("20261229-111000F", now.Add(-50*time.Minute), readyBusan)
+	far.Verification = nil
+	in := twoCopyReadiness(far, readinessCopy("20261229-113000F", now.Add(-30*time.Minute), readySeoul))
+
+	result := EvaluateReadiness(in)
+	if readinessHas(result, EventServerFailure, "integrity.none-verified") {
+		t.Fatalf("a repository holding a verified copy on another node was called unverified for losing the server\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	finding := readinessFindingOf(t, result, EventSiteDisaster, "integrity.none-verified")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("the only surviving copy being unread-back reads %q", finding.Verdict)
+	}
+}
+
+// A member and its standby on one server go down together, and a member and its
+// standby at one site go down together. Neither is a recovery point for the
+// event that takes both.
+func TestReadinessAStandbyBesideItsMemberIsNoRecoveryPointForLosingThem(t *testing.T) {
+	in := healthyReadiness()
+	now := in.Now
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-standby", Kind: SourcePostgreSQLReplication, NodeID: readyPrimary, Name: "ledger-dr",
+			Paths: []string{readyDataPath}},
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{"/etc/postgresql"}},
+	}
+	beside := readyBackupReport(now).Report.Databases[0]
+	beside.Name = "ledger-dr"
+	report := in.Evidence[readyPrimary].Report
+	report.Report.Databases = append(report.Report.Databases, beside)
+	delete(in.Nodes, readyBackup)
+	delete(in.Evidence, readyBackup)
+
+	result := EvaluateReadiness(in)
+	for _, event := range []RecoveryEvent{EventServerFailure, EventSiteDisaster} {
+		if !readinessHas(result, event, "freshness.no-usable-copy") {
+			t.Fatalf("%s: a standby on the member's own node and at its own site was counted as surviving it\n%s",
+				event, strings.Join(readinessCodes(result), "\n"))
+		}
+	}
+}
+
+// Taking away a copy the event would have left behind never makes the answer
+// better. It is the property test's rule on the one axis the property test
+// cannot reach, because the healthy fixture holds one copy and this needs two.
+func TestReadinessRemovingASurvivingCopyNeverImprovesAVerdict(t *testing.T) {
+	now := readinessNow()
+	near := readinessCopy("20261229-113000F", now.Add(-30*time.Minute), readySeoul)
+	far := readinessCopy("20261229-111000F", now.Add(-50*time.Minute), readyBusan)
+
+	before := EvaluateReadiness(twoCopyReadiness(far, near))
+	after := EvaluateReadiness(twoCopyReadiness(near))
+	if improved(before.Verdict, after.Verdict) {
+		t.Fatalf("dropping the copy at the other site improved the group from %s to %s",
+			before.Verdict, after.Verdict)
+	}
+	for _, event := range RecoveryEvents {
+		was := readinessEventOf(t, before, event)
+		now := readinessEventOf(t, after, event)
+		if improved(was.Verdict, now.Verdict) {
+			t.Fatalf("dropping the copy at the other site improved %s from %s to %s",
+				event, was.Verdict, now.Verdict)
+		}
+		for _, item := range was.Items {
+			found, ok := now.Item(item.Item)
+			if !ok {
+				t.Fatalf("%s lost its %s item", event, item.Item)
+			}
+			if improved(item.Verdict, found.Verdict) {
+				t.Fatalf("dropping the copy at the other site improved %s/%s from %s to %s",
+					event, item.Item, item.Verdict, found.Verdict)
+			}
+		}
 	}
 }

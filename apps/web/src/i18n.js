@@ -2331,6 +2331,10 @@ export const ko = {
     "이 보호 수단에서 가장 최근에 검증된 사본의 검증 시점이, 사본을 검증하지 않고 두어도 되는 기간보다 오래되었습니다",
   "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running":
     "백업이 마지막 결과를 기록한 시점이 운영자가 직접 선언한 주기보다 오래되었으며, 이는 백업이 중단되었다는 증거입니다",
+  "A newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known: the recovery point shown is the older one that certainly survives":
+    "더 최근 사본이 있으나 보관 위치가 기록되어 있지 않아, 이 사고가 그 사본을 남길지 알 수 없습니다. 표시된 복구 시점은 확실히 남는 쪽, 즉 더 오래된 사본의 것입니다",
+  "Record where this copy is kept, by site at least. A repository read from a server looks the same whether it is that server's own disk or a mount at another site, and that difference is the whole question this event asks.":
+    "이 사본의 보관 위치를 최소한 사이트 단위로 기록하십시오. 서버에서 읽은 저장소는 그 서버의 자체 디스크든 다른 사이트의 마운트든 똑같이 보이며, 이 사고가 묻는 것이 바로 그 차이입니다.",
   "This group allows no data loss at all, and its standby replicates asynchronously, which can never promise that however small the delay is now":
     "이 그룹은 데이터 손실을 전혀 허용하지 않으나 대기 서버가 비동기 복제이므로, 지금의 지연이 아무리 작더라도 그 목표를 약속할 수 없습니다",
   "Make this standby synchronous, or set a recovery point this group can meet. An asynchronous standby loses whatever the primary had not yet sent, and nothing makes that nothing.":

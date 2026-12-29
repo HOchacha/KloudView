@@ -3994,6 +3994,8 @@ const READINESS_REASONS = {
     "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown",
   "freshness.rpo-zero-asynchronous":
     "This group allows no data loss at all, and its standby replicates asynchronously, which can never promise that however small the delay is now",
+  "freshness.survival-unknown":
+    "A newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known: the recovery point shown is the older one that certainly survives",
   "freshness.result-file-stale":
     "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
   "integrity.none-verified": "No copy of this source has been checked against what it holds",
@@ -4100,6 +4102,8 @@ const READINESS_NEXT_STEPS = {
     "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.",
   "freshness.rpo-zero-asynchronous":
     "Make this standby synchronous, or set a recovery point this group can meet. An asynchronous standby loses whatever the primary had not yet sent, and nothing makes that nothing.",
+  "freshness.survival-unknown":
+    "Record where this copy is kept, by site at least. A repository read from a server looks the same whether it is that server's own disk or a mount at another site, and that difference is the whole question this event asks.",
   "freshness.result-file-stale":
     "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
   "integrity.none-verified": "Verify a copy of this source, and keep the record of it.",

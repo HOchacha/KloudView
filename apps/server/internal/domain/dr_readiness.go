@@ -651,6 +651,13 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
 	},
 	{
+		Code: "freshness.survival-unknown", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessUnknown,
+		Summary:  "a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known and the recovery point shown is the older one that certainly survives",
+		NextStep: "Record where this copy is kept, by site at least. A repository read from a server looks the same whether it is that server's own disk or a mount at another site, and the difference is the whole question this event asks.",
+		Basis:    []ReadinessBasis{nist209("RA-SS-R6"), nist53("CP-9(5)")},
+	},
+	{
 		Code: "freshness.rpo-zero-asynchronous", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
 		Item: ItemFreshness, Verdict: ReadinessMissesTarget,
 		Summary:  "the group allows no data loss at all and its standby replicates asynchronously, which can never promise that however small the delay happens to be now",
@@ -945,7 +952,7 @@ func (e *readinessEval) judge() {
 	members := e.readMembers(nodes)
 	e.judgeCoverage(members, sources)
 	e.judgeFreshness(members, sources)
-	e.judgeIntegrity(sources)
+	e.judgeIntegrity(members, sources)
 	e.judgeLocation(members, sources)
 	e.judgeRestoreTest()
 }
@@ -2579,8 +2586,19 @@ func (e *readinessEval) judgeFreshness(members []readinessMember, sources []read
 // judgeMemberFreshness asks, of one event, how far back a recovery of this
 // member would have to go.
 func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []readinessSource, event RecoveryEvent) {
-	point := e.recoveryPoint(member, covering, event)
+	point, uncertain := e.recoveryPoint(member, covering, event)
 	evidence, found := point.evidence, point.found
+	// Something that might survive, and that would place the point later than
+	// anything known to survive. The verdict stands on what is certain and this
+	// says, in its own sentence, what would change it.
+	if uncertain.found && (!found || uncertain.at.After(point.at)) {
+		e.addForEvent(event, "freshness.survival-unknown", member.subject(),
+			fmt.Sprintf("%s is covered by %s, dated %s, and nothing records where it is kept, so whether %s leaves it behind is not known",
+				member.subject(), uncertain.subject, Duration(int(e.in.Now.Sub(uncertain.at)/time.Minute))+" ago",
+				readinessEventWords(event)),
+			map[string]int64{"ageMinutes": int64(e.in.Now.Sub(uncertain.at) / time.Minute)},
+			append(append([]ReadinessEvidence{}, uncertain.evidence...), member.evidence()...))
+	}
 	if found && point.approximate {
 		e.addForEvent(event, "freshness.point-approximate", point.subject,
 			fmt.Sprintf("the newest recovery point for %s against %s was read from the finish time of %s, which its tool does not promise the data is consistent at, so the real point is earlier by however long the copy ran",
@@ -2588,7 +2606,7 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 			nil, append(append([]ReadinessEvidence{}, evidence...), member.evidence()...))
 	}
 	if !found {
-		if e.coverIncomplete(covering, event) {
+		if uncertain.found || e.coverIncomplete(covering, event) {
 			// Something declared to cover this could not be read. "No usable
 			// copy" would read as not recoverable, and the honest answer is
 			// that nobody knows: the evidence rules have already said which
@@ -2664,7 +2682,7 @@ func (e *readinessEval) judgeZeroRecoveryPoint(member readinessMember,
 			continue
 		}
 		if replica.synchronous() && replica.atKnown &&
-			e.replicaSurvivesEvent(member, replica, event) {
+			e.replicaSurvives(event, member, replica) == survivalYes {
 			return true
 		}
 		if replica.asynchronous() {
@@ -2686,24 +2704,6 @@ func (e *readinessEval) judgeZeroRecoveryPoint(member readinessMember,
 			}}, member.evidence()...))
 	}
 	return true
-}
-
-// replicaSurvivesEvent is whether this standby is still there after the event
-// being judged. A standby on the member's own server does not survive losing it,
-// and one at the member's own site does not survive losing that.
-func (e *readinessEval) replicaSurvivesEvent(member readinessMember,
-	replica *readinessReplica, event RecoveryEvent) bool {
-	switch event {
-	case EventServerFailure:
-		return replica.nodeID != "" && replica.nodeID != member.member.NodeID
-	case EventSiteDisaster:
-		site := member.node.SiteID
-		if site == "" {
-			site = e.in.Group.PrimarySiteID
-		}
-		return site != "" && replica.siteID != "" && replica.siteID != site
-	}
-	return false
 }
 
 // pastObjective is whether a recovery point this old is reported as missing the
@@ -2780,22 +2780,146 @@ func (p *readinessPoint) take(other readinessPoint) {
 	}
 }
 
-// recoveryPoint is the newest point this member could be recovered to for one
-// event: the recovery point of its newest usable copy, and the standby's own
-// position for a replica that is placed in time.
+// readinessSurvival is whether one copy or one standby is still there after the
+// event being judged.
 //
-// A replica is no recovery point for data damage at all. It holds the current
-// state of the data, and the current state of the data is what the damage is.
+// Three answers and never two, because "nobody has said where this is kept" is
+// not "it is somewhere else" and it is not "it is gone". Read as the first, this
+// product tells a bank its site disaster plan is fine on the strength of a
+// backup that burns with the building. Read as the second, it tells a bank with
+// a perfectly good backup that it cannot be recovered at all, and a product that
+// cries wolf gets switched off.
+type readinessSurvival int
+
+const (
+	survivalNo readinessSurvival = iota
+	survivalUnknown
+	survivalYes
+)
+
+// memberSite is the site this member sits at: its own node's, or the group's
+// primary site where the node's is not recorded.
+func (e *readinessEval) memberSite(member readinessMember) string {
+	if member.node.SiteID != "" {
+		return member.node.SiteID
+	}
+	return e.in.Group.PrimarySiteID
+}
+
+// copySurvives is whether one copy outlasts the event, for one member.
+func (e *readinessEval) copySurvives(event RecoveryEvent, member readinessMember,
+	source readinessSource, copied ProtectionCopy) readinessSurvival {
+	switch event {
+	case EventDataDamage:
+		// The event takes the data and leaves the hardware, so where a copy is
+		// kept is no part of the question: a copy on the member's own disk
+		// undoes a deletion exactly as well as one at the other side of the
+		// country.
+		return survivalYes
+	case EventServerFailure:
+		if source.nodeID != "" && source.nodeID != member.member.NodeID {
+			return survivalYes
+		}
+		if site := e.memberSite(member); site != "" &&
+			copied.Location.Site != "" && copied.Location.Site != site {
+			return survivalYes
+		}
+		// Never no. A repository on a mount and one on the node's own disk read
+		// identically from that node, so the honest answer is that nobody has
+		// said where this copy is -- not that it is in the wrong place.
+		return survivalUnknown
+	case EventSiteDisaster:
+		site := e.memberSite(member)
+		if site == "" || copied.Location.Site == "" {
+			return survivalUnknown
+		}
+		if copied.Location.Site == site {
+			return survivalNo
+		}
+		return survivalYes
+	}
+	return survivalUnknown
+}
+
+// copySurvivesFor is whether one copy outlasts the event for every member its
+// source covers, which is the only reading that does not hide a member: a copy
+// at Seoul survives a Busan disaster and not a Seoul one, and a question asked
+// of a whole repository has to take the worse of the two.
+//
+// A source covering no member has nothing to lose, so its copies survive.
+func (e *readinessEval) copySurvivesFor(event RecoveryEvent, covered []readinessMember,
+	source readinessSource, copied ProtectionCopy) readinessSurvival {
+	answer := survivalYes
+	for _, member := range covered {
+		if got := e.copySurvives(event, member, source, copied); got < answer {
+			answer = got
+		}
+	}
+	return answer
+}
+
+// replicaSurvives is whether one standby outlasts the event, for one member.
+func (e *readinessEval) replicaSurvives(event RecoveryEvent, member readinessMember,
+	replica *readinessReplica) readinessSurvival {
+	switch event {
+	case EventDataDamage:
+		// A replica copies a deletion as faithfully as it copies everything
+		// else, so it is no answer to this question whatever its position.
+		return survivalNo
+	case EventServerFailure:
+		switch {
+		case replica.nodeID == "":
+			// Read from the primary's own view, which reports a connection and
+			// not a node, so which server this standby is on is not known.
+			return survivalUnknown
+		case replica.nodeID == member.member.NodeID:
+			return survivalNo
+		default:
+			return survivalYes
+		}
+	case EventSiteDisaster:
+		site := e.memberSite(member)
+		switch {
+		case site == "" || replica.siteID == "":
+			return survivalUnknown
+		case replica.siteID == site:
+			return survivalNo
+		default:
+			return survivalYes
+		}
+	}
+	return survivalUnknown
+}
+
+// recoveryPoint is the newest point this member could be recovered to for one
+// event, as two answers: the newest point among the copies and replicas the
+// event certainly leaves behind, and the newest among those nobody has placed.
+//
+// They are kept apart rather than merged because merging them is the fault this
+// engine was shipped with. An hour-old copy on the server that just failed, read
+// together with a ten-day-old copy at the other site, read as an hour-old
+// recovery point for every event, and a bank's site disaster plan looked met by
+// a backup the disaster destroys. The verdict is made on the certain point; the
+// uncertain one is reported in its own words beside it.
 func (e *readinessEval) recoveryPoint(member readinessMember, covering []readinessSource,
-	event RecoveryEvent) readinessPoint {
-	point := readinessPoint{evidence: []ReadinessEvidence{}}
+	event RecoveryEvent) (certain, uncertain readinessPoint) {
+	certain = readinessPoint{evidence: []ReadinessEvidence{}}
+	uncertain = readinessPoint{evidence: []ReadinessEvidence{}}
+	place := func(survival readinessSurvival, candidate readinessPoint) {
+		switch survival {
+		case survivalYes:
+			certain.take(candidate)
+		case survivalUnknown:
+			uncertain.take(candidate)
+		}
+	}
 	for _, source := range covering {
 		for _, copied := range e.usableForMember(source, member) {
 			at, approximate, ok := copyRecoveryPoint(source.tool(), copied)
 			if !ok {
 				continue
 			}
-			point.take(readinessPoint{
+			place(e.copySurvives(event, member, source, copied), readinessPoint{
 				at: at, found: true, approximate: approximate,
 				subject: e.copySubject(source, copied),
 				evidence: []ReadinessEvidence{{
@@ -2805,21 +2929,19 @@ func (e *readinessEval) recoveryPoint(member readinessMember, covering []readine
 				}},
 			})
 		}
-		if event == EventDataDamage || source.replica == nil {
+		if source.replica == nil || !source.replica.usable || !source.replica.atKnown {
 			continue
 		}
-		if source.replica.usable && source.replica.atKnown {
-			point.take(readinessPoint{
-				at: source.replica.at, found: true, subject: source.subject(),
-				evidence: []ReadinessEvidence{{
-					Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
-					ObservedAt: timePointer(source.replica.at),
-					Detail:     replicaPlacedWords(source.replica),
-				}},
-			})
-		}
+		place(e.replicaSurvives(event, member, source.replica), readinessPoint{
+			at: source.replica.at, found: true, subject: source.subject(),
+			evidence: []ReadinessEvidence{{
+				Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
+				ObservedAt: timePointer(source.replica.at),
+				Detail:     replicaPlacedWords(source.replica),
+			}},
+		})
 	}
-	return point
+	return certain, uncertain
 }
 
 // copyPointWords says which of a copy's two times the recovery point was read
@@ -3098,7 +3220,7 @@ func (e *readinessEval) blockFor(event RecoveryEvent, item ReadinessItem) {
 // integrity
 // ---------------------------------------------------------------------------
 
-func (e *readinessEval) judgeIntegrity(sources []readinessSource) {
+func (e *readinessEval) judgeIntegrity(members []readinessMember, sources []readinessSource) {
 	for _, source := range sources {
 		if !source.read {
 			continue
@@ -3124,15 +3246,65 @@ func (e *readinessEval) judgeIntegrity(sources []readinessSource) {
 				}})
 			continue
 		}
-		e.judgeSourceIntegrity(source)
+		covered := e.membersCoveredBy(source, members)
+		for _, event := range RecoveryEvents {
+			if e.judgeSurvivingIntegrity(source, covered, event) || len(covered) == 0 {
+				continue
+			}
+			// This repository is somebody's cover and the event leaves none of
+			// its copies behind. The question has no answer for that event, and
+			// reading it as ready would be a pass obtained by having nothing to
+			// check -- the same fault integrity.no-copies exists to prevent, one
+			// event along. Freshness says what it costs in its own words; this
+			// says only that the question went unanswered.
+			e.blockFor(event, ItemIntegrity)
+		}
+		e.judgeSourceRecency(source)
 	}
 }
 
-func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
-	copies := source.backup.Copies
+// membersCoveredBy is the members whose data this source covers. Where a copy of
+// it is kept matters only to them: a repository covering nothing is answerable
+// for nothing.
+func (e *readinessEval) membersCoveredBy(source readinessSource, members []readinessMember) []readinessMember {
+	covered := []readinessMember{}
+	for _, member := range members {
+		if e.sourceCoversData(source.source, member) {
+			covered = append(covered, member)
+		}
+	}
+	return covered
+}
+
+// judgeSurvivingIntegrity asks whether the copies of this source that the event
+// leaves behind are known to restore.
+//
+// It is asked once per event, because the answer differs by event and a single
+// answer hid the one that matters. A repository whose copy at the other site has
+// never been read back, and whose copy at this site has, is verified for losing
+// the server and not verified for losing the site -- and the copy at the other
+// site is the one a bank would actually be reaching for. A rule that read the
+// whole repository at once reported it as verified and said nothing.
+//
+// Where any copy certainly survives, only those count. Where none does, the ones
+// nobody has placed count instead, so a repository whose location nobody records
+// is still examined exactly as before: freshness says in its own words that the
+// place is unknown, and this question is about soundness rather than place.
+// It reports whether it had anything to judge.
+func (e *readinessEval) judgeSurvivingIntegrity(source readinessSource,
+	covered []readinessMember, event RecoveryEvent) bool {
+	kept := e.survivingCopies(source, covered, event, source.backup.Copies)
+	if len(kept) == 0 {
+		// Nothing of this source outlasts the event. Freshness says what that
+		// costs in its own words, and a statement about the soundness of no
+		// copies would be a statement about nothing.
+		return false
+	}
+	keptUsable := e.survivingCopies(source, covered, event, source.usable)
 	evidence := []ReadinessEvidence{{
 		Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
 		Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
+		Detail: survivingCopyWords(event, len(kept), len(source.backup.Copies)),
 	}}
 	// Never verified and verified too long ago are different news with
 	// different next steps, so they are never the same finding.
@@ -3149,7 +3321,7 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 	// turning not-recoverable into needs-work on strictly less evidence. This
 	// is the same asymmetry integrity.latest-failed already runs on.
 	verified, failed, newestPass := false, false, time.Time{}
-	for _, copied := range source.usable {
+	for _, copied := range keptUsable {
 		if copied.Verification != nil && copied.Verification.Result == "passed" {
 			verified = true
 			if at := copied.Verification.At; at != nil && at.After(newestPass) {
@@ -3157,7 +3329,7 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 			}
 		}
 	}
-	for _, copied := range copies {
+	for _, copied := range kept {
 		if copied.Verification != nil && copied.Verification.Result == "failed" {
 			failed = true
 		}
@@ -3168,31 +3340,75 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 		// copy, which is not the same news as never having looked, and must not
 		// share its sentence. A failure beside a pass is left to the copy rules:
 		// what this case is about is a repository whose only read-back failed.
-		e.add("integrity.verification-failed", source.subject(),
-			fmt.Sprintf("a copy of %s was read back and the read-back failed, and no copy of it has ever been read back successfully",
-				source.source.Name),
+		e.addForEvent(event, "integrity.verification-failed", source.subject(),
+			fmt.Sprintf("a copy of %s that %s leaves behind was read back and the read-back failed, and no copy it leaves behind has ever been read back successfully",
+				source.source.Name, readinessEventWords(event)),
 			nil, evidence)
 	case !verified:
-		e.add("integrity.none-verified", source.subject(),
-			fmt.Sprintf("no copy of %s carries a verification that passed, so it is not known to restore",
-				source.source.Name),
+		e.addForEvent(event, "integrity.none-verified", source.subject(),
+			fmt.Sprintf("no copy of %s that %s leaves behind carries a verification that passed, so what would be recovered from is not known to restore",
+				source.source.Name, readinessEventWords(event)),
 			nil, evidence)
 	case newestPass.IsZero():
 		// Something passed and nothing says when. A verification with no date
 		// cannot be shown to be inside any period, so it is not read as one
 		// that is.
-		e.add("integrity.verification-stale", source.subject(),
+		e.addForEvent(event, "integrity.verification-stale", source.subject(),
 			fmt.Sprintf("a copy of %s was read back and nothing records when, so nothing shows it was inside the year a copy may go unverified",
 				source.source.Name),
 			nil, evidence)
 	case e.in.Now.Sub(newestPass) > ReadinessVerificationMaxAge:
 		days := int64(e.in.Now.Sub(newestPass) / (24 * time.Hour))
-		e.add("integrity.verification-stale", source.subject(),
-			fmt.Sprintf("the newest copy of %s that was read back was read back %d days ago, over the year a copy may go unverified",
-				source.source.Name, days),
+		e.addForEvent(event, "integrity.verification-stale", source.subject(),
+			fmt.Sprintf("the newest copy of %s that %s leaves behind and that was read back was read back %d days ago, over the year a copy may go unverified",
+				source.source.Name, readinessEventWords(event), days),
 			map[string]int64{"ageDays": days, "limitDays": int64(ReadinessVerificationMaxAge / (24 * time.Hour))},
 			evidence)
 	}
+	return true
+}
+
+// survivingCopies is the copies of a source the event leaves behind, out of the
+// list given.
+//
+// Where any copy certainly survives, only those are returned: a repository whose
+// surviving copy has never been read back is not vouched for by the one the
+// disaster takes. Where none certainly survives, the copies nobody has placed
+// are returned instead, so that recording no location never silently stops a
+// repository being examined.
+func (e *readinessEval) survivingCopies(source readinessSource, covered []readinessMember,
+	event RecoveryEvent, copies []ProtectionCopy) []ProtectionCopy {
+	definite, unplaced := []ProtectionCopy{}, []ProtectionCopy{}
+	for _, copied := range copies {
+		switch e.copySurvivesFor(event, covered, source, copied) {
+		case survivalYes:
+			definite = append(definite, copied)
+		case survivalUnknown:
+			unplaced = append(unplaced, copied)
+		}
+	}
+	if len(definite) > 0 {
+		return definite
+	}
+	return unplaced
+}
+
+// survivingCopyWords says how much of a repository the event leaves behind, so a
+// reader checking an integrity verdict knows which copies it was read from.
+func survivingCopyWords(event RecoveryEvent, kept, held int) string {
+	if kept == held {
+		return fmt.Sprintf("all %d copies in this repository outlast %s", held, readinessEventWords(event))
+	}
+	return fmt.Sprintf("%d of the %d copies in this repository outlast %s",
+		kept, held, readinessEventWords(event))
+}
+
+// judgeSourceRecency asks the questions about a repository that no event
+// changes the answer to: whether its newest copy went wrong, and whether it
+// suddenly got smaller. Both are about the repository as a whole and read the
+// same whichever event is being judged, so neither is asked per event.
+func (e *readinessEval) judgeSourceRecency(source readinessSource) {
+	copies := source.backup.Copies
 	// A word the tool meant as a failure, or an error on its own error
 	// channel. pgBackRest never writes a result word at all, so keying this on
 	// the word alone left "the newest copy of this source went wrong" silently
@@ -3345,27 +3561,36 @@ func (e *readinessEval) judgeLocation(members []readinessMember, sources []readi
 	}
 }
 
-func (e *readinessEval) judgeOffServer(member readinessMember, covering []readinessSource) {
-	ownNode := member.member.NodeID
-	ownSite := member.node.SiteID
+// coverSurvival is the best survival among everything that covers this member:
+// survivalYes where at least one copy or standby certainly outlasts the event.
+//
+// Location asks the same question freshness does and must answer it the same
+// way, so both read it from the one pair of survival rules. Where they drifted
+// apart a group read as off site on the strength of a copy the disaster takes.
+func (e *readinessEval) coverSurvival(member readinessMember, covering []readinessSource,
+	event RecoveryEvent) readinessSurvival {
+	best := survivalNo
 	for _, source := range covering {
-		if source.replica != nil && source.replica.usable && source.replica.atKnown &&
-			source.replica.nodeID != "" && source.replica.nodeID != ownNode {
-			return
-		}
-		// Being declared on another node is not being kept there. A source
-		// that was never read, or that was read and holds nothing usable for
-		// this member, places no copy anywhere, and judgeOffSite has always
-		// been strict about exactly this. The two read the same evidence now.
-		if source.nodeID != "" && source.nodeID != ownNode &&
-			len(e.usableForMember(source, member)) > 0 {
-			return
-		}
+		// Being declared on another node is not being kept there: a source that
+		// was never read, or that holds nothing usable for this member, places
+		// no copy anywhere.
 		for _, copied := range e.usableForMember(source, member) {
-			if copied.Location.Site != "" && ownSite != "" && copied.Location.Site != ownSite {
-				return
+			if got := e.copySurvives(event, member, source, copied); got > best {
+				best = got
 			}
 		}
+		if source.replica != nil && source.replica.usable && source.replica.atKnown {
+			if got := e.replicaSurvives(event, member, source.replica); got > best {
+				best = got
+			}
+		}
+	}
+	return best
+}
+
+func (e *readinessEval) judgeOffServer(member readinessMember, covering []readinessSource) {
+	if e.coverSurvival(member, covering, EventServerFailure) == survivalYes {
+		return
 	}
 	e.add("location.off-server-unknown", member.subject(),
 		fmt.Sprintf("nothing says any cover for %s is anywhere but %s itself: no copy records a location away from it and no cover is read from another node",
@@ -3392,19 +3617,18 @@ func (e *readinessEval) judgeOffSite(member readinessMember, covering []readines
 			nil, append(member.evidence(), e.locationEvidence(member, covering)...))
 		return
 	}
+	if e.coverSurvival(member, covering, EventSiteDisaster) == survivalYes {
+		return
+	}
+	// Nothing survives it for certain. Whether every copy that says where it is
+	// says this site, or no copy says anything at all, is the difference between
+	// a fact to act on and a record to fill in, so the two never share a
+	// sentence.
 	placed := false
 	for _, source := range covering {
-		if source.replica != nil && source.replica.usable && source.replica.atKnown &&
-			source.replica.siteID != "" && ownSite != "" && source.replica.siteID != ownSite {
-			return
-		}
 		for _, copied := range e.usableForMember(source, member) {
-			if copied.Location.Site == "" {
-				continue
-			}
-			placed = true
-			if copied.Location.Site != ownSite {
-				return
+			if copied.Location.Site != "" {
+				placed = true
 			}
 		}
 	}
