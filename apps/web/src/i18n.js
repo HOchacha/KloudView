@@ -1282,7 +1282,6 @@ export const ko = {
   "No sites": "사이트 없음",
   Primary: "주 사이트",
   Recovery: "복구 사이트",
-  Witness: "중재 사이트",
   ROLE: "역할",
   NODES: "노드",
   "A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.":

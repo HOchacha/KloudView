@@ -3495,10 +3495,10 @@ function teamsPage() {
   );
 }
 
-// The roles the server accepts: where services run today, where they are meant
-// to come back, and a site that holds none and only breaks a tie.
-const SITE_ROLE_LABELS = { primary: "Primary", secondary: "Recovery", witness: "Witness" };
-const SITE_ROLE_TONES = { primary: "ok", secondary: "warn", witness: "muted" };
+// The two roles a site can have: where services run today, and where they are
+// meant to come back.
+const SITE_ROLE_LABELS = { primary: "Primary", recovery: "Recovery" };
+const SITE_ROLE_TONES = { primary: "ok", recovery: "warn" };
 
 // Only a machine can belong to a site; a VM or a container is wherever the
 // node that runs it is.

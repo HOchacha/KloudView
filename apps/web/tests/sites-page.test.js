@@ -23,7 +23,7 @@ test("the sites page lists each site with its role, its nodes and its actions, e
       nodeIds: ["n1", "n2"],
       updatedAt: "2026-12-29T05:27:03Z",
     },
-    { id: "s2", name: "Busan DR", role: "secondary", description: "", nodeIds: [], updatedAt: null },
+    { id: "s2", name: "Busan DR", role: "recovery", description: "", nodeIds: [], updatedAt: null },
   ];
   try {
     const html = sitesPage();
@@ -59,9 +59,9 @@ test("a console with no sites says so rather than drawing an empty table", async
 
 test("the site form offers exactly the roles the server accepts", async () => {
   const { siteFields } = await loadApp(["siteFields"]);
-  const roles = siteFields({ role: "secondary" }).match(/<select id="site-role">.*?<\/select>/)[0];
-  assert.deepEqual([...roles.matchAll(/value="(\w+)"/g)].map((m) => m[1]), ["primary", "secondary", "witness"]);
-  assert.match(roles, /value="secondary" selected>Recovery</);
+  const roles = siteFields({ role: "recovery" }).match(/<select id="site-role">.*?<\/select>/)[0];
+  assert.deepEqual([...roles.matchAll(/value="(\w+)"/g)].map((m) => m[1]), ["primary", "recovery"]);
+  assert.match(roles, /value="recovery" selected>Recovery</);
 });
 
 // The server stores a site as it is sent, so whatever the form drops is lost.
@@ -89,7 +89,6 @@ test("every word the sites page adds has Korean", () => {
     "No sites",
     "Primary",
     "Recovery",
-    "Witness",
     "ROLE",
     "NODES",
     "A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.",
