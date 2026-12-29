@@ -362,8 +362,15 @@ func TestRequestsDoNotInterleaveOnTheHost(t *testing.T) {
 			answers[i] = ask(t, act, serviceRequest(ActionServiceRestart, "kv-dract-target.service", 20+i))
 		}(i)
 	}
-	// Let them all arrive, then release.
-	time.Sleep(100 * time.Millisecond)
+	// Wait until one of them has reached the host. Each request syncs a
+	// journal line and a record before it gets there, so how long that takes
+	// is the disk's business and not this test's.
+	deadline := time.Now().Add(10 * time.Second)
+	for host.running.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	// And then give the other three their chance to get there too.
+	time.Sleep(300 * time.Millisecond)
 	if peak := host.peak.Load(); peak != 1 {
 		t.Errorf("%d actions were on the host at once", peak)
 	}

@@ -222,7 +222,7 @@ func (h *hostOps) PostgresPromote(ctx context.Context, cluster DeclaredCluster, 
 
 	// A promote that returned is not a cluster that is open. What is waited
 	// for is a write being accepted, which is the thing the recovery needs.
-	deadline := h.now().Add(promoteWait)
+	deadline := h.now().Add(h.promoteFor)
 	for {
 		state, err := queryOne(ctx, session, `SELECT pg_is_in_recovery()::text,
 			(SELECT timeline_id::text FROM pg_control_checkpoint())`)
@@ -235,7 +235,7 @@ func (h *hostOps) PostgresPromote(ctx context.Context, cluster DeclaredCluster, 
 			facts["outcome"] = "promote-not-complete"
 			facts["inRecoveryAfter"] = "true"
 			return facts, fmt.Errorf("%s accepted the promote and was still in recovery %s later, so nobody can yet say it is a primary; it may still come out of recovery on its own",
-				cluster.Cluster, promoteWait)
+				cluster.Cluster, h.promoteFor)
 		}
 		select {
 		case <-ctx.Done():

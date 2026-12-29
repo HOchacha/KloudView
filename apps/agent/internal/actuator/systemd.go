@@ -65,8 +65,14 @@ type hostOps struct {
 	procNet     string
 	fences      *fenceStore
 	now         func() time.Time
-	connect     func(ctx context.Context, cluster DeclaredCluster) (pgSession, error)
-	arp         arpProber
+	// settle is how long a fence waits for the last process to go, and
+	// promoteFor how long a promote waits for the cluster to open. Fields
+	// rather than constants so a test can drive the giving-up branch of each
+	// without waiting out a real minute.
+	settle     time.Duration
+	promoteFor time.Duration
+	connect    func(ctx context.Context, cluster DeclaredCluster) (pgSession, error)
+	arp        arpProber
 }
 
 func newHostOps(fences *fenceStore, now func() time.Time) *hostOps {
@@ -78,6 +84,8 @@ func newHostOps(fences *fenceStore, now func() time.Time) *hostOps {
 		procNet:     "/proc/net",
 		fences:      fences,
 		now:         now,
+		settle:      settleTimeout,
+		promoteFor:  promoteWait,
 		connect:     dialCluster,
 		arp:         linkARP{},
 	}
@@ -278,7 +286,7 @@ func (h *hostOps) proveFenced(ctx context.Context, service DeclaredService, reco
 	// The processes are given until the unit's own stop timeout to go. Nothing
 	// else is waited for: the mask, the state and the ports are read once the
 	// processes have.
-	deadline := h.now().Add(settleTimeout)
+	deadline := h.now().Add(h.settle)
 	var properties map[string]string
 	var processes []int
 	for {
