@@ -83,6 +83,11 @@ Five procedures are built in. Each one is an ordinary written procedure. You can
 read every step before you approve it, run it as a dry run that changes nothing,
 and copy it into a procedure of your own to adapt.
 
+Copying stores the steps you are looking at as a procedure you own, which you can
+then edit and run like any other. It needs permission to create a procedure, and
+it starts nothing. The copy is a snapshot: later changes to the built-in do not
+reach it, and changes to your copy do not reach the built-in.
+
 The product sends only two kinds of request to a node: read a log, and restart a
 service. There is no third.
 

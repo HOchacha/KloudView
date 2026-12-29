@@ -1251,6 +1251,17 @@ procedure into itself, so a built-in that changes later cannot make an old recor
 `builtin/` id with no service, an unknown id (`400 unknown_builtin`, naming the five there
 are), or a bad service name each say which thing was wrong.
 
+**Adapting one means storing it.** A built-in is never in the runbook table, so a copy is
+an ordinary `POST /api/v1/runbooks` carrying the steps as read, which needs
+`runbooks:create`. The copy must declare the risk its steps need — the validator refuses a
+`service.restart` step below `high` — so the console derives risk from the steps rather
+than letting the two disagree. A stored action step may be `inventory.refresh`,
+`service.status`, `service.restart` or `logs.capture`; the last was added for exactly this,
+since every built-in captures the service's logs before it touches anything and without it
+no built-in could be stored at all. A copied procedure runs under the engine rather than
+`POST /api/v1/runbooks/{id}/execute`, because its steps carry a failure policy and that
+route refuses typed steps.
+
 | Procedure | For | What it does |
 |---|---|---|
 | `builtin/service-restart` | `stopped`, `failed` | approve → check the agent is reporting → capture the log → check each dependency that was read → restart → wait for active → check the port, if one is set → **prove it stayed up** |
