@@ -637,6 +637,12 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{generalRule("제19조제4항"), nist209("RA-SS-R8")},
 	},
 	{
+		Code: "copy.result-unrecognised", Item: ItemIntegrity, Verdict: ReadinessUnknown,
+		Summary:  "a copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
+		NextStep: "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. A backup tool's own word is yours to choose, and this product reads these.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
 		Code: "copy.size-zero", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
 		Summary:  "a copy of zero bytes is not a copy, whatever the tool called it",
 		NextStep: "Check what this source was pointed at. A copy of nothing usually means it copied the wrong place.",
@@ -1074,17 +1080,53 @@ func timePointer(at time.Time) *time.Time {
 // The usability filter: which copies and replicas are evidence of a recovery.
 // ---------------------------------------------------------------------------
 
-// readinessCopySuccess are the words this product reads as a copy that
-// succeeded. The result is the backup tool's own word and not a vocabulary
-// this product set: tools/backup-result/kloudview-backup-result.sh says so
-// outright, and its own example writes "ok" where docs/dr-protection.md writes
-// "succeeded". pgBackRest and restic list only completed copies and set no
-// result at all, which is why an empty result is a success here.
+// How a copy's result word is read. It is the one protection word the contract
+// does not close, because the script tells an operator that "--result and
+// --type are your tool's own words". So these two lists are a reading of an
+// open vocabulary rather than the vocabulary itself, they live in
+// docs/contracts/agent-server.json under protectionCopyResults, and a test
+// holds these to that file: the script, the docs and whatever judges the
+// evidence have already drifted apart once.
 //
-// Everything else is not a success. That is the only safe direction: reading a
-// word this product does not know as a success is a false ready, and reading it
-// as a failure is a finding an operator can see and correct.
-var readinessCopySuccess = []string{"", "succeeded", "ok"}
+// Absent is not failure. pgBackRest reports a copy's trouble in its own error
+// field and restic reports no per-copy result at all, so "" means the tool
+// states nothing about this copy, which is the normal case for both of them.
+// Reading absent as failure would call every group either of them protects
+// unrecoverable.
+//
+// A word in neither list is not read as either. Never as success, because that
+// direction is a false ready; and never as a failed copy, because the tool did
+// not say that, and telling an operator their backup failed when it wrote
+// "complete" sends them to look at a backup that worked.
+var (
+	// ProtectionCopySucceeded holds only words that can mean nothing but
+	// success. "done" and "completed" are excluded on purpose: a run can
+	// complete with errors, and this is the one list that can produce a false
+	// ready.
+	ProtectionCopySucceeded = []string{"", "succeeded", "success", "ok"}
+	ProtectionCopyFailed    = []string{"failed", "failure", "fail", "error", "aborted", "cancelled", "canceled", "timeout", "timed-out"}
+)
+
+// The three readings of a copy's result.
+const (
+	copyResultSucceeded    = "succeeded"
+	copyResultFailed       = "failed"
+	copyResultUnrecognised = "unrecognised"
+)
+
+// readCopyResult reads the tool's own word for a copy, case ignored and spaces
+// trimmed, as the contract says to compare it.
+func readCopyResult(result string) string {
+	word := strings.ToLower(strings.TrimSpace(result))
+	switch {
+	case slices.Contains(ProtectionCopySucceeded, word):
+		return copyResultSucceeded
+	case slices.Contains(ProtectionCopyFailed, word):
+		return copyResultFailed
+	default:
+		return copyResultUnrecognised
+	}
+}
 
 // readinessSource is one declared source and what its evidence says.
 type readinessSource struct {
@@ -1269,10 +1311,17 @@ func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBac
 					copied.ID, read.source.Name), nil, evidence)
 			keep = false
 		}
-		if !slices.Contains(readinessCopySuccess, strings.ToLower(strings.TrimSpace(copied.Result))) {
+		switch readCopyResult(copied.Result) {
+		case copyResultFailed:
 			e.add("copy.failed", subject,
-				fmt.Sprintf("the tool recorded copy %s of %s as %q, which is not a result this product reads as a success",
-					copied.ID, read.source.Name, copied.Result), nil, evidence)
+				fmt.Sprintf("the tool recorded copy %s of %s as %q", copied.ID, read.source.Name, copied.Result),
+				nil, evidence)
+			keep = false
+		case copyResultUnrecognised:
+			e.add("copy.result-unrecognised", subject,
+				fmt.Sprintf("the tool recorded copy %s of %s as %q, which is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
+					copied.ID, read.source.Name, copied.Result),
+				nil, evidence)
 			keep = false
 		}
 		if copied.SizeBytes != nil && *copied.SizeBytes == 0 {
@@ -2041,8 +2090,13 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 				source.source.Name),
 			nil, evidence)
 	}
+	// Only a word the tool meant as a failure. A word this product does not
+	// recognise is reported as exactly that, by copy.result-unrecognised, and
+	// saying "the newest copy failed" of a tool that wrote "complete" would be
+	// a false sentence with a next step that sends somebody to look at a
+	// backup that worked.
 	newest, found := newestCopy(copies)
-	if found && !slices.Contains(readinessCopySuccess, strings.ToLower(strings.TrimSpace(newest.Result))) {
+	if found && readCopyResult(newest.Result) == copyResultFailed {
 		e.add("integrity.latest-failed", source.subject(),
 			fmt.Sprintf("the newest copy of %s, %s, is recorded as %q, whatever the older ones did",
 				source.source.Name, newest.ID, newest.Result),

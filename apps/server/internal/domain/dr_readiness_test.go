@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -1226,19 +1227,127 @@ func TestReadinessAFailedCopyIsNotEvidence(t *testing.T) {
 	if !strings.Contains(finding.Reason, "failed") {
 		t.Fatalf("the reason does not carry the tool's own word for the result: %q", finding.Reason)
 	}
+}
 
-	// The result is the backup tool's own word and not a vocabulary this
-	// product set, so a word it does not recognise is not a success. Reading
-	// an unknown word as a success is a false ready; reading it as a failure
-	// is a finding somebody can see and correct.
-	odd := healthyReadiness()
-	odd.Group.Sources = odd.Group.Sources[:2]
-	backup = readyBackupReport(odd.Now)
+// readinessWithCopyResult is the healthy group with one word written as the
+// backup tool's own result, and nothing else to recover the data from.
+func readinessWithCopyResult(result string) ReadinessInput {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
 	backup.Report.Databases = nil
-	backup.Report.Backups[0].Copies[0].Result = "partial"
-	odd.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
-	if !readinessHas(EvaluateReadiness(odd), EventServerFailure, "copy.failed") {
-		t.Fatal("a result word this product does not know was read as a copy that succeeded")
+	backup.Report.Backups[0].Copies[0].Result = result
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	return in
+}
+
+// A copy's result is the backup tool's own word and not a vocabulary this
+// product set, so there are three readings and not two. A word this product
+// does not recognise is never read as a success, because that is a false
+// ready; and never reported as a copy that failed either, because the tool did
+// not say that, and telling an operator their backup failed when it wrote
+// "complete" sends them to look at a backup that worked.
+func TestReadinessACopyResultThisProductDoesNotRecogniseIsNeitherPassNorFail(t *testing.T) {
+	result := EvaluateReadiness(readinessWithCopyResult("complete"))
+	finding := readinessFindingOf(t, result, EventServerFailure, "copy.result-unrecognised")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an unrecognised result is %q, want unknown: nobody can tell whether this copy worked", finding.Verdict)
+	}
+	if !strings.Contains(finding.Reason, "complete") {
+		t.Fatalf("the reason does not quote the word the tool wrote: %q", finding.Reason)
+	}
+	for _, word := range []string{"succeeded", "ok", "failed"} {
+		if !strings.Contains(finding.NextStep, word) {
+			t.Fatalf("the next step does not name %q among the words this product reads: %q", word, finding.NextStep)
+		}
+	}
+	// It is not reported as a failure, by either rule that would say so.
+	if readinessHas(result, EventServerFailure, "copy.failed") {
+		t.Fatal("a word this product does not recognise was reported as a copy the tool said had failed")
+	}
+	if readinessHas(result, EventServerFailure, "integrity.latest-failed") {
+		t.Fatal("the newest copy was called failed on the strength of a word this product does not recognise")
+	}
+	// And it is excluded from the usable evidence exactly as a failure is, so
+	// an unreadable word can never read better than a readable one.
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatalf("an unrecognised result was still counted as a recovery point:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// Absent is not failure. pgBackRest reports a copy's trouble in its own error
+// field and restic reports no per-copy result at all, so a copy with no result
+// is the normal case for both real tools, and reading it as a failure would
+// call every group either of them protects unrecoverable.
+func TestReadinessACopyWithNoResultIsTheNormalCaseForTheRealTools(t *testing.T) {
+	for _, word := range append([]string{}, ProtectionCopySucceeded...) {
+		result := EvaluateReadiness(readinessWithCopyResult(word))
+		for _, code := range []string{"copy.failed", "copy.result-unrecognised", "freshness.no-usable-copy"} {
+			if readinessHas(result, EventServerFailure, code) {
+				t.Fatalf("a copy whose result is %q raised %s, and this product reads that word as a success", word, code)
+			}
+		}
+	}
+	// Case and spaces are the tool's, not the operator's problem.
+	for _, word := range []string{"OK", "Succeeded", " ok ", "SUCCESS"} {
+		if readinessHas(EvaluateReadiness(readinessWithCopyResult(word)), EventServerFailure, "copy.result-unrecognised") {
+			t.Fatalf("a copy whose result is %q was not recognised; the comparison ignores case and trims spaces", word)
+		}
+	}
+	// And every word the contract reads as a failure is read as one.
+	for _, word := range append([]string{}, ProtectionCopyFailed...) {
+		if !readinessHas(EvaluateReadiness(readinessWithCopyResult(word)), EventServerFailure, "copy.failed") {
+			t.Fatalf("a copy whose result is %q was not read as a copy the tool said had failed", word)
+		}
+	}
+}
+
+// The server half of protectionCopyResults in docs/contracts/agent-server.json.
+// The lists are a reading of an open vocabulary rather than the vocabulary
+// itself, and they live in the contract because the script that writes a result
+// file, the documented example and whatever judges the evidence have already
+// drifted apart once.
+func TestReadinessTheCopyResultReadingMatchesTheContract(t *testing.T) {
+	raw, err := os.ReadFile(readinessContractPath(t))
+	if err != nil {
+		t.Fatalf("reading the contract: %v", err)
+	}
+	var contract struct {
+		CopyResults map[string][]string `json:"protectionCopyResults"`
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatalf("parsing the contract: %v", err)
+	}
+	if len(contract.CopyResults) == 0 {
+		t.Fatal("the contract carries no protectionCopyResults; this reading and the script can drift again")
+	}
+	for name, mine := range map[string][]string{
+		"succeeded": ProtectionCopySucceeded,
+		"failed":    ProtectionCopyFailed,
+	} {
+		document, listed := contract.CopyResults[name]
+		if !listed {
+			t.Fatalf("the contract has no %q list of copy results", name)
+		}
+		if strings.Join(mine, ",") != strings.Join(document, ",") {
+			t.Errorf("this server reads %v as %s and the contract says %v", mine, name, document)
+		}
+	}
+	// A word in both lists would make the reading depend on which is checked
+	// first, and the one that can produce a false ready must not be reachable
+	// by accident.
+	for _, word := range ProtectionCopySucceeded {
+		if slices.Contains(ProtectionCopyFailed, word) {
+			t.Errorf("%q is read as both a success and a failure", word)
+		}
+	}
+	// "done" and "completed" are excluded on purpose: a run can complete with
+	// errors, and this is the only list that can produce a false ready.
+	for _, word := range []string{"done", "completed", "complete", "partial", "warning"} {
+		if slices.Contains(ProtectionCopySucceeded, word) {
+			t.Errorf("%q is read as a success, and it can be written of a run that completed with errors", word)
+		}
 	}
 }
 
@@ -1846,6 +1955,11 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 	})
 	add("lose the declaration", func(in *ReadinessInput) {
 		withPrimary(in, func(report *StoredProtectionReport) { report.Report.Declaration.State = "missing" })
+	})
+	add("write a result word nobody reads", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Result = "complete"
+		})
 	})
 	add("fail the copy", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
