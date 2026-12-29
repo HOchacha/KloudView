@@ -16,6 +16,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
+	"github.com/kloudview/kloudview/apps/agent/internal/protection"
 	"github.com/kloudview/kloudview/apps/agent/internal/selfupdate"
 	"github.com/kloudview/kloudview/apps/agent/internal/spool"
 )
@@ -96,7 +97,12 @@ func (c *Client) Credential() string {
 // capabilities is what the fleet view reports this agent is collecting, so it
 // names every collection that is running.
 func (c *Client) capabilities() []string {
-	capabilities := []string{"inventory", "metrics", "services"}
+	// protection is unconditional: the agent reads the host's declaration
+	// file whatever it finds there, and a node with no declaration reports
+	// that it declares nothing. That is the point of the capability -- it
+	// tells an agent too old to look apart from a node with nothing to
+	// protect, and only the agent's own report can draw that line.
+	capabilities := []string{"inventory", "metrics", "services", "protection"}
 	if c.terminalEnabled {
 		capabilities = append(capabilities, "terminal")
 	}
@@ -242,6 +248,15 @@ func (c *Client) Logs(agentID, nodeID string, batch logstream.Batch) error {
 
 func (c *Client) Inventory(agentID string, host inventory.Host) error {
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/inventory", host, nil)
+}
+
+// Protection ships one node's recovery evidence. It is its own route and
+// not part of the inventory for two reasons: the inventory goes out on a
+// five-minute cycle that a wedged database must never hold up, and a
+// server too old to know about protection answers 404 here and keeps
+// taking inventories as before.
+func (c *Client) Protection(agentID, nodeID string, report protection.Report) error {
+	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/protection", map[string]any{"nodeId": nodeID, "report": report}, nil)
 }
 
 func (c *Client) ClaimOperation(agentID string) (*Operation, error) {

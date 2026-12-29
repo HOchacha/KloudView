@@ -183,6 +183,17 @@ var documentedResponses = map[string]map[string]any{
 		"400": map[string]any{"description": "invalid_request: version is not a number"},
 		"404": map[string]any{"description": "not_found: no such profile, or no such version of it"},
 	},
+	"post /api/v1/agents/{id}/protection": {
+		"400": map[string]any{"description": "invalid_request: the body or the report is not one this server reads; a report is refused whole, and the message names the field"},
+		"403": map[string]any{"description": "resource_ownership_mismatch: another agent manages that node"},
+		"404": map[string]any{"description": "resource_not_found: the node is not registered"},
+		"502": map[string]any{"description": "protection_not_saved: the node's evidence could not be stored"},
+	},
+	"get /api/v1/protection": {
+		"403": map[string]any{"description": "access_denied: the node nodeId names is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: nodeId names no node of this fleet"},
+		"502": map[string]any{"description": "protection_unreadable: the fleet's evidence could not be read"},
+	},
 	"put /api/v1/resources/{id}/services/{service}": {
 		"400": map[string]any{"description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"},
 		"404": map[string]any{"description": "not_found: no such node"},

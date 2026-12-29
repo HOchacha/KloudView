@@ -86,6 +86,8 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/agents/{id}/vm-metrics", s.requireAgentKey(agentTelemetry, s.ingestVMMetrics))
 	mux.Handle("POST /api/v1/agents/{id}/process-metrics", s.requireAgentKey(agentTelemetry, s.ingestProcessMetrics))
 	mux.Handle("POST /api/v1/agents/{id}/logs", s.requireAgentKey(agentTelemetry, s.ingestLogs))
+	mux.Handle("POST /api/v1/agents/{id}/protection", s.requireAgentKey(agentTelemetry, s.ingestProtection))
+	mux.Handle("GET /api/v1/protection", s.require("resources", "read", http.HandlerFunc(s.listProtection)))
 	mux.Handle("GET /api/v1/logs/lines", s.require("resources", "read", http.HandlerFunc(s.listLogLines)))
 	mux.Handle("GET /api/v1/logs/counters", s.require("resources", "read", http.HandlerFunc(s.listLogCounters)))
 	mux.Handle("GET /api/v1/metrics/summary", s.require("metrics", "read", http.HandlerFunc(s.metricSummary)))
