@@ -876,7 +876,18 @@ func validateRunbook(runbook domain.Runbook) error {
 			return err
 		}
 	}
-	return validateRunbookBranches(runbook.Steps)
+	if err := validateRunbookBranches(runbook.Steps); err != nil {
+		return err
+	}
+	// A restore drill is the one action here that writes a copy of real
+	// customer data onto a host, so it is held to an approval step a run
+	// cannot reach it without. This is a check on the whole procedure and not
+	// on one step, because what it reads is the order of the steps and where
+	// the branches go.
+	if reason := domain.DrillApprovalRefusal(runbook.Steps); reason != "" {
+		return fmt.Errorf("%s", reason)
+	}
+	return nil
 }
 
 // runbookStepTimeoutLimit bounds a step's own time limit. An hour is the whole

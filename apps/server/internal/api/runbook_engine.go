@@ -115,6 +115,14 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 	refusals := []runRefusal{}
 	limits := s.runLimitsOf()
 
+	// A procedure stored before a drill needed an approval step, or one
+	// written against a server that did not ask for it, is refused here
+	// rather than part way through: the dry run calls this same function, so
+	// an operator reads it before they start anything.
+	if reason := domain.DrillApprovalRefusal(runbook.Steps); reason != "" {
+		refusals = append(refusals, runRefusal{Limit: "drill_approval", Reason: reason})
+	}
+
 	for _, target := range targetIDs {
 		// A host whose agent cannot honour an idempotency key could be given a
 		// step it has already run, so the procedure is refused here rather

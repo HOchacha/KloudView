@@ -2744,6 +2744,18 @@ func (s *Server) executeRunbook(w http.ResponseWriter, r *http.Request) {
 			"this procedure has a "+step+" step and is carried out by POST /api/v1/runbook-runs, which records what it did and can be stopped")
 		return
 	}
+	// A restore drill never runs from here. This route has no dry run, no
+	// timeline, no idempotency key and no way to stop a step, and a drill
+	// writes a copy of real customer data onto a host. A procedure that
+	// starts one cannot be stored without an approval step, which is a typed
+	// step and so already refused above; this says the same thing in the
+	// drill's own words rather than leaving it to that.
+	if domain.ProcedureStartsADrill(runbook.Steps) {
+		writeError(w, http.StatusConflict, "drill_runbook",
+			"this procedure starts a restore drill, which writes a copy of real customer data onto the host. "+
+				"It is carried out by POST /api/v1/runbook-runs, which has a dry run, records what it did and can be stopped")
+		return
+	}
 	var input struct {
 		TargetIDs []string `json:"targetIds"`
 		Reason    string   `json:"reason"`
