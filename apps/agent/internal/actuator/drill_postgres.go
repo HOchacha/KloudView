@@ -217,24 +217,20 @@ func (h *hostOps) startDrillCluster(ctx context.Context, drill DeclaredDrill) er
 	if err != nil {
 		return fmt.Errorf("there is no account called %q on this host: %w", clip(drill.Account), err)
 	}
-	limits := drill.Limits
 	args := []string{
 		"--quiet", "--collect",
 		"--unit=" + h.drillClusterUnit(drill),
 		"--uid=" + account.Uid, "--gid=" + account.Gid,
-		"--property=CPUQuota=" + strconv.Itoa(limits.CPUPercent) + "%",
-		"--property=IOWeight=" + strconv.Itoa(limits.IOWeight),
-		"--property=MemoryMax=" + strconv.FormatInt(limits.MemoryMaxBytes, 10),
-		"--property=TasksMax=512",
 		// A throwaway cluster is shut down the fast way. SIGQUIT is
 		// PostgreSQL's immediate shutdown, and nothing here needs the clean
-		// one: the whole data directory is removed a moment later.
+		// one: the whole data directory is removed a moment later. It is also
+		// why LimitCORE is in drillUnitProperties.
 		"--property=KillSignal=SIGQUIT",
 		"--property=TimeoutStopSec=60",
 		"--property=Restart=no",
-		"--",
-		drill.PostgresBinary(), "-D", drill.DataDir(),
 	}
+	args = append(args, drillUnitProperties(drill.Limits)...)
+	args = append(args, "--", drill.PostgresBinary(), "-D", drill.DataDir())
 	for _, setting := range drillSettings(drill) {
 		args = append(args, "-c", setting)
 	}

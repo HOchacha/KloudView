@@ -635,13 +635,9 @@ func (h *hostOps) scoped(ctx context.Context, drill DeclaredDrill, stage string,
 		"--scope", "--quiet", "--collect",
 		"--unit=" + h.drills.unitPrefix + drill.Name + "-" + stage,
 		"--uid=" + account.Uid, "--gid=" + account.Gid,
-		"--property=CPUQuota=" + strconv.Itoa(limits.CPUPercent) + "%",
-		"--property=IOWeight=" + strconv.Itoa(limits.IOWeight),
-		"--property=MemoryMax=" + strconv.FormatInt(limits.MemoryMaxBytes, 10),
-		"--property=TasksMax=512",
-		"--",
-		path,
 	}
+	scope = append(scope, drillUnitProperties(limits)...)
+	scope = append(scope, "--", path)
 	out, err := h.run(ctx, h.drills.systemdRun, append(scope, args...)...)
 	return out, drillToolError(err)
 }
@@ -718,6 +714,28 @@ var absolutePath = regexp.MustCompile(`/[^\s'"]+`)
 
 func withoutPaths(line string) string {
 	return absolutePath.ReplaceAllString(line, "<path>")
+}
+
+// drillUnitProperties is what every unit a drill runs in is held to, whether it
+// is a stage's scope or the restored cluster's service. One list, because a
+// property that is on one and not the other is a limit an operator believes is
+// everywhere.
+//
+// LimitCORE is here because of something that happened: stopping a restored
+// cluster sends SIGQUIT, which is a crash as far as the kernel is concerned,
+// and on a host whose core_pattern pipes to a crash handler -- Ubuntu's apport
+// does -- that wrote a multi-megabyte report of a drill process's memory into
+// /var/crash. The clean-up read the drill directory back and correctly
+// reported it empty. The bank's restored data was outside it. A core limit of
+// zero means the kernel does not dump at all, so no handler is ever invoked.
+func drillUnitProperties(limits *DeclaredDrillLimits) []string {
+	return []string{
+		"--property=CPUQuota=" + strconv.Itoa(limits.CPUPercent) + "%",
+		"--property=IOWeight=" + strconv.Itoa(limits.IOWeight),
+		"--property=MemoryMax=" + strconv.FormatInt(limits.MemoryMaxBytes, 10),
+		"--property=TasksMax=512",
+		"--property=LimitCORE=0",
+	}
 }
 
 // drillScopeUnit is the transient scope a stage of a drill runs in, which is

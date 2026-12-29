@@ -787,6 +787,16 @@ told to be fails the drill before a single declared check is counted.
 | Logical replication | `max_logical_replication_workers=0`. |
 | Autovacuum | `autovacuum=off`, so the drill does not rewrite the copy it is reading. |
 
+Every unit a drill runs in — each stage's scope and the restored cluster's
+service — also carries `LimitCORE=0`. **This is here because of something that
+happened.** Stopping the restored cluster sends SIGQUIT, which is a crash as
+far as the kernel is concerned, and on a host whose `core_pattern` pipes to a
+crash handler (Ubuntu's apport does) that wrote a 2.3 MB report of a drill
+process's memory into `/var/crash`. The clean-up read the drill directory back
+and correctly reported it empty; the restored data was outside it, in a file
+nothing in this product looks at. A core limit of zero means the kernel does
+not dump at all, so no handler is ever invoked.
+
 What **cannot** be disabled, and is a known limit:
 
 - **Extensions already installed in the restored databases.** An extension that
