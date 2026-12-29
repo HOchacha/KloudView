@@ -487,6 +487,25 @@ const RunbookCapability = "runbook"
 
 // ---- the procedure and the run ----
 
+// RunbookStepUndo is the declared undo of a step, once the step's policy ran
+// it. It is a second typed action on the same step, with its own idempotency
+// key, so rolling a step back can no more be run twice than the step could.
+type RunbookStepUndo struct {
+	Operation      string `json:"operation"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	OperationID    string `json:"operationId,omitempty"`
+	Status         string `json:"status"`
+	Evidence       string `json:"evidence,omitempty"`
+	Error          string `json:"error,omitempty"`
+}
+
+// Step phases. A completion arriving from an agent says which of a step's two
+// actions it is the result of.
+const (
+	RunPhaseAction = "action"
+	RunPhaseUndo   = "undo"
+)
+
 // RunbookRunStep is one step of one run: what it is, where it got to, and the
 // evidence it left.
 type RunbookRunStep struct {
@@ -495,6 +514,9 @@ type RunbookRunStep struct {
 	Kind  string `json:"kind"`
 	// Operation is the typed action an action or undo step carries.
 	Operation string `json:"operation,omitempty"`
+	// OnFailure is what this step does if it fails, carried on every step so
+	// a screen never has to infer it. The engine's default is handover.
+	OnFailure string `json:"onFailure"`
 	Status    string `json:"status"`
 	// IdempotencyKey is stable across restarts and retries. The agent refuses
 	// a repeat of a finished key and answers with the result it recorded.
@@ -510,6 +532,15 @@ type RunbookRunStep struct {
 	// DeadlineAt is when this step runs out of time.
 	DeadlineAt *time.Time `json:"deadlineAt,omitempty"`
 	ApprovalID string     `json:"approvalId,omitempty"`
+	// Undo is this step's rollback, present once its policy ran one.
+	Undo *RunbookStepUndo `json:"undo,omitempty"`
+}
+
+// UndoIdempotencyKey names a step's undo. It is derived from the same three
+// persisted parts as the step's own key, with the index pushed below zero, so
+// the two can never collide and both survive a restart unchanged.
+func UndoIdempotencyKey(runID string, stepIndex, runbookVersion int) string {
+	return StepIdempotencyKey(runID, -(stepIndex + 1), runbookVersion)
 }
 
 // RunbookRun is one carrying-out of one version of one procedure.

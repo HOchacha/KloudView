@@ -331,6 +331,13 @@ type Operation struct {
 	// an operation starts "queued", which agents do not claim, and the batch
 	// releases it when its wave comes.
 	BatchID string `json:"batchId,omitempty"`
+	// RunID and IdempotencyKey mark an operation the procedure engine sent.
+	// The key names one step of one run for all time, and the agent refuses to
+	// run a key it has already finished, answering with the result it
+	// recorded. An operation created any other way carries neither, and
+	// behaves exactly as it did before the engine existed.
+	RunID          string `json:"runId,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
 }
 
 // OperationBatch is one operation asked for once, approved once, and carried
@@ -728,6 +735,15 @@ const AuditAlertRule = "alert-rule"
 // the request's own event, which says only that a PUT succeeded, because which
 // fields the operator corrected is what the recovery model rests on.
 const AuditServiceDecision = "service-decision"
+
+// AuditRunbookRun is the action of an event that records somebody asking for a
+// procedure to be carried out, approving one, or stopping one. The event names
+// the run, so the audit log and the run's own timeline lead to each other: the
+// log says who reached for the fleet, the timeline says what the fleet did.
+const AuditRunbookRun = "runbook-run"
+
+// AuditRunID is the metadata key naming the run an audit event is about.
+const AuditRunID = "runId"
 
 // AuditJudgementSheet is the action of an event that records a judgement sheet
 // being generated or signed off. The date it is about is in the metadata.
