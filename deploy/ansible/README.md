@@ -43,6 +43,21 @@ Moving hosts that are already enrolled onto https needs
 so without a reinstall a host keeps the URL it has. See
 [Moving agents from http to https](../../docs/deployment.md#moving-agents-from-http-to-https).
 
+`agent-binary.yml` installs an agent build from the machine the play is run
+from rather than from the server, which is what the first signing-aware build
+needs: an agent that predates release signing cannot check a signature, and
+`agents.yml` pulls the installer and the binary from the server. It verifies
+the signature locally before any host is touched, keeps the build it replaces,
+and goes five hosts at a time. See
+[release signing](../../docs/release-signing.md#the-first-hop).
+
+```sh
+ansible-playbook agent-binary.yml --check --diff \
+  -e kloudview_agent_binary=/tmp/vS/kloudview-agent-linux-amd64 \
+  -e kloudview_agent_binary_sig=/tmp/vS/kloudview-agent-linux-amd64.sig \
+  -e kloudview_agent_binary_version=vS
+```
+
 `test/run-tests.sh` runs the release mode and `rollback.yml` against fake
 docker and curl; it needs `ansible-playbook` and touches no host.
 

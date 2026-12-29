@@ -120,7 +120,7 @@ jobs:
         run: |
           echo ci >"$RUNNER_TEMP/vault-pass"
           export ANSIBLE_VAULT_PASSWORD_FILE="$RUNNER_TEMP/vault-pass"
-          for playbook in site.yml server.yml agents.yml rollback.yml; do
+          for playbook in site.yml server.yml agents.yml rollback.yml agent-binary.yml; do
             ansible-playbook --syntax-check -i inventory/hosts.example.yml "$playbook"
           done
       - name: Lint

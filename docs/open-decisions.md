@@ -19,6 +19,24 @@ across a window rather than at once.
 a failed soak are not built; recovery from a bad build is manual, using the `.previous`
 binary each agent keeps beside its own.
 
+## Release signing keys
+
+An agent installs a build only when an offline key signed it, so a compromised server
+cannot place code on a host ([release signing](release-signing.md)). The code is in
+place; the keys are not. `apps/agent/internal/selfupdate/keys.go` is empty, which makes
+every agent refuse every update with `no_release_key`, so the fleet is upgraded out of
+band with `deploy/ansible/agent-binary.yml` until this is settled.
+
+**Open:**
+
+- Who generates key1 and key2, on what machine, and who holds each offline backup. Two
+  copies on separate media, encrypted with `age`, was the proposal: one with the
+  repository owner and one with Security-Ops.
+- Whether the `release` GitHub Environment needs a required reviewer, and the workflow
+  edit that scoping the secret to it needs.
+- The first-hop window. Every host runs an agent that cannot check a signature until the
+  out-of-band install has reached it; auto-update has to stay off until then.
+
 ## Process lifecycle capture
 
 Polling `/proc` misses anything short-lived, which is often what caused an incident.

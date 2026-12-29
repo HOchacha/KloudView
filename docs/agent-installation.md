@@ -203,10 +203,26 @@ again every heartbeat. The Agents page says so - naming the build that is publis
 the target that was asked for - rather than reporting a fleet that never takes it.
 
 Each heartbeat returns the target version and the available builds with their SHA-256
-digests. An agent started with `KLOUDVIEW_AUTO_UPDATE=true` downloads the build for
-its architecture, verifies the size and digest before installing, keeps the previous
-binary as `<binary>.previous`, and exits so systemd starts the new build. A digest
-mismatch aborts the update and leaves the running binary untouched.
+digests and a signature. An agent started with `KLOUDVIEW_AUTO_UPDATE=true` verifies
+that signature **before it downloads anything**, then downloads the build for its
+architecture bounded by the signed length, requires exactly the signed size and digest,
+keeps the previous binary as `<binary>.previous`, and exits so systemd starts the new
+build. Any refusal leaves the running binary untouched.
+
+The digest and the size arrive from the same place as the download, so they are not
+what makes an update safe. The signature is: its private key never reaches the server,
+so a server that has been taken over cannot install a binary of its own. The agent
+rebuilds the signed bytes from the advertised fields and takes `os` and `arch` from its
+own build, so editing any signed field is caught. The running version is the floor, so
+a genuine older release replayed at the fleet is refused as a downgrade.
+
+`apps/agent/internal/selfupdate/keys.go` ships with **no key**, because no production
+key has been generated yet. A build from it refuses every update with
+`no_release_key` and installs nothing; there is no fallback to the old digest-only
+check. Publishing a build with no `.sig` beside it is withheld from every agent while a
+target version is set, and the Agents page says the published build is not signed. Key
+generation, custody, offline verification, the out-of-band first install and the
+revocation procedure are in [release signing](release-signing.md).
 
 The installer turns this on only with `--auto-update` and an https server address;
 see [Terminal and automatic updates](#terminal-and-automatic-updates). Without it a
