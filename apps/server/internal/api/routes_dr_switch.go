@@ -12,4 +12,5 @@ import "net/http"
 // recovery uses them in. It is empty while each part is still being written;
 // a part that is not registered here is a part the API does not serve.
 func (s *Server) registerDRSwitchRoutes(mux *http.ServeMux) {
+	s.registerServiceCheckRoutes(mux)
 }
