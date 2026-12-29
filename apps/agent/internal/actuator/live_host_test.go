@@ -43,7 +43,7 @@ func liveHost(t *testing.T) *hostOps {
 	if host.systemctlReady() != nil {
 		t.Skip("this host has no systemctl")
 	}
-	if usable, err := host.controlDirUsable(); !usable {
+	if usable, err := host.controlHoldAvailable("kv-dract-live-probe.service"); !usable {
 		t.Skipf("%s: %v; a real install creates it", controlUnitDir, err)
 	}
 	// A fence waits up to 100 seconds for processes to go, which is right on a

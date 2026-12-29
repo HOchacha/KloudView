@@ -345,7 +345,7 @@ func (h *hostOps) holdPlan(unit string, before map[string]string) ([]string, err
 	// /etc/systemd/system/<template>@.service and an instance masks normally.
 	// Both measured on a live host, systemd 255.
 	inTheWay := before["FragmentPath"] == etcUnitDir+unit || strings.HasPrefix(before["UnitFileState"], "masked")
-	control, controlErr := h.controlDirUsable()
+	control, controlErr := h.controlHoldAvailable(unit)
 	switch {
 	case !inTheWay && control:
 		return []string{HoldMask, HoldControlMask}, nil
@@ -367,16 +367,32 @@ func holdObstacle(before map[string]string, controlErr error) string {
 		orNone(before["FragmentPath"]), controlErr)
 }
 
-// controlDirUsable says whether a hold can be put in systemd's own
-// highest-precedence unit directory. The installer creates it and the
-// actuator's unit grants write to it and to nothing else under /etc.
-func (h *hostOps) controlDirUsable() (bool, error) {
+// controlHoldAvailable says whether a hold can be put in systemd's own
+// highest-precedence unit directory for this unit, and why not when it cannot.
+// Asked before a record is written, so a unit that cannot be held this way is
+// refused with the host exactly as it was found.
+//
+// The installer creates the directory and the actuator's unit grants write to
+// it and to nothing else under /etc.
+func (h *hostOps) controlHoldAvailable(unit string) (bool, error) {
 	info, err := os.Stat(h.controlDir)
 	switch {
 	case err != nil:
 		return false, fmt.Errorf("%s could not be read: %w", h.controlDir, err)
 	case !info.IsDir():
 		return false, fmt.Errorf("%s is not a directory", h.controlDir)
+	}
+	// Nothing on a host puts a unit file at that path: the directory holds the
+	// <unit>.d/ directories systemctl set-property writes. So anything there
+	// that is not this helper's own hold was put there deliberately, and
+	// replacing it is not this helper's to do.
+	path := filepath.Join(h.controlDir, unit)
+	ours, err := isDevNullLink(path)
+	if err != nil {
+		return false, err
+	}
+	if _, taken := os.Lstat(path); taken == nil && !ours {
+		return false, fmt.Errorf("%s already exists and is not the symbolic link to %s this helper writes, so something else put it there; read it, and remove it if it is not wanted", path, devNull)
 	}
 	return true, nil
 }
@@ -473,10 +489,16 @@ func (h *hostOps) releaseHold(ctx context.Context, hold, unit string) error {
 // power cut leaves either the hold or nothing, and never half a symlink.
 func (h *hostOps) controlMask(ctx context.Context, unit string) error {
 	path := filepath.Join(h.controlDir, unit)
-	switch ours, err := isDevNullLink(path); {
-	case err != nil:
+	ours, err := isDevNullLink(path)
+	if err != nil {
 		return err
-	case !ours:
+	}
+	if !ours {
+		// The second lock on the door holdPlan already checked: nothing that is
+		// not this helper's own hold is ever replaced.
+		if _, taken := os.Lstat(path); taken == nil {
+			return fmt.Errorf("%s already exists and is not the symbolic link to %s this helper writes, so it was left alone", path, devNull)
+		}
 		if err := symlinkDurably(devNull, path); err != nil {
 			return fmt.Errorf("%s could not be written: %w", path, err)
 		}
@@ -484,8 +506,8 @@ func (h *hostOps) controlMask(ctx context.Context, unit string) error {
 	// systemd reads its unit directories when it is told to, so the symlink is
 	// not a hold until this returns. `systemctl mask` makes the same call for
 	// the same reason.
-	_, err := h.run(ctx, h.systemctl, "daemon-reload")
-	return err
+	_, reloadErr := h.run(ctx, h.systemctl, "daemon-reload")
+	return reloadErr
 }
 
 // controlUnmask removes the symlink, and only the symlink this helper writes.

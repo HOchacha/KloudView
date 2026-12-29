@@ -285,7 +285,7 @@ func fenceReadiness(host *hostOps, unit string) (how string, reason string) {
 	}
 	plan, planErr := host.holdPlan(unit, properties)
 	if planErr != nil {
-		_, controlErr := host.controlDirUsable()
+		_, controlErr := host.controlHoldAvailable(unit)
 		return "", holdObstacle(properties, controlErr)
 	}
 	switch {

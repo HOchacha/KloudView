@@ -214,6 +214,41 @@ func TestAnUnfenceWithNoRecordStillReleasesThisHelpersOwnControlMask(t *testing.
 	}
 }
 
+// Nothing that is not this helper's own hold is ever replaced. The control
+// directory is systemd's, and a file somebody put at the path a hold would
+// take was put there deliberately. The fence refuses before it writes
+// anything, so the host is exactly as it was found.
+func TestAFenceWillNotReplaceSomethingElseAtTheHoldsPath(t *testing.T) {
+	systemd := newFakeSystemd()
+	systemd.add("kv-dract-hand.service", map[string]string{
+		"FragmentPath": "/etc/systemd/system/kv-dract-hand.service",
+	})
+	host, root := testHostOps(t, systemd)
+	taken := filepath.Join(root, "system.control", "kv-dract-hand.service")
+	if err := os.WriteFile(taken, []byte("# somebody's own file\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := host.ServiceFence(context.Background(), declaredUnit("kv-dract-hand.service"))
+	var refusal Refusal
+	if !asRefusal(err, &refusal) {
+		t.Fatalf("a fence over somebody else's file was not refused: %v", err)
+	}
+	if !strings.Contains(refusal.Reason, taken) {
+		t.Errorf("the refusal does not name the file: %s", refusal.Reason)
+	}
+	raw, readErr := os.ReadFile(taken)
+	if readErr != nil || string(raw) != "# somebody's own file\n" {
+		t.Errorf("the file was replaced: %q %v", raw, readErr)
+	}
+	if systemd.called("stop", "kv-dract-hand.service") {
+		t.Error("a refused fence stopped the service")
+	}
+	if _, held := host.fences.get("kv-dract-hand.service"); held {
+		t.Error("a refused fence left a record behind")
+	}
+}
+
 // What a reboot keeps. Nothing in a test can reboot a host, so what is
 // asserted is the property a reboot turns on: the hold is a file on disk,
 // under /etc, in a directory systemd reads before any other, and it is still
