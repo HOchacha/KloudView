@@ -150,9 +150,15 @@ func TestContractOperationTypesPassParameterValidation(t *testing.T) {
 		t.Fatal("contract lists no operation types")
 	}
 	parameters := map[string]map[string]string{
-		"service.status":  {"service": "containerd.service"},
-		"service.restart": {"service": "containerd.service"},
-		"logs.capture":    {"source": contract.LogCaptureSources[0]},
+		"service.status":   {"service": "containerd.service"},
+		"service.restart":  {"service": "containerd.service"},
+		"service.start":    {"service": "containerd.service"},
+		"service.fence":    {"service": "containerd.service"},
+		"service.unfence":  {"service": "containerd.service"},
+		"postgres.promote": {"cluster": "core-banking", "systemIdentifier": "7312345678901234567"},
+		"vip.add":          {"vip": "core-banking"},
+		"vip.remove":       {"vip": "core-banking"},
+		"logs.capture":     {"source": contract.LogCaptureSources[0]},
 	}
 	for _, operationType := range contract.OperationTypes {
 		// Accepted for creation, or the console offers a button that 400s.

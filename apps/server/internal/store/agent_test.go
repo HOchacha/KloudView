@@ -192,8 +192,41 @@ func TestServiceRestartLeaseDoesNotRetry(t *testing.T) {
 		t.Fatalf("restart reclaimed = %+v", operation)
 	}
 	operation, _ := memory.Operation("operation-01")
-	if operation.Status != "failed" || operation.Error != "service restart completion unknown; automatic retry disabled" {
+	if operation.Status != "failed" || operation.Error != "service.restart completion unknown; automatic retry disabled" {
 		t.Fatalf("restart state = %+v", operation)
+	}
+}
+
+// Every other action that changes the host behaves the same way. A fence, a
+// promote or a moved address whose lease ran out is an action nobody can
+// account for, and sending it again would be doing it a second time.
+func TestNoActionThatChangesTheHostIsRetriedOnALostLease(t *testing.T) {
+	for _, operationType := range domain.ActuatorActions() {
+		memory := NewMemory()
+		started := time.Now().UTC().Add(-time.Minute)
+		lease := time.Now().UTC().Add(-time.Second)
+		memory.PutOperation(domain.Operation{ID: "operation-01", Type: operationType, Status: "running",
+			TargetIDs: []string{"node-01"}, Attempts: 1, StartedAt: &started, LeaseUntil: &lease})
+		if operation, ok := memory.ClaimOperation("node-01"); ok {
+			t.Errorf("%s was reclaimed = %+v", operationType, operation)
+		}
+		operation, _ := memory.Operation("operation-01")
+		if operation.Status != "failed" || operation.Error != operationType+" completion unknown; automatic retry disabled" {
+			t.Errorf("%s state = %+v", operationType, operation)
+		}
+	}
+}
+
+// A read is still retried: nothing on the host moved, so asking again is
+// asking again.
+func TestAReadIsStillRetriedOnALostLease(t *testing.T) {
+	memory := NewMemory()
+	started := time.Now().UTC().Add(-time.Minute)
+	lease := time.Now().UTC().Add(-time.Second)
+	memory.PutOperation(domain.Operation{ID: "operation-01", Type: "service.status", Status: "running",
+		TargetIDs: []string{"node-01"}, Attempts: 1, StartedAt: &started, LeaseUntil: &lease})
+	if _, ok := memory.ClaimOperation("node-01"); !ok {
+		t.Fatal("a read was not reclaimed after its lease ran out")
 	}
 }
 

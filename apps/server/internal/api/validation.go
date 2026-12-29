@@ -35,7 +35,7 @@ func validateAgentMetadata(hostname, version, protocol string, capabilities []st
 	// Every capability an agent can advertise. A missing name fails the whole
 	// heartbeat, freezing the agent record while its other reports continue.
 	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true, "services": true, "protection": true,
-		domain.RunbookCapability: true, domain.RunbookSafeCapability: true}
+		domain.RunbookCapability: true, domain.RunbookSafeCapability: true, domain.ActuatorCapability: true}
 	seen := map[string]bool{}
 	for _, capability := range capabilities {
 		if !allowedCapabilities[capability] || seen[capability] {
@@ -905,12 +905,14 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 		// is masked on the way out for a reader without the raw grant. A
 		// stored runbook may already hold service.restart, so allowing the
 		// restart while refusing the read was backwards.
-		if step.Operation != "inventory.refresh" && step.Operation != "service.status" &&
-			step.Operation != "service.restart" && step.Operation != "logs.capture" {
+		if !domain.RunbookActionAllowed(step.Operation) {
 			return fmt.Errorf("unsupported operation")
 		}
-		if step.Operation == "service.restart" && runbook.Risk != "high" {
-			return fmt.Errorf("service restart requires high risk")
+		// Every action that changes something is high risk. Risk is what the
+		// console shows an approver above the steps, so a procedure that stops
+		// a bank's database must not be storable as a low-risk one.
+		if domain.ActuatorAction(step.Operation) && runbook.Risk != "high" {
+			return fmt.Errorf("%s requires high risk", step.Operation)
 		}
 		if err := validateOperationParameters(step.Operation, step.Parameters); err != nil {
 			return err
@@ -965,8 +967,18 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 		if step.UndoOperation == "" {
 			return fmt.Errorf("a step that undoes itself has to say what its undo is")
 		}
-		if step.UndoOperation == "service.restart" && runbook.Risk != "high" {
-			return fmt.Errorf("service restart requires high risk")
+		if !domain.RunbookActionAllowed(step.UndoOperation) {
+			return fmt.Errorf("unsupported undo operation")
+		}
+		if domain.ActuatorAction(step.UndoOperation) && runbook.Risk != "high" {
+			return fmt.Errorf("%s requires high risk", step.UndoOperation)
+		}
+		// A promote is never an undo. Demoting a cluster that has accepted
+		// writes is not putting something back, it is a second decision with
+		// its own data loss, and a procedure that offered one as an undo would
+		// be offering something this product cannot do safely.
+		if step.UndoOperation == "postgres.promote" {
+			return fmt.Errorf("a promote cannot be an undo: a cluster that has accepted writes cannot be put back")
 		}
 		if err := validateOperationParameters(step.UndoOperation, step.UndoParameters); err != nil {
 			return err
@@ -1096,7 +1108,33 @@ func validateOperationParameters(operationType string, parameters map[string]str
 		}
 		return nil
 	}
-	if operationType != "service.status" && operationType != "service.restart" {
+	// The two actions that name a declared entry rather than a unit. The names
+	// are matched against /etc/kloudview/actions.json on the host, so they are
+	// held to the same shape the declaration holds them to: a value that could
+	// not be an entry there is refused here, where the message can say so.
+	switch operationType {
+	case "postgres.promote":
+		if !declaredEntryName.MatchString(strings.TrimSpace(parameters["cluster"])) {
+			return fmt.Errorf("cluster must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
+		}
+		// The identifier the procedure believes it is promoting. The host
+		// reads the cluster's own and refuses a mismatch, which is what keeps
+		// a promote off a database that is not the one it was written for, so
+		// a procedure that does not name one cannot be stored.
+		if !postgresSystemIdentifier.MatchString(strings.TrimSpace(parameters["systemIdentifier"])) {
+			return fmt.Errorf("systemIdentifier is required and is the cluster's own system identifier, as SELECT system_identifier FROM pg_control_system() reports it")
+		}
+		if value := strings.TrimSpace(parameters["minReceiveLsn"]); value != "" && !walPosition.MatchString(value) {
+			return fmt.Errorf("minReceiveLsn must be a write-ahead log position such as 0/3000000")
+		}
+		return nil
+	case "vip.add", "vip.remove":
+		if !declaredEntryName.MatchString(strings.TrimSpace(parameters["vip"])) {
+			return fmt.Errorf("vip must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
+		}
+		return nil
+	}
+	if !domain.ServiceUnitAction(operationType) && operationType != "service.status" {
 		return nil
 	}
 	service := strings.TrimSpace(parameters["service"])
@@ -1108,6 +1146,15 @@ func validateOperationParameters(operationType string, parameters map[string]str
 	}
 	return nil
 }
+
+// The shapes the host's declaration holds its own entries to. Checked here as
+// well so a procedure that could never match an entry is refused when it is
+// written rather than on every run.
+var (
+	declaredEntryName        = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+	postgresSystemIdentifier = regexp.MustCompile(`^[0-9]{1,20}$`)
+	walPosition              = regexp.MustCompile(`^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$`)
+)
 
 func (s *Server) validateExecutionTarget(targetIDs []string) error {
 	if len(targetIDs) != 1 {

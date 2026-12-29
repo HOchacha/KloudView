@@ -1559,11 +1559,15 @@ func (s *Memory) ClaimOperation(nodeID string) (domain.Operation, bool) {
 		if !contains(operation.TargetIDs, nodeID) || operation.Status != "pending" && !expired {
 			continue
 		}
-		if expired && (operation.Attempts >= 3 || operation.Type == "service.restart") {
+		// An action that changes the host is never retried on a lost lease.
+		// The agent held it, the lease ran out, and nobody can say whether the
+		// host was touched; sending it again would be a restart, a fence or a
+		// promote nobody asked for twice. It fails here and a person decides.
+		if expired && (operation.Attempts >= 3 || domain.ActuatorAction(operation.Type)) {
 			operation.Status = "failed"
 			operation.Error = "operation lease expired after maximum attempts"
-			if operation.Type == "service.restart" {
-				operation.Error = "service restart completion unknown; automatic retry disabled"
+			if domain.ActuatorAction(operation.Type) {
+				operation.Error = operation.Type + " completion unknown; automatic retry disabled"
 			}
 			operation.UpdatedAt = now
 			operation.FinishedAt = &now

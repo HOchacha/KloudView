@@ -783,6 +783,12 @@ var supportedOperationTypes = map[string]bool{
 	"inventory.refresh": true,
 	"service.status":    true,
 	"service.restart":   true,
+	"service.start":     true,
+	"service.fence":     true,
+	"service.unfence":   true,
+	"postgres.promote":  true,
+	"vip.add":           true,
+	"vip.remove":        true,
 	"logs.capture":      true,
 }
 
@@ -2215,8 +2221,11 @@ func (s *Server) listIncidentEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // operationNeedsApproval names the operation types that wait for approval.
+// Every action that changes something does: holding a bank's database down,
+// promoting a standby and moving a service address are all at least as much a
+// decision as a restart, and one of them is harder to take back.
 func operationNeedsApproval(operationType string) bool {
-	return operationType == "service.restart"
+	return domain.ActuatorAction(operationType)
 }
 
 func (s *Server) createOperation(w http.ResponseWriter, r *http.Request) {

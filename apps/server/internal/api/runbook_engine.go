@@ -133,6 +133,21 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 					"and says when it collected what it reports, so this procedure cannot be run there until it is upgraded", s.resourceName(target)),
 			})
 		}
+		// The privileged helper. Without it the agent can read a service's
+		// state and change nothing: it runs as an unprivileged account with
+		// NoNewPrivileges=true, and systemd refuses it every systemctl verb
+		// but a read. A procedure that stops a service, promotes a standby or
+		// moves an address is refused here rather than failing its first
+		// action on the host, and the refusal says what to install.
+		if needs := procedureNeedsActuator(runbook.Steps); len(needs) > 0 {
+			if !ok || !slices.Contains(agent.Capabilities, domain.ActuatorCapability) {
+				refusals = append(refusals, runRefusal{
+					Limit: "actuator_missing",
+					Reason: fmt.Sprintf("%s has no KloudView actuator, so it cannot carry out %s. %s",
+						s.resourceName(target), strings.Join(needs, ", "), domain.ActuatorInstallInstruction),
+				})
+			}
+		}
 		if held, err := s.runs.RunsHoldingTarget(ctx, target); err == nil && len(held) > 0 {
 			refusals = append(refusals, runRefusal{
 				Limit:  domain.LimitRunsPerTarget,
@@ -145,12 +160,12 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		// line to change. A list the agent did not report does not refuse:
 		// unknown is not "no", and the restart would then fail on the agent's
 		// own check, which is the honest outcome.
-		for _, unit := range procedureRestartUnits(runbook.Steps) {
+		for _, unit := range procedureServiceUnits(runbook.Steps) {
 			allowance := s.serviceAllowance(target, unit)
 			if allowance.Known && !allowance.Allowed {
 				refusals = append(refusals, runRefusal{
 					Limit: "service_not_allowed",
-					Reason: fmt.Sprintf("the agent on %s will not restart %s: %s does not list it. "+
+					Reason: fmt.Sprintf("the agent on %s will not act on %s: %s does not list it. "+
 						"To allow it, set this in the agent's environment file and restart the agent: %s",
 						s.resourceName(target), unit, domain.AllowedServicesSetting, allowance.Change),
 				})
@@ -179,21 +194,37 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 	return refusals
 }
 
-// procedureRestartUnits is every unit a procedure would restart, counted once.
+// procedureServiceUnits is every unit a procedure would act on, counted once.
 // It reads the step's own parameter rather than the run's subject, so a
-// procedure an operator wrote is held to the same list as a built-in.
-func procedureRestartUnits(steps []domain.RunbookStep) []string {
+// procedure an operator wrote is held to the same list as a built-in, and it
+// covers every verb and not only the restart: a node whose allow list does not
+// name a unit will not let the agent fence or start it either.
+func procedureServiceUnits(steps []domain.RunbookStep) []string {
 	units := []string{}
 	for _, step := range steps {
-		if step.Operation == "service.restart" && step.Parameters["service"] != "" {
+		if domain.ServiceUnitAction(step.Operation) && step.Parameters["service"] != "" {
 			units = append(units, domain.ServiceUnitName(step.Parameters["service"]))
 		}
-		if step.UndoOperation == "service.restart" && step.UndoParameters["service"] != "" {
+		if domain.ServiceUnitAction(step.UndoOperation) && step.UndoParameters["service"] != "" {
 			units = append(units, domain.ServiceUnitName(step.UndoParameters["service"]))
 		}
 	}
 	slices.Sort(units)
 	return slices.Compact(units)
+}
+
+// procedureNeedsActuator names the actions in a procedure that a host cannot
+// carry out without the privileged helper, counted once and in a stable order.
+// service.restart is not among them: a host installed before the helper
+// existed, where the agent was given root, still restarts services.
+func procedureNeedsActuator(steps []domain.RunbookStep) []string {
+	actions := []string{}
+	for _, action := range procedureActions(steps) {
+		if domain.ActuatorActionNeedsHelper(action) {
+			actions = append(actions, action)
+		}
+	}
+	return actions
 }
 
 // procedureActions is every typed action a procedure would send, counted once.
