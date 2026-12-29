@@ -1,6 +1,12 @@
 package domain
 
-import "time"
+import (
+	"fmt"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
 
 // For each protection group, one question: if this fails now, can we recover
 // it, and within the target? With the evidence it was read from, the basis
@@ -745,18 +751,1528 @@ var ReadinessUncheckedItems = []ReadinessUnchecked{
 // caller gathers the evidence, and a test gathers it from literals. Now is the
 // only clock.
 func EvaluateReadiness(in ReadinessInput) GroupReadiness {
+	eval := &readinessEval{in: in, written: map[string]bool{}, blocked: map[string]bool{}}
+	eval.judge()
+	return eval.assemble()
+}
+
+// readinessEval is one evaluation in progress. It exists so that each rule
+// below reads as a rule: ask one question of the evidence, and where the answer
+// is bad, add the row of ReadinessRules that says so. Nothing outside that
+// table decides a verdict.
+type readinessEval struct {
+	in ReadinessInput
+	// findings in the order they were found, and the keys already written, so
+	// one fact reached from two directions is reported once.
+	findings []ReadinessFinding
+	written  map[string]bool
+	// blocked is an (event, item) whose question could not be asked at all,
+	// because the evidence it reads could not be read. Such an item never
+	// reads ready. An item nothing judged that shows as a pass is the same lie
+	// as a false ready, told one level down where it is harder to see.
+	blocked map[string]bool
+}
+
+func (e *readinessEval) judge() {
+	if !e.in.ProfileKnown {
+		e.add("evidence.profile-unknown", e.groupSubject(),
+			fmt.Sprintf("this group is pinned to version %d of the %s profile, which this server no longer defines, so nothing here is judged against its figures",
+				e.in.Group.ProfileVersion, e.in.Group.ProfileID),
+			nil, []ReadinessEvidence{{Kind: EvidenceGroup, Name: e.in.Group.Name}})
+	}
+	nodes := e.gateNodes()
+	sources := e.readSources(nodes)
+	members := e.readMembers(nodes)
+	e.judgeCoverage(members, sources)
+	e.judgeFreshness(members, sources)
+	e.judgeIntegrity(sources)
+	e.judgeLocation(members, sources)
+	e.judgeRestoreTest()
+}
+
+// add writes the finding a rule makes about one subject, for every event the
+// rule fires on.
+func (e *readinessEval) add(code, subject, reason string, figures map[string]int64, evidence []ReadinessEvidence) {
+	e.addStep(code, subject, reason, "", figures, evidence)
+}
+
+// addStep is add with a next step of its own, for the one rule whose next step
+// depends on the group's profile rather than on the rule alone.
+func (e *readinessEval) addStep(code, subject, reason, nextStep string, figures map[string]int64, evidence []ReadinessEvidence) {
+	rule, found := ReadinessRuleFor(code)
+	if !found {
+		// Unreachable: a domain test asserts every emitted code resolves. A
+		// finding with no rule would carry no verdict, no basis and no next
+		// step, so it is dropped rather than shown as an empty row.
+		return
+	}
+	events := rule.Events
+	if len(events) == 0 {
+		events = RecoveryEvents
+	}
+	if nextStep == "" {
+		nextStep = rule.NextStep
+	}
+	for _, event := range events {
+		key := string(event) + "\x1f" + code + "\x1f" + subject
+		if e.written[key] {
+			continue
+		}
+		e.written[key] = true
+		e.findings = append(e.findings, ReadinessFinding{
+			Code: code, Event: event, Item: rule.Item, Verdict: rule.Verdict,
+			Subject: subject, Reason: reason, Figures: copyFigures(figures),
+			NextStep: nextStep, Basis: e.basisFor(rule.Basis), Evidence: evidence,
+		})
+	}
+}
+
+func copyFigures(figures map[string]int64) map[string]int64 {
+	if len(figures) == 0 {
+		return nil
+	}
+	copied := make(map[string]int64, len(figures))
+	for name, value := range figures {
+		copied[name] = value
+	}
+	return copied
+}
+
+// basisFor keeps the basis a group on this profile may be shown. The Korean
+// finance articles bind banks and nobody else. It reads the group's profile id
+// rather than the loaded profile, because a group pinned to a version this
+// server no longer defines still chose a profile, and the articles that bind
+// it do not depend on the version.
+func (e *readinessEval) basisFor(basis []ReadinessBasis) []ReadinessBasis {
+	kept := make([]ReadinessBasis, 0, len(basis))
+	for _, one := range basis {
+		if one.citableFor(e.in.Group.ProfileID) {
+			kept = append(kept, one)
+		}
+	}
+	return kept
+}
+
+// block marks items whose question could not be asked. It is called wherever
+// the engine would otherwise have to guess, and it is why an unreadable node
+// leaves every item about it unknown rather than leaving four of them ready.
+func (e *readinessEval) block(items ...ReadinessItem) {
+	for _, event := range RecoveryEvents {
+		for _, item := range items {
+			if slices.Contains(EventItems[event], item) {
+				e.blocked[string(event)+"\x1f"+string(item)] = true
+			}
+		}
+	}
+}
+
+func (e *readinessEval) groupSubject() string {
+	if e.in.Group.Name != "" {
+		return e.in.Group.Name
+	}
+	return e.in.Group.ID
+}
+
+// assemble gathers the findings into the three events, each over its own items,
+// worst item deciding the event and worst event deciding the group.
+func (e *readinessEval) assemble() GroupReadiness {
 	result := GroupReadiness{
-		GroupID: in.Group.ID, GroupName: in.Group.Name, EvaluatedAt: in.Now,
-		Verdict: ReadinessReady, Events: []EventReadiness{}, NotChecked: []ReadinessUnchecked{},
+		GroupID: e.in.Group.ID, GroupName: e.in.Group.Name, EvaluatedAt: e.in.Now,
+		Verdict: ReadinessReady, Events: []EventReadiness{}, NotChecked: e.notChecked(),
 	}
 	for _, event := range RecoveryEvents {
 		judged := EventReadiness{Event: event, Verdict: ReadinessReady, Items: []ItemReadiness{}}
 		for _, item := range EventItems[event] {
-			judged.Items = append(judged.Items, ItemReadiness{
-				Item: item, Verdict: ReadinessReady, Findings: []ReadinessFinding{},
+			answer := ItemReadiness{Item: item, Verdict: ReadinessReady, Findings: []ReadinessFinding{}}
+			if e.blocked[string(event)+"\x1f"+string(item)] {
+				answer.Verdict = ReadinessUnknown
+			}
+			for _, finding := range e.findings {
+				if finding.Event == event && finding.Item == item {
+					answer.Findings = append(answer.Findings, finding)
+					answer.Verdict = WorseOf(answer.Verdict, finding.Verdict)
+				}
+			}
+			sort.SliceStable(answer.Findings, func(i, j int) bool {
+				if answer.Findings[i].Code != answer.Findings[j].Code {
+					return answer.Findings[i].Code < answer.Findings[j].Code
+				}
+				return answer.Findings[i].Subject < answer.Findings[j].Subject
 			})
+			judged.Verdict = WorseOf(judged.Verdict, answer.Verdict)
+			judged.Items = append(judged.Items, answer)
 		}
+		result.Verdict = WorseOf(result.Verdict, judged.Verdict)
 		result.Events = append(result.Events, judged)
 	}
 	return result
+}
+
+// notChecked is every question this product cannot answer yet, with the basis
+// this group's profile may be shown.
+func (e *readinessEval) notChecked() []ReadinessUnchecked {
+	listed := make([]ReadinessUnchecked, 0, len(ReadinessUncheckedItems))
+	for _, unchecked := range ReadinessUncheckedItems {
+		unchecked.Basis = e.basisFor(unchecked.Basis)
+		listed = append(listed, unchecked)
+	}
+	return listed
+}
+
+// ---------------------------------------------------------------------------
+// Is this evidence at all?
+// ---------------------------------------------------------------------------
+
+// readinessNodeState is one node and whether its report may be judged from.
+type readinessNodeState struct {
+	node     ReadinessNode
+	evidence ReadinessNodeEvidence
+	readable bool
+}
+
+func (s readinessNodeState) subject() string { return s.node.displayName() }
+
+func (n ReadinessNode) displayName() string {
+	if n.Name != "" {
+		return n.Name
+	}
+	return n.ID
+}
+
+// report is the readable report, or nil.
+func (s readinessNodeState) report() *ProtectionReport {
+	if !s.readable || s.evidence.Report == nil {
+		return nil
+	}
+	return &s.evidence.Report.Report
+}
+
+// gateNodes decides, for every node this group touches, whether anything it
+// says describes now. Each answer is exclusive: an offline node whose last
+// report is also stale is one piece of news, and the first cause is the one
+// somebody acts on.
+func (e *readinessEval) gateNodes() map[string]readinessNodeState {
+	states := map[string]readinessNodeState{}
+	for _, id := range e.nodeIDs() {
+		states[id] = e.gateNode(id)
+	}
+	return states
+}
+
+// nodeIDs is every node this group touches, members first and then sources, in
+// the order they are written down. Nothing here iterates a map, so the same
+// evidence is always judged in the same order.
+func (e *readinessEval) nodeIDs() []string {
+	ids := []string{}
+	for _, member := range e.sortedMembers() {
+		if !slices.Contains(ids, member.NodeID) {
+			ids = append(ids, member.NodeID)
+		}
+	}
+	for _, source := range e.in.Group.Sources {
+		if source.NodeID != "" && !slices.Contains(ids, source.NodeID) {
+			ids = append(ids, source.NodeID)
+		}
+	}
+	return ids
+}
+
+// sortedMembers is the group's members in a fixed order: the order a recovery
+// would start them in, then the node and the service, so two members that
+// share a start order never swap between evaluations.
+func (e *readinessEval) sortedMembers() []ProtectionMember {
+	members := append([]ProtectionMember{}, e.in.Members...)
+	sort.SliceStable(members, func(i, j int) bool {
+		if members[i].StartOrder != members[j].StartOrder {
+			return members[i].StartOrder < members[j].StartOrder
+		}
+		if members[i].NodeID != members[j].NodeID {
+			return members[i].NodeID < members[j].NodeID
+		}
+		return members[i].Service < members[j].Service
+	})
+	return members
+}
+
+func (e *readinessEval) gateNode(id string) readinessNodeState {
+	node, known := e.in.Nodes[id]
+	if !known {
+		node = ReadinessNode{ID: id, Name: id}
+	}
+	state := readinessNodeState{node: node, evidence: e.in.Evidence[id]}
+	subject := state.subject()
+	report := state.evidence.Report
+	agent := []ReadinessEvidence{{Kind: EvidenceAgent, NodeID: id, Name: node.displayName()}}
+	if report != nil {
+		agent[0].ObservedAt = timePointer(report.ObservedAt)
+		agent[0].ReceivedAt = timePointer(report.ReceivedAt)
+	}
+	limit := int64(ReadinessEvidenceMaxAge / time.Minute)
+	switch {
+	case !state.evidence.Online:
+		e.add("evidence.node-offline", subject,
+			fmt.Sprintf("the agent on %s is offline, so nothing it last reported describes this node now", subject),
+			nil, agent)
+	case state.evidence.Status == readinessStatusNotReporting:
+		e.add("evidence.agent-not-reporting", subject,
+			fmt.Sprintf("the agent on %s does not read recovery evidence at all, so nothing has been read of what protects it", subject),
+			nil, agent)
+	case report == nil || state.evidence.Status == readinessStatusAwaiting:
+		e.add("evidence.no-report", subject,
+			fmt.Sprintf("the agent on %s reads recovery evidence and has sent none yet", subject),
+			nil, agent)
+	case report.ObservedAt.After(e.in.Now.Add(ReadinessClockSkewLimit)):
+		e.add("evidence.clock-skew", subject,
+			fmt.Sprintf("the newest reading of %s is dated %s, which is ahead of this server, so no time in it can be trusted",
+				subject, report.ObservedAt.UTC().Format(time.RFC3339)),
+			map[string]int64{"ageMinutes": int64(e.in.Now.Sub(report.ObservedAt) / time.Minute)}, agent)
+	case e.in.Now.Sub(report.ObservedAt) > ReadinessEvidenceMaxAge:
+		age := int64(e.in.Now.Sub(report.ObservedAt) / time.Minute)
+		e.add("evidence.report-stale", subject,
+			fmt.Sprintf("the newest reading of %s is %d minutes old, past the %d minutes a report may be and still describe now",
+				subject, age, limit),
+			map[string]int64{"ageMinutes": age, "limitMinutes": limit}, agent)
+	default:
+		state.readable = true
+	}
+	if !state.readable {
+		// Nothing about this node's copies, replicas or where they are kept
+		// can be read, so those questions are not answered for anybody.
+		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+		return state
+	}
+	declaration := report.Report.Declaration
+	declared := []ReadinessEvidence{{
+		Kind: EvidenceDeclaration, NodeID: id, Name: node.displayName(),
+		Source: declaration.Path, ObservedAt: timePointer(report.ObservedAt), Detail: declaration.Reason,
+	}}
+	switch declaration.State {
+	case "missing":
+		e.add("evidence.declaration-missing", subject,
+			fmt.Sprintf("%s declares nothing to read at %s, so nothing was read of what protects it", subject, declaration.Path),
+			nil, declared)
+	case "unsafe-permissions":
+		e.add("evidence.declaration-unsafe", subject,
+			fmt.Sprintf("the declaration on %s may be written by somebody other than root, so it was refused rather than read", subject),
+			nil, declared)
+	case "malformed", "too-large":
+		e.add("evidence.declaration-malformed", subject,
+			fmt.Sprintf("the declaration on %s could not be read as a whole, so none of it was read", subject),
+			nil, declared)
+	}
+	return state
+}
+
+func timePointer(at time.Time) *time.Time {
+	if at.IsZero() {
+		return nil
+	}
+	return &at
+}
+
+// ---------------------------------------------------------------------------
+// The usability filter: which copies and replicas are evidence of a recovery.
+// ---------------------------------------------------------------------------
+
+// readinessCopySuccess are the words this product reads as a copy that
+// succeeded. The result is the backup tool's own word and not a vocabulary
+// this product set: tools/backup-result/kloudview-backup-result.sh says so
+// outright, and its own example writes "ok" where docs/dr-protection.md writes
+// "succeeded". pgBackRest and restic list only completed copies and set no
+// result at all, which is why an empty result is a success here.
+//
+// Everything else is not a success. That is the only safe direction: reading a
+// word this product does not know as a success is a false ready, and reading it
+// as a failure is a finding an operator can see and correct.
+var readinessCopySuccess = []string{"", "succeeded", "ok"}
+
+// readinessSource is one declared source and what its evidence says.
+type readinessSource struct {
+	source ProtectionSource
+	nodeID string
+	// nodeName is what to call the node in a subject a person reads.
+	nodeName string
+	// read is false where the evidence could not be read: the node was
+	// unreadable, no report mentions the source, or the source itself was
+	// unreadable. Nothing is concluded from a source that was not read.
+	read bool
+	// copies that are evidence of a recovery, newest last as reported.
+	usable []ProtectionCopy
+	// backup is the observation, where this source is a backup.
+	backup *ProtectionBackup
+	// replica is set where this source is replication and a standby or a
+	// primary's view of one was read.
+	replica *readinessReplica
+}
+
+// readinessReplica is a standby as the evidence describes it: whether it is
+// connected and whether it is current, with "cannot tell" kept apart from "no".
+type readinessReplica struct {
+	nodeID  string
+	siteID  string
+	usable  bool
+	current bool
+	// unknown is a replica whose position nothing reported, which is neither
+	// current nor behind.
+	unknown bool
+}
+
+func (s readinessSource) subject() string {
+	return fmt.Sprintf("%s %s on %s", s.source.Kind, s.source.Name, s.nodeName)
+}
+
+// readSources reads every declared source's evidence and runs the usability
+// filter over it, so that every item below reads only what is left.
+func (e *readinessEval) readSources(nodes map[string]readinessNodeState) []readinessSource {
+	primaryID := e.primaryIdentifier(nodes)
+	standbySeen := e.standbySourceNames(nodes)
+	read := make([]readinessSource, 0, len(e.in.Group.Sources))
+	for _, source := range e.in.Group.Sources {
+		read = append(read, e.readSource(source, nodes, primaryID, standbySeen))
+	}
+	return read
+}
+
+// primaryIdentifier is the system identifier of a primary this group protects,
+// which is what a standby's own identifier is compared against.
+func (e *readinessEval) primaryIdentifier(nodes map[string]readinessNodeState) string {
+	for _, id := range e.nodeIDs() {
+		report := nodes[id].report()
+		if report == nil {
+			continue
+		}
+		for _, database := range report.Databases {
+			if database.State == ProtectionRead && database.Cluster != nil &&
+				database.Cluster.Role == ProtectionRolePrimary {
+				return database.Cluster.SystemIdentifier
+			}
+		}
+	}
+	return ""
+}
+
+// standbySourceNames are the replication sources a standby reports for itself.
+// A replica that reports for itself is demonstrably there, whatever the
+// primary happens to call it: application_name is set in primary_conninfo and
+// is under no obligation to match the name the declaration gives the cluster.
+func (e *readinessEval) standbySourceNames(nodes map[string]readinessNodeState) []string {
+	names := []string{}
+	for _, source := range e.in.Group.Sources {
+		if source.Kind != SourcePostgreSQLReplication {
+			continue
+		}
+		report := nodes[source.NodeID].report()
+		if report == nil {
+			continue
+		}
+		for _, database := range report.Databases {
+			if database.Name == source.Name && database.State == ProtectionRead &&
+				database.Cluster != nil && database.Cluster.Role == ProtectionRoleStandby {
+				names = append(names, source.Name)
+			}
+		}
+	}
+	return names
+}
+
+func (e *readinessEval) readSource(source ProtectionSource, nodes map[string]readinessNodeState,
+	primaryID string, standbySeen []string) readinessSource {
+	state := nodes[source.NodeID]
+	read := readinessSource{source: source, nodeID: source.NodeID, nodeName: state.subject()}
+	if !source.Kind.ReportsEvidence() {
+		// An "other" source is a statement about something outside this
+		// product. No report is ever expected for it and its absence is not a
+		// gap; coverage.source-other says this product cannot read it.
+		return read
+	}
+	report := state.report()
+	if report == nil {
+		// The node itself could not be read. gateNode has already said so and
+		// blocked the items that would read this source.
+		return read
+	}
+	if source.Kind == SourcePostgreSQLReplication {
+		return e.readReplicationSource(read, state, report, primaryID, standbySeen)
+	}
+	return e.readBackupSource(read, state, report)
+}
+
+func (e *readinessEval) readBackupSource(read readinessSource, state readinessNodeState,
+	report *ProtectionReport) readinessSource {
+	var found *ProtectionBackup
+	for index := range report.Backups {
+		if report.Backups[index].Name == read.source.Name {
+			found = &report.Backups[index]
+			break
+		}
+	}
+	observed := timePointer(report.ObservedAt)
+	if found == nil {
+		e.add("evidence.source-not-reported", read.subject(),
+			fmt.Sprintf("%s declares the source %q and no report from %s mentions it",
+				e.groupSubject(), read.source.Name, state.subject()),
+			nil, []ReadinessEvidence{{
+				Kind: EvidenceNone, NodeID: read.nodeID, Name: read.source.Name,
+				ObservedAt: observed, Detail: "no observation of this name in the node's newest report",
+			}})
+		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+		return read
+	}
+	read.backup = found
+	evidence := []ReadinessEvidence{{
+		Kind: EvidenceReport, NodeID: read.nodeID, Name: found.Name, Source: found.Source,
+		ObservedAt: timePointer(found.ObservedAt),
+		Detail:     strings.TrimSpace(found.Reason + " " + found.Detail + " " + found.ToolError),
+	}}
+	// A tool that answered with an error about the repository as a whole and
+	// listed nothing is a repository nobody read, whatever the observation's
+	// own state says. Calling it "no copies" would read as not recoverable,
+	// which is a wrong reason on the screen.
+	if found.State == ProtectionUnreadable || (found.ToolError != "" && len(found.Copies) == 0) {
+		e.add("evidence.source-unreadable", read.subject(),
+			fmt.Sprintf("%s on %s could not be read, so nothing is known of the copies it holds",
+				read.source.Name, state.subject()),
+			nil, evidence)
+		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+		return read
+	}
+	read.read = true
+	read.usable = e.usableCopies(read, found, report)
+	return read
+}
+
+// usableCopies runs the filter over one source's copies. Every exclusion writes
+// its own finding naming why, which is what lets "the newest copy is corrupt"
+// and "there is no copy" be the same question asked twice rather than two
+// branches that have to agree.
+func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBackup,
+	report *ProtectionReport) []ProtectionCopy {
+	usable := []ProtectionCopy{}
+	// The agent stamps each observation, and a copy cannot have finished after
+	// the reading that found it. The observation's own time is preferred so
+	// that a round which took minutes does not read as a wrong clock.
+	observedAt := report.ObservedAt
+	if backup.ObservedAt.After(observedAt) {
+		observedAt = backup.ObservedAt
+	}
+	for _, copied := range backup.Copies {
+		subject := e.copySubject(read, copied)
+		evidence := []ReadinessEvidence{{
+			Kind: EvidenceCopy, NodeID: read.nodeID, Name: copied.ID,
+			Source: copied.Repository, ObservedAt: copied.FinishedAt,
+			ReceivedAt: timePointer(observedAt), Detail: copied.Error,
+		}}
+		keep := true
+		if copied.FinishedAt == nil {
+			e.add("copy.undated", subject,
+				fmt.Sprintf("copy %s of %s carries no finish time, so it cannot be placed in time",
+					copied.ID, read.source.Name), nil, evidence)
+			keep = false
+		}
+		if !slices.Contains(readinessCopySuccess, strings.ToLower(strings.TrimSpace(copied.Result))) {
+			e.add("copy.failed", subject,
+				fmt.Sprintf("the tool recorded copy %s of %s as %q, which is not a result this product reads as a success",
+					copied.ID, read.source.Name, copied.Result), nil, evidence)
+			keep = false
+		}
+		if copied.SizeBytes != nil && *copied.SizeBytes == 0 {
+			e.add("copy.size-zero", subject,
+				fmt.Sprintf("copy %s of %s holds zero bytes", copied.ID, read.source.Name),
+				map[string]int64{"sizeBytes": 0}, evidence)
+			keep = false
+		}
+		if copied.FinishedAt != nil && copied.FinishedAt.After(observedAt) {
+			e.add("copy.future-dated", subject,
+				fmt.Sprintf("copy %s of %s is dated %s, after the reading that found it, so a clock is wrong",
+					copied.ID, read.source.Name, copied.FinishedAt.UTC().Format(time.RFC3339)), nil, evidence)
+			keep = false
+		}
+		if e.baseMissing(backup, copied) {
+			e.add("copy.base-missing", subject,
+				fmt.Sprintf("copy %s of %s is a %s whose full base %s is not in the repository, so it restores nothing",
+					copied.ID, read.source.Name, copied.Type, copyBaseLabel(copied.ID)), nil, evidence)
+			keep = false
+		}
+		if keep {
+			usable = append(usable, copied)
+		}
+	}
+	return usable
+}
+
+// baseMissing reports whether an incremental or differential copy's full base
+// is absent from the copies reported beside it.
+//
+// It never fires on a truncated list: the cap keeps the newest copies, so a
+// base that fell off the end is a cap that bit and not a repository that lost
+// its base, and reporting one as the other would send somebody looking in the
+// wrong place.
+func (e *readinessEval) baseMissing(backup *ProtectionBackup, copied ProtectionCopy) bool {
+	switch strings.ToLower(copied.Type) {
+	case "incr", "diff", "incremental", "differential":
+	default:
+		return false
+	}
+	if backup.CopiesTruncated {
+		return false
+	}
+	base := copyBaseLabel(copied.ID)
+	if base == copied.ID {
+		// An incremental that does not name the full backup it was taken
+		// against: nothing here proves the base is there.
+		return true
+	}
+	for _, other := range backup.Copies {
+		if other.ID == base {
+			return false
+		}
+	}
+	return true
+}
+
+// copyBaseLabel is the full backup an incremental was taken against, which
+// pgBackRest writes into the label before the underscore.
+func copyBaseLabel(id string) string {
+	if cut := strings.Index(id, "_"); cut > 0 {
+		return id[:cut]
+	}
+	return id
+}
+
+func (e *readinessEval) copySubject(read readinessSource, copied ProtectionCopy) string {
+	return fmt.Sprintf("%s copy %s on %s", read.source.Name, copied.ID, read.nodeName)
+}
+
+func (e *readinessEval) readReplicationSource(read readinessSource, state readinessNodeState,
+	report *ProtectionReport, primaryID string, standbySeen []string) readinessSource {
+	var found *ProtectionDatabase
+	for index := range report.Databases {
+		if report.Databases[index].Name == read.source.Name {
+			found = &report.Databases[index]
+			break
+		}
+	}
+	observed := timePointer(report.ObservedAt)
+	if found == nil {
+		e.add("evidence.source-not-reported", read.subject(),
+			fmt.Sprintf("%s declares the replication source %q and no report from %s mentions it",
+				e.groupSubject(), read.source.Name, state.subject()),
+			nil, []ReadinessEvidence{{
+				Kind: EvidenceNone, NodeID: read.nodeID, Name: read.source.Name,
+				ObservedAt: observed, Detail: "no cluster of this name in the node's newest report",
+			}})
+		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+		return read
+	}
+	evidence := []ReadinessEvidence{{
+		Kind: EvidenceReplica, NodeID: read.nodeID, Name: found.Name, Source: found.Source,
+		ObservedAt: timePointer(found.ObservedAt),
+		Detail:     strings.TrimSpace(found.Reason + " " + found.Detail),
+	}}
+	if found.State == ProtectionUnreadable || found.Cluster == nil {
+		e.add("evidence.source-unreadable", read.subject(),
+			fmt.Sprintf("the cluster %s on %s could not be read, so nothing is known of the replication that protects this group",
+				read.source.Name, state.subject()),
+			nil, evidence)
+		e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+		return read
+	}
+	read.read = true
+	switch found.Cluster.Role {
+	case ProtectionRoleStandby:
+		read.replica = e.judgeStandby(read, state, found.Cluster, primaryID, evidence)
+	case ProtectionRolePrimary:
+		read.replica = e.judgePrimarysView(read, state, found.Cluster, standbySeen, evidence)
+	}
+	return read
+}
+
+// judgeStandby reads a standby's own view of itself. The three facts have to be
+// read together, which is why they are reported side by side: an idle primary
+// writes no transactions, so a byte-for-byte current standby reports an age
+// that climbs without bound, and a standby cut off from its primary reports
+// nothing waiting to be replayed exactly as a current one does.
+func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeState,
+	cluster *ProtectionCluster, primaryID string, evidence []ReadinessEvidence) *readinessReplica {
+	replica := &readinessReplica{nodeID: read.nodeID, siteID: state.node.SiteID}
+	standby := cluster.Standby
+	if standby == nil {
+		return replica
+	}
+	if primaryID != "" && cluster.SystemIdentifier != "" && cluster.SystemIdentifier != primaryID {
+		e.add("replica.identity-mismatch", read.subject(),
+			fmt.Sprintf("the standby %s on %s reports system identifier %s and the primary this group protects reports %s, so it is a copy of a different cluster",
+				read.source.Name, state.subject(), cluster.SystemIdentifier, primaryID),
+			nil, evidence)
+		return replica
+	}
+	if !standby.Upstream.Connected {
+		e.add("replica.disconnected", read.subject(),
+			fmt.Sprintf("the standby %s on %s has no running receiver, so it is cut off from its primary whatever its byte counts say",
+				read.source.Name, state.subject()),
+			nil, evidence)
+		return replica
+	}
+	replica.usable = true
+	if standby.PendingReplayBytes == nil {
+		// Connected, and nothing said how far behind. That is neither current
+		// nor behind, and the difference matters too much to guess at.
+		replica.unknown = true
+		return replica
+	}
+	// Caught up is zero bytes waiting with a receiver running, whatever the
+	// last transaction replay age says. The figure can be negative for a
+	// moment after a standby starts, which is still nothing waiting.
+	replica.current = *standby.PendingReplayBytes <= 0
+	return replica
+}
+
+// judgePrimarysView reads a replica as its primary sees it. A standby in
+// pg_stat_replication is connected by definition; what the primary cannot say
+// is which node it is on, so a replica read this way places nothing.
+func (e *readinessEval) judgePrimarysView(read readinessSource, state readinessNodeState,
+	cluster *ProtectionCluster, standbySeen []string, evidence []ReadinessEvidence) *readinessReplica {
+	replica := &readinessReplica{}
+	var seen *ProtectionReplica
+	for index := range cluster.Primary.Standbys {
+		if cluster.Primary.Standbys[index].ApplicationName == read.source.Name {
+			seen = &cluster.Primary.Standbys[index]
+			break
+		}
+	}
+	if seen == nil {
+		if slices.Contains(standbySeen, read.source.Name) {
+			// The standby reports for itself, so it is demonstrably there and
+			// the primary simply calls it something else.
+			return replica
+		}
+		e.add("replica.absent", read.subject(),
+			fmt.Sprintf("%s declares the replica %q and no standby reports for it while the primary on %s sees no such standby",
+				e.groupSubject(), read.source.Name, state.subject()),
+			nil, evidence)
+		return replica
+	}
+	replica.usable = true
+	if seen.ReplayBehindBytes == nil {
+		replica.unknown = true
+		return replica
+	}
+	replica.current = *seen.ReplayBehindBytes <= 0
+	return replica
+}
+
+// ---------------------------------------------------------------------------
+// The members, and what covers them.
+// ---------------------------------------------------------------------------
+
+// readinessMember is one member service and what can be said about it.
+type readinessMember struct {
+	member  ProtectionMember
+	node    ReadinessNode
+	service NodeService
+	// judgeable is false where nothing can be said about the service at all,
+	// so nothing is concluded about what covers it either.
+	judgeable   bool
+	stateful    StatefulCandidate
+	dataPaths   []string
+	configPaths []string
+}
+
+func (m readinessMember) subject() string {
+	return m.member.Service + " on " + m.node.displayName()
+}
+
+func (m readinessMember) evidence() []ReadinessEvidence {
+	return []ReadinessEvidence{{
+		Kind: EvidenceService, NodeID: m.member.NodeID, Name: m.member.Service,
+		ObservedAt: m.service.LastSeenAt, Detail: m.service.StatefulReason,
+	}}
+}
+
+func (e *readinessEval) readMembers(nodes map[string]readinessNodeState) []readinessMember {
+	members := []readinessMember{}
+	for _, member := range e.sortedMembers() {
+		state := nodes[member.NodeID]
+		read := readinessMember{member: member, node: state.node}
+		if !state.node.ServicesReadable {
+			e.add("evidence.services-unreadable", read.subject(),
+				fmt.Sprintf("the service list of %s is stale, absent, or from an agent that does not report what each service runs from, so nothing can be said about %s",
+					state.subject(), member.Service),
+				nil, []ReadinessEvidence{{
+					Kind: EvidenceService, NodeID: member.NodeID, Name: member.Service,
+					Detail: "the node's newest inventory does not describe its services",
+				}})
+			e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+			members = append(members, read)
+			continue
+		}
+		service, listed := e.in.Services[ProtectionMemberKey(member.NodeID, member.Service)]
+		if !listed || service.Missing {
+			e.add("coverage.member-missing", read.subject(),
+				fmt.Sprintf("%s is a member of %s and is not in the service list of %s",
+					member.Service, e.groupSubject(), state.subject()),
+				nil, []ReadinessEvidence{{
+					Kind: EvidenceService, NodeID: member.NodeID, Name: member.Service,
+					ObservedAt: service.LastSeenAt, Detail: "not in the node's newest service list",
+				}})
+			e.block(ItemFreshness, ItemIntegrity, ItemLocation)
+			members = append(members, read)
+			continue
+		}
+		read.service = service
+		read.judgeable = true
+		read.stateful = memberStateful(service)
+		read.dataPaths = memberDataPaths(service)
+		read.configPaths = pathsOf(service.ConfigPaths)
+		members = append(members, read)
+	}
+	return members
+}
+
+// memberStateful is whether this service holds data a recovery would have to
+// bring with it. An operator's correction wins over what was derived, because
+// they are the one who can see what the signals could not.
+func memberStateful(service NodeService) StatefulCandidate {
+	if service.OperatorStateful.Valid() {
+		return service.OperatorStateful
+	}
+	return service.StatefulCandidate
+}
+
+// memberDataPaths is the discovered paths and the operator's together. Their
+// list corrects the discovered one rather than replacing it, so a path either
+// of them names is a path a recovery has to bring.
+func memberDataPaths(service NodeService) []string {
+	paths := pathsOf(service.DataPaths)
+	for _, path := range service.OperatorDataPaths {
+		if path != "" && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func pathsOf(paths []ServicePath) []string {
+	found := []string{}
+	for _, path := range paths {
+		if path.Path != "" && !slices.Contains(found, path.Path) {
+			found = append(found, path.Path)
+		}
+	}
+	return found
+}
+
+// dataCoveringSources are the sources declared to protect this member's data:
+// one whose paths hold one of its data paths, or one that names the database it
+// runs.
+//
+// Configuration is deliberately no part of it. A copy of /etc/postgresql is not
+// a point anybody could recover a ledger to, so counting it would give a member
+// whose data nothing copies a recovery point, a location and a freshness
+// verdict read from a copy of its settings. Which is a false ready by the back
+// door, and the most plausible one in this engine: the two source lists differ
+// by one path and every answer below reads the wrong one happily.
+func (e *readinessEval) dataCoveringSources(member readinessMember, sources []readinessSource) []readinessSource {
+	covering := []readinessSource{}
+	for _, source := range sources {
+		if e.sourceCoversData(source.source, member) {
+			covering = append(covering, source)
+		}
+	}
+	return covering
+}
+
+func (e *readinessEval) sourceCoversData(source ProtectionSource, member readinessMember) bool {
+	for _, path := range member.dataPaths {
+		if sourceCoversPath(source, path) {
+			return true
+		}
+	}
+	return sourceCoversDatabase(source, member.service)
+}
+
+// sourceCoversPath is a path a source names, or a path under one. A source that
+// covers a directory covers what is in it.
+func sourceCoversPath(source ProtectionSource, path string) bool {
+	for _, covered := range source.Paths {
+		if covered == "" {
+			continue
+		}
+		if path == covered || strings.HasPrefix(path, strings.TrimSuffix(covered, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// sourceCoversDatabase is a source that names a database rather than paths.
+//
+// This product cannot check that the database a source names is the one a
+// member runs: a source's database is a database name an operator wrote, and
+// all a node reports of a service is which database program it runs. So the
+// match is by engine, which is as far as the evidence goes: a pgBackRest stanza
+// and a PostgreSQL standby protect PostgreSQL and nothing else, while restic, a
+// result file and a tool outside this product protect whatever they were
+// pointed at. A source that names a database the member does not run reads as
+// covered here, and whether it really holds that member's data is answered by
+// the copies' own covers rather than by this.
+func sourceCoversDatabase(source ProtectionSource, service NodeService) bool {
+	if source.Database == "" || service.Database == "" {
+		return false
+	}
+	switch source.Kind {
+	case SourcePgBackRest, SourcePostgreSQLReplication:
+		return service.Database == "postgres" || service.Database == "postmaster"
+	default:
+		return true
+	}
+}
+
+// ---------------------------------------------------------------------------
+// coverage
+// ---------------------------------------------------------------------------
+
+func (e *readinessEval) judgeCoverage(members []readinessMember, sources []readinessSource) {
+	stateful := false
+	for _, member := range members {
+		if member.judgeable && member.stateful != StatefulNo {
+			stateful = true
+		}
+	}
+	if len(e.in.Group.Sources) == 0 {
+		if stateful {
+			// One finding about the group rather than one per path: a group
+			// that declares nothing is the same news however many paths it has.
+			e.add("coverage.no-sources", e.groupSubject(),
+				fmt.Sprintf("%s holds data and declares nothing that protects it", e.groupSubject()),
+				nil, []ReadinessEvidence{{Kind: EvidenceGroup, Name: e.in.Group.Name,
+					Detail: "the group declares no protection source"}})
+		}
+		return
+	}
+	for _, member := range members {
+		if !member.judgeable {
+			continue
+		}
+		e.judgeMemberCoverage(member, sources)
+	}
+}
+
+func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []readinessSource) {
+	if member.stateful == StatefulUnknown || member.service.DatabaseDataUnknown {
+		e.add("coverage.data-directory-unknown", member.subject(),
+			e.dataDirectoryReason(member), nil, member.evidence())
+	}
+	if member.stateful == StatefulYes {
+		for _, path := range member.dataPaths {
+			if e.pathCovered(path, sources) {
+				continue
+			}
+			e.add("coverage.data-path-uncovered", e.pathSubject(path, member),
+				fmt.Sprintf("%s is data of %s and no source of %s covers it",
+					path, member.subject(), e.groupSubject()),
+				nil, member.evidence())
+		}
+	}
+	for _, path := range member.configPaths {
+		if e.pathCovered(path, sources) {
+			continue
+		}
+		e.add("coverage.config-path-uncovered", e.pathSubject(path, member),
+			fmt.Sprintf("%s is configuration of %s and no source of %s covers it",
+				path, member.subject(), e.groupSubject()),
+			nil, member.evidence())
+	}
+	// Whether a replica is the only cover, and whether the only cover is kept
+	// outside this product, are both questions about the data.
+	covering := e.dataCoveringSources(member, sources)
+	if len(covering) == 0 {
+		return
+	}
+	replicationOnly, otherOnly := true, true
+	for _, source := range covering {
+		if source.source.Kind != SourcePostgreSQLReplication {
+			replicationOnly = false
+		}
+		if source.source.Kind != SourceOther {
+			otherOnly = false
+		}
+	}
+	if replicationOnly {
+		e.add("coverage.replica-only", member.subject(),
+			fmt.Sprintf("every source of %s covering %s is replication, and a replica copies a deletion as faithfully as it copies everything else",
+				e.groupSubject(), member.subject()),
+			nil, member.evidence())
+	}
+	if otherOnly {
+		e.add("coverage.source-other", member.subject(),
+			fmt.Sprintf("the only cover for %s is kept outside this product, which cannot read it",
+				member.subject()),
+			nil, member.evidence())
+	}
+}
+
+func (e *readinessEval) dataDirectoryReason(member readinessMember) string {
+	if member.service.DatabaseDataUnknown {
+		return fmt.Sprintf("%s runs %s and nothing found the directory its data is in, so nobody can say whether it is covered",
+			member.subject(), member.service.Database)
+	}
+	return fmt.Sprintf("nothing could be read of whether %s holds data, so nobody can say whether it is covered",
+		member.subject())
+}
+
+func (e *readinessEval) pathSubject(path string, member readinessMember) string {
+	return path + " of " + member.subject()
+}
+
+func (e *readinessEval) pathCovered(path string, sources []readinessSource) bool {
+	for _, source := range sources {
+		if sourceCoversPath(source.source, path) {
+			return true
+		}
+	}
+	return false
+}
+
+// ---------------------------------------------------------------------------
+// freshness
+// ---------------------------------------------------------------------------
+
+func (e *readinessEval) judgeFreshness(members []readinessMember, sources []readinessSource) {
+	if e.in.Group.RPOMinutes == nil {
+		e.add("freshness.no-rpo", e.groupSubject(),
+			fmt.Sprintf("%s has no recovery point objective, so nothing says whether its newest recovery point is recent enough",
+				e.groupSubject()),
+			nil, []ReadinessEvidence{{Kind: EvidenceGroup, Name: e.in.Group.Name,
+				Detail: "the group names no recovery point objective"}})
+	}
+	for _, member := range members {
+		if !member.judgeable || member.stateful == StatefulNo {
+			continue
+		}
+		covering := e.dataCoveringSources(member, sources)
+		for _, event := range RecoveryEvents {
+			e.judgeMemberFreshness(member, covering, event)
+		}
+		e.judgeArchiving(member, covering)
+	}
+}
+
+// judgeMemberFreshness asks, of one event, how far back a recovery of this
+// member would have to go.
+func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []readinessSource, event RecoveryEvent) {
+	point, evidence, found := e.recoveryPoint(member, covering, event)
+	if !found {
+		if e.coverIncomplete(covering) {
+			// Something declared to cover this could not be read. "No usable
+			// copy" would read as not recoverable, and the honest answer is
+			// that nobody knows: the evidence rules have already said which
+			// source could not be read.
+			e.blockFor(event, ItemFreshness)
+			return
+		}
+		e.addForEvent(event, "freshness.no-usable-copy", member.subject(),
+			fmt.Sprintf("nothing usable covers %s against %s, so there is no point to recover it to",
+				member.subject(), readinessEventWords(event)),
+			nil, e.noRecoveryPointEvidence(member, covering))
+		return
+	}
+	if e.in.Group.RPOMinutes == nil {
+		return
+	}
+	age := int64(e.in.Now.Sub(point) / time.Minute)
+	limit := int64(*e.in.Group.RPOMinutes)
+	if age <= limit {
+		return
+	}
+	// The copy or replica the recovery point was read from leads, because it is
+	// what a reader checks the verdict against. The member follows so that
+	// every node this finding names is in its evidence, which is what the API
+	// filters a reader's scope on.
+	e.addForEvent(event, "freshness.over-rpo", member.subject(),
+		fmt.Sprintf("the newest recovery point for %s against %s is %s old, past the %s this group allows",
+			member.subject(), readinessEventWords(event), Duration(int(age)), Duration(int(limit))),
+		map[string]int64{"ageMinutes": age, "rpoMinutes": limit},
+		append(evidence, member.evidence()...))
+}
+
+// recoveryPoint is the newest point this member could be recovered to for one
+// event: the finish time of its newest usable copy, and now for a standby that
+// is connected and caught up.
+//
+// A replica is no recovery point for data damage at all. It holds the current
+// state of the data, and the current state of the data is what the damage is.
+func (e *readinessEval) recoveryPoint(member readinessMember, covering []readinessSource,
+	event RecoveryEvent) (time.Time, []ReadinessEvidence, bool) {
+	newest, evidence, found := time.Time{}, []ReadinessEvidence{}, false
+	for _, source := range covering {
+		for _, copied := range source.usable {
+			if copied.FinishedAt == nil {
+				continue
+			}
+			if !found || copied.FinishedAt.After(newest) {
+				newest, found = *copied.FinishedAt, true
+				evidence = []ReadinessEvidence{{
+					Kind: EvidenceCopy, NodeID: source.nodeID, Name: copied.ID,
+					Source: copied.Repository, ObservedAt: copied.FinishedAt,
+				}}
+			}
+		}
+		if event == EventDataDamage || source.replica == nil {
+			continue
+		}
+		if source.replica.usable && source.replica.current && (!found || e.in.Now.After(newest)) {
+			newest, found = e.in.Now, true
+			evidence = []ReadinessEvidence{{
+				Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
+				ObservedAt: timePointer(e.in.Now),
+				Detail:     "a standby with a running receiver and nothing waiting to be replayed",
+			}}
+		}
+	}
+	return newest, evidence, found
+}
+
+// coverIncomplete reports whether anything declared to cover a member could not
+// be read. A source whose evidence is missing is a question, never a gap.
+func (e *readinessEval) coverIncomplete(covering []readinessSource) bool {
+	for _, source := range covering {
+		if !source.source.Kind.ReportsEvidence() {
+			continue
+		}
+		if !source.read {
+			return true
+		}
+		if source.replica != nil && source.replica.unknown {
+			return true
+		}
+	}
+	return false
+}
+
+// noRecoveryPointEvidence names the member first and then every source that was
+// declared to cover it. The member comes first because the finding is about the
+// member, and because the API filters a reader's scope on the node ids here:
+// a finding that named a node in its subject and carried no evidence from it
+// would reach a reader who may not see that node.
+func (e *readinessEval) noRecoveryPointEvidence(member readinessMember, covering []readinessSource) []ReadinessEvidence {
+	evidence := []ReadinessEvidence{{
+		Kind: EvidenceService, NodeID: member.member.NodeID, Name: member.member.Service,
+		ObservedAt: member.service.LastSeenAt,
+		Detail:     "nothing covering this member is evidence of a recovery",
+	}}
+	for _, source := range covering {
+		evidence = append(evidence, ReadinessEvidence{
+			Kind: EvidenceNone, NodeID: source.nodeID, Name: source.source.Name,
+			Detail: "no copy or replica of this source is evidence of a recovery",
+		})
+	}
+	return evidence
+}
+
+// judgeArchiving asks whether there is any point to go back to between copies,
+// which only data damage asks: losing the server loses nothing the copy does
+// not hold.
+func (e *readinessEval) judgeArchiving(member readinessMember, covering []readinessSource) {
+	if member.service.Database == "" {
+		return
+	}
+	archive, nodeID, nodeName, known := e.archiveOf(covering)
+	if known {
+		evidence := []ReadinessEvidence{{
+			Kind: EvidenceArchive, NodeID: nodeID, Name: nodeName,
+			ObservedAt: archive.LastArchivedAt,
+			Detail:     fmt.Sprintf("archive_mode %s, %d archived, %d failed", archive.Mode, archive.ArchivedCount, archive.FailedCount),
+		}}
+		switch {
+		case archive.Mode != "on" && archive.Mode != "always":
+			e.add("freshness.archive-off", member.subject(),
+				fmt.Sprintf("WAL archiving is %s on the primary protecting %s, so there is no point in time to go back to between copies",
+					archiveModeWords(archive.Mode), member.subject()),
+				nil, evidence)
+		case archiveFailing(archive):
+			e.add("freshness.archive-failing", member.subject(),
+				fmt.Sprintf("WAL archiving on the primary protecting %s has failed %d times and has not succeeded since",
+					member.subject(), archive.FailedCount),
+				nil, evidence)
+		case archive.ArchivedCount == 0 && archive.LastArchivedWAL == "":
+			e.add("freshness.no-point-in-time", member.subject(),
+				fmt.Sprintf("WAL archiving is on for %s and has archived nothing, so the newest copy is the only point to go back to",
+					member.subject()),
+				nil, evidence)
+		}
+		return
+	}
+	// No readable cluster says anything about archiving. Where there is a copy,
+	// that copy is the only point to go back to and nothing proves otherwise.
+	// Where a source was declared and could not be read, the evidence rules
+	// have already said so and nothing is concluded here.
+	if e.coverIncomplete(covering) || !e.anyUsableCopy(covering) {
+		return
+	}
+	e.add("freshness.no-point-in-time", member.subject(),
+		fmt.Sprintf("%s runs a database and nothing read proves its WAL is being archived, so the newest copy is the only point to go back to",
+			member.subject()),
+		nil, []ReadinessEvidence{{
+			Kind: EvidenceNone, NodeID: member.member.NodeID, Name: member.member.Service,
+			Detail: "no cluster covering this member was read, so its archiving is unknown",
+		}})
+}
+
+// archiveOf is the archiver of a primary this group protects. It reads every
+// node the group touches rather than only the sources covering the member,
+// because the primary whose WAL matters is often a node the group holds and
+// declares no source on: the source is the standby or the repository beside it.
+func (e *readinessEval) archiveOf(covering []readinessSource) (ProtectionArchive, string, string, bool) {
+	for _, id := range e.nodeIDs() {
+		state := e.nodeStateFor(id)
+		report := state.report()
+		if report == nil {
+			continue
+		}
+		for _, database := range report.Databases {
+			if database.State == ProtectionRead && database.Cluster != nil &&
+				database.Cluster.Role == ProtectionRolePrimary && database.Cluster.Primary != nil {
+				return database.Cluster.Primary.Archive, id, state.subject(), true
+			}
+		}
+	}
+	return ProtectionArchive{}, "", "", false
+}
+
+func (e *readinessEval) anyUsableCopy(covering []readinessSource) bool {
+	for _, source := range covering {
+		if len(source.usable) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// archiveFailing is archiving that is on and has not succeeded since its last
+// failure, which is worse than archiving that is off because somebody believes
+// it works. A failure with no time, or a failure and no success at all, counts:
+// nothing there proves it recovered.
+func archiveFailing(archive ProtectionArchive) bool {
+	if archive.FailedCount == 0 {
+		return false
+	}
+	if archive.LastFailedAt == nil || archive.LastArchivedAt == nil {
+		return true
+	}
+	return !archive.LastFailedAt.Before(*archive.LastArchivedAt)
+}
+
+func archiveModeWords(mode string) string {
+	if mode == "" {
+		return "not reported"
+	}
+	return mode
+}
+
+func readinessEventWords(event RecoveryEvent) string {
+	switch event {
+	case EventServerFailure:
+		return "losing the server"
+	case EventDataDamage:
+		return "data being damaged or deleted"
+	case EventSiteDisaster:
+		return "losing the site"
+	}
+	return string(event)
+}
+
+// addForEvent writes a finding for one event only, where the rule fires on
+// every event but this answer is about one of them.
+func (e *readinessEval) addForEvent(event RecoveryEvent, code, subject, reason string,
+	figures map[string]int64, evidence []ReadinessEvidence) {
+	rule, found := ReadinessRuleFor(code)
+	if !found {
+		return
+	}
+	key := string(event) + "\x1f" + code + "\x1f" + subject
+	if e.written[key] {
+		return
+	}
+	e.written[key] = true
+	e.findings = append(e.findings, ReadinessFinding{
+		Code: code, Event: event, Item: rule.Item, Verdict: rule.Verdict,
+		Subject: subject, Reason: reason, Figures: copyFigures(figures),
+		NextStep: rule.NextStep, Basis: e.basisFor(rule.Basis), Evidence: evidence,
+	})
+}
+
+func (e *readinessEval) blockFor(event RecoveryEvent, item ReadinessItem) {
+	if slices.Contains(EventItems[event], item) {
+		e.blocked[string(event)+"\x1f"+string(item)] = true
+	}
+}
+
+// ---------------------------------------------------------------------------
+// integrity
+// ---------------------------------------------------------------------------
+
+func (e *readinessEval) judgeIntegrity(sources []readinessSource) {
+	for _, source := range sources {
+		if !source.read || source.backup == nil || len(source.backup.Copies) == 0 {
+			// Replication produces no copies, and a source with none is a
+			// freshness question rather than an integrity one.
+			continue
+		}
+		e.judgeSourceIntegrity(source)
+	}
+}
+
+func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
+	copies := source.backup.Copies
+	evidence := []ReadinessEvidence{{
+		Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
+		Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
+	}}
+	verified := false
+	for _, copied := range copies {
+		if copied.Verification != nil && copied.Verification.Result == "passed" {
+			verified = true
+		}
+	}
+	if !verified {
+		e.add("integrity.none-verified", source.subject(),
+			fmt.Sprintf("no copy of %s carries a verification that passed, so it is not known to restore",
+				source.source.Name),
+			nil, evidence)
+	}
+	newest, found := newestCopy(copies)
+	if found && !slices.Contains(readinessCopySuccess, strings.ToLower(strings.TrimSpace(newest.Result))) {
+		e.add("integrity.latest-failed", source.subject(),
+			fmt.Sprintf("the newest copy of %s, %s, is recorded as %q, whatever the older ones did",
+				source.source.Name, newest.ID, newest.Result),
+			nil, []ReadinessEvidence{{
+				Kind: EvidenceCopy, NodeID: source.nodeID, Name: newest.ID,
+				Source: newest.Repository, ObservedAt: newest.FinishedAt, Detail: newest.Error,
+			}})
+	}
+	e.judgeSizeDrop(source)
+}
+
+// judgeSizeDrop asks whether the newest usable copy is under half the median of
+// the earlier copies of its source, which is evidence that something stopped
+// being copied.
+func (e *readinessEval) judgeSizeDrop(source readinessSource) {
+	newest, found := newestUsableCopy(source.usable)
+	if !found || newest.SizeBytes == nil {
+		return
+	}
+	earlier := []int64{}
+	for _, copied := range source.backup.Copies {
+		if copied.ID == newest.ID || copied.SizeBytes == nil || *copied.SizeBytes == 0 {
+			continue
+		}
+		if copied.FinishedAt != nil && newest.FinishedAt != nil && copied.FinishedAt.After(*newest.FinishedAt) {
+			continue
+		}
+		earlier = append(earlier, *copied.SizeBytes)
+	}
+	if len(earlier) < ReadinessSizeDropMinCopies {
+		return
+	}
+	middle := medianOf(earlier)
+	if *newest.SizeBytes*ReadinessSizeDropDenominator >= middle*ReadinessSizeDropNumerator {
+		return
+	}
+	e.add("integrity.size-drop", e.copySubject(source, newest),
+		fmt.Sprintf("copy %s of %s holds %d bytes, under half the %d bytes the %d earlier copies run to",
+			newest.ID, source.source.Name, *newest.SizeBytes, middle, len(earlier)),
+		map[string]int64{"sizeBytes": *newest.SizeBytes, "earlierSizeBytes": middle},
+		[]ReadinessEvidence{{
+			Kind: EvidenceCopy, NodeID: source.nodeID, Name: newest.ID,
+			Source: newest.Repository, ObservedAt: newest.FinishedAt,
+		}})
+}
+
+func medianOf(values []int64) int64 {
+	sorted := append([]int64{}, values...)
+	slices.Sort(sorted)
+	middle := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[middle]
+	}
+	return (sorted[middle-1] + sorted[middle]) / 2
+}
+
+func newestCopy(copies []ProtectionCopy) (ProtectionCopy, bool) {
+	newest, found := ProtectionCopy{}, false
+	for _, copied := range copies {
+		if copied.FinishedAt == nil {
+			continue
+		}
+		if !found || copied.FinishedAt.After(*newest.FinishedAt) {
+			newest, found = copied, true
+		}
+	}
+	return newest, found
+}
+
+func newestUsableCopy(usable []ProtectionCopy) (ProtectionCopy, bool) { return newestCopy(usable) }
+
+// ---------------------------------------------------------------------------
+// location
+// ---------------------------------------------------------------------------
+
+// judgeLocation asks where this member's cover is kept.
+//
+// This product never says a copy is in the wrong place. It says nobody has told
+// it where the copy is. A pgBackRest repository on an NFS mount and one on the
+// node's own disk read identically from the node, so "not recoverable" would be
+// a guess, and a guess in this column is exactly the false confidence the
+// product exists to prevent.
+func (e *readinessEval) judgeLocation(members []readinessMember, sources []readinessSource) {
+	for _, member := range members {
+		if !member.judgeable || member.stateful == StatefulNo {
+			continue
+		}
+		covering := e.dataCoveringSources(member, sources)
+		if e.coverIncomplete(covering) {
+			e.block(ItemLocation)
+			continue
+		}
+		e.judgeOffServer(member, covering)
+		e.judgeOffSite(member, covering)
+	}
+}
+
+func (e *readinessEval) judgeOffServer(member readinessMember, covering []readinessSource) {
+	ownNode := member.member.NodeID
+	ownSite := member.node.SiteID
+	for _, source := range covering {
+		if source.replica != nil && source.replica.usable && source.replica.current &&
+			source.replica.nodeID != "" && source.replica.nodeID != ownNode {
+			return
+		}
+		if source.nodeID != "" && source.nodeID != ownNode {
+			return
+		}
+		for _, copied := range source.usable {
+			if copied.Location.Site != "" && ownSite != "" && copied.Location.Site != ownSite {
+				return
+			}
+		}
+	}
+	e.add("location.off-server-unknown", member.subject(),
+		fmt.Sprintf("nothing says any cover for %s is anywhere but %s itself: no copy records a location away from it and no cover is read from another node",
+			member.subject(), member.node.displayName()),
+		nil, e.locationEvidence(member, covering))
+}
+
+func (e *readinessEval) judgeOffSite(member readinessMember, covering []readinessSource) {
+	ownSite := member.node.SiteID
+	if ownSite == "" {
+		ownSite = e.in.Group.PrimarySiteID
+	}
+	placed := false
+	for _, source := range covering {
+		if source.replica != nil && source.replica.usable && source.replica.current &&
+			source.replica.siteID != "" && ownSite != "" && source.replica.siteID != ownSite {
+			return
+		}
+		for _, copied := range source.usable {
+			if copied.Location.Site == "" {
+				continue
+			}
+			placed = true
+			if ownSite == "" || copied.Location.Site != ownSite {
+				return
+			}
+		}
+	}
+	if placed {
+		e.add("location.same-site", member.subject(),
+			fmt.Sprintf("every copy covering %s that says where it is kept says %s, which is the site the disaster takes",
+				member.subject(), ownSite),
+			nil, e.locationEvidence(member, covering))
+		return
+	}
+	e.add("location.off-site-unknown", member.subject(),
+		fmt.Sprintf("no cover for %s is known to be at another site, and no copy says where it is kept",
+			member.subject()),
+		nil, e.locationEvidence(member, covering))
+}
+
+func (e *readinessEval) locationEvidence(member readinessMember, covering []readinessSource) []ReadinessEvidence {
+	evidence := []ReadinessEvidence{}
+	for _, source := range covering {
+		for _, copied := range source.usable {
+			evidence = append(evidence, ReadinessEvidence{
+				Kind: EvidenceCopy, NodeID: source.nodeID, Name: copied.ID,
+				Source: copied.Repository, ObservedAt: copied.FinishedAt,
+				Detail: locationWords(copied.Location),
+			})
+		}
+	}
+	if len(evidence) == 0 {
+		evidence = append(evidence, ReadinessEvidence{
+			Kind: EvidenceNone, NodeID: member.member.NodeID, Name: member.member.Service,
+			Detail: "no copy covering this member records where it is kept",
+		})
+	}
+	return evidence
+}
+
+func locationWords(location ProtectionLocation) string {
+	switch {
+	case location.Site == "" && location.Medium == "":
+		return "this copy records no location"
+	case location.Site == "":
+		return "medium " + location.Medium + ", no site recorded"
+	case location.Medium == "":
+		return "site " + location.Site
+	}
+	return "site " + location.Site + ", medium " + location.Medium
+}
+
+// ---------------------------------------------------------------------------
+// The fence
+// ---------------------------------------------------------------------------
+
+// judgeRestoreTest is the fencing rule. Nothing records a drill yet, so no
+// group reaches ready and no recovery time is confirmed. It is this product's
+// own rule: a recovery nobody has rehearsed is not a recovery anybody has.
+func (e *readinessEval) judgeRestoreTest() {
+	e.addStep("restore-test.not-recorded", e.groupSubject(),
+		fmt.Sprintf("nothing records a recovery drill of %s, so this product cannot confirm that a recovery works or how long it takes",
+			e.groupSubject()),
+		e.drillNextStep(), nil,
+		[]ReadinessEvidence{{Kind: EvidenceNone, Name: e.in.Group.Name,
+			Detail: "no drill record exists for any group: recording them is not built yet"}})
+}
+
+// drillNextStep names the drill this group's own profile asks for, where its
+// profile asks for one.
+func (e *readinessEval) drillNextStep() string {
+	for _, code := range []string{"failover-drill", "emergency-drill", "recovery-drill"} {
+		for _, requirement := range e.in.Profile.Requirements {
+			if requirement.Code != code || requirement.Source.Article == "" {
+				continue
+			}
+			return fmt.Sprintf("Rehearse a recovery of this group and record it. %s asks of this group: %s",
+				requirement.Source.Article, requirement.Text)
+		}
+	}
+	rule, _ := ReadinessRuleFor("restore-test.not-recorded")
+	return rule.NextStep
+}
+
+// nodeStateFor re-gates one node without writing its findings again, for the
+// few questions that read a node the group does not declare a source on.
+func (e *readinessEval) nodeStateFor(id string) readinessNodeState {
+	node, known := e.in.Nodes[id]
+	if !known {
+		node = ReadinessNode{ID: id, Name: id}
+	}
+	state := readinessNodeState{node: node, evidence: e.in.Evidence[id]}
+	report := state.evidence.Report
+	state.readable = state.evidence.Online && state.evidence.Status == readinessStatusOK &&
+		report != nil &&
+		!report.ObservedAt.After(e.in.Now.Add(ReadinessClockSkewLimit)) &&
+		e.in.Now.Sub(report.ObservedAt) <= ReadinessEvidenceMaxAge
+	return state
 }

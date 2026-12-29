@@ -367,9 +367,11 @@ func TestReadinessNothingIsReadyWithoutARestoreTest(t *testing.T) {
 // nothing that fired stops being visible because something worse fired too.
 func TestReadinessTheWorstItemWinsAndTheRestStayVisible(t *testing.T) {
 	in := healthyReadiness()
-	// One thing that cannot be told, one that misses the target, and the
-	// fence, all under data damage at once.
+	// One thing that cannot be recovered, one that needs work, and the fence,
+	// all under data damage at once.
 	in.Group.Sources[0].Paths = []string{"/srv/elsewhere"}
+	in.Group.Sources[0].Database = ""
+	in.Group.Sources[2].Paths = []string{"/srv/elsewhere"}
 	report := readyBackupReport(in.Now)
 	report.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(-5 * time.Hour))
 	report.Report.Backups[0].Copies[0].Verification = nil
@@ -562,6 +564,16 @@ func TestReadinessAnOfflineNodeIsUnknown(t *testing.T) {
 	if finding := readinessFindingOf(t, result, EventServerFailure, "evidence.node-offline"); finding.Verdict != ReadinessUnknown {
 		t.Fatalf("an offline node is %q, want unknown", finding.Verdict)
 	}
+	// And no item of any event reads ready off the back of evidence nobody
+	// could read. An item nothing judged that shows as a pass is the same lie
+	// as a false ready, told one level down where it is harder to see.
+	for _, event := range RecoveryEvents {
+		for _, item := range readinessEventOf(t, result, event).Items {
+			if item.Verdict == ReadinessReady {
+				t.Fatalf("%s/%s reads ready although the node it is about could not be read", event, item.Item)
+			}
+		}
+	}
 }
 
 // A clock ahead of the server's makes every time in the report worthless, and
@@ -606,8 +618,10 @@ func TestReadinessClockSkewAndAFutureDatedCopy(t *testing.T) {
 	if !strings.Contains(finding.Subject, "20261229-110000F") {
 		t.Fatalf("the finding does not name the copy it is about: %q", finding.Subject)
 	}
-	// And it is no longer a recovery point: the only usable copy is gone.
-	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+	// And it is no longer a recovery point. Against data damage that leaves
+	// nothing at all, because the caught-up standby that answers for the other
+	// two events is no recovery point for a deletion.
+	if !readinessHas(result, EventDataDamage, "freshness.no-usable-copy") {
 		t.Fatalf("a future-dated copy was still counted as a recovery point:\n%s",
 			strings.Join(readinessCodes(result), "\n"))
 	}
@@ -682,6 +696,28 @@ func TestReadinessAnUnreadableSourceCarriesItsReason(t *testing.T) {
 	// could not be read still covers what it was declared to cover.
 	if readinessHas(result, EventServerFailure, "coverage.data-path-uncovered") {
 		t.Fatal("an unreadable source was read as no cover at all")
+	}
+	// Nor does it call the group unrecoverable because the copies it could not
+	// read are not among the usable ones. "We could not read the repository"
+	// and "the repository is empty" must never reach the same verdict.
+	if readinessHas(result, EventDataDamage, "freshness.no-usable-copy") {
+		t.Fatalf("an unreadable repository was reported as a repository with nothing in it:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if readinessItemOf(t, result, EventDataDamage, ItemFreshness).Verdict != ReadinessUnknown {
+		t.Fatalf("freshness is %q with a repository nobody could read, want unknown",
+			readinessItemOf(t, result, EventDataDamage, ItemFreshness).Verdict)
+	}
+
+	// A tool that answered with an error about the whole repository and listed
+	// nothing is a repository nobody read, whatever the observation says.
+	errored := healthyReadiness()
+	erroredReport := readyBackupReport(errored.Now)
+	erroredReport.Report.Backups[0].ToolError = "stanza 'ledger' does not exist"
+	erroredReport.Report.Backups[0].Copies = nil
+	errored.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: erroredReport}
+	if !readinessHas(EvaluateReadiness(errored), EventServerFailure, "evidence.source-unreadable") {
+		t.Fatal("a repository the tool itself could not open was read as a repository with no copies in it")
 	}
 }
 
@@ -969,7 +1005,13 @@ func TestReadinessARecoveryPointOlderThanTheObjectiveMissesTheTarget(t *testing.
 	if finding.Figures["ageMinutes"] != 100 || finding.Figures["rpoMinutes"] != 60 {
 		t.Fatalf("the finding carries %v, want ageMinutes 100 and rpoMinutes 60", finding.Figures)
 	}
-	if len(finding.Evidence) == 0 || finding.Evidence[0].Kind != "backup-copy" {
+	carried := false
+	for _, evidence := range finding.Evidence {
+		if evidence.Kind == EvidenceCopy && evidence.Name == "20261229-110000F" && evidence.ObservedAt != nil {
+			carried = true
+		}
+	}
+	if !carried {
 		t.Fatalf("the finding does not carry the copy it read the recovery point from: %+v", finding.Evidence)
 	}
 }
@@ -1180,6 +1222,23 @@ func TestReadinessAFailedCopyIsNotEvidence(t *testing.T) {
 	}
 	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
 		t.Fatal("a failed copy was still counted as a recovery point")
+	}
+	if !strings.Contains(finding.Reason, "failed") {
+		t.Fatalf("the reason does not carry the tool's own word for the result: %q", finding.Reason)
+	}
+
+	// The result is the backup tool's own word and not a vocabulary this
+	// product set, so a word it does not recognise is not a success. Reading
+	// an unknown word as a success is a false ready; reading it as a failure
+	// is a finding somebody can see and correct.
+	odd := healthyReadiness()
+	odd.Group.Sources = odd.Group.Sources[:2]
+	backup = readyBackupReport(odd.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Copies[0].Result = "partial"
+	odd.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	if !readinessHas(EvaluateReadiness(odd), EventServerFailure, "copy.failed") {
+		t.Fatal("a result word this product does not know was read as a copy that succeeded")
 	}
 }
 
