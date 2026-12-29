@@ -292,6 +292,88 @@ test("the stateful chip narrows the table to the services that hold data", async
   }
 });
 
+// The verdict says why it is unknown without touching the state beside it: an
+// undescribed service is still running. A missing one is said to be missing
+// once, by its pill.
+test("a service that lost its description keeps its state, and a missing one says so once", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const lost = (over) => report([service({ statefulCandidate: "unknown", dataPaths: [], ...over })]);
+  const undescribed = servicesSection({}, lost({ statefulReason: "not-described" }), "node-1");
+  assert.match(undescribed, /<td class="ok"><i class="dot"><\/i><span>Active<\/span><\/td>/);
+  assert.match(undescribed, /<span>No longer described<\/span>/);
+  assert.doesNotMatch(undescribed, /Missing/);
+
+  const gone = servicesSection({}, lost({ statefulReason: "missing", missing: true, state: "absent", sub: "" }), "node-1");
+  assert.match(gone, /<span>Verdict unknown<\/span>/);
+  assert.equal(gone.match(/missing/gi).length, 1);
+});
+
+test("a confirmed service no report ever placed shows no kind and who confirmed it", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([
+      service({ kind: "", firstSeenAt: null, lastSeenAt: null, confirmed: true, confirmedBy: "kim", confirmedAt: "2026-12-01T05:27:03Z" }),
+    ]),
+    "node-1",
+  );
+  assert.match(html, /<td>Unknown kind<\/td>/);
+  assert.match(html, /<span>Confirmed by<\/span> <span class="mono" data-i18n-skip>kim<\/span> <span class="mono">12\/1, /);
+  assert.doesNotMatch(html, /null|Invalid/);
+});
+
+// An operator reads the chip counts, so what nobody reported is not counted as
+// stopped.
+test("the inactive chip counts only services known to be inactive", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const items = ["active", "inactive", "unknown", "absent", "failed"].map((state) => service({ name: `${state}.service`, state, sub: "" }));
+  const html = servicesSection({}, report(items), "node-1");
+  assert.match(html, />Inactive 1</);
+  assert.match(html, />All 5</);
+});
+
+// The report describes only services worth recovering. A failed oneshot is not
+// one, and was on this page before discovery existed.
+test("a unit the report does not describe is still listed, with nothing to confirm", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const inventory = {
+    services: [
+      { name: "backup.service", active: "failed", sub: "failed" },
+      { name: "mysqld.service", active: "active", sub: "running" },
+    ],
+  };
+  const html = servicesSection(inventory, report([service({ name: "mysqld.service" })]), "node-1");
+  assert.match(html, />All 2</);
+  assert.match(html, />Failed 1</);
+  assert.match(html, /data-i18n-skip>backup\.service</);
+  assert.doesNotMatch(html, /data-service-name="backup\.service"/);
+  assert.match(html, /data-service-name="mysqld\.service"/);
+});
+
+test("an empty list the agent cut does not say the node runs nothing", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection({}, report([], { truncated: true }), "node-1");
+  assert.match(html, /Only part of this node's services is shown/);
+  assert.doesNotMatch(html, /This node runs no service/);
+});
+
+// The dialog offers the discovered port even when no check is chosen, and the
+// server refuses a port on a check that does not read one.
+test("saving a service sends a port only for a check that reads one", async () => {
+  const { servicePayload } = await loadApp(["servicePayload"]);
+  const saved = (type) => {
+    const fields = { "#service-stateful": "", "#service-paths": "", "#service-note": "", "#service-health": type, "#service-health-port": "22" };
+    globalThis.document = { querySelector: (selector) => ({ value: fields[selector] }) };
+    return servicePayload().healthCheck;
+  };
+  assert.deepEqual(["none", "unit-active", "listen-port", "http"].map(saved), [
+    { type: "none", port: 0 },
+    { type: "unit-active", port: 0 },
+    { type: "listen-port", port: 22 },
+    { type: "http", port: 22 },
+  ]);
+});
+
 test("every word the services section adds has Korean", () => {
   const strings = [
     "Kind",
@@ -305,6 +387,8 @@ test("every word the services section adds has Korean", () => {
     "Unit properties unreadable",
     "Container mounts unreadable",
     "Path list truncated",
+    "No longer described",
+    "Unknown kind",
     "The agent could not read this node's services",
     "This report is out of date",
     "This node runs no service",

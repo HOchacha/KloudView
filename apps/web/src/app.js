@@ -1853,7 +1853,9 @@ const SERVICE_FILTERS = [
   ["stateful", "Stateful", (x) => (x.operatorStateful || x.statefulCandidate) === "yes"],
   ["failed", "Failed", (x) => x.sub === "failed" || x.state === "failed"],
   ["running", "Running", (x) => x.sub === "running"],
-  ["inactive", "Inactive", (x) => x.state !== "active"],
+  // Only what is known to be stopped. A container whose runtime said nothing,
+  // and a unit the node does not have, are found under All.
+  ["inactive", "Inactive", (x) => x.state === "inactive"],
 ];
 
 function serviceRank(item) {
@@ -1882,18 +1884,23 @@ const SERVICE_SIGNALS = {
 };
 const signalLabel = (signal) => SERVICE_SIGNALS[signal] || escapeHTML(signal);
 
+// A service confirmed on a node whose report never carried it has no kind, and
+// the server does not guess one.
 const SERVICE_KINDS = { unit: "Unit", container: "Container" };
+const kindLabel = (kind) => (kind ? SERVICE_KINDS[kind] || escapeHTML(kind) : "Unknown kind");
 
 // Why a verdict is unknown. An agent too old to look reads as it does on a
 // watched target: the fact is not reported, rather than absent. A service
 // whose only data path was dropped for being over-long is unknown too, never
 // a "no": a cut list is not an answer, and reading it as one would miss
-// exactly the data this feature exists to find.
+// exactly the data this feature exists to find. "missing" is left out on
+// purpose: the Missing pill beside the name already says it.
 const STATEFUL_UNKNOWN = {
   "agent-update": "Not reported by this agent",
   properties: "Unit properties unreadable",
   mounts: "Container mounts unreadable",
   truncated: "Path list truncated",
+  "not-described": "No longer described",
 };
 const statefulUnknown = (reason) => STATEFUL_UNKNOWN[reason] || "Verdict unknown";
 
@@ -1906,7 +1913,7 @@ function statefulLabel(x) {
 }
 const STATEFUL_TONES = { yes: "warn", no: "muted" };
 const statefulTone = (x) => STATEFUL_TONES[x.statefulCandidate] || "unknown";
-const OPERATOR_VERDICTS = { yes: "Holds data", no: "No data path found" };
+const OPERATOR_VERDICTS = { yes: "Holds data", no: "No data path found", unknown: "Verdict unknown" };
 
 // What a service's recovery check is to be once something runs it. Nothing
 // probes any of these in this phase, so it is recorded intent, not a result.
@@ -1942,7 +1949,7 @@ const SERVICE_STATUS_NOTES = {
 // report: a name and a state, and no verdict anyone may act on.
 const inventoryService = (unit) => ({
   name: unit.name || "",
-  kind: "unit",
+  kind: unit.kind || "unit",
   state: unit.active || "",
   sub: unit.sub || "",
   statefulCandidate: "",
@@ -1961,10 +1968,22 @@ const inventoryService = (unit) => ({
 // the list is not empty, and why the report is not an answer is said once for
 // the whole table. A read that failed or was refused carries no status at all,
 // and claims nothing.
+//
+// An "ok" report describes only the services worth recovering. The oneshot and
+// transient units it passes over are still in the inventory, and are listed
+// with no verdict, so a failed backup job does not vanish from its node.
 function serviceSource(inventory, services) {
-  if (services.status === "ok") return { rows: services.items, reported: true, status: "ok" };
+  const units = (inventory.services || []).map(inventoryService);
+  if (services.status === "ok") {
+    const described = new Set(services.items.map((x) => x.name));
+    return {
+      rows: [...services.items, ...units.filter((x) => !described.has(x.name))],
+      reported: true,
+      status: "ok",
+    };
+  }
   return {
-    rows: (inventory.services || []).map(inventoryService),
+    rows: units,
     reported: false,
     status: services.status || "",
   };
@@ -2046,7 +2065,9 @@ function serviceCorrectionFields(x) {
   return (
     `<div class="form-row"><label>SERVICE</label><div class="mono" data-i18n-skip>${escapeHTML(x.name || "")}</div></div>` +
     `<div class="form-row"><label>DISCOVERED</label><div class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span></div>${discovered}${listening}</div>` +
-    `<div class="form-row"><label>OPERATOR VERDICT</label><select id="service-stateful">${option("", "Keep the discovered verdict", x.operatorStateful || "")}${option("yes", "Holds data", x.operatorStateful || "")}${option("no", "No data path found", x.operatorStateful || "")}</select><div class="field-hint">Keeping the discovered verdict also clears a correction already recorded.</div></div>` +
+    `<div class="form-row"><label>OPERATOR VERDICT</label><select id="service-stateful">${option("", "Keep the discovered verdict", x.operatorStateful || "")}${Object.entries(OPERATOR_VERDICTS)
+      .map(([value, label]) => option(value, label, x.operatorStateful || ""))
+      .join("")}</select><div class="field-hint">Keeping the discovered verdict also clears a correction already recorded.</div></div>` +
     `<div class="form-row"><label>DATA PATHS</label><input id="service-paths" value="${escapeHTML((x.operatorDataPaths || []).join(", "))}" placeholder="/var/lib/mysql, /var/log/mysql"><div class="field-hint">Comma-separated absolute paths, kept apart from the discovered ones. Leave empty to rely on what was discovered.</div></div>` +
     `<div class="form-row"><label>HEALTH CHECK</label><select id="service-health">${Object.entries(HEALTH_CHECKS)
       .map(([value, label]) => option(value, label, x.healthCheck?.type || "none"))
@@ -2057,6 +2078,10 @@ function serviceCorrectionFields(x) {
 }
 
 function servicePayload() {
+  // The port field is filled in with the port the agent saw, whatever check is
+  // chosen, and the server refuses a port on a check that does not read one.
+  const check = $("#service-health").value;
+  const readsPort = check === "listen-port" || check === "http";
   return {
     operatorStateful: $("#service-stateful").value,
     operatorDataPaths: $("#service-paths")
@@ -2065,8 +2090,8 @@ function servicePayload() {
       .filter(Boolean),
     operatorNote: $("#service-note").value,
     healthCheck: {
-      type: $("#service-health").value,
-      port: Number($("#service-health-port").value) || 0,
+      type: check,
+      port: readsPort ? Number($("#service-health-port").value) || 0 : 0,
     },
   };
 }
@@ -2099,21 +2124,24 @@ function servicesSection(inventory, services, resourceID = "") {
   // Confirming a verdict is a write against a service the server holds, so the
   // button belongs only to a row a service report supplied.
   const act = (x) =>
-    `<button class="btn btn-sm" data-action="confirm-service" data-resource-id="${escapeHTML(resourceID)}" data-service-name="${escapeHTML(x.name || "")}" data-target-name="${escapeHTML(x.name || "")}">Confirm or correct</button>`;
+    x.statefulCandidate
+      ? `<button class="btn btn-sm" data-action="confirm-service" data-resource-id="${escapeHTML(resourceID)}" data-service-name="${escapeHTML(x.name || "")}" data-target-name="${escapeHTML(x.name || "")}">Confirm or correct</button>`
+      : '<span class="muted">—</span>';
   // Without a service report there is no verdict, no path and nothing to
   // confirm, so those columns are left out rather than drawn empty. That is
   // the table the agent inventory page has always shown.
   const row = (x) =>
     source.reported
-      ? `<tr>${serviceNameCell(x)}<td>${SERVICE_KINDS[x.kind] || escapeHTML(x.kind)}</td>${stateCell(x)}${statefulCell(x)}${servicePathsCell(x)}<td>${act(x)}</td></tr>`
+      ? `<tr>${serviceNameCell(x)}<td>${kindLabel(x.kind)}</td>${stateCell(x)}${statefulCell(x)}${servicePathsCell(x)}<td>${act(x)}</td></tr>`
       : `<tr>${serviceNameCell(x)}${stateCell(x)}</tr>`;
   const columns = source.reported
     ? `<th>Service</th><th>Kind</th><th>State</th><th>Sub</th><th>Stateful candidate</th><th>Candidate paths</th><th>Actions</th>`
     : `<th>Service</th><th>State</th><th>Sub</th>`;
-  // An answered report with nothing in it is the only case that may say this
-  // node runs nothing. Every other empty table is a filter or a non-answer.
+  // A whole report with nothing in it is the only case that may say this node
+  // runs nothing. Every other empty table is a filter, a cut list or a
+  // non-answer.
   const empty =
-    source.reported && !all.length
+    source.reported && !services.truncated && !all.length
       ? "This node runs no service"
       : "No service matches the current filters";
   const rows = shown.length
