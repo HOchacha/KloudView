@@ -85,7 +85,7 @@ func TestInstallerPrefersThePublicURL(t *testing.T) {
 }
 
 func TestInstallerAcceptsPlainHosts(t *testing.T) {
-	for _, host := range []string{"10.0.0.10:9080", "localhost", "kv-1.example.com:1", "[::1]:65535", "[2001:db8::1]"} {
+	for _, host := range []string{"192.0.2.10:9080", "localhost", "kv-1.example.com:1", "[::1]:65535", "[2001:db8::1]"} {
 		got := installedServerURL(t, fetchInstaller(t, "", "", "198.51.100.7:4000", host))
 		if got != "'http://"+host+"'" {
 			t.Errorf("host %q: server_url=%s", host, got)

@@ -74,7 +74,7 @@ could be that party, so the installer refuses both unless the server address it
 writes is https. The install still goes ahead, with both off, and ends with:
 
 ```text
-WARNING: --terminal refused: the server is http://10.0.0.10:9080, plain http, where anyone on the network path could send this host commands or a binary. Serve the console over https (docs/agent-installation.md, Terminal and automatic updates) and run the installer again with its https address.
+WARNING: --terminal refused: the server is http://192.0.2.10:9080, plain http, where anyone on the network path could send this host commands or a binary. Serve the console over https (docs/agent-installation.md, Terminal and automatic updates) and run the installer again with its https address.
 ```
 
 http to the host itself (`127.0.0.1`, `localhost` or `[::1]`) is allowed: it crosses

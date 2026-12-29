@@ -33,14 +33,14 @@ test("over https the dialog asks for them with the opt-in flags", () => {
 // The installer refuses both over plain http, so the dialog does not offer a
 // command that asks for them, and says why.
 test("over plain http the dialog disables both and says https is needed", () => {
-  const html = installBlock("http://10.0.0.10:9080", "tok", both);
+  const html = installBlock("http://192.0.2.10:9080", "tok", both);
   for (const key of ["terminal", "autoUpdate"]) {
     assert.match(toggle(html, key), /disabled/);
     assert.doesNotMatch(toggle(html, key), /checked/);
   }
   assert.doesNotMatch(toggle(html, "logs"), /disabled/);
   assert.match(html, /warning-box">Remote shell and automatic updates need https/);
-  assert.match(installCommands("http://10.0.0.10:9080", "tok", both).pipe, /sh -s -- tok$/);
+  assert.match(installCommands("http://192.0.2.10:9080", "tok", both).pipe, /sh -s -- tok$/);
 });
 
 // As in the installer, http to the host itself crosses no network.
