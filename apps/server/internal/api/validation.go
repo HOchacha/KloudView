@@ -987,6 +987,19 @@ func validateRunCondition(condition domain.RunCondition) error {
 		default:
 			return fmt.Errorf("a service check expects active, inactive, failed or absent")
 		}
+	case domain.FactServiceActiveFor:
+		if strings.TrimSpace(condition.Unit) == "" {
+			return fmt.Errorf("a check that a service stayed up has to name a unit")
+		}
+		if err := validateOperationParameters("service.status", map[string]string{"service": condition.Unit}); err != nil {
+			return err
+		}
+		// A watch longer than a step may run could never hold, so it is
+		// refused here rather than stored as a step that always times out.
+		if condition.ForSeconds < 0 || condition.ForSeconds > runbookStepTimeoutLimit {
+			return fmt.Errorf("a service has to stay up for between 1 and %d seconds, or 0 for the default of %d",
+				runbookStepTimeoutLimit, domain.DefaultServiceWatchSeconds)
+		}
 	case domain.FactPortListening:
 		if condition.Port < 1 || condition.Port > 65535 {
 			return fmt.Errorf("a port check has to name a port between 1 and 65535")

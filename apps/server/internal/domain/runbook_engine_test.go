@@ -18,6 +18,7 @@ type facts struct {
 	metric      map[string]float64
 	metricSeen  map[string]time.Time
 	agentSeen   map[string]time.Time
+	activeSince map[string]time.Time
 }
 
 func (f facts) ServiceState(target, unit string) (ServiceState, FactTime, bool) {
@@ -38,6 +39,13 @@ func (f facts) MetricValue(target, metric string) (float64, FactTime, bool) {
 func (f facts) AgentLastSeen(target string) (FactTime, bool) {
 	seen, ok := f.agentSeen[target]
 	return taken(seen), ok
+}
+
+// activeSince is when this stand-in says each unit came up, on the node's own
+// clock, for the one fact that reads it.
+func (f facts) ServiceActiveSince(target, unit string) (bool, time.Time, FactTime, bool) {
+	state, ok := f.service[unit]
+	return state == ServiceActive, f.activeSince[unit], taken(f.serviceSeen[unit]), ok
 }
 
 // taken is a reading the server recorded at this instant and can place after
@@ -698,3 +706,6 @@ func (h held) MetricValue(target, metric string) (float64, FactTime, bool) {
 	return 0, FactTime{}, false
 }
 func (h held) AgentLastSeen(target string) (FactTime, bool) { return FactTime{}, false }
+func (h held) ServiceActiveSince(target, unit string) (bool, time.Time, FactTime, bool) {
+	return h.state == ServiceActive, h.time.At, h.time, true
+}

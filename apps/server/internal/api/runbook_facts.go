@@ -2,6 +2,7 @@ package api
 
 import (
 	"strconv"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
@@ -65,6 +66,44 @@ func (f runFacts) ServiceState(nodeID, unit string) (domain.ServiceState, domain
 		return state, f.inventoryTime(inventory), true
 	}
 	return domain.ServiceAbsent, f.inventoryTime(inventory), true
+}
+
+// ServiceActiveSince is whether the node last reported the unit active, and
+// when its own clock says it entered active. The two are read together on
+// purpose: a failed unit keeps the ActiveEnterTimestamp of its last successful
+// start, measured on a real host, so the stamp on its own never means "active
+// now" and a check that read it alone would pass on a service that had already
+// died again.
+//
+// ok is false when the node reported no state the engine may read. A unit the
+// node reported without a timestamp answers with the state and a zero instant,
+// which the engine reads as unknown rather than as a span of no length.
+func (f runFacts) ServiceActiveSince(nodeID, unit string) (bool, time.Time, domain.FactTime, bool) {
+	inventory, ok := f.inventoryFor(nodeID)
+	if !ok {
+		return false, time.Time{}, domain.FactTime{}, false
+	}
+	rows, ok := reportedRows(inventory.Data, "services")
+	if !ok {
+		return false, time.Time{}, domain.FactTime{}, false
+	}
+	for _, row := range rows {
+		if domain.ServiceUnitName(stringField(row, "name")) != unit {
+			continue
+		}
+		state := observeServiceState(row)
+		if state == domain.ServiceStateUnknown {
+			return false, time.Time{}, domain.FactTime{}, false
+		}
+		since := time.Time{}
+		if stamp := readNodeStamp(row, "activeEnterAt"); stamp != nil {
+			since = *stamp
+		}
+		return state == domain.ServiceActive, since, f.inventoryTime(inventory), true
+	}
+	// The node has a list and this unit is not in it, so it is not active. A
+	// unit nobody has is not a unit that stayed up.
+	return false, time.Time{}, f.inventoryTime(inventory), true
 }
 
 // PortListening is whether the node last reported something listening on a
@@ -147,6 +186,13 @@ func conditionWords(condition *domain.RunCondition) string {
 	switch condition.Fact {
 	case domain.FactServiceState:
 		return describeCheck(condition.Negate, domain.ServiceUnitName(condition.Unit)+" is "+condition.Expect)
+	case domain.FactServiceActiveFor:
+		seconds := condition.ForSeconds
+		if seconds <= 0 {
+			seconds = domain.DefaultServiceWatchSeconds
+		}
+		return describeCheck(condition.Negate,
+			domain.ServiceUnitName(condition.Unit)+" has been active for "+strconv.Itoa(seconds)+"s")
 	case domain.FactPortListening:
 		return describeCheck(condition.Negate, "port "+strconv.Itoa(condition.Port)+" is listening")
 	case domain.FactMetricThreshold:
