@@ -2523,6 +2523,15 @@ The same code arrives at either severity depending on what is missing. A control
 proven is a `warning`; a controller whose login cannot be read is `blocking`, because that fence
 will be refused on the night.
 
+`standing: true` says this gap is on every plan of its kind for ever, because it states something
+this product does not read or does not do rather than something an operator left undone. It is shown
+like any other gap and it is not what a readiness verdict is made of: counted, every group in the
+fleet would read `needs-work` on `failover-path` for good and be told to close something nobody can
+close. Two gaps carry it -- `capacity-unknown`, which no reading here answers, and
+`address-held-on-the-old-side`, which this product will not close by removing an address it did not
+add. Whether the recovery side can carry the load is answered instead by whether the group has
+actually been switched over, which is the item beside it.
+
 | `code` | What it means |
 |---|---|
 | `no-recovery-site` | the group has no recovery site, so there is nowhere for it to come back |

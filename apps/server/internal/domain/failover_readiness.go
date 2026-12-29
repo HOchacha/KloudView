@@ -289,7 +289,7 @@ func (e *readinessEval) judgeFailoverPath() {
 			nil, []ReadinessEvidence{{Kind: EvidenceGroup, Name: e.groupSubject(), Detail: reading.Unreadable}})
 		return
 	}
-	blocking, warnings := reading.split()
+	blocking, warnings, _ := reading.split()
 	if len(blocking) > 0 {
 		// Only the blocking gaps, and the warnings as a count beside them. A
 		// reader told six things is told none of them, and the blocking ones
@@ -297,6 +297,10 @@ func (e *readinessEval) judgeFailoverPath() {
 		e.addGapFindings("failover-path.cannot-run", blocking, len(warnings))
 		return
 	}
+	// No finding at all where only the standing gaps are left, which is what a
+	// healthy group's real plan looks like: this item reads ready, and what
+	// this product never reads is said on the plan page and answered by
+	// whether the group has actually been switched over.
 	e.addGapFindings("failover-path.gaps", warnings, 0)
 }
 
@@ -712,15 +716,23 @@ type FailoverPathReading struct {
 }
 
 // split is the reading's gaps as blocking and warning, in the plan's order.
-func (r FailoverPathReading) split() (blocking, warnings []FailoverGap) {
+func (r FailoverPathReading) split() (blocking, warnings, standing []FailoverGap) {
 	for _, gap := range r.Gaps {
-		if gap.Severity == GapBlocking {
+		switch {
+		case gap.Severity == GapBlocking:
 			blocking = append(blocking, gap)
-			continue
+		case gap.Standing:
+			// On every plan of its kind for ever, and not something anybody can
+			// close. It belongs on the plan page, where it is, and not in a
+			// verdict: counted here, every group in the fleet would read
+			// needs-work for good and be told to go and close two things that
+			// cannot be closed.
+			standing = append(standing, gap)
+		default:
+			warnings = append(warnings, gap)
 		}
-		warnings = append(warnings, gap)
 	}
-	return blocking, warnings
+	return blocking, warnings, standing
 }
 
 // ReadFailoverPath is one group's reading, taken from its plan.

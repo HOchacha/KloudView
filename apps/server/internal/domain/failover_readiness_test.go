@@ -731,3 +731,62 @@ func TestAWorsePlanNeverImprovesAVerdict(t *testing.T) {
 		})
 	}
 }
+
+// The readiness tests above hand-build their readings, and a hand-built one
+// with no gaps is not what a real plan looks like: every plan carries at least
+// capacity-unknown, which nobody can close. So this one goes through the real
+// plan builder, and it is the test that would have caught the item reading
+// needs-work for every group in the fleet, for ever, with a next step telling
+// them to close something that cannot be closed.
+func TestAHealthyGroupsRealPlanLeavesTheSwitchoverPathReady(t *testing.T) {
+	plan := BuildFailoverPlan(postgresPair())
+	if !plan.Runnable {
+		t.Fatalf("the healthy pair's plan is not runnable: %+v", plan.Gaps)
+	}
+	standing := 0
+	for _, gap := range plan.Gaps {
+		if gap.Severity == GapBlocking {
+			t.Fatalf("the healthy pair's plan has a blocking gap: %+v", gap)
+		}
+		if gap.Standing {
+			standing++
+		}
+	}
+	if standing == 0 {
+		t.Fatal("no gap on a real plan is marked standing, so this test proves nothing")
+	}
+
+	in := healthyReadiness()
+	in.FailoverPath = &FailoverPathReading{TakenAt: in.Now, Runnable: plan.Runnable, Gaps: plan.Gaps}
+	result := EvaluateReadiness(in)
+	for _, finding := range readinessFindings(result) {
+		if finding.Item == ItemFailoverPath {
+			t.Errorf("a healthy group's own plan raises %s: %s", finding.Code, finding.Reason)
+		}
+	}
+	for _, event := range result.Events {
+		for _, item := range event.Items {
+			if item.Item == ItemFailoverPath && item.Verdict != ReadinessReady {
+				t.Errorf("%s/%s = %s, want ready", event.Event, item.Item, item.Verdict)
+			}
+		}
+	}
+}
+
+// And a standing gap does not hide a real one: the two are reported apart.
+func TestAStandingGapDoesNotHideAGapSomebodyCouldClose(t *testing.T) {
+	in := healthyReadiness()
+	in.FailoverPath = &FailoverPathReading{TakenAt: in.Now, Runnable: true, Gaps: []FailoverGap{
+		{Code: GapCapacityUnknown, Severity: GapWarning, Subject: in.Group.ID, Standing: true,
+			Problem: "whether the recovery side can carry the load is not something this product reads"},
+		{Code: GapNoServiceCheck, Severity: GapWarning, Subject: in.Group.ID,
+			Problem: "nothing checks this service from outside its host"},
+	}}
+	finding, raised := codesOf(EvaluateReadiness(in))["failover-path.gaps"]
+	if !raised {
+		t.Fatal("a gap somebody could close was not reported")
+	}
+	if finding.Figures["gaps"] != 1 {
+		t.Errorf("the finding counts %d gaps, and one of the two is nobody's to close", finding.Figures["gaps"])
+	}
+}

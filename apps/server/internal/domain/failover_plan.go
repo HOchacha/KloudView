@@ -92,6 +92,17 @@ type FailoverGap struct {
 	// it is "nothing here can close this": a gap with no next step is a screen
 	// that tells somebody off.
 	Close string `json:"close"`
+	// Standing says this gap is on every plan of its kind for ever, because it
+	// states something this product does not read or does not do, rather than
+	// something an operator left undone. It is still shown on the plan, and it
+	// is not what a readiness verdict is made of.
+	//
+	// Without the distinction every group in the fleet read "a switchover
+	// could run, with things its own plan says are still open" and was told to
+	// go and close them, on a plan where two of them cannot be closed by
+	// anybody -- the same shape of bug as a gap whose own check could never
+	// clear it, one layer up.
+	Standing bool `json:"standing,omitempty"`
 }
 
 // FailoverStepState is where the group is if the run stops after one step.
@@ -393,7 +404,7 @@ func planShapeGaps(input PlanInput, stopping, starting []string) []FailoverGap {
 		})
 	}
 	gaps = append(gaps, FailoverGap{
-		Code: GapCapacityUnknown, Severity: GapWarning, Subject: input.Group.ID,
+		Code: GapCapacityUnknown, Severity: GapWarning, Subject: input.Group.ID, Standing: true,
 		Problem: "whether the recovery side has the memory, the disk and the connections to carry this group's real " +
 			"load is not something this product reads",
 		Close: "run a drill under load, and read the recovery side's own figures on the fleet screen while it runs",
@@ -708,7 +719,7 @@ func planAddressHeldGaps(input PlanInput, stopping, starting []string) []Failove
 					"will stop and ask a person"
 			}
 			gaps = append(gaps, FailoverGap{
-				Code: GapAddressHeldOnOldSide, Severity: GapWarning, Subject: node,
+				Code: GapAddressHeldOnOldSide, Severity: GapWarning, Subject: node, Standing: true,
 				Problem: fmt.Sprintf("%s declares the same service address the recovery side would take, and no step "+
 					"here takes it off that host: %s", input.name(node), will),
 				Close: "take the address off that host yourself before answering, and then choose to send the move " +
