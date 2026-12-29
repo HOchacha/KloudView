@@ -47,6 +47,11 @@ export async function api(path, options = {}) {
     error.code = payload?.error?.code;
     // An import refused in full lists every reason.
     error.problems = payload?.problems || [];
+    // The body the server answered with, for a refusal that is itself a record
+    // rather than only a message: a fence the server would not send answers 409
+    // with the whole attempt, and what it refused on is exactly what the person
+    // in front of it has to read.
+    error.payload = payload;
     throw error;
   }
   return response.status === 204 ? null : response.json();

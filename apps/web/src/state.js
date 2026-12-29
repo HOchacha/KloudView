@@ -217,6 +217,15 @@ export const state = {
   liveDrSheets: [],
   drSheetDate: null,
   drSheet: null,
+  // The management controller beside each server, as an operator recorded it.
+  // It needs the power-fencing read permission, so an identity without it sees
+  // none rather than an error. Never a secret: each record names the files its
+  // login and its authority live in on the server's own host.
+  livePowerControllers: [],
+  // Where each server the open run touches stands on two people's word that it
+  // is off or isolated, one entry per target node. Read beside the run, because
+  // a word is about one run and one server and runs out on its own.
+  selectedRunFenceWords: [],
   // Services that hold data and no protection group protects, as the fleet
   // service list answers them: { items, total, unknownNodes }. unknownNodes
   // above zero means some nodes could not answer and the list is partial.

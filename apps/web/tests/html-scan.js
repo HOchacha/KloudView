@@ -39,7 +39,7 @@ export const SAFE_CALLS = [
 // Calls whose output is their input's text: safe exactly when the input is.
 const PASS_THROUGH = ["t", "translateLive", "String", "sortRows", "new Set", "new Map", "Object.entries", "Object.keys", "Object.values"];
 
-const FILES = ["app.js", "ui.js", "components.js", "runbook-runs.js"];
+const FILES = ["app.js", "ui.js", "components.js", "runbook-runs.js", "power-fencing.js"];
 
 export const readSources = () =>
   Object.fromEntries(FILES.map((name) => [name, readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8")]));
