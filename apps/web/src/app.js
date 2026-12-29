@@ -3982,7 +3982,11 @@ const READINESS_REASONS = {
     "This database's write-ahead log is failing to archive, so the moments between copies are being lost",
   "freshness.no-point-in-time":
     "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to",
+  "freshness.result-file-stale":
+    "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
   "integrity.none-verified": "No copy of this source has been checked against what it holds",
+  "integrity.verification-stale":
+    "The newest copy of this source that was read back was read back longer ago than a copy should go unverified",
   "integrity.latest-failed": "The newest copy of this source failed its own check",
   "integrity.size-drop": "The newest copy is far smaller than the copies before it",
   "copy.undated":
@@ -3992,6 +3996,8 @@ const READINESS_REASONS = {
     "The tool recorded an error against this copy, whatever it recorded as its result",
   "copy.result-unrecognised":
     "A copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
+  "copy.covers-elsewhere":
+    "A copy states what it would restore, and what it states does not include the data this source is declared to protect",
   "copy.size-zero": "A copy of this source holds nothing",
   "copy.future-dated":
     "A copy of this source is dated later than the node's own clock, so no time on it is trusted",
@@ -3999,6 +4005,8 @@ const READINESS_REASONS = {
     "This copy is an increment on a full copy that is not there, so it cannot be restored on its own",
   "replica.disconnected":
     "This standby is not connected to its primary, so it is not following it any more",
+  "replica.catching-up":
+    "The primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say",
   "replica.identity-mismatch":
     "This standby is a copy of a different database from the one it is meant to protect",
   "replica.absent": "The primary reports no standby by this name",
@@ -4056,7 +4064,11 @@ const READINESS_NEXT_STEPS = {
   "freshness.archive-failing": "Read the archive command's own error on the node, and fix it.",
   "freshness.no-point-in-time":
     "Check write-ahead log archiving is working on this database and is reported here.",
+  "freshness.result-file-stale":
+    "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
   "integrity.none-verified": "Verify a copy of this source, and keep the record of it.",
+  "integrity.verification-stale":
+    "Verify a copy of this source again and record the result. A copy that restored a year ago is not evidence that today's copy restores.",
   "integrity.latest-failed":
     "Read this source's own log on the node, and make a copy that passes.",
   "integrity.size-drop":
@@ -4068,9 +4080,13 @@ const READINESS_NEXT_STEPS = {
   "copy.result-unrecognised":
     "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.",
   "copy.size-zero": "Check this source is copying what it is meant to.",
+  "copy.covers-elsewhere":
+    "Point this source at the data it is declared to protect, or correct what the group says it covers. The tool is restoring something else than the group believes.",
   "copy.future-dated": "Put this node's clock back in step, then make a copy.",
   "copy.base-missing": "Make a full copy of this source, so the increments have a base.",
   "replica.disconnected": "Reconnect this standby to its primary.",
+  "replica.catching-up":
+    "Wait for the standby to reach streaming, and read its own log if it does not. A standby still starting up or catching up can report nothing behind while holding none of the recent data.",
   "replica.identity-mismatch":
     "Rebuild this standby from the primary it is meant to protect.",
   "replica.absent":
@@ -4128,9 +4144,17 @@ const READINESS_EVIDENCE_KINDS = {
   none: "Nothing was read",
 };
 
+// A verdict with no word at all would be a pill carrying only its colour, which
+// is the one thing this page may not do -- and a red pill with nothing in it
+// reads as decoration rather than as an answer. A missing verdict is reachable
+// whenever the body omits the field, so it falls back to the words for "cannot
+// tell" rather than to an empty span. An unrecognised but non-empty verdict is
+// still shown verbatim and escaped, because hiding the word the server actually
+// sent would make the disagreement harder to find, not easier.
 const readinessPill = (verdict) =>
   `<span class="status-pill ${READINESS_VERDICT_TONES[verdict] || "critical"}">${
-    READINESS_VERDICT_LABELS[verdict] || escapeHTML(verdict || "")
+    READINESS_VERDICT_LABELS[verdict] ||
+    (verdict ? escapeHTML(verdict) : READINESS_VERDICT_LABELS.unknown)
   }</span>`;
 
 // A group the evaluation job has not reached is not a group with nothing

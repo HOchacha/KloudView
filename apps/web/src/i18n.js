@@ -2327,6 +2327,14 @@ export const ko = {
     "이 데이터베이스의 WAL이 보관되고 있다는 근거가 없어, 되돌릴 수 있는 시점은 최신 사본뿐입니다",
   "No copy of this source has been checked against what it holds":
     "이 보호 수단의 사본 가운데 내용이 검증된 것이 없습니다",
+  "The newest copy of this source that was read back was read back longer ago than a copy should go unverified":
+    "이 보호 수단에서 가장 최근에 검증된 사본의 검증 시점이, 사본을 검증하지 않고 두어도 되는 기간보다 오래되었습니다",
+  "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running":
+    "백업이 마지막 결과를 기록한 시점이 운영자가 직접 선언한 주기보다 오래되었으며, 이는 백업이 중단되었다는 증거입니다",
+  "A copy states what it would restore, and what it states does not include the data this source is declared to protect":
+    "사본이 복원 대상으로 밝힌 범위에, 이 보호 수단이 보호하도록 선언된 데이터가 포함되어 있지 않습니다",
+  "The primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say":
+    "주 서버가 이 대기 서버를 아직 스트리밍 상태가 아니라고 보고하므로, 바이트 수치와 무관하게 따라잡고 있지 않습니다",
   "The newest copy of this source failed its own check":
     "이 보호 수단의 최신 사본이 자체 검증에 실패했습니다",
   "The newest copy is far smaller than the copies before it":
@@ -2409,6 +2417,14 @@ export const ko = {
     "이 데이터베이스의 WAL 보관이 동작하고, 그 결과가 여기까지 보고되는지 확인하세요.",
   "Verify a copy of this source, and keep the record of it.":
     "이 보호 수단의 사본을 검증하고, 그 기록을 남기세요.",
+  "Verify a copy of this source again and record the result. A copy that restored a year ago is not evidence that today's copy restores.":
+    "이 보호 수단의 사본을 다시 검증하고 결과를 기록하세요. 1년 전에 복원된 사본은 오늘의 사본이 복원된다는 증거가 아닙니다.",
+  "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.":
+    "이 백업이 아직 실행 중인지 확인하세요. 결과를 얼마나 자주 기록해야 하는지는 이 백업의 선언에 적혀 있으며, 그 주기 안에 결과가 기록되지 않았습니다.",
+  "Point this source at the data it is declared to protect, or correct what the group says it covers. The tool is restoring something else than the group believes.":
+    "이 보호 수단이 보호하도록 선언된 데이터를 가리키게 하거나, 그룹에 적힌 보호 범위를 바로잡으세요. 도구가 복원하는 대상이 그룹이 알고 있는 것과 다릅니다.",
+  "Wait for the standby to reach streaming, and read its own log if it does not. A standby still starting up or catching up can report nothing behind while holding none of the recent data.":
+    "대기 서버가 스트리밍 상태에 이를 때까지 기다리고, 그렇지 않으면 해당 서버의 로그를 확인하세요. 아직 기동 중이거나 따라잡는 중인 대기 서버는 최근 데이터를 전혀 갖고 있지 않으면서도 밀린 양이 없다고 보고할 수 있습니다.",
   "Read this source's own log on the node, and make a copy that passes.":
     "노드에서 이 보호 수단의 로그를 읽고, 검증을 통과하는 사본을 만드세요.",
   "Check what this source copied, and whether it is still copying everything.":
