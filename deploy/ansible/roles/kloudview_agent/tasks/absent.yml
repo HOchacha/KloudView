@@ -1,3 +1,95 @@
+# The actuator goes first. The agent uninstaller takes the agent off and
+# nothing else: it deletes /etc/kloudview and the kloudview account, which
+# leaves the helper's units naming a group that is gone, and it never releases a
+# unit the helper is holding stopped. A host left with a service masked and
+# nobody told is the worst thing a removal can leave behind.
+- name: Look for an installed actuator
+  ansible.builtin.stat:
+    path: /usr/local/lib/kloudview/kloudview-actuator
+  register: kloudview_agent_actuator_binary
+
+- name: Remove the actuator
+  when: kloudview_agent_actuator_binary.stat.exists
+  block:
+    # Unmasks and does not start. Every unit it let go of is named on stdout,
+    # and each line says the service is still stopped.
+    - name: Let go of every unit the actuator is holding stopped
+      ansible.builtin.command:
+        argv:
+          - /usr/local/lib/kloudview/kloudview-actuator
+          - actuator
+          - release
+      register: kloudview_agent_actuator_release
+      changed_when: true
+      # A unit that would not unmask is reported rather than stopping the
+      # removal, because the rest of the removal still has to happen and the
+      # line below is what tells the operator which unit to see to.
+      failed_when: false
+
+    - name: Show which units it let go of, and that they are still stopped
+      ansible.builtin.debug:
+        msg: "{{ (kloudview_agent_actuator_release.stdout_lines | default([])) + (kloudview_agent_actuator_release.stderr_lines | default([])) }}"
+
+    - name: Look for the actuator's units
+      ansible.builtin.stat:
+        path: /etc/systemd/system/kloudview-actuator.socket
+      register: kloudview_agent_actuator_socket_unit
+
+    - name: Stop and disable the actuator socket
+      ansible.builtin.systemd_service:
+        name: kloudview-actuator.socket
+        state: stopped
+        enabled: false
+      when: kloudview_agent_actuator_socket_unit.stat.exists
+
+    # The service has no [Install] section, so it is stopped and never
+    # disabled. The socket is what starts it.
+    - name: Stop the actuator
+      ansible.builtin.systemd_service:
+        name: kloudview-actuator.service
+        state: stopped
+      when: kloudview_agent_actuator_socket_unit.stat.exists
+
+    # absent is a decommission, so unlike the installer's --no-actuator this
+    # takes the journal, the record and the declaration too.
+    - name: Remove the actuator, its units, its record and the declaration
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/kloudview-actuator.socket
+        - /etc/systemd/system/kloudview-actuator.service
+        - /usr/local/lib/kloudview/kloudview-actuator
+        - /var/lib/kloudview-actuator
+        - /etc/kloudview/actions.json
+        - /etc/kloudview/actions.json.example
+
+    # rmdir and not state=absent: the directory goes only when nothing else is
+    # in it, so anything else a site put under /usr/local/lib/kloudview stays.
+    - name: Remove the actuator's directory when nothing else is in it
+      ansible.builtin.command:
+        argv:
+          - rmdir
+          - /usr/local/lib/kloudview
+        removes: /usr/local/lib/kloudview
+      register: kloudview_agent_actuator_rmdir
+      changed_when: kloudview_agent_actuator_rmdir.rc == 0
+      failed_when: false
+
+    - name: Reload systemd so the removed units leave its view
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Say what this destroyed that the installer would have kept
+      ansible.builtin.debug:
+        msg: >-
+          The actuator is gone, and so is /var/lib/kloudview-actuator, this
+          host's journal of what it was told to do and by which run, and
+          /etc/kloudview/actions.json, which said what it allowed. The
+          installer's --no-actuator keeps both; absent is a decommission and
+          does not. Keep a copy of the journal first if this host's actions
+          have to be accounted for afterwards.
+
 - name: Look for an installed agent
   ansible.builtin.stat:
     path: /etc/systemd/system/kloudview-agent.service

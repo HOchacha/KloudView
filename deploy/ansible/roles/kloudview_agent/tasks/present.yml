@@ -32,6 +32,50 @@
     mode: "0600"
   when: kloudview_agent_server_ca | length > 0
 
+# Checked on the control machine, before any host is touched. The actuator
+# refuses a declaration it cannot read whole, and a refused declaration allows
+# nothing, so a typo here would otherwise land on every host and be found by a
+# recovery that was refused. A file that is not JSON at all fails this task
+# while it is being read.
+- name: Check the declaration is one the actuator reads
+  ansible.builtin.assert:
+    that:
+      - kloudview_agent_actuator_declared is mapping
+      - kloudview_agent_actuator_declared.version | default(0) == 1
+    fail_msg: >-
+      {{ kloudview_agent_actuator_declaration }} is not a declaration this
+      actuator reads. It must be a JSON object whose version is 1. The actuator
+      refuses the whole document otherwise and the host then allows nothing
+      (docs/actuator.md).
+    quiet: true
+  vars:
+    kloudview_agent_actuator_declared: "{{ lookup('file', kloudview_agent_actuator_declaration) | from_json }}"
+  when: kloudview_agent_actuator_declaration | length > 0
+
+# The installer creates this too, and it has to exist before the declaration can
+# be written into it.
+- name: Make the configuration directory for the declaration
+  ansible.builtin.file:
+    path: /etc/kloudview
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: kloudview_agent_actuator_declaration | length > 0
+
+# Before the installer, so a fresh install comes up already knowing what it
+# allows rather than allowing nothing until a second play. 0600 root is what the
+# actuator requires: a declaration the agent account could read is one it knows
+# what to ask for, and one it could write is no limit at all.
+- name: Write what this host allows
+  ansible.builtin.copy:
+    src: "{{ kloudview_agent_actuator_declaration }}"
+    dest: /etc/kloudview/actions.json
+    owner: root
+    group: root
+    mode: "0600"
+  when: kloudview_agent_actuator_declaration | length > 0
+
 # With a private CA the host's system roots do not know the server, so this
 # fetch is verified against the staged PEM rather than skipping verification.
 - name: Fetch the installer from the server
@@ -53,6 +97,7 @@
       + ([] if kloudview_agent_persistent_journal | bool else ['--no-persistent-journal'])
       + (['--terminal'] if kloudview_agent_terminal | bool else [])
       + (['--auto-update'] if kloudview_agent_auto_update | bool else [])
+      + (['--actuator'] if kloudview_agent_actuator | bool else [])
       + (['--ca-file', kloudview_agent_server_ca_staged] if kloudview_agent_server_ca | length > 0 else [])
       + (['--ca-sha256', kloudview_agent_server_ca_sha256] if kloudview_agent_server_ca_sha256 | length > 0 else []) }}"
     creates: "{{ omit if kloudview_agent_reinstall | bool else '/var/lib/kloudview/agent.json' }}"

@@ -27,6 +27,48 @@ it is missing, leaving any `Storage=` the host already sets. Set
 `kloudview_agent_persistent_journal: false` to leave journald alone. See
 [Reboot logs](../../docs/agent-installation.md#reboot-logs).
 
+## The actuator
+
+Nothing on a host changes until that host has the actuator, the root-owned
+helper that restarts, starts and holds down a service, promotes a PostgreSQL
+standby and moves a virtual IP. It is off.
+
+```yaml
+kloudview_agent_actuator: true
+kloudview_agent_actuator_declaration: "files/actions-{{ inventory_hostname }}.json"
+```
+
+Turning it on installs the helper. It grants nothing on its own: what the helper
+may do is decided by `/etc/kloudview/actions.json` on the host, and the installer
+creates that file empty. `kloudview_agent_actuator_declaration` is how a play
+puts a real one there. It names a JSON file on the control machine, which is
+checked there and then copied to `/etc/kloudview/actions.json` as `root:root`
+`0600` before the installer runs, so a fresh host comes up already knowing what
+it allows.
+
+Precedence. Set, Ansible owns that file and writes it on every play, replacing
+whatever was on the host. Empty, the file is not managed at all, so a
+declaration an operator wrote on the host by hand is kept. Nothing merges the
+two.
+
+A declaration names one host's own units, cluster and address, so a file per
+host is the usual case. Read
+[the actuator guide](../../docs/actuator.md) before writing one. It is the whole
+of what a compromised agent account on that host could ask for.
+
+Turning it on or off on a host that has already enrolled needs
+`-e kloudview_agent_reinstall=true`, because the installer is skipped on an
+enrolled host. The declaration is written either way.
+
+`kloudview_agent_state: absent` removes the actuator before it runs the agent
+uninstaller, and it is a decommission. It releases every unit the helper is
+holding stopped and names each one, then removes the units, the binary,
+`/var/lib/kloudview-actuator` and `/etc/kloudview/actions.json`. The installer's
+own `--no-actuator` keeps the journal and the declaration; this does not, and
+says so in the play's output. The order matters: the agent uninstaller deletes
+`/etc/kloudview` and the `kloudview` account and never releases a held unit, so
+run on its own it would leave services masked with nothing to say which.
+
 To pin the CA that signs the server's certificate, put the PEM beside the
 inventory and name it with its fingerprint:
 
