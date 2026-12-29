@@ -155,7 +155,13 @@ type fakeRunner struct {
 
 func (f *fakeRunner) run(name string, args ...string) string {
 	f.calls = append(f.calls, append([]string{name}, args...))
-	if name != "systemctl" || len(args) == 0 {
+	if len(args) == 0 {
+		return ""
+	}
+	if args[0] == "ps" {
+		return f.containers[name]
+	}
+	if name != "systemctl" {
 		return ""
 	}
 	switch args[0] {
@@ -228,7 +234,7 @@ func TestUnitDiscoveryReadsPathsWithTheirSignal(t *testing.T) {
 			unitLine("plain.service", "loaded", "inactive", "dead"),
 		show: discoveryShowFixture,
 	}
-	services, truncated := discoverServices(runner.run)
+	services, truncated := discoverServices(runner.run, nil)
 	if truncated {
 		t.Fatal("three services reported as truncated")
 	}
@@ -326,7 +332,7 @@ StateDirectory=kept
 FragmentPath=/usr/lib/systemd/system/kept.service
 `,
 	}
-	services, _ := discoverServices(runner.run)
+	services, _ := discoverServices(runner.run, nil)
 	if len(services) != 5 {
 		t.Fatalf("reported %d services, want all 5 rows: %+v", len(services), services)
 	}
@@ -396,7 +402,7 @@ func TestServiceTruncationIsReported(t *testing.T) {
 		units.WriteString(unitLine(name, "loaded", "active", "running"))
 		fmt.Fprintf(&show, "Id=%s\nLoadState=loaded\nTransient=no\nType=simple\nStateDirectory=%s\n\n", name, name)
 	}
-	services, truncated := discoverServices((&fakeRunner{listUnits: units.String(), show: show.String()}).run)
+	services, truncated := discoverServices((&fakeRunner{listUnits: units.String(), show: show.String()}).run, nil)
 	if len(services) != serviceLimit+10 || !truncated {
 		t.Fatalf("services = %d (truncated %v), want all %d rows and truncated", len(services), truncated, serviceLimit+10)
 	}
@@ -429,7 +435,7 @@ func TestServiceTruncationIsReported(t *testing.T) {
 
 func mustDiscover(t *testing.T, runner *fakeRunner) []Service {
 	t.Helper()
-	services, _ := discoverServices(runner.run)
+	services, _ := discoverServices(runner.run, nil)
 	return services
 }
 
@@ -450,7 +456,7 @@ func TestDiscoveryNeverAsksForACommandLineOrAnEnvironment(t *testing.T) {
 		}
 	}
 	runner := &fakeRunner{listUnits: unitLine("app.service", "loaded", "active", "running")}
-	discoverServices(runner.run)
+	discoverServices(runner.run, nil)
 	asked := []string{}
 	for _, call := range runner.calls {
 		for i, argument := range call {
@@ -537,4 +543,115 @@ Triggers=shared.service other.service
 	if _, present := got["app.socket"]; present {
 		t.Error("a socket unit was reported as a service")
 	}
+}
+
+// A container is a service too, and what it writes is what is mounted into
+// it. A bind mount's source is a host path an operator can protect where a
+// named volume is the runtime's own storage, so the two cannot share one
+// signal: the recovery they imply is different.
+func TestAContainerReportsItsBindMountsAndVolumesApart(t *testing.T) {
+	running := []Container{
+		{ID: "aaa111", Name: "db", Image: "postgres:16", State: "running", Runtime: "docker"},
+		{ID: "bbb222", Name: "cache", Image: "redis:7", State: "exited", Runtime: "docker"},
+	}
+	runner := &fakeRunner{containers: map[string]string{
+		"docker": "aaa111\t/srv/pgdata,pgwal,/etc/postgres/conf.d\nbbb222\t\n",
+	}}
+	got := byName(mustDiscoverWith(t, runner, running))
+
+	db := got["db"]
+	want := []ServicePath{
+		{Path: "/srv/pgdata", Signal: SignalBindMount},
+		{Path: "pgwal", Signal: SignalVolume},
+		{Path: "/etc/postgres/conf.d", Signal: SignalBindMount},
+	}
+	if !reflect.DeepEqual(db.DataPaths, want) {
+		t.Errorf("db data paths = %+v, want %+v", db.DataPaths, want)
+	}
+	if db.Kind != ServiceKindContainer || db.ContainerID != "aaa111" || db.Image != "postgres:16" {
+		t.Errorf("db = %+v, want a container row carrying its id and image", db)
+	}
+	// The columns the console and the rules read still say something true.
+	if db.Active != "active" || db.Sub != "running" || db.Load != "" {
+		t.Errorf("db columns = %q/%q/%q, want active/running and no load state", db.Load, db.Active, db.Sub)
+	}
+	if cache := got["cache"]; cache.Active != "inactive" || cache.Sub != "exited" {
+		t.Errorf("cache columns = %q/%q, want inactive/exited", cache.Active, cache.Sub)
+	}
+	// A container the runtime listed with no mounts was looked at.
+	if cache := got["cache"]; cache.DataPaths == nil || len(cache.DataPaths) != 0 || cache.Unreadable != "" {
+		t.Errorf("cache = %+v, want an empty path list and no unreadable reason", cache)
+	}
+	// One extra call per runtime, not one per container: a node runs hundreds.
+	asked := 0
+	for _, call := range runner.calls {
+		if len(call) > 1 && call[1] == "ps" {
+			asked++
+		}
+	}
+	if asked != 1 {
+		t.Errorf("the mounts call ran %d times for one runtime, want once", asked)
+	}
+}
+
+// A runtime that does not know .Mounts fails only the second call, so its
+// containers are still reported and only their paths read as unreadable. The
+// alternative is a container vanishing from a recovery inventory because one
+// format string was unsupported.
+func TestAContainerWithoutReadableMountsIsStillReported(t *testing.T) {
+	running := []Container{
+		{ID: "ccc333", Name: "legacy", Image: "app:1", State: "running", Runtime: "nerdctl"},
+		{ID: "ddd444", Name: "discovered-one", State: "discovered", Runtime: "containerd"},
+	}
+	// nerdctl answered nothing at all, as a runtime refusing the format does.
+	got := byName(mustDiscoverWith(t, &fakeRunner{}, running))
+	for _, name := range []string{"legacy", "discovered-one"} {
+		row := got[name]
+		if row.Unreadable != UnreadableMounts {
+			t.Errorf("%s unreadable = %q, want %q", name, row.Unreadable, UnreadableMounts)
+		}
+		if row.DataPaths != nil {
+			t.Errorf("%s data paths = %+v, want nil", name, row.DataPaths)
+		}
+		if row.Kind != ServiceKindContainer {
+			t.Errorf("%s was dropped or re-kinded: %+v", name, row)
+		}
+	}
+	// containerd lists containers rather than tasks, so whether this one runs
+	// was never read, and the row says so instead of claiming it is stopped.
+	if row := got["discovered-one"]; row.Active != "" || row.Sub != "discovered" {
+		t.Errorf("the ctr-listed container claims a state: %q/%q", row.Active, row.Sub)
+	}
+}
+
+// A container named like a unit would overwrite that unit in the server's
+// name-keyed view and leave a service rule judging the container instead.
+func TestAContainerDoesNotShadowAUnitOfTheSameName(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("postgres.service", "loaded", "active", "running"),
+		show:      "Id=postgres.service\nLoadState=loaded\nTransient=no\nType=notify\nStateDirectory=postgres\n",
+		containers: map[string]string{
+			"docker": "eee555\t/srv/other\n",
+		},
+	}
+	running := []Container{{ID: "eee555", Name: "postgres.service", Image: "postgres:16", State: "running", Runtime: "docker"}}
+	services, _ := discoverServices(runner.run, running)
+	rows := 0
+	for _, service := range services {
+		if service.Name == "postgres.service" {
+			rows++
+			if service.Kind != ServiceKindUnit {
+				t.Errorf("the container took the unit's row: %+v", service)
+			}
+		}
+	}
+	if rows != 1 {
+		t.Fatalf("postgres.service has %d rows, want 1", rows)
+	}
+}
+
+func mustDiscoverWith(t *testing.T, runner *fakeRunner, running []Container) []Service {
+	t.Helper()
+	services, _ := discoverServices(runner.run, running)
+	return services
 }

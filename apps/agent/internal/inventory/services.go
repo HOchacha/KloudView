@@ -210,12 +210,131 @@ var (
 const socketGlob = "*.socket"
 
 // discoverServices reports every service on the node: one row per systemd
-// service unit, with what it runs from and writes for the units discovery
-// treats as services worth recovering. The second result says more units
-// could have been described than serviceLimit allowed asking about.
-func discoverServices(run commandRunner) ([]Service, bool) {
+// service unit, then one per container, with what each runs from and writes
+// for the ones discovery treats as services worth recovering. The second
+// result says more units could have been described than serviceLimit allowed
+// asking about.
+func discoverServices(run commandRunner, running []Container) ([]Service, bool) {
 	units := unitRows(run)
-	return units, describeUnits(run, units)
+	truncated := describeUnits(run, units)
+	named := make(map[string]bool, len(units))
+	for _, unit := range units {
+		named[unit.Name] = true
+	}
+	return append(units, containerServices(run, running, named)...), truncated
+}
+
+// mountCapableRuntimes are the runtimes asked for their containers' mounts.
+// containerd is read through ctr, which lists containers rather than tasks
+// and takes no format string, so its containers are reported with their
+// paths unreadable rather than guessed at.
+var mountCapableRuntimes = map[string]bool{"docker": true, "podman": true, "nerdctl": true}
+
+// containerServices reports each container as a service of its own. What it
+// runs from is its image, and what it writes is what is mounted into it: a
+// bind mount's source is a host path, the thing an operator would protect,
+// where a named volume is the runtime's own storage that moves with the
+// runtime. The two carry different signals because the recovery they imply is
+// different.
+func containerServices(run commandRunner, running []Container, named map[string]bool) []Service {
+	mounts := map[string]map[string][]string{}
+	for _, container := range running {
+		if _, read := mounts[container.Runtime]; !read && mountCapableRuntimes[container.Runtime] {
+			mounts[container.Runtime] = containerMounts(run, container.Runtime)
+		}
+	}
+	services := []Service{}
+	for _, container := range running {
+		name := container.Name
+		if name == "" {
+			name = container.ID
+		}
+		// A container named like a unit would overwrite that unit in the
+		// server's name-keyed view and leave a rule judging the container.
+		// The container is still reported under Host.Containers.
+		if named[name] || len(name) > serviceNameLimit {
+			continue
+		}
+		named[name] = true
+		active, sub := containerState(container.State)
+		service := Service{
+			Name: name, Active: active, Sub: sub,
+			Kind: ServiceKindContainer, ContainerID: container.ID, Image: container.Image,
+		}
+		entries, read := mounts[container.Runtime][container.ID]
+		if !read {
+			service.Unreadable = UnreadableMounts
+			services = append(services, service)
+			continue
+		}
+		service.DataPaths, service.Truncated = cappedAt(mountPaths(entries), serviceDataPathLimit)
+		service.ConfigPaths = []ServicePath{}
+		services = append(services, service)
+	}
+	return services
+}
+
+// containerMounts reads each container's mounts from one extra ps call, kept
+// separate from the call that lists the containers themselves. A runtime that
+// does not know .Mounts then fails only this call, so its containers are
+// still reported with unreadable: "mounts" rather than disappearing from the
+// inventory. A container absent from the answer is one whose mounts were not
+// read, which is not the same as one with none.
+func containerMounts(run commandRunner, runtimeName string) map[string][]string {
+	mounts := map[string][]string{}
+	for _, line := range strings.Split(run(runtimeName, "ps", "-a", "--format", "{{.ID}}\t{{.Mounts}}"), "\n") {
+		id, field, ok := strings.Cut(line, "\t")
+		id = strings.TrimSpace(id)
+		if !ok || id == "" {
+			continue
+		}
+		entries := []string{}
+		for _, entry := range strings.Split(field, ",") {
+			if entry = strings.TrimSpace(entry); entry != "" {
+				entries = append(entries, entry)
+			}
+		}
+		mounts[id] = entries
+	}
+	return mounts
+}
+
+// mountPaths tells a bind mount from a named volume. The runtimes print both
+// in one field, and only a host path starts with a separator.
+func mountPaths(entries []string) []ServicePath {
+	paths := []ServicePath{}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		signal, value := SignalVolume, entry
+		if strings.HasPrefix(entry, "/") {
+			resolved, ok := resolvePath(entry, "")
+			if !ok {
+				continue
+			}
+			signal, value = SignalBindMount, resolved
+		}
+		if len(value) > servicePathLimit || seen[value] {
+			continue
+		}
+		seen[value] = true
+		paths = append(paths, ServicePath{Path: value, Signal: signal})
+	}
+	return paths
+}
+
+// containerState maps a runtime's own word for a container's state onto the
+// columns a service row carries. Load stays empty because a container has no
+// unit file to load, and Sub keeps the runtime's word, which is what the
+// console shows. A container ctr merely listed has no state the agent read,
+// and says so by leaving the column empty rather than claiming it is stopped.
+func containerState(state string) (active, sub string) {
+	switch state {
+	case "", "discovered":
+		return "", state
+	case "running":
+		return "active", state
+	}
+	return "inactive", state
 }
 
 func unitRows(run commandRunner) []Service {
