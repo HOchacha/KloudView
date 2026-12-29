@@ -9511,6 +9511,34 @@ async function action(a, el) {
   // Unrecognized action: no-op.
 }
 
+// One button that asks the server for something. An identity without the grant
+// gets a button that says so rather than one that fails at the server: the
+// grant is the same one the server checks, read from policy.js.
+function bindAction(b) {
+  const permission = actionPermissions[b.dataset.action];
+  if (permission && !can(...permission)) {
+    b.disabled = true;
+    b.title = `${state.subject}: permission denied`;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      toast(
+        "Permission denied",
+        `${permission[0]}:${permission[1]} is not assigned to this identity.`,
+      );
+    };
+    return;
+  }
+  b.onclick = (e) => {
+    e.stopPropagation();
+    // One press, one request, as in a dialog's confirm.
+    if (b.dataset.busy) return;
+    b.dataset.busy = "1";
+    Promise.resolve(action(b.dataset.action, b)).finally(() => {
+      delete b.dataset.busy;
+    });
+  };
+}
+
 function bind() {
   fitScrollLists();
   // A table whose last column holds row controls pins that column, so the
@@ -9717,29 +9745,7 @@ function bind() {
         loadResources(state.query);
       }),
   );
-  document.querySelectorAll("[data-action]").forEach((b) => {
-    let permission = actionPermissions[b.dataset.action];
-    if (permission && !can(...permission)) {
-      b.disabled = true;
-      b.title = `${state.subject}: permission denied`;
-      b.onclick = (e) => {
-        e.stopPropagation();
-        toast(
-          "Permission denied",
-          `${permission[0]}:${permission[1]} is not assigned to this identity.`,
-        );
-      };
-    } else
-      b.onclick = (e) => {
-        e.stopPropagation();
-        // One press, one request, as in a dialog's confirm.
-        if (b.dataset.busy) return;
-        b.dataset.busy = "1";
-        Promise.resolve(action(b.dataset.action, b)).finally(() => {
-          delete b.dataset.busy;
-        });
-      };
-  });
+  document.querySelectorAll("[data-action]").forEach(bindAction);
   document.querySelectorAll("[data-map-group-by]").forEach(
     (b) =>
       (b.onclick = () => {
