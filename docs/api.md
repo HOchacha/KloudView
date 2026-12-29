@@ -896,6 +896,8 @@ the route that cannot keep them.
 | `POST /api/v1/runbook-runs/{id}/observe` | `runbook-runs:approve` | Records what a person found on the host, and what happens next |
 | `POST /api/v1/runbook-runs/{id}/stop` | `runbook-runs:stop` | Stops it where it is |
 | `GET /api/v1/runbook-runs/{id}/timeline` | `runbook-runs:read` | The record, as JSON or CSV |
+| `GET /api/v1/runbook-runs/{id}/record` | `runbook-runs:read` | One recovery as a manager or auditor reads it, as JSON or CSV |
+| `GET /api/v1/resources/{id}/service-recovery?service=` | `services:read` | What is wrong with one service and which procedure fits. Starts nothing |
 
 Four permissions, because editing a procedure, asking for it to run, approving it and
 stopping it are four decisions about one person's authority. Recording what was found on a
@@ -955,11 +957,41 @@ command string and no script text anywhere in a procedure, and none can be store
 ### Conditions
 
 A condition reads only a fact the product already collects: `service_state`,
-`port_listening`, `metric_threshold`, `agent_online`. **A fact that is missing or old is
-not true.** Each is held to the age the rest of the product already uses — ten minutes for
-anything from an inventory, two minutes for a metric, thirty seconds for whether an agent
-is online — and a reading older than that reads as unknown, not as false and never as
-true. Negating a condition does not turn an absent fact into a present one.
+`port_listening`, `metric_threshold`, `agent_online`, `service_active_for`. **A fact that
+is missing or old is not true.** Each is held to the age the rest of the product already
+uses — ten minutes for anything from an inventory, two minutes for a metric, thirty seconds
+for whether an agent is online — and a reading older than that reads as unknown, not as
+false and never as true. Negating a condition does not turn an absent fact into a present
+one.
+
+`service_active_for` takes a `forSeconds` and asks whether a unit has been up for that
+long, which is a different question from whether it is up. **A service that starts and
+dies again is not recovered**, and a check that reads `active` cannot tell the two apart:
+the restart worked, the reading landed in the seconds before the second crash, and the run
+reports a recovery that did not happen. The span runs from the node's own clock saying the
+unit entered active to this server receiving the report, which is the one place in the
+engine where two clocks meet. Writing `offset` for the node's clock minus the server's, a
+node reports its start as `trueStart + offset`, so the raw span reads as `trueSpan −
+offset` and a node running **behind** makes it look longer than it was: a node ninety
+seconds behind would clear a sixty-second watch on the first reading after a restart. So
+the measured absolute offset comes off the span whichever way it points. A node running
+ahead already under-reports and subtracting again only makes the watch wait a little
+longer, which the step's grace absorbs; the asymmetry decides it, since the cost of waiting
+is an operator waiting and the cost of passing early is this product certifying a recovery
+that did not happen. Where no offset has been measured the span rests on the node's clock
+alone and the evidence says so, rather than implying it was checked. A unit that is not
+active now reads **false**, not unknown: a failed unit keeps the `activeEnterAt` of the
+last start it did manage, so the stamp alone proves nothing, and that branch is what
+catches the service that came up and died again.
+
+A condition's unit name is resolved through the same rule a watch rule's is, so `nginx`
+and `nginx.service` are one unit. **That rule appends `.service`, so it is for services
+and not for targets or mounts**: a condition on `sysinit.target` asks after
+`sysinit.target.service`, which no host has, and the check can only ever be absent. The
+agent lists units with `--type=service`, so no target's state is reported in the first
+place. The built-in procedures therefore check only a dependency whose state was actually
+read; a hand-written procedure naming a target gets the absent reading its condition asks
+for.
 
 A reading the node's report did not carry is not a reading of zero. `cpu`, `memory` and
 `disk` have a field each in a metric report, and a field nobody sent arrives as `0`, which
@@ -1142,3 +1174,172 @@ second name exists because an agent built before that contract reports the first
 none of it. Agents that predate the engine keep working for everything else; they are
 simply not given procedures. The agent validates every action against its own allow list
 and does not take the server's word for it.
+
+## Service recovery
+
+The first thing the engine carries out. An operator sees what is wrong with a service and
+which written procedure fits, approves once, and the product collects the evidence, tries
+the safe fix, proves the service is back, and keeps a record. When the fix does not hold it
+stops and hands over with the evidence.
+
+Nothing here is a second engine. The five procedures are ordinary engine runbooks, built
+from the same step kinds, held to the same limits, and recorded the same way; the only
+addition is the `service_active_for` condition above, which is what "it stayed up" needs.
+
+### What is wrong with it
+
+`GET /api/v1/resources/{id}/service-recovery?service=nginx.service` answers with the
+verdict, its evidence, the procedure that fits, whether this host will even allow the
+restart, and what would stop the run — before anybody presses anything. It takes
+`services:read` and the node's own scope, and **it starts nothing**: there is no code path
+in the product that creates a run, which is held by a test that drives every timer the
+server runs on its own and by a second that reads the package's syntax tree and asserts the
+only caller of `CreateRun` is the request handler.
+
+The verdict is one of seven words, from facts the product already has. The rules are an
+ordered table and the first match wins; each row is there in that place for a reason.
+
+| Verdict | When | Why it sits there |
+|---|---|---|
+| `unknown` | the facts are missing or older than their limit | silence is never a verdict |
+| `running` | the service is active | up is up, whatever else the node is suffering |
+| `resource-exhausted` | a disk, inode or memory reading is at its limit | a node that cannot write cannot be recovered by restarting, and every verdict below would send an operator at the wrong thing |
+| `dependency-down` | something it requires is not up | **above `stopped`, because a service refused a start is identical, in its own properties alone, to one somebody stopped** |
+| `crash-loop` | restarted 3 or more times, recently, or systemd is between attempts now | below the two above, because both of those name a cause outside the service; the restart count stays in the evidence either way |
+| `failed` | systemd recorded a failure for the last run | |
+| `stopped` | the node does not list it **and** an operator had confirmed it runs there | systemd releases a cleanly stopped unit nothing references, so a list that has stopped mentioning a unit cannot tell that from the service being gone |
+| `unknown` | the node does not list it and nobody ever confirmed it | nothing may claim stopped rather than never installed |
+| `stopped` | inactive, no failure recorded | every deliberate stop — and it says nothing about who |
+
+Every verdict carries evidence, and each piece says when it was read and where it came
+from: an inventory, a metric sample, a heartbeat. `unknowns` names what could not be read,
+so nobody is left to infer that silence meant everything was fine.
+
+**What systemd can and cannot tell**, because two limits shape every row above:
+
+- **systemd records no actor.** `inactive` with `Result=success` covers an operator's
+  `systemctl stop`, a program that exited 0 on its own, and a unit nobody has started since
+  boot, alike. A person stopping a service on purpose therefore never reads as a failure —
+  it reads as `stopped`, and the evidence says systemd recorded no failure for the last run
+  and does not record who stopped it or whether anybody did.
+- **A blocked service looks exactly like a stopped one.** Measured on systemd 255: a unit
+  whose `Requires=` unit had failed reported `inactive`/`dead`, `Result=success`,
+  `NRestarts=0` and no timestamps — the same as the unit beside it that had been stopped by
+  hand, which differed only in having an `inactiveEnterAt`, and that says when, never who
+  or why. The only discriminator is the required unit's own state, which is why the
+  dependency rule sits above the stopped rule, and why a required unit the node did not
+  report reads as unknown rather than as down.
+
+`downSince` is what systemd said, on the node's own clock, and it is absent for every unit
+that has never run. `seenAt` is when the product read the facts, on the server's clock, and
+it is **not** when the failure began.
+
+### The five procedures
+
+Defined in one place, versioned together as `BuiltinRunbookVersion`, and each an ordinary
+runbook an operator can read in full before approving, copy and adapt. A run is asked for
+with the `builtin/` id and the service: `{"runbookId": "builtin/service-restart",
+"targetIds": ["node-01"], "service": "nginx.service", "reason": "..."}`. The run copies the
+procedure into itself, so a built-in that changes later cannot make an old record a lie. A
+`builtin/` id with no service, an unknown id (`400 unknown_builtin`, naming the five there
+are), or a bad service name each say which thing was wrong.
+
+| Procedure | For | What it does |
+|---|---|---|
+| `builtin/service-restart` | `stopped`, `failed` | approve → check the agent is reporting → capture the log → check each dependency that was read → restart → wait for active → check the port, if one is set → **prove it stayed up** |
+| `builtin/service-restart-database` | the same, for a service known to run a database | the same, with a second approval immediately before the restart |
+| `builtin/service-crash-loop` | `crash-loop` | approve → capture a longer log → check whether it is up. **It restarts nothing** |
+| `builtin/service-dependency` | `dependency-down` | approve → capture the log → check the dependencies, bottom of the chain first. **It does not restart the service that waits** |
+| `builtin/service-resource` | `resource-exhausted` | approve → capture the log → check the reading is back under its limit. **No clean-up action** |
+
+Three of them end on a check that is expected to fail, and failing is how the evidence
+reaches a person: that is the procedure's purpose, not a malfunction. The crash-loop
+procedure never restarts anything because systemd is already restarting the service, and a
+product that joined in would be adding one more hand to a loop that needs none. The
+dependency procedure names what to recover first, in the order the chain gives, and leaves
+the waiting service alone.
+
+The restart's last step is `service_active_for` with the watch, which is `60` seconds by
+default and reported as `watchSeconds` on the proposal. The step is given the watch plus
+120 seconds, so a late inventory does not time out a watch that is going to pass. A
+procedure checks only a dependency whose state was read, and at most four of them: a plan
+nobody reads is not a plan, and `dependenciesLeftOut` counts the rest, which are all named
+in the diagnosis.
+
+No built-in sends any action but `logs.capture` and `service.restart`, which are the two
+the agent already had. That is held by a test that walks every step of every procedure,
+including declared undos, so the invariant cannot be dodged through an undo.
+
+### Whether this host will allow it
+
+The agent restarts only the services in its own `KLOUDVIEW_ALLOWED_SERVICES`, and **the
+server only ever reads that list**: there is no route, and no code path, that writes an
+agent's allow list, which is what makes it a limit rather than a setting. A test reads the
+package's syntax tree to assert the only function that touches the key is the one that
+reads it.
+
+`allowList` on the proposal answers before the request, with three values and not two:
+
+| `known` | `allowed` | What it means |
+|---|---|---|
+| `true` | `true` | this host will restart it |
+| `true` | `false` | it will not, and `setting` names the variable while `change` is the exact line to put in the agent's environment file with the names already there kept |
+| `false` | — | the agent did not report a list at all, which is an older agent. **Unknown is not "no"**: the run is not refused for it, and the restart fails on the agent's own check if it turns out not to be allowed |
+
+The list is capped at 64 names, sorted and de-duplicated on both sides, and a host that
+reports more says so with `allowedServicesTruncated` — because a dropped name reads to the
+console as a service this host will not restart, and an operator sent to widen a list that
+already holds the service in front of them has been told the wrong thing.
+
+### A database needs more care
+
+For a service known to run a database, the proposal carries a `database` block and the
+procedure carries a second approval. The block names the program, its data paths, whether
+the data directory is unknown, the role of the site the node is in, and whether an operator
+has confirmed the service.
+
+`unknowns` is the point of it. Restarting a standby, a server in recovery, or one member of
+a protection group can make a failure worse, and **this product reads none of those three
+today**, so the block says so in those words rather than leaving a reader to assume the
+check was made and passed. When the facts are unknown, it says they are unknown.
+
+### The recovery record
+
+`GET /api/v1/runbook-runs/{id}/record` is one recovery as a manager or auditor reads it:
+what failed and since when, who asked and who approved and why, each step with its evidence
+and how it ended, and the times. It takes `runbook-runs:read` and scope on every node the
+run touched, and it serves JSON or, with `?format=csv`, CSV, through the same export path
+the timeline uses — so it arrives in the same `{generatedAt, items, timezone}` envelope,
+the record being the one item. Both formats are written from one structure, so the two can
+never say different things; the CSV is the step table with the header facts repeated on
+every line, because a spreadsheet reads one table and a reader filtering by step would
+otherwise lose the header.
+
+`subject` is what the run was asked for: the verdict, its evidence, the allow list and the
+database block **as they stood when a person asked**, read once and never recomputed. A
+record has to say what was decided on, not what is true now.
+
+`times` has a field for each instant and then says which is which:
+
+| Time | Clock | |
+|---|---|---|
+| `failureSeen` | server | when the product read the facts the run was asked on |
+| `downSince` | **the node's** | what systemd said, absent for a unit that never ran |
+| `requested` | server | always present |
+| `approved` | server | |
+| `firstAction` | server | when the first step that touches the host was sent |
+| `provenRecovery` | server | when the last check of a run that succeeded passed. **Nil on any run that did not succeed**: nothing was proven |
+
+`measured` names the times that were measured and `unknown` names what cannot be known and
+why, in plain words. **When the failure began is not one of them.** The product reads a
+node's services about every five minutes, so the failure began somewhere between the last
+reading that said the service was running and the first that said it was not; where systemd
+reported a time it is in `downSince`, on the node's own clock, and where the service was
+already down when the agent was installed, even that window is unknown. A record that
+showed a zero where it meant "nobody can say" would be worse than one that showed nothing.
+
+Captured logs are bounded — 30 minutes and 200 lines for a recovery, 60 and 500 for a crash
+loop — go through the redaction the product already applies, and are read under the log
+permissions the product already has. The agent reads only the fixed sources in its own
+allow list and there is no per-unit source among them, so the capture is the node's error
+log for the window rather than the unit's own journal, and the step's name says which.

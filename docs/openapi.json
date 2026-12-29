@@ -4210,6 +4210,45 @@
         ]
       }
     },
+    "/api/v1/resources/{id}/service-recovery": {
+      "get": {
+        "tags": [
+          "resources"
+        ],
+        "operationId": "getApiV1ResourcesIdServiceRecovery",
+        "summary": "GET /api/v1/resources/{id}/service-recovery",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/resources/{id}/services": {
       "get": {
         "tags": [
@@ -5007,6 +5046,45 @@
           },
           "503": {
             "description": "runs_unavailable: the server keeps no database"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runbook-runs/{id}/record": {
+      "get": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "getApiV1RunbookRunsIdRecord",
+        "summary": "GET /api/v1/runbook-runs/{id}/record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {
