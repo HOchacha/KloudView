@@ -2,10 +2,12 @@ package inventory
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -138,5 +140,401 @@ func TestAServiceWithoutDiscoveryKeepsTheOriginalShape(t *testing.T) {
 		if !present || value != nil {
 			t.Errorf("%q = %v (present %v), want a null", key, value, present)
 		}
+	}
+}
+
+// fakeRunner answers discovery's systemctl calls from fixture output and
+// keeps every argument list it was given, so a test can assert what was
+// asked for as well as what came back.
+type fakeRunner struct {
+	listUnits  string
+	show       string
+	containers map[string]string
+	calls      [][]string
+}
+
+func (f *fakeRunner) run(name string, args ...string) string {
+	f.calls = append(f.calls, append([]string{name}, args...))
+	if name != "systemctl" || len(args) == 0 {
+		return ""
+	}
+	switch args[0] {
+	case "list-units":
+		return f.listUnits
+	case "show":
+		return f.show
+	}
+	return ""
+}
+
+// unitLine is one list-units row in the four columns the command prints.
+func unitLine(name, load, active, sub string) string {
+	return name + " " + load + " " + active + " " + sub + " a description with spaces\n"
+}
+
+// byName indexes a report so a test can name the service it is asserting on.
+func byName(services []Service) map[string]Service {
+	out := map[string]Service{}
+	for _, service := range services {
+		out[service.Name] = service
+	}
+	return out
+}
+
+const discoveryShowFixture = `Id=fwupd.service
+LoadState=loaded
+Transient=no
+Type=dbus
+StateDirectory=fwupd
+LogsDirectory=
+WorkingDirectory=
+ReadWritePaths=-/boot/efi -/sys/firmware/efi/efivars
+ConfigurationDirectory=fwupd
+FragmentPath=/usr/lib/systemd/system/fwupd.service
+Requires=sysinit.target dbus.socket
+RequiresMountsFor=/var/lib/fwupd
+
+Type=simple
+WorkingDirectory=/srv/app
+ReadWritePaths=/srv/app/data -/srv/app/cache
+Id=app.service
+LoadState=loaded
+Transient=no
+StateDirectory=
+ConfigurationDirectory=
+FragmentPath=/etc/systemd/system/app.service
+Requires=network-online.target
+
+Id=plain.service
+LoadState=loaded
+Transient=no
+Type=simple
+StateDirectory=
+LogsDirectory=
+WorkingDirectory=
+ReadWritePaths=
+ConfigurationDirectory=
+FragmentPath=/usr/lib/systemd/system/plain.service
+`
+
+// A unit's state and config directories, its working directory and the paths
+// it may write are what an operator planning recovery reads first, and each
+// carries the signal that found it because a StateDirectory= is near certain
+// where a writable path is a sandbox rule that may hold nothing.
+func TestUnitDiscoveryReadsPathsWithTheirSignal(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("fwupd.service", "loaded", "active", "running") +
+			unitLine("app.service", "loaded", "active", "running") +
+			unitLine("plain.service", "loaded", "inactive", "dead"),
+		show: discoveryShowFixture,
+	}
+	services, truncated := discoverServices(runner.run)
+	if truncated {
+		t.Fatal("three services reported as truncated")
+	}
+	got := byName(services)
+
+	// StateDirectory=fwupd is a name, not a path: systemd puts it under
+	// /var/lib, and reporting "fwupd" would send an operator nowhere.
+	wantData := []ServicePath{
+		{Path: "/var/lib/fwupd", Signal: SignalStateDirectory},
+		{Path: "/boot/efi", Signal: SignalWritablePath},
+		{Path: "/sys/firmware/efi/efivars", Signal: SignalWritablePath},
+	}
+	wantConfig := []ServicePath{
+		{Path: "/etc/fwupd", Signal: SignalConfigurationDirectory},
+		{Path: "/usr/lib/systemd/system/fwupd.service", Signal: SignalUnitFile},
+	}
+	if !reflect.DeepEqual(got["fwupd.service"].DataPaths, wantData) {
+		t.Errorf("fwupd data paths = %+v, want %+v", got["fwupd.service"].DataPaths, wantData)
+	}
+	if !reflect.DeepEqual(got["fwupd.service"].ConfigPaths, wantConfig) {
+		t.Errorf("fwupd config paths = %+v, want %+v", got["fwupd.service"].ConfigPaths, wantConfig)
+	}
+	if want := []string{"sysinit.target", "dbus.socket"}; !reflect.DeepEqual(got["fwupd.service"].DependsOn, want) {
+		t.Errorf("fwupd depends on %v, want %v", got["fwupd.service"].DependsOn, want)
+	}
+	if want := []string{"/var/lib/fwupd"}; !reflect.DeepEqual(got["fwupd.service"].NeedsMounts, want) {
+		t.Errorf("fwupd needs mounts %v, want %v", got["fwupd.service"].NeedsMounts, want)
+	}
+
+	// A record's properties come in no fixed order, and the - marking a path
+	// as ignore-if-absent is a marker rather than part of it.
+	wantApp := []ServicePath{
+		{Path: "/srv/app", Signal: SignalWorkingDirectory},
+		{Path: "/srv/app/data", Signal: SignalWritablePath},
+		{Path: "/srv/app/cache", Signal: SignalWritablePath},
+	}
+	if !reflect.DeepEqual(got["app.service"].DataPaths, wantApp) {
+		t.Errorf("app data paths = %+v, want %+v", got["app.service"].DataPaths, wantApp)
+	}
+
+	// A unit with no data directory of any kind was looked at and found to
+	// have none, which is not the same as not having been looked at.
+	plain := got["plain.service"]
+	if plain.DataPaths == nil || len(plain.DataPaths) != 0 {
+		t.Errorf("plain data paths = %+v, want an empty list", plain.DataPaths)
+	}
+	if want := []ServicePath{{Path: "/usr/lib/systemd/system/plain.service", Signal: SignalUnitFile}}; !reflect.DeepEqual(plain.ConfigPaths, want) {
+		t.Errorf("plain config paths = %+v, want %+v", plain.ConfigPaths, want)
+	}
+	if plain.Unreadable != "" || plain.Truncated {
+		t.Errorf("plain = %+v, want neither unreadable nor truncated", plain)
+	}
+}
+
+// The filter decides which units are treated as services worth recovering,
+// never which units are reported. Every unit list-units printed keeps its row
+// and its four columns: a unit missing from the list reads to the server's
+// service rules as a unit that is not installed, so dropping an active
+// oneshot such as apparmor.service -- healthy and quiet today, and there are
+// 37 of them on one developer host -- would make its rule fire with
+// "apparmor.service is absent". This test exists because that regression
+// nearly shipped.
+func TestEveryUnitStaysInTheServicesListEvenWhenItIsNotADRService(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("absent.service", "not-found", "inactive", "dead") +
+			unitLine("boot.service", "loaded", "inactive", "dead") +
+			unitLine("migrate.service", "loaded", "active", "exited") +
+			unitLine("run-r1234.service", "loaded", "active", "running") +
+			unitLine("kept.service", "loaded", "active", "running"),
+		show: `Id=boot.service
+LoadState=loaded
+Transient=no
+Type=oneshot
+StateDirectory=boot
+FragmentPath=/usr/lib/systemd/system/boot.service
+
+Id=migrate.service
+LoadState=loaded
+Transient=no
+Type=oneshot
+StateDirectory=migrate
+FragmentPath=/usr/lib/systemd/system/migrate.service
+
+Id=run-r1234.service
+LoadState=loaded
+Transient=yes
+Type=simple
+StateDirectory=transient
+
+Id=kept.service
+LoadState=loaded
+Transient=no
+Type=notify
+StateDirectory=kept
+FragmentPath=/usr/lib/systemd/system/kept.service
+`,
+	}
+	services, _ := discoverServices(runner.run)
+	if len(services) != 5 {
+		t.Fatalf("reported %d services, want all 5 rows: %+v", len(services), services)
+	}
+	got := byName(services)
+	if row := got["absent.service"]; row.Load != "not-found" || row.Active != "inactive" || row.Sub != "dead" {
+		t.Errorf("the not-found unit's columns changed: %+v", row)
+	}
+	for _, name := range []string{"absent.service", "boot.service", "migrate.service", "run-r1234.service"} {
+		if row := got[name]; row.DataPaths != nil {
+			t.Errorf("%s was described: data paths = %+v, want nil", name, row.DataPaths)
+		}
+	}
+	if want := []ServicePath{{Path: "/var/lib/kept", Signal: SignalStateDirectory}}; !reflect.DeepEqual(got["kept.service"].DataPaths, want) {
+		t.Errorf("kept data paths = %+v, want %+v", got["kept.service"].DataPaths, want)
+	}
+	// A unit the filter passed over is not unreadable: nothing failed.
+	if reason := got["boot.service"].Unreadable; reason != "" {
+		t.Errorf("the oneshot reads unreadable %q", reason)
+	}
+	// systemctl is never asked about a unit it could not load.
+	for _, call := range runner.calls {
+		if len(call) > 1 && call[1] == "show" && slices.Contains(call, "absent.service") {
+			t.Error("systemctl show was asked about a not-found unit")
+		}
+	}
+}
+
+// A unit whose properties systemctl show returned no record for reads as
+// unreadable with nil paths, so the server says unknown rather than reporting
+// a service that holds nothing.
+func TestAUnitWithNoPropertyRecordIsUnreadableRatherThanEmpty(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("refused.service", "loaded", "active", "running") +
+			unitLine("kept.service", "loaded", "active", "running"),
+		show: `Id=kept.service
+LoadState=loaded
+Transient=no
+Type=simple
+FragmentPath=/usr/lib/systemd/system/kept.service
+`,
+	}
+	got := byName(mustDiscover(t, runner))
+	refused := got["refused.service"]
+	if refused.Unreadable != UnreadableProperties {
+		t.Errorf("unreadable = %q, want %q", refused.Unreadable, UnreadableProperties)
+	}
+	if refused.DataPaths != nil || refused.ConfigPaths != nil {
+		t.Errorf("paths = %+v / %+v, want nil", refused.DataPaths, refused.ConfigPaths)
+	}
+	// The four columns still arrive, so a rule on the unit still judges it.
+	if refused.Active != "active" || refused.Sub != "running" {
+		t.Errorf("columns changed: %+v", refused)
+	}
+	if got["kept.service"].Unreadable != "" {
+		t.Errorf("the unit with a record reads unreadable: %+v", got["kept.service"])
+	}
+}
+
+// Past the cap the report says so rather than looking complete. The list
+// itself still carries every unit: the cap bounds what the agent asks
+// systemctl about, because asking is what costs, and a shorter list would
+// make rules on the units that did not fit fire.
+func TestServiceTruncationIsReported(t *testing.T) {
+	var units, show strings.Builder
+	for i := range serviceLimit + 10 {
+		name := fmt.Sprintf("unit%03d.service", i)
+		units.WriteString(unitLine(name, "loaded", "active", "running"))
+		fmt.Fprintf(&show, "Id=%s\nLoadState=loaded\nTransient=no\nType=simple\nStateDirectory=%s\n\n", name, name)
+	}
+	services, truncated := discoverServices((&fakeRunner{listUnits: units.String(), show: show.String()}).run)
+	if len(services) != serviceLimit+10 || !truncated {
+		t.Fatalf("services = %d (truncated %v), want all %d rows and truncated", len(services), truncated, serviceLimit+10)
+	}
+	described := 0
+	for _, service := range services {
+		if service.DataPaths != nil {
+			described++
+		}
+	}
+	if described != serviceLimit {
+		t.Fatalf("described %d services, want %d", described, serviceLimit)
+	}
+
+	// A single service past its own path cap says so on its own row, so the
+	// rest of the report stays trustworthy.
+	writable := make([]string, 0, serviceDataPathLimit+5)
+	for i := range serviceDataPathLimit + 5 {
+		writable = append(writable, fmt.Sprintf("/srv/data%02d", i))
+	}
+	one := &fakeRunner{
+		listUnits: unitLine("wide.service", "loaded", "active", "running"),
+		show: "Id=wide.service\nLoadState=loaded\nTransient=no\nType=simple\nReadWritePaths=" +
+			strings.Join(writable, " ") + "\n",
+	}
+	wide := byName(mustDiscover(t, one))["wide.service"]
+	if len(wide.DataPaths) != serviceDataPathLimit || !wide.Truncated {
+		t.Fatalf("data paths = %d (truncated %v), want %d and truncated", len(wide.DataPaths), wide.Truncated, serviceDataPathLimit)
+	}
+}
+
+func mustDiscover(t *testing.T, runner *fakeRunner) []Service {
+	t.Helper()
+	services, _ := discoverServices(runner.run)
+	return services
+}
+
+// The property allowlist is the security property itself, not a filter after
+// the fact. A unit's command line and its environment are where passwords
+// live, so discovery never asks systemd for them, and a reader can see that
+// from the request alone. This pins both the list and the command built from
+// it, because an allowlist nothing checks is a comment.
+func TestDiscoveryNeverAsksForACommandLineOrAnEnvironment(t *testing.T) {
+	forbidden := []string{
+		"Environment", "EnvironmentFile", "PassEnvironment", "UnsetEnvironment",
+		"ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecReload",
+		"ExecCondition", "ExecStopPost",
+	}
+	for _, property := range forbidden {
+		if slices.Contains(unitProperties, property) {
+			t.Errorf("the allowlist asks for %s, which carries a command line or an environment value", property)
+		}
+	}
+	runner := &fakeRunner{listUnits: unitLine("app.service", "loaded", "active", "running")}
+	discoverServices(runner.run)
+	asked := []string{}
+	for _, call := range runner.calls {
+		for i, argument := range call {
+			if argument == "-p" && i+1 < len(call) {
+				asked = append(asked, call[i+1])
+			}
+		}
+	}
+	if len(asked) == 0 {
+		t.Fatal("no properties were asked for at all")
+	}
+	for _, property := range asked {
+		if !slices.Contains(unitProperties, property) {
+			t.Errorf("systemctl was asked for %q, which is not in the allowlist", property)
+		}
+	}
+}
+
+// A socket unit names the port its service listens on, which is the one
+// health check an operator can accept without being told it. It is reported
+// only where the answer is unambiguous, because a guessed port sends somebody
+// to check the wrong thing during a recovery.
+func TestAListenPortIsReportedOnlyWhereOneSocketTiesToTheService(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("app.service", "loaded", "active", "running") +
+			unitLine("bus.service", "loaded", "active", "running") +
+			unitLine("web.service", "loaded", "active", "running") +
+			unitLine("shared.service", "loaded", "active", "running"),
+		show: `Id=app.service
+LoadState=loaded
+Transient=no
+Type=simple
+
+Id=bus.service
+LoadState=loaded
+Transient=no
+Type=simple
+
+Id=web.service
+LoadState=loaded
+Transient=no
+Type=simple
+
+Id=shared.service
+LoadState=loaded
+Transient=no
+Type=simple
+
+Id=app.socket
+Listen=0.0.0.0:8080 (Stream)
+Listen=[::]:8080 (Stream)
+Triggers=app.service
+
+Id=bus.socket
+Listen=/run/bus/socket (Stream)
+Triggers=bus.service
+
+Id=web.socket
+Listen=0.0.0.0:443 (Stream)
+Triggers=web.service
+
+Id=web-legacy.socket
+Listen=0.0.0.0:80 (Stream)
+Triggers=web.service
+
+Id=shared.socket
+Listen=0.0.0.0:9000 (Stream)
+Triggers=shared.service other.service
+`,
+	}
+	got := byName(mustDiscover(t, runner))
+	// One port on two addresses is still one port.
+	if got["app.service"].ListenPort != 8080 {
+		t.Errorf("app listen port = %d, want 8080", got["app.service"].ListenPort)
+	}
+	// A Unix socket has no port, two sockets on different ports do not agree
+	// on one, and a socket that activates two services names neither.
+	for _, name := range []string{"bus.service", "web.service", "shared.service"} {
+		if port := got[name].ListenPort; port != 0 {
+			t.Errorf("%s listen port = %d, want none", name, port)
+		}
+	}
+	// A socket unit is not itself a service and gets no row of its own.
+	if _, present := got["app.socket"]; present {
+		t.Error("a socket unit was reported as a service")
 	}
 }

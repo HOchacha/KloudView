@@ -31,8 +31,9 @@ type Host struct {
 	Disks       []Disk             `json:"disks"`
 	Interfaces  []NetworkInterface `json:"interfaces"`
 	Services    []Service          `json:"services"`
-	// ServicesTruncated says the service list stopped at serviceLimit, so a
-	// service missing from it may still run.
+	// ServicesTruncated says more units could have been described than the
+	// agent asked systemctl about, so a service here with no discovery may
+	// still hold data. Every unit is listed either way.
 	ServicesTruncated bool             `json:"servicesTruncated,omitempty"`
 	VMs               []VirtualMachine `json:"vms"`
 	Containers        []Container      `json:"containers"`
@@ -162,7 +163,9 @@ func Collect() Host {
 		unreadable, unreadableTruncated = capped(metrics.UnreadableMounts(procRoot))
 	}
 	machineID := readTrimmed("/etc/machine-id")
-	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: services(), VMs: virtualMachines(), Containers: containers(), Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
+	running := containers()
+	service, servicesTruncated := discoverServices(commandOutput)
+	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, VMs: virtualMachines(), Containers: running, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 
 func osName() string {

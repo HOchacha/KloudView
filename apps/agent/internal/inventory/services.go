@@ -1,6 +1,10 @@
 package inventory
 
-import "strings"
+import (
+	"path"
+	"strconv"
+	"strings"
+)
 
 // A service on this node is either a systemd service unit or a container, and
 // what an operator planning recovery needs of one is the same either way: what
@@ -120,9 +124,11 @@ type Service struct {
 // inventory over 1 MiB whole, which would leave every rule judging the last
 // one that fit, so every list here stops and says it stopped.
 const (
-	// serviceLimit is the service list's own cap. 167 units were measured on
-	// a developer host and 41 of them carry discovery; at roughly 600 B a row
-	// this keeps the list near 150 KB.
+	// serviceLimit bounds how many units discovery asks systemctl about, and
+	// nothing else. The reported list is never capped: a unit missing from it
+	// reads to the server's service rules as a unit that is not installed, and
+	// an active oneshot dropped that way turns a quiet rule into a firing one.
+	// 167 units were measured on a developer host, 41 of them describable.
 	serviceLimit = 256
 	// serviceDataPathLimit and serviceConfigPathLimit bound one service's
 	// paths. A unit with more writable paths than this is describing a
@@ -148,8 +154,72 @@ func cappedAt[T any](list []T, limit int) ([]T, bool) {
 	return list, false
 }
 
-func services() []Service {
-	output := commandOutput("systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain")
+// commandRunner runs a collection command and returns its standard output,
+// empty when it could not be run at all. Collect passes commandOutput, which
+// already handles a missing binary and logs each failure once; a test passes
+// fixture output, so discovery needs no systemd on the machine running it.
+type commandRunner func(name string, args ...string) string
+
+// unitProperties is every systemd property discovery asks for, and the only
+// ones it asks for. Environment, EnvironmentFile, ExecStart and ExecStartPre
+// are deliberately absent: a unit's command line and environment are where
+// passwords live, and leaving them out of the request is what makes it
+// certain none is ever read. The guarantee is this list, not a filter after
+// the fact.
+var unitProperties = []string{
+	"Id", "LoadState", "Transient", "Type",
+	"StateDirectory", "LogsDirectory", "WorkingDirectory", "ReadWritePaths",
+	"ConfigurationDirectory", "FragmentPath",
+	"Requires", "RequiresMountsFor",
+	"Listen", "Triggers",
+}
+
+// unitPathProperty is one property that names a path, the signal it becomes,
+// the prefix a relative value resolves against, and whether the property
+// holds a list. systemd reports StateDirectory=fwupd rather than a path, and
+// the prefix is the directory the property owns.
+type unitPathProperty struct {
+	property string
+	signal   PathSignal
+	prefix   string
+	many     bool
+}
+
+// unitDataProperties name paths the service writes and unitConfigProperties
+// paths it reads. Order matters: the same directory can arrive twice, as a
+// StateDirectory= and again as a ReadWritePaths= entry, and the first signal
+// to claim it is the one an operator learns the most from.
+var (
+	unitDataProperties = []unitPathProperty{
+		{"StateDirectory", SignalStateDirectory, "/var/lib", true},
+		{"LogsDirectory", SignalLogsDirectory, "/var/log", true},
+		{"WorkingDirectory", SignalWorkingDirectory, "", false},
+		{"ReadWritePaths", SignalWritablePath, "", true},
+	}
+	unitConfigProperties = []unitPathProperty{
+		{"ConfigurationDirectory", SignalConfigurationDirectory, "/etc", true},
+		{"FragmentPath", SignalUnitFile, "", false},
+	}
+)
+
+// socketGlob rides along in the same systemctl show call to tie a listening
+// port to the service a socket activates. Globbing is unreliable for service
+// units -- it returned 56 of 147 loaded units on a developer host, silently
+// dropping the dead oneshots -- but it is exactly right for sockets: it
+// matches the loaded ones, and a socket that is not loaded is not listening.
+const socketGlob = "*.socket"
+
+// discoverServices reports every service on the node: one row per systemd
+// service unit, with what it runs from and writes for the units discovery
+// treats as services worth recovering. The second result says more units
+// could have been described than serviceLimit allowed asking about.
+func discoverServices(run commandRunner) ([]Service, bool) {
+	units := unitRows(run)
+	return units, describeUnits(run, units)
+}
+
+func unitRows(run commandRunner) []Service {
+	output := run("systemctl", "list-units", "--type=service", "--all", "--no-legend", "--no-pager", "--plain")
 	items := []Service{}
 	for _, line := range strings.Split(output, "\n") {
 		if service, ok := parseServiceLine(line); ok {
@@ -157,6 +227,232 @@ func services() []Service {
 		}
 	}
 	return items
+}
+
+// describeUnits fills in what one systemctl show call says about each unit,
+// in place. Every unit list-units printed keeps its row either way: a unit
+// the filter passes over, or one the call returned no record for, keeps nil
+// path lists, which read as "not a service worth recovering" or "the agent
+// could not look" rather than as a service with no data. Dropping those rows
+// instead would tell the server's service rules that a watched oneshot is not
+// installed, which turns a quiet rule into a firing one.
+//
+// The result says whether more units could have been described than
+// serviceLimit allowed asking about.
+func describeUnits(run commandRunner, units []Service) bool {
+	names := make([]string, 0, len(units))
+	for _, unit := range units {
+		if describable(unit) {
+			names = append(names, unit.Name)
+		}
+	}
+	names, truncated := cappedAt(names, serviceLimit)
+	if len(names) == 0 {
+		return truncated
+	}
+	asked := map[string]bool{}
+	for _, name := range names {
+		asked[name] = true
+	}
+	args := append([]string{"show", "--no-pager"}, names...)
+	args = append(args, socketGlob)
+	for _, property := range unitProperties {
+		args = append(args, "-p", property)
+	}
+	records := unitRecords(run("systemctl", args...))
+	ports := listenPortsByService(records)
+	for i := range units {
+		if !asked[units[i].Name] {
+			continue
+		}
+		record, ok := records[units[i].Name]
+		switch {
+		case !ok:
+			units[i].Unreadable = UnreadableProperties
+		case keepUnit(record):
+			describeUnit(&units[i], record)
+			units[i].ListenPort = ports[units[i].Name]
+		}
+	}
+	return truncated
+}
+
+// describable says whether discovery asks systemctl about a unit at all. A
+// unit systemd could not load has no properties to read, and a name past
+// serviceNameLimit is left off the command line rather than cut, because a
+// cut name would ask about a different unit.
+func describable(unit Service) bool {
+	return unit.Load == "loaded" && len(unit.Name) <= serviceNameLimit
+}
+
+// keepUnit is the unit filter: which units are treated as services worth
+// recovering and carry discovery, never which units are reported. A oneshot
+// is a boot-time task rather than a service that
+// runs and holds data, and a transient unit is a systemd-run invocation that
+// will not exist next beat; both would be noise in a recovery inventory. On a
+// developer host 167 units reduce to 41. Transient is tested for "yes" rather
+// than "no" so that a systemd which does not report the property at all
+// leaves every unit described instead of none.
+func keepUnit(record propertySet) bool {
+	return record.first("LoadState") == "loaded" &&
+		record.first("Transient") != "yes" &&
+		record.first("Type") != "oneshot"
+}
+
+func describeUnit(service *Service, record propertySet) {
+	data, dataTruncated := cappedAt(record.servicePaths(unitDataProperties), serviceDataPathLimit)
+	config, configTruncated := cappedAt(record.servicePaths(unitConfigProperties), serviceConfigPathLimit)
+	depends, dependsTruncated := cappedAt(boundedFields(record.first("Requires"), serviceNameLimit), serviceRelationLimit)
+	needs, needsTruncated := cappedAt(boundedFields(record.first("RequiresMountsFor"), servicePathLimit), serviceRelationLimit)
+	service.DataPaths, service.ConfigPaths = data, config
+	service.DependsOn, service.NeedsMounts = depends, needs
+	service.Truncated = dataTruncated || configTruncated || dependsTruncated || needsTruncated
+}
+
+// propertySet is one unit's properties as systemctl show printed them. A key
+// can repeat -- a socket has one Listen= line per address it binds -- so the
+// values accumulate rather than overwrite.
+type propertySet map[string][]string
+
+func (p propertySet) first(key string) string {
+	if values := p[key]; len(values) > 0 {
+		return values[0]
+	}
+	return ""
+}
+
+// servicePaths reads every path these properties name, resolved to a host
+// path, with the first signal to claim a path keeping it.
+func (p propertySet) servicePaths(properties []unitPathProperty) []ServicePath {
+	out := []ServicePath{}
+	seen := map[string]bool{}
+	for _, property := range properties {
+		for _, value := range p[property.property] {
+			fields := []string{value}
+			if property.many {
+				fields = strings.Fields(value)
+			}
+			for _, field := range fields {
+				resolved, ok := resolvePath(field, property.prefix)
+				if ok && !seen[resolved] {
+					seen[resolved] = true
+					out = append(out, ServicePath{Path: resolved, Signal: property.signal})
+				}
+			}
+		}
+	}
+	return out
+}
+
+// unitRecords splits systemctl show output into one property set per unit,
+// keyed by Id. Records are separated by a blank line and the properties
+// inside one come in no fixed order, so a record is keyed only once it ends.
+func unitRecords(output string) map[string]propertySet {
+	records := map[string]propertySet{}
+	current := propertySet{}
+	flush := func() {
+		if id := current.first("Id"); id != "" {
+			records[id] = current
+		}
+		current = propertySet{}
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		if key, value, ok := strings.Cut(line, "="); ok {
+			current[key] = append(current[key], value)
+		}
+	}
+	flush()
+	return records
+}
+
+// resolvePath turns one property value into a host path. A relative value
+// resolves against the prefix its property owns, because systemd reports
+// StateDirectory=fwupd rather than /var/lib/fwupd. A ReadWritePaths entry can
+// carry a leading - (ignore if absent) or + (below the unit's root
+// directory); both are markers rather than part of the path. A path past
+// servicePathLimit is dropped rather than cut, because half a path is a lie
+// an operator would act on.
+func resolvePath(value, prefix string) (string, bool) {
+	value = strings.TrimLeft(strings.TrimSpace(value), "-+")
+	if value == "" {
+		return "", false
+	}
+	if !strings.HasPrefix(value, "/") {
+		if prefix == "" {
+			return "", false
+		}
+		value = prefix + "/" + value
+	}
+	if len(value) > servicePathLimit {
+		return "", false
+	}
+	return path.Clean(value), true
+}
+
+// boundedFields splits a space-separated property and drops any entry past
+// the length given, so one absurd value cannot inflate the inventory.
+func boundedFields(value string, limit int) []string {
+	out := []string{}
+	for _, field := range strings.Fields(value) {
+		if len(field) <= limit {
+			out = append(out, field)
+		}
+	}
+	return out
+}
+
+// listenPortsByService ties a socket unit's port to the service it activates,
+// and only where the answer is unambiguous: a socket listening on a Unix path
+// has no port, one listening on several addresses of the same port has one,
+// and a service fronted by two sockets on different ports has none, because
+// naming either would be a guess an operator might act on.
+func listenPortsByService(records map[string]propertySet) map[string]int {
+	found := map[string]map[int]bool{}
+	for id, record := range records {
+		triggers := strings.Fields(record.first("Triggers"))
+		if !strings.HasSuffix(id, ".socket") || len(triggers) != 1 {
+			continue
+		}
+		for _, value := range record["Listen"] {
+			port, ok := listenPort(value)
+			if !ok {
+				continue
+			}
+			if found[triggers[0]] == nil {
+				found[triggers[0]] = map[int]bool{}
+			}
+			found[triggers[0]][port] = true
+		}
+	}
+	ports := map[string]int{}
+	for unit, set := range found {
+		for port := range set {
+			if len(set) == 1 {
+				ports[unit] = port
+			}
+		}
+	}
+	return ports
+}
+
+// listenPort reads the port out of a Listen= value such as
+// "0.0.0.0:22 (Stream)" or "[::]:22 (Stream)". A Unix or abstract socket has
+// no port and gives none.
+func listenPort(value string) (int, bool) {
+	address, _, _ := strings.Cut(strings.TrimSpace(value), " ")
+	colon := strings.LastIndex(address, ":")
+	if colon < 0 {
+		return 0, false
+	}
+	port, err := strconv.Atoi(address[colon+1:])
+	if err != nil || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return port, true
 }
 
 // parseServiceLine reads one list-units row. systemctl marks failed and
