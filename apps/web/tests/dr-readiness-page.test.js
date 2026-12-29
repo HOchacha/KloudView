@@ -1119,3 +1119,26 @@ test("the drill table reads in Korean", () => {
     setLang("en");
   }
 });
+
+// A group may read as Ready while five questions are not asked at all, which
+// is the honest implementation and not a comfortable one -- so the page says
+// what Ready means in the same breath as listing them. A manager who reads
+// Ready as "this will recover" has been misled by this product.
+test("the page says what Ready means beside what it does not check", () => {
+  seed({ drReadinessExpanded: new Set(["pg1"]) });
+  const html = drReadinessPage();
+  assert.match(
+    html,
+    /<span>Ready means every check this product makes passes\. It does not mean this group will recover: these are not checked at all and are never counted as passing\.<\/span>/,
+  );
+  // And it reads in Korean, which is the language the operator on duty reads.
+  const words =
+    "Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.";
+  assert.equal(typeof ko[words], "string");
+  setLang("ko");
+  try {
+    assert.notEqual(translateLive(words), words);
+  } finally {
+    setLang("en");
+  }
+});

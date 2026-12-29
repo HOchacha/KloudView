@@ -2339,6 +2339,8 @@ export const ko = {
   Archive: "WAL 보관",
   Declaration: "보호 선언 파일",
   "Restore drill": "복구 시험",
+  "Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.":
+    "‘준비됨’은 이 제품이 하는 모든 점검을 통과했다는 뜻입니다. 이 그룹이 실제로 복구된다는 뜻은 아닙니다. 아래 항목들은 아예 점검하지 않으며, 통과로 세지 않습니다.",
   // A group's restore drills: the stages one measured, what it checked and
   // what it left behind.
   "Restore drills":

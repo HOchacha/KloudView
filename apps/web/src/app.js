@@ -4476,7 +4476,7 @@ function readinessDetail(group) {
     .join("");
   return `<div class="card-body"><div class="field-hint"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>${hidden}${readinessDrillTable(group.groupId)}${READINESS_EVENTS.map(
     (name) => readinessEventBlock(group, name),
-  ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div>${notChecked}</div>`;
+  ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div><div class="field-hint"><span>Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.</span></div>${notChecked}</div>`;
 }
 
 // One group's restore drills. A read that fails is remembered as a failure,

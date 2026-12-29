@@ -962,9 +962,15 @@ func TestLiveDrillNeverLetsARestoredClusterReachItsPrimary(t *testing.T) {
 			"primary_conninfo = 'host=127.0.0.1 port=%d user=replicator application_name=drill-must-not-connect'\n"+
 				"primary_slot_name = 'drill_must_not_use_this'\n", primary.Port)},
 	} {
-		if out, err := sudoLive(t, "bash", "-c",
-			"printf '%s' "+strconv.Quote(written.body)+" > "+written.path+
-				" && chown "+liveDrillAccount+" "+written.path+" && chmod 600 "+written.path); err != nil {
+		// Written from here and copied in, rather than built in a shell: a
+		// quoted newline that a shell writes as two characters would be a
+		// configuration file PostgreSQL refuses, and this test would then be
+		// about a cluster that never started.
+		staged := filepath.Join(t.TempDir(), filepath.Base(written.path))
+		if err := os.WriteFile(staged, []byte(written.body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := sudoLive(t, "install", "-o", liveDrillAccount, "-m", "600", staged, written.path); err != nil {
 			t.Fatalf("%s would not be planted: %v (%s)", written.path, err, out)
 		}
 	}
@@ -974,6 +980,14 @@ func TestLiveDrillNeverLetsARestoredClusterReachItsPrimary(t *testing.T) {
 	// the wait runs out. What matters is only what it did while it ran.
 	recovered := host.drillRecover(ctx, drill, &record)
 	t.Logf("recovery of a planted standby: %v", recovered)
+	// And it has to have been the real thing, not a cluster that failed to
+	// parse what was planted: a test that proves nothing connected because
+	// nothing ever started proves nothing at all.
+	if version := liveRestoredSetting(t, root, drill, "server_version"); version == "" {
+		t.Fatalf("the restored cluster never opened, so this test would prove nothing: %v", recovered)
+	} else {
+		t.Logf("the planted standby opened and reports server_version %s", version)
+	}
 	for _, check := range record.Checks {
 		t.Logf("check %s: passed=%v -- %s", check.Check, check.Passed, check.Detail)
 	}
