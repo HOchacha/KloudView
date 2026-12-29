@@ -47,7 +47,15 @@ type Memory struct {
 	inventories            map[string]domain.AgentInventory
 	users                  map[string]domain.User
 	teams                  map[string]domain.Team
-	pendingMetrics         []domain.MetricSample
+	sites                  map[string]domain.Site
+	// siteNodes is each node's site, by node id. A node cannot be in two
+	// sites because this map cannot hold two values for it.
+	siteNodes map[string]string
+	// serviceDecisions is what operators said about services, by
+	// domain.ServiceDecisionKey. Only their decisions live here; every
+	// discovered fact is read from the node's latest inventory.
+	serviceDecisions map[string]domain.ServiceDecision
+	pendingMetrics   []domain.MetricSample
 	// pendingMetricsBase is how many samples have ever left the front of the
 	// queue, written or dropped: the position of pendingMetrics[0] in the
 	// stream of every sample added.
@@ -82,7 +90,7 @@ type Memory struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
+	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
 }
 
 func (s *Memory) UpsertAgent(agent domain.Agent) domain.Agent {
@@ -431,6 +439,15 @@ func (s *Memory) DeleteResource(id string) error {
 	for membershipID, membership := range s.members {
 		if membership.ResourceID == id {
 			delete(s.members, membershipID)
+		}
+	}
+	// A deleted node is in no site, and nobody decided anything about the
+	// services of a node that is gone. Left behind, both would show a site
+	// holding a node nothing else can open.
+	delete(s.siteNodes, id)
+	for key, decision := range s.serviceDecisions {
+		if decision.NodeID == id {
+			delete(s.serviceDecisions, key)
 		}
 	}
 	return nil
