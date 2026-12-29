@@ -38,9 +38,10 @@ func (s *Server) serviceFacts(resource domain.Resource, unit string, now time.Ti
 	for _, service := range services {
 		index[service.Name] = service
 	}
-	switch row, listed := report.rows[unit]; {
-	case index[unit].Name != "":
-		service := index[unit]
+	service, described := index[unit]
+	row, listed := report.rows[unit]
+	switch {
+	case described:
 		facts.Service = service
 		facts.Confirmed = service.Confirmed
 	case listed && row.load != "":
