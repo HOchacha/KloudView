@@ -1911,6 +1911,25 @@ function statefulLabel(x) {
   if (x.statefulCandidate === "no") return "No data path found";
   return statefulUnknown(x.statefulReason);
 }
+// A service running a database holds data wherever that data is, and the
+// packages start mysqld, mariadbd and redis-server from a config file with no
+// path on the command line. The verdict is then "holds data" with no path
+// under it, which would read as a contradiction, so the row says what the
+// server derived: the paths beside it are not the data, and the operator is
+// the one who can say where it is.
+const databaseNote = (x) =>
+  x.databaseDataUnknown
+    ? `<div class="muted"><span>Database data directory not found</span> <span class="mono" data-i18n-skip>${escapeHTML(x.database || "—")}</span></div>`
+    : "";
+
+// Why part of this service could not be read, kept visible where the verdict
+// is no longer unknown: a database settles the verdict, and what the runtime
+// would not say is still a thing an operator wants to know.
+const unreadableNote = (x) =>
+  x.unreadable && x.statefulCandidate !== "unknown"
+    ? `<div class="muted"><span>${statefulUnknown(x.unreadable)}</span></div>`
+    : "";
+
 const STATEFUL_TONES = { yes: "warn", no: "muted" };
 const statefulTone = (x) => STATEFUL_TONES[x.statefulCandidate] || "unknown";
 const OPERATOR_VERDICTS = { yes: "Holds data", no: "No data path found", unknown: "Verdict unknown" };
@@ -2032,7 +2051,7 @@ function statefulCell(x) {
   const note = x.operatorNote
     ? `<div class="muted" data-i18n-skip>${escapeHTML(x.operatorNote)}</div>`
     : "";
-  return `<td class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span>${correction}${confirmed}${note}</td>`;
+  return `<td class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span>${databaseNote(x)}${unreadableNote(x)}${correction}${confirmed}${note}</td>`;
 }
 
 function servicePathsCell(x) {
@@ -2064,7 +2083,7 @@ function serviceCorrectionFields(x) {
     `<option value="${escapeHTML(value)}" ${current === value ? "selected" : ""}>${label}</option>`;
   return (
     `<div class="form-row"><label>SERVICE</label><div class="mono" data-i18n-skip>${escapeHTML(x.name || "")}</div></div>` +
-    `<div class="form-row"><label>DISCOVERED</label><div class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span></div>${discovered}${listening}</div>` +
+    `<div class="form-row"><label>DISCOVERED</label><div class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span></div>${databaseNote(x)}${unreadableNote(x)}${discovered}${listening}</div>` +
     `<div class="form-row"><label>OPERATOR VERDICT</label><select id="service-stateful">${option("", "Keep the discovered verdict", x.operatorStateful || "")}${Object.entries(OPERATOR_VERDICTS)
       .map(([value, label]) => option(value, label, x.operatorStateful || ""))
       .join("")}</select><div class="field-hint">Keeping the discovered verdict also clears a correction already recorded.</div></div>` +

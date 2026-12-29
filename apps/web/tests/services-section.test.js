@@ -16,6 +16,9 @@ const service = (over = {}) => ({
   image: "",
   statefulCandidate: "yes",
   statefulReason: "state-directory",
+  database: "",
+  databaseDataUnknown: false,
+  unreadable: "",
   dataPaths: [{ path: "/var/lib/fwupd", signal: "state-directory" }],
   configPaths: [],
   operatorDataPaths: [],
@@ -380,6 +383,79 @@ test("saving a service sends a port only for a check that reads one", async () =
   ]);
 });
 
+// The row an operator has to act on: a packaged database whose data directory
+// is nowhere in its arguments. It holds data, and the row says the paths
+// beside it are not where that data lives, so somebody fills it in.
+test("a database whose data directory was not found says so and still holds data", async () => {
+  const { servicesSection, serviceCorrectionFields } = await loadApp([
+    "servicesSection",
+    "serviceCorrectionFields",
+  ]);
+  const mysqld = service({
+    name: "mysqld.service",
+    statefulCandidate: "yes",
+    statefulReason: "database-data-unknown",
+    database: "mysqld",
+    databaseDataUnknown: true,
+    dataPaths: [],
+    configPaths: [{ path: "/etc/mysql", signal: "configuration-directory" }],
+  });
+  const html = servicesSection({}, report([mysqld]), "node-1");
+  assert.match(html, /<span>Holds data<\/span>/);
+  assert.match(
+    html,
+    /<span>Database data directory not found<\/span> <span class="mono" data-i18n-skip>mysqld<\/span>/,
+  );
+  // Never the words for a service that writes nothing.
+  assert.doesNotMatch(html, /No data path found/);
+  assert.match(html, /data-service-name="mysqld\.service"/);
+  // And the dialog where the operator writes the path says it too.
+  assert.match(
+    serviceCorrectionFields(mysqld),
+    /<span>Database data directory not found<\/span> <span class="mono" data-i18n-skip>mysqld<\/span>/,
+  );
+  // A database whose directory was found says nothing of the sort.
+  const found = servicesSection(
+    {},
+    report([
+      service({
+        database: "mysqld",
+        databaseDataUnknown: false,
+        dataPaths: [{ path: "/var/lib/mysql", signal: "database-data-directory" }],
+      }),
+    ]),
+    "node-1",
+  );
+  assert.doesNotMatch(found, /Database data directory not found/);
+});
+
+// The database's name is machine text, so it can carry markup; and a reading
+// that failed is still said once the database settles the verdict.
+test("a database name is escaped, and a reading that failed is still shown", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([
+      service({
+        name: "redis",
+        kind: "container",
+        statefulCandidate: "yes",
+        statefulReason: "database-data-unknown",
+        database: "<img src=x>",
+        databaseDataUnknown: true,
+        unreadable: "mounts",
+        dataPaths: [],
+      }),
+    ]),
+    "node-1",
+  );
+  assert.match(html, /&lt;img src=x&gt;/);
+  assert.doesNotMatch(html, /<img/);
+  // The verdict is settled, and why part of it could not be read is not lost.
+  assert.match(html, /<span>Holds data<\/span>/);
+  assert.match(html, /<span>Container mounts unreadable<\/span>/);
+});
+
 test("every word the services section adds has Korean", () => {
   const strings = [
     "Kind",
@@ -413,6 +489,7 @@ test("every word the services section adds has Korean", () => {
     "Bind mount",
     "Volume",
     "Database data directory",
+    "Database data directory not found",
     "Configuration directory",
     "Unit file",
     "Health check",

@@ -1247,6 +1247,7 @@ export const ko = {
   "Bind mount": "바인드 마운트",
   Volume: "볼륨",
   "Database data directory": "데이터베이스 데이터 디렉터리",
+  "Database data directory not found": "데이터베이스 데이터 디렉터리를 찾지 못했습니다",
   "Configuration directory": "설정 디렉터리",
   "Unit file": "유닛 파일",
   "Health check": "상태 점검",

@@ -540,6 +540,7 @@ Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT
    {"name": "mysql.service", "kind": "unit", "state": "active", "sub": "running",
     "containerId": "", "image": "",
     "statefulCandidate": "yes", "statefulReason": "database-data-directory, logs-directory",
+    "database": "mysqld", "databaseDataUnknown": false,
     "dataPaths": [{"path": "/var/lib/mysql", "signal": "database-data-directory"},
                   {"path": "/var/log/mysql", "signal": "logs-directory"}],
     "configPaths": [{"path": "/etc/mysql", "signal": "configuration-directory"}],
@@ -559,12 +560,15 @@ Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT
 | What the report says of a service | Candidate | `statefulReason` |
 |---|---|---|
 | one or more data paths | `yes` | the distinct signals behind them, `"state-directory, bind-mount"` |
+| `database` is set and no path carries `database-data-directory` | `yes` | the signals found, plus `database-data-unknown` |
 | `dataPaths` is `[]`: it was looked at and writes nothing | `no` | `""` |
 | `dataPaths` is null with `unreadable` set | `unknown` | `properties` or `mounts`, the agent's own reason |
 | `dataPaths` is null with no reason, in a report that carries discovery | not listed | — |
 | the report carries no discovery at all | `unknown` | `agent-update` |
 | a confirmed service this report does not carry at all | `unknown` | `missing`, with `missing: true` |
 | a confirmed service this report lists and no longer describes | `unknown` | `truncated` or `not-described`, with `missing: false` |
+
+**A service that runs a database holds data wherever that data is.** `database` is the database program the agent found running under the service, from `serviceDatabasePrograms` in the contract, and is `""` where none runs. The packaged `mysqld`, `mariadbd` and `redis-server` are started from their own config file with no path on the command line, so nothing discovers their data directory and the paths that *were* found — a configuration directory, a log directory, the runtime's own volume — are not it. Deriving `no` from that would tell an operator this node holds nothing to protect, which is the one mistake this model exists to avoid, so such a service is `yes` with `database-data-unknown` in its reason and `databaseDataUnknown: true`, and the console asks the operator to fill in `operatorDataPaths`. Nothing guesses a default path and no config file is read: a guessed path would read exactly like a discovered one. A database whose `unreadable` reason is set is `yes` for the same reason, and keeps the reason beside the verdict. An agent older than service discovery sends no `database`, and its services stay `unknown` with `agent-update`.
 
 `state` is `active`, `failed`, `inactive`, `absent`, or `unknown` for a container a runtime listed without saying whether it runs. A container is never `inactive` for want of being spoken for.
 

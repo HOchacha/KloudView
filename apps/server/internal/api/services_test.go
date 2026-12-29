@@ -877,3 +877,119 @@ func TestConfirmingAServiceNeverCallsAListedOneMissing(t *testing.T) {
 		t.Fatalf("state = %q, want active: it is still running, only what it holds is unknown", confirmed.State)
 	}
 }
+
+// Rows for the one service a verdict derived from paths alone gets wrong: a
+// packaged database, configured from its own file and started with no path in
+// argv, so the agent found the program and no directory for it.
+const (
+	// Debian's mysqld under systemd: looked at, no path, and a database.
+	packagedMysqlRow = `{"name":"mysqld.service","load":"loaded","active":"active","sub":"running","kind":"unit",` +
+		`"database":"mysqld","dataPaths":[],"configPaths":[{"path":"/etc/mysql","signal":"configuration-directory"}]}`
+	// The same in a container, whose only mount is the runtime's own volume.
+	packagedMongoRow = `{"name":"mongo","load":"","active":"active","sub":"running","kind":"container","containerId":"abc999","image":"mongo:7",` +
+		`"database":"mongod","dataPaths":[{"path":"mongodata","signal":"volume"}]}`
+	// A container whose mounts the runtime would not list, running a database.
+	lockedRedisRow = `{"name":"redis-locked","active":"active","sub":"running","kind":"container","containerId":"def111",` +
+		`"database":"redis-server","dataPaths":null,"unreadable":"mounts"}`
+)
+
+// The question this page exists to answer is which services hold data, and a
+// database is the answer it must never get wrong. A packaged mysqld names no
+// data directory on its command line, so nothing discovered one: the service
+// still holds data, and the verdict says so with a reason an operator can act
+// on rather than reading as a service that writes nothing.
+func TestADatabaseWithNoDataDirectoryHoldsDataAndSaysTheDirectoryIsUnknown(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(packagedMysqlRow, packagedMongoRow, lockedRedisRow, sshRow, mysqlRow)
+	list := f.services()
+
+	for _, want := range []struct{ service, database, reason string }{
+		{"mysqld.service", "mysqld", reasonDatabaseDataUnknown},
+		// The volume it is mounted on is still reported, and the reason carries
+		// both: something was found, and it is not the database's directory.
+		{"mongo", "mongod", "volume, " + reasonDatabaseDataUnknown},
+		// Nothing could be read of this one at all, and it is still a database.
+		{"redis-locked", "redis-server", reasonDatabaseDataUnknown},
+	} {
+		service, ok := list.byName(want.service)
+		if !ok {
+			t.Fatalf("%s is not listed: %+v", want.service, list.Items)
+		}
+		if service.StatefulCandidate != domain.StatefulYes {
+			t.Errorf("%s = %q, want yes: a database holds data wherever that data is", want.service, service.StatefulCandidate)
+		}
+		if service.StatefulReason != want.reason {
+			t.Errorf("%s is yes because %q, want %q", want.service, service.StatefulReason, want.reason)
+		}
+		if service.Database != want.database || !service.DatabaseDataUnknown {
+			t.Errorf("%s database = %q (unknown directory %v), want %q and true", want.service, service.Database, service.DatabaseDataUnknown, want.database)
+		}
+	}
+	// A container the runtime would not describe still says so, beside the
+	// verdict the database settles.
+	if locked, _ := list.byName("redis-locked"); locked.Unreadable != "mounts" {
+		t.Errorf("the unreadable reason was dropped once the database settled the verdict: %+v", locked)
+	}
+	// A database whose directory is on its command line is unchanged: the
+	// directory is the answer, and nothing says it is unknown.
+	mysql, _ := list.byName("mysql.service")
+	if mysql.StatefulReason != "database-data-directory, logs-directory" || mysql.DatabaseDataUnknown {
+		t.Errorf("a database with its directory = %q (unknown %v)", mysql.StatefulReason, mysql.DatabaseDataUnknown)
+	}
+	// And a service that is not a database and writes nothing is still "no":
+	// this is a verdict about databases, not a verdict about everything.
+	if ssh, _ := list.byName("ssh.service"); ssh.StatefulCandidate != domain.StatefulNo || ssh.Database != "" || ssh.DatabaseDataUnknown {
+		t.Errorf("ssh = %q, database %q: a service that writes nothing is no", ssh.StatefulCandidate, ssh.Database)
+	}
+}
+
+// The verdict an operator filters on is the one the fleet list matches, so a
+// database with no directory is in the list of what holds data.
+func TestADatabaseWithNoDataDirectoryIsInTheStatefulFilter(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(packagedMysqlRow, sshRow)
+	stateful := f.fleet("admin", "?stateful=yes")
+	if len(stateful.Items) != 1 || stateful.Items[0].Name != "mysqld.service" {
+		t.Fatalf("the stateful list is %+v, want the database alone", stateful.Items)
+	}
+	if none := f.fleet("admin", "?stateful=no"); len(none.Items) != 1 || none.Items[0].Name != "ssh.service" {
+		t.Fatalf("the no list is %+v, want ssh alone", none.Items)
+	}
+}
+
+// Every database the contract names is one this server reads as holding data.
+// A program it does not know is a database reported as writing nothing, which
+// is the one mistake this model exists to avoid, so the list is held to the
+// contract rather than to this file.
+func TestEveryDatabaseTheContractNamesHoldsData(t *testing.T) {
+	contract := loadContract(t)
+	if len(contract.DatabasePrograms) == 0 {
+		t.Fatal("the contract names no database programs")
+	}
+	for _, program := range contract.DatabasePrograms {
+		f := newServiceModelFixture(t)
+		f.report(`{"name":"` + program + `.service","load":"loaded","active":"active","sub":"running","kind":"unit",` +
+			`"database":"` + program + `","dataPaths":[]}`)
+		service, ok := f.services().byName(program + ".service")
+		if !ok || service.StatefulCandidate != domain.StatefulYes || !service.DatabaseDataUnknown {
+			t.Errorf("%s = %q (unknown directory %v), want yes", program, service.StatefulCandidate, service.DatabaseDataUnknown)
+		}
+	}
+}
+
+// An agent older than service discovery sends no database field and no paths.
+// Its services stay unknown with the reason that says to update the agent: a
+// yes invented here would be a verdict nothing read.
+func TestAnOlderAgentIsUnaffectedByTheDatabaseVerdict(t *testing.T) {
+	f := newServiceModelFixture(t)
+	old := f.enrol("node-03", `["inventory"]`)
+	f.reportAs(old, `{"name":"mysqld.service","load":"loaded","active":"active","sub":"running"}`)
+	list := f.servicesOf(old.Agent.NodeID)
+	service, ok := list.byName("mysqld.service")
+	if !ok || service.StatefulCandidate != domain.StatefulUnknown || service.StatefulReason != reasonAgentUpdate {
+		t.Fatalf("an older agent's database = %q because %q, want unknown and %q", service.StatefulCandidate, service.StatefulReason, reasonAgentUpdate)
+	}
+	if service.Database != "" || service.DatabaseDataUnknown {
+		t.Errorf("an older agent's service claims a database: %+v", service)
+	}
+}

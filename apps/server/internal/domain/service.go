@@ -146,11 +146,21 @@ type NodeService struct {
 	// "this service holds data".
 	StatefulCandidate StatefulCandidate `json:"statefulCandidate"`
 	StatefulReason    string            `json:"statefulReason"`
-	DataPaths         []ServicePath     `json:"dataPaths"`
-	ConfigPaths       []ServicePath     `json:"configPaths"`
-	DependsOn         []string          `json:"dependsOn"`
-	NeedsMounts       []string          `json:"needsMounts"`
-	ListenPort        int               `json:"listenPort"`
+	// Database is the database program the agent found running under this
+	// service, from serviceDatabasePrograms in the contract, and is empty where
+	// none runs. DatabaseDataUnknown is one whose data directory nothing found:
+	// the packages start mysqld, mariadbd and redis-server from their own
+	// config file with no path in argv. It is derived beside the verdict rather
+	// than stored, and it is why that verdict is yes with paths that are not
+	// the data: a service running a database holds data wherever that data is,
+	// and the operator is the one who can say where.
+	Database            string        `json:"database"`
+	DatabaseDataUnknown bool          `json:"databaseDataUnknown"`
+	DataPaths           []ServicePath `json:"dataPaths"`
+	ConfigPaths         []ServicePath `json:"configPaths"`
+	DependsOn           []string      `json:"dependsOn"`
+	NeedsMounts         []string      `json:"needsMounts"`
+	ListenPort          int           `json:"listenPort"`
 	// Unreadable says why detail is missing, from serviceUnreadableReasons:
 	// "properties" or "mounts". It reads as unreadable, never as absent.
 	Unreadable string `json:"unreadable"`

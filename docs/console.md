@@ -79,7 +79,11 @@ four tabs:
   and processes do not. When the agent is older than service discovery, or its
   report is stale or unreadable, the tab says which of those it is and falls back
   to the node's last unit list rather than drawing an empty table — only a report
-  that answered says the node runs nothing
+  that answered says the node runs nothing. A service running a database whose
+  data directory nothing found reads as holding data, with "database data
+  directory not found" and the program's name under the verdict: the packages
+  start mysqld, mariadbd and redis-server with no path on the command line, and
+  the operator is the one who can fill it in
 
 **Utilization** — capacity-aware usage: headroom, idle and saturated nodes,
 rightsizing candidates, and a linear-regression capacity forecast. The *Workloads*

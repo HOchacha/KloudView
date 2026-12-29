@@ -100,6 +100,16 @@ type Service struct {
 	ContainerID string `json:"containerId,omitempty"`
 	Image       string `json:"image,omitempty"`
 
+	// Database is the database program running under this service, from
+	// databaseProcesses, and is reported whether or not a data directory was
+	// found for it. A packaged mysqld, mariadbd or redis-server is configured
+	// from its own file and started with no path in argv, so its directory is
+	// unknown and the service still holds data: the server reads a database
+	// with no database-data-directory path as "holds data, nobody said where"
+	// rather than as a service that writes nothing. Absent from an agent older
+	// than this, whose services carry no verdict of their own anyway.
+	Database string `json:"database,omitempty"`
+
 	// DataPaths and ConfigPaths carry no omitempty, like Host.Unreadable: nil
 	// means the agent did not look, which is an older agent, a unit whose
 	// properties would not read, or a unit discovery passes over; [] means it
@@ -223,49 +233,71 @@ func discoverServices(run commandRunner, procs []Process, running []Container) (
 		named[unit.Name] = true
 	}
 	services := append(units, containerServices(run, running, named)...)
-	attachDatabaseDirectories(services, procs)
+	attachDatabases(services, procs)
 	return services, truncated
 }
 
-// databaseProcesses are the processes whose data directory is worth reading
-// from how they were started, and databaseDataFlags the flags that name it.
-// Only the value of one of these flags is ever copied. The rest of a command
-// line is where a --requirepass or a connection string lives, and never
-// looking at it is what keeps one out of the report.
+// databaseProcesses are the processes a packaged database runs as, and
+// databaseDataFlags the flags that name its data directory. Only the value of
+// one of these flags is ever copied. The rest of a command line is where a
+// --requirepass or a connection string lives, and never looking at it is what
+// keeps one out of the report. The two lists are the contract's
+// serviceDatabasePrograms and serviceDatabaseDataFlags.
+//
+// A program missing from the first list is a database that reads as holding no
+// data, so it holds every name the packages use: postgres and the postmaster
+// symlink Red Hat still ships, mysqld and mariadbd, redis-server and the
+// valkey fork, and mongod.
 var (
 	databaseProcesses = map[string]bool{
-		"postgres": true, "mysqld": true, "mariadbd": true, "redis-server": true,
+		"postgres": true, "postmaster": true, "mysqld": true, "mariadbd": true,
+		"redis-server": true, "valkey-server": true, "mongod": true,
 	}
 	databaseDataFlags = map[string]bool{
 		"-D": true, "--datadir": true, "--data-dir": true, "--dir": true,
+		"--pgdata": true, "--dbpath": true,
 	}
 )
 
-// attachDatabaseDirectories ties each database's data directory to the
-// service it belongs to. Collect's process table already carries the unit or
-// container a process runs under, read from its cgroup, so this needs no new
-// scan of /proc and no second guess at who owns what.
-func attachDatabaseDirectories(services []Service, procs []Process) {
+// attachDatabases marks each service that runs a database and ties the data
+// directory to it where its arguments name one. Collect's process table
+// already carries the unit or container a process runs under, read from its
+// cgroup, so this needs no new scan of /proc and no second guess at who owns
+// what.
+//
+// The mark is set whether or not a directory was found, because the packages
+// start mysqld, mariadbd and redis-server from a config file with no path in
+// argv: "a database runs here and nothing said where its data is" is the fact
+// an operator has to see, and it is the one a verdict derived from paths alone
+// cannot express. Nothing guesses a default path: a guessed path would read
+// exactly like a discovered one.
+func attachDatabases(services []Service, procs []Process) {
 	for _, process := range procs {
 		if !databaseProcesses[process.Name] {
 			continue
 		}
-		value, found := databaseDataDirectory(process.Args)
-		if !found {
-			continue
-		}
-		// A relative value is not a path on this host, and reporting one would
-		// send an operator somewhere that does not exist.
-		directory, absolute := resolvePath(value, "")
-		if !absolute {
-			continue
-		}
+		directory, found := databaseDirectory(process.Args)
 		for i := range services {
-			if attributable(services[i], process) {
+			if !attributable(services[i], process) || !described(services[i]) {
+				continue
+			}
+			services[i].Database = process.Name
+			if found {
 				addDataPath(&services[i], ServicePath{Path: directory, Signal: SignalDatabaseDataDirectory})
 			}
 		}
 	}
+}
+
+// databaseDirectory is the data directory a database was started with, as a
+// path on this host. A relative value is not one, and reporting it would send
+// an operator somewhere that does not exist.
+func databaseDirectory(args []string) (string, bool) {
+	value, found := databaseDataDirectory(args)
+	if !found {
+		return "", false
+	}
+	return resolvePath(value, "")
 }
 
 // databaseDataDirectory reads a data directory out of a process's arguments,
@@ -300,13 +332,18 @@ func attributable(service Service, process Process) bool {
 	return false
 }
 
-// addDataPath adds a path to a service discovery already looked at, whether
-// it read everything or said why it could not. A unit the filter passed over
-// keeps its nil list: one directory found from a process does not make a
-// boot-time task a service worth recovering, and claiming it does would say
-// the rest of its paths were looked for.
+// described says discovery looked at this service, whether it read everything
+// or said why it could not. A unit the filter passed over keeps its nil list:
+// one directory or one database process found from the process table does not
+// make a boot-time task a service worth recovering, and claiming it does would
+// say the rest of its paths were looked for.
+func described(service Service) bool {
+	return service.DataPaths != nil || service.Unreadable != ""
+}
+
+// addDataPath adds a path to a service discovery already looked at.
 func addDataPath(service *Service, found ServicePath) {
-	if service.DataPaths == nil && service.Unreadable == "" {
+	if !described(*service) {
 		return
 	}
 	if slices.ContainsFunc(service.DataPaths, func(existing ServicePath) bool { return existing.Path == found.Path }) {

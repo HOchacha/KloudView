@@ -17,6 +17,7 @@ type agentContract struct {
 	LogCaptureSources    []string `json:"logCaptureSources"`
 	LogCapturePriorities []string `json:"logCapturePriorities"`
 	TerminalMessages     []string `json:"terminalMessageTypes"`
+	DatabasePrograms     []string `json:"serviceDatabasePrograms"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
