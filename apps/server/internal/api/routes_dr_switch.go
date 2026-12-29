@@ -53,4 +53,12 @@ func (s *Server) registerDRSwitchRoutes(mux *http.ServeMux) {
 		s.require("protection-groups", trafficSwitchAction, http.HandlerFunc(s.switchTraffic)))
 	mux.Handle("POST /api/v1/protection-groups/{id}/traffic-switch/observe",
 		s.require("protection-groups", trafficSwitchAction, http.HandlerFunc(s.observeTrafficSwitch)))
+
+	// Proving from outside a node that its service answers, which is what a
+	// listening socket reported by the node's own agent never was.
+	mux.Handle("GET /api/v1/service-checks", s.require("protection-groups", "read", http.HandlerFunc(s.listServiceChecks)))
+	mux.Handle("POST /api/v1/service-checks", s.require("protection-groups", "update", http.HandlerFunc(s.createServiceCheck)))
+	mux.Handle("PUT /api/v1/service-checks/{id}", s.require("protection-groups", "update", http.HandlerFunc(s.updateServiceCheck)))
+	mux.Handle("DELETE /api/v1/service-checks/{id}", s.require("protection-groups", "update", http.HandlerFunc(s.deleteServiceCheck)))
+	mux.Handle("POST /api/v1/service-checks/{id}/run", s.require("protection-groups", "read", http.HandlerFunc(s.runServiceCheck)))
 }

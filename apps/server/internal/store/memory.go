@@ -84,7 +84,12 @@ type Memory struct {
 	// at every read site.
 	trafficSwitches map[string]domain.TrafficSwitch
 	trafficAttempts map[string]domain.TrafficSwitchAttempt
-	pendingMetrics  []domain.MetricSample
+	// serviceChecks is how each service can be proved to answer from outside
+	// its node, by check id. See service_checks.go. It is created on the
+	// first write rather than at start-up, so a state document written before
+	// this existed restores without one.
+	serviceChecks  map[string]domain.ServiceCheck
+	pendingMetrics []domain.MetricSample
 	// pendingMetricsBase is how many samples have ever left the front of the
 	// queue, written or dropped: the position of pendingMetrics[0] in the
 	// stream of every sample added.
@@ -241,6 +246,7 @@ func (s *Memory) forgetNodeLocked(id string) {
 			delete(s.serviceDecisions, key)
 		}
 	}
+	s.forgetNodeChecksLocked(id)
 }
 
 // How long a stopped VM or container stays queryable. Each is a named,
