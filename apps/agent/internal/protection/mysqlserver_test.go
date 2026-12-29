@@ -1048,9 +1048,10 @@ func nullableSeconds(value *int64) string {
 // each other, so the end-to-end proof is in two steps with one artifact
 // between them: this test produces the evidence, and
 // tools/readiness-verdict reads it and prints the verdict. Run with
-// KLOUDVIEW_TEST_REPORT_DIR set to where the reports should be written; it
-// writes nothing and asserts the same things without it, so the ordinary
-// suite is not made to depend on a directory.
+// KLOUDVIEW_TEST_REPORT_DIR set to where the reports should be written,
+// which is created if it is not there; it writes nothing and asserts the same
+// things without it, so the ordinary suite is not made to depend on a
+// directory.
 //
 // What it asserts either way is the fact the verdict turns on: that stopping
 // a replica changes the evidence from a connected receiver to a stopped one,
@@ -1133,6 +1134,13 @@ func (p *mysqlPair) reportOf(t *testing.T, server *mysqlServer, node, label stri
 		}
 	}
 	if dir := os.Getenv("KLOUDVIEW_TEST_REPORT_DIR"); dir != "" {
+		// Make the directory rather than requiring it. Naming one that does
+		// not exist yet is the obvious way to run this, and failing on it
+		// made the whole end-to-end proof read as a product failure on both
+		// engines when nothing was wrong but a missing mkdir.
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("make the report directory: %v", err)
+		}
 		path := filepath.Join(dir, p.flavour.engine+"-"+label+"-"+node+".json")
 		if err := os.WriteFile(path, raw, 0o644); err != nil {
 			t.Fatalf("write the report: %v", err)
