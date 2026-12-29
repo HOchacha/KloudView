@@ -143,10 +143,15 @@ func (e mysqlError) Error() string {
 }
 
 // mysqlRefusal is this client declining to continue, as opposed to the
-// server refusing it. Every one of them is a decision recorded in code:
-// an authentication method that would need a credential, or an answer this
-// client will not read.
-type mysqlRefusal struct{ detail string }
+// server refusing it. Every one of them is a decision recorded in code: an
+// authentication method that would need a credential, or an answer this
+// client will not read. Reason is the UnreadableReason it is reported under,
+// carried on the error rather than worked out from its words, so the two
+// cannot drift apart.
+type mysqlRefusal struct {
+	reason string
+	detail string
+}
 
 func (e mysqlRefusal) Error() string { return e.detail }
 
@@ -198,7 +203,7 @@ func (c *mysqlConn) readPacket() ([]byte, error) {
 	}
 	length := int(header[0]) | int(header[1])<<8 | int(header[2])<<16
 	if header[3] != c.sequence {
-		return nil, mysqlRefusal{fmt.Sprintf("the server answered with packet %d where %d was expected", header[3], c.sequence)}
+		return nil, mysqlRefusal{ReasonMalformed, fmt.Sprintf("the server answered with packet %d where %d was expected", header[3], c.sequence)}
 	}
 	c.sequence++
 	if length > maxMySQLPacket {
@@ -211,13 +216,13 @@ func (c *mysqlConn) readPacket() ([]byte, error) {
 	return payload, nil
 }
 
-var errMySQLTooLarge = mysqlRefusal{"the server's answer is over the size this agent reads"}
+var errMySQLTooLarge = mysqlRefusal{ReasonTooLarge, "the server's answer is over the size this agent reads"}
 
 // writePacket sends one payload. Nothing this agent sends is near the split:
 // the longest is a COM_QUERY holding a statement written in this package.
 func (c *mysqlConn) writePacket(payload []byte) error {
 	if len(payload) >= 0xFFFFFF {
-		return mysqlRefusal{"this agent does not send a packet that would have to be split"}
+		return mysqlRefusal{ReasonMalformed, "this agent does not send a packet that would have to be split"}
 	}
 	header := [4]byte{byte(len(payload)), byte(len(payload) >> 8), byte(len(payload) >> 16), c.sequence}
 	c.sequence++
@@ -255,46 +260,46 @@ func (c *mysqlConn) readGreeting(packet []byte) (string, error) {
 	reader := &byteReader{data: packet}
 	version, ok := reader.byteAt()
 	if !ok || version != 10 {
-		return "", mysqlRefusal{"the server does not speak a client protocol this agent reads"}
+		return "", mysqlRefusal{ReasonMalformed, "the server does not speak a client protocol this agent reads"}
 	}
 	banner, ok := reader.nullString()
 	if !ok {
-		return "", mysqlRefusal{"the server's greeting ended early"}
+		return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 	}
 	c.serverVersion = clipName(banner)
 	if !reader.skip(4) { // connection id
-		return "", mysqlRefusal{"the server's greeting ended early"}
+		return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 	}
 	if !reader.skip(8) { // auth-plugin-data-part-1, unused: no response needs a scramble
-		return "", mysqlRefusal{"the server's greeting ended early"}
+		return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 	}
 	if !reader.skip(1) { // filler
-		return "", mysqlRefusal{"the server's greeting ended early"}
+		return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 	}
 	lower, ok := reader.uint16()
 	if !ok {
-		return "", mysqlRefusal{"the server's greeting ended early"}
+		return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 	}
 	capabilities := uint32(lower)
 	plugin := authNative
 	if reader.remaining() > 0 {
 		if !reader.skip(1) { // character set
-			return "", mysqlRefusal{"the server's greeting ended early"}
+			return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 		}
 		if !reader.skip(2) { // status flags
-			return "", mysqlRefusal{"the server's greeting ended early"}
+			return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 		}
 		upper, ok := reader.uint16()
 		if !ok {
-			return "", mysqlRefusal{"the server's greeting ended early"}
+			return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 		}
 		capabilities |= uint32(upper) << 16
 		dataLength, ok := reader.byteAt()
 		if !ok {
-			return "", mysqlRefusal{"the server's greeting ended early"}
+			return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 		}
 		if !reader.skip(10) { // reserved
-			return "", mysqlRefusal{"the server's greeting ended early"}
+			return "", mysqlRefusal{ReasonMalformed, "the server's greeting ended early"}
 		}
 		// auth-plugin-data-part-2, which is a scramble no response here uses.
 		second := 13
@@ -310,7 +315,7 @@ func (c *mysqlConn) readGreeting(packet []byte) (string, error) {
 	}
 	c.capabilities = capabilities & clientCapabilities
 	if c.capabilities&capProtocol41 == 0 {
-		return "", mysqlRefusal{"the server does not offer the 4.1 client protocol this agent speaks"}
+		return "", mysqlRefusal{ReasonMalformed, "the server does not offer the 4.1 client protocol this agent speaks"}
 	}
 	return plugin, nil
 }
@@ -368,7 +373,7 @@ func (c *mysqlConn) finishAuthentication(username string) error {
 			return err
 		}
 		if len(packet) == 0 {
-			return mysqlRefusal{"the server answered the handshake with an empty packet"}
+			return mysqlRefusal{ReasonMalformed, "the server answered the handshake with an empty packet"}
 		}
 		switch packet[0] {
 		case packetOK:
@@ -381,7 +386,7 @@ func (c *mysqlConn) finishAuthentication(username string) error {
 			reader := &byteReader{data: packet[1:]}
 			plugin, ok := reader.nullString()
 			if !ok || plugin == "" {
-				return mysqlRefusal{"the server asked to authenticate by a method that needs a password"}
+				return mysqlRefusal{ReasonNotConfigured, "the server asked to authenticate by a method that needs a password"}
 			}
 			if err := c.answerSwitch(plugin, username); err != nil {
 				return err
@@ -391,10 +396,10 @@ func (c *mysqlConn) finishAuthentication(username string) error {
 				return err
 			}
 		default:
-			return mysqlRefusal{"the server answered the handshake with a packet this agent does not read"}
+			return mysqlRefusal{ReasonMalformed, "the server answered the handshake with a packet this agent does not read"}
 		}
 	}
-	return mysqlRefusal{"the server asked to authenticate more times than this agent answers"}
+	return mysqlRefusal{ReasonNotConfigured, "the server asked to authenticate more times than this agent answers"}
 }
 
 // answerSwitch replies to an authentication switch. The reply for a socket
@@ -412,9 +417,9 @@ func (c *mysqlConn) answerSwitch(plugin, username string) error {
 		// has no code to compute.
 		return c.writePacket(nil)
 	case authClearText, authSHA256:
-		return mysqlRefusal{fmt.Sprintf("the server asked for %s, which sends a password, and this agent holds none", plugin)}
+		return mysqlRefusal{ReasonNotConfigured, fmt.Sprintf("the server asked for %s, which sends a password, and this agent holds none", plugin)}
 	default:
-		return mysqlRefusal{fmt.Sprintf("the server asked for the %s authentication plugin, which this agent does not answer", clipName(plugin))}
+		return mysqlRefusal{ReasonNotConfigured, fmt.Sprintf("the server asked for the %s authentication plugin, which this agent does not answer", clipName(plugin))}
 	}
 }
 
@@ -424,15 +429,15 @@ func (c *mysqlConn) answerSwitch(plugin, username string) error {
 // account that has one can give.
 func (c *mysqlConn) answerAuthMore(packet []byte) error {
 	if len(packet) < 2 {
-		return mysqlRefusal{"the server asked for more authentication data and sent none"}
+		return mysqlRefusal{ReasonMalformed, "the server asked for more authentication data and sent none"}
 	}
 	switch packet[1] {
 	case sha2FastAuthSuccess:
 		return nil // the OK packet follows
 	case sha2FullAuthNeeded:
-		return mysqlRefusal{"the server asked for the account's password; grant the agent's account auth_socket (MySQL) or unix_socket (MariaDB), or give the account no password"}
+		return mysqlRefusal{ReasonNotConfigured, "the server asked for the account's password; grant the agent's account auth_socket (MySQL) or unix_socket (MariaDB), or give the account no password"}
 	default:
-		return mysqlRefusal{"the server asked for authentication data this agent does not send"}
+		return mysqlRefusal{ReasonNotConfigured, "the server asked for authentication data this agent does not send"}
 	}
 }
 
@@ -512,7 +517,7 @@ func (c *mysqlConn) query(ctx context.Context, sql string) (*resultSet, error) {
 		return nil, err
 	}
 	if len(first) == 0 {
-		return nil, mysqlRefusal{"the server answered a statement with an empty packet"}
+		return nil, mysqlRefusal{ReasonMalformed, "the server answered a statement with an empty packet"}
 	}
 	switch first[0] {
 	case packetERR:
@@ -526,11 +531,11 @@ func (c *mysqlConn) query(ctx context.Context, sql string) (*resultSet, error) {
 		// Unreachable: CLIENT_LOCAL_FILES is never negotiated, so the server
 		// may not ask. Refused rather than ignored, because a server that
 		// asks anyway is a server behaving in a way worth stopping for.
-		return nil, mysqlRefusal{"the server asked this agent to send it a file, which this agent never does"}
+		return nil, mysqlRefusal{ReasonMalformed, "the server asked this agent to send it a file, which this agent never does"}
 	}
 	columnCount, ok := readLengthEncodedInteger(&byteReader{data: first})
 	if !ok || columnCount == 0 || columnCount > 4096 {
-		return nil, mysqlRefusal{"the server answered with a column count this agent does not read"}
+		return nil, mysqlRefusal{ReasonMalformed, "the server answered with a column count this agent does not read"}
 	}
 	result := &resultSet{Columns: make([]string, 0, columnCount)}
 	read := len(first)
@@ -542,7 +547,7 @@ func (c *mysqlConn) query(ctx context.Context, sql string) (*resultSet, error) {
 		read += len(packet)
 		name, ok := columnName(packet)
 		if !ok {
-			return nil, mysqlRefusal{"the server described a column in a way this agent does not read"}
+			return nil, mysqlRefusal{ReasonMalformed, "the server described a column in a way this agent does not read"}
 		}
 		result.Columns = append(result.Columns, name)
 	}
@@ -556,7 +561,7 @@ func (c *mysqlConn) query(ctx context.Context, sql string) (*resultSet, error) {
 			return nil, err
 		}
 		if !endOfRows(packet) {
-			return nil, mysqlRefusal{"the server did not close its column list"}
+			return nil, mysqlRefusal{ReasonMalformed, "the server did not close its column list"}
 		}
 	}
 	for {
@@ -576,7 +581,7 @@ func (c *mysqlConn) query(ctx context.Context, sql string) (*resultSet, error) {
 		}
 		row, ok := readTextRow(packet, int(columnCount))
 		if !ok {
-			return nil, mysqlRefusal{"the server sent a row this agent does not read"}
+			return nil, mysqlRefusal{ReasonMalformed, "the server sent a row this agent does not read"}
 		}
 		result.Rows = append(result.Rows, row)
 	}
@@ -632,7 +637,7 @@ func readTextRow(packet []byte, columns int) ([]*string, bool) {
 // package reports.
 func (c *mysqlConn) decodeError(packet []byte) error {
 	if len(packet) < 3 {
-		return mysqlRefusal{"the server reported an error it did not describe"}
+		return mysqlRefusal{ReasonMalformed, "the server reported an error it did not describe"}
 	}
 	fail := mysqlError{Code: binary.LittleEndian.Uint16(packet[1:3])}
 	rest := packet[3:]

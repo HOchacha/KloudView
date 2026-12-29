@@ -125,13 +125,31 @@ const (
 	ReasonTooLarge      = "too-large"
 )
 
-// Database is one PostgreSQL cluster the declaration names. Cluster is nil
+// Database is one database server the declaration names. Cluster is nil
 // when the Observation says unreadable, and is never a zero value standing
 // in for one that could not be read.
 type Database struct {
 	Observation
+	// Engine is which database program this reading came from, one of
+	// DatabaseEngines. It is absent in a report from an agent older than
+	// MySQL support, which read only PostgreSQL, so an empty value reads as
+	// postgresql and the PostgreSQL reader leaves it empty for that reason:
+	// a report from a PostgreSQL cluster is the same bytes it has always
+	// been.
+	Engine  string   `json:"engine,omitempty"`
 	Cluster *Cluster `json:"cluster,omitempty"`
 }
+
+// DatabaseEngines are every value Database.Engine takes. An empty value is
+// postgresql and is not in this list, because the list is what a new agent
+// writes and the empty value is what an old one wrote.
+var DatabaseEngines = []string{"postgresql", "mysql", "mariadb"}
+
+const (
+	EnginePostgreSQL = "postgresql"
+	EngineMySQL      = "mysql"
+	EngineMariaDB    = "mariadb"
+)
 
 // Cluster is what a cluster says about itself. Role decides which of
 // Primary and Standby is set; exactly one of them is.
@@ -147,10 +165,37 @@ type Cluster struct {
 	ServerVersionNum int    `json:"serverVersionNum"`
 	// DatabaseName is the database that was connected to, and
 	// DatabaseSizeBytes is its size, not the cluster's.
-	DatabaseName      string   `json:"databaseName"`
-	DatabaseSizeBytes *int64   `json:"databaseSizeBytes,omitempty"`
-	Primary           *Primary `json:"primary,omitempty"`
-	Standby           *Standby `json:"standby,omitempty"`
+	DatabaseName      string `json:"databaseName"`
+	DatabaseSizeBytes *int64 `json:"databaseSizeBytes,omitempty"`
+	// Distribution is which build of the engine this is, in the server's own
+	// words: "MySQL Community Server - GPL", "mariadb.org binary
+	// distribution", "Percona Server". Empty from PostgreSQL, whose
+	// distribution is not a fact any rule turns on and which is left out to
+	// keep its report the bytes it has always been.
+	Distribution string `json:"distribution,omitempty"`
+	// DataDirectory is where the server itself says its data is. It settles
+	// the one question service discovery cannot: a packaged mysqld is started
+	// from a configuration file with no path in its command line, so the node
+	// reports a service that holds data and no directory it holds it in. Read
+	// from MySQL and MariaDB only; PostgreSQL would answer the same question
+	// through pg_read_all_settings and deliberately is not asked, so that a
+	// PostgreSQL report does not change at all in this release.
+	DataDirectory string `json:"dataDirectory,omitempty"`
+	// ReadOnly and SuperReadOnly are whether the server refuses writes.
+	// Reported by MySQL and MariaDB, where a replica is only as read-only as
+	// somebody remembered to make it: a replica that accepts writes has
+	// transactions its source does not, and a failover back loses them. Nil
+	// from PostgreSQL, where a standby refuses writes by being a standby.
+	ReadOnly      *bool `json:"readOnly,omitempty"`
+	SuperReadOnly *bool `json:"superReadOnly,omitempty"`
+	// Membership is Group Replication or Galera membership, where the server
+	// is in one. It sits here rather than under Primary or Standby because a
+	// member of either is replicating whatever its role says, and reading one
+	// as a server with no replication at all would report the opposite of the
+	// truth.
+	Membership *Membership `json:"membership,omitempty"`
+	Primary    *Primary    `json:"primary,omitempty"`
+	Standby    *Standby    `json:"standby,omitempty"`
 }
 
 // Cluster roles.
@@ -166,6 +211,129 @@ type Primary struct {
 	Standbys   []Replica `json:"standbys"`
 	Slots      []Slot    `json:"slots"`
 	Archive    Archive   `json:"archive"`
+	// BinaryLog is what Archive is on MySQL and MariaDB, and the two are
+	// reported apart because they are not the same thing. PostgreSQL's
+	// archiver pushes each segment somewhere else and counts its failures; a
+	// binary log is written where the data is and keeps no such count. A
+	// reader that took one for the other would report a point-in-time
+	// recovery that needs the disk the disaster takes.
+	BinaryLog *BinaryLog `json:"binaryLog,omitempty"`
+	// SemiSync is the only setting on these engines under which a source
+	// waits for a replica before telling a client the commit happened. Nil on
+	// PostgreSQL, where Replica.SyncState says the same thing per standby.
+	SemiSync *SemiSync `json:"semiSync,omitempty"`
+	// GTID is this server's own global transaction identifier state, which is
+	// what a replica's position is compared against.
+	GTID *GTID `json:"gtid,omitempty"`
+	// StandbysReason is why the list of connected replicas is not what this
+	// server would say, empty where it is. On MySQL and MariaDB the statement
+	// that names each replica needs a privilege this product refuses to ask
+	// for -- REPLICATION SLAVE lets an account stream the binary log, which is
+	// every row of every table -- so a least-privilege account is answered by
+	// a thinner reading or by none. Standbys being empty beside a reason is
+	// "nobody told us", and Standbys being empty with no reason is "this
+	// server has no replicas". Always empty on PostgreSQL, where pg_monitor
+	// answers the question outright.
+	StandbysReason string `json:"standbysReason,omitempty"`
+}
+
+// BinaryLog is the log that makes a point between copies reachable on MySQL
+// and MariaDB.
+//
+// Where it is kept is the question this struct cannot answer and must not
+// appear to. The files are on the server's own disk unless something copies
+// them elsewhere, and nothing here can see whether anything does. So the
+// figures below say how far back this server alone could replay to, and
+// whether a copy of that log survives the disaster is a question for the
+// backup evidence and the operator's declaration.
+type BinaryLog struct {
+	// Enabled is log_bin. Off means there is no point between copies to go
+	// back to at all: a deletion can only be undone as far as the newest
+	// backup.
+	Enabled bool `json:"enabled"`
+	// Format is ROW, STATEMENT or MIXED. MySQL 8.4 has only ROW; MariaDB
+	// still offers all three, and a STATEMENT log cannot always be replayed
+	// into the same result it first produced.
+	Format string `json:"format,omitempty"`
+	// RowImage is FULL, MINIMAL or NOBLOB. A MINIMAL image records only the
+	// columns a statement changed, which is enough to replay the change and
+	// not enough to read a deleted row back out of.
+	RowImage string `json:"rowImage,omitempty"`
+	// ExpireSeconds is how long the server keeps a file before purging it.
+	// Zero is a figure and not an absence -- it means "keep them forever" --
+	// so Expires says which of the two this is.
+	ExpireSeconds int64 `json:"expireSeconds"`
+	Expires       bool  `json:"expires"`
+	// Files, TotalBytes and OldestFile are what the server still holds.
+	// OldestFile is as far back as this server alone could replay to.
+	Files           int    `json:"files"`
+	TotalBytes      *int64 `json:"totalBytes,omitempty"`
+	OldestFile      string `json:"oldestFile,omitempty"`
+	CurrentFile     string `json:"currentFile,omitempty"`
+	CurrentPosition *int64 `json:"currentPosition,omitempty"`
+	// SyncBinlog and InnodbFlushLogAtTrxCommit are what the server promises
+	// about a commit it has already acknowledged. Only one and one mean an
+	// acknowledged commit survives the host losing power; anything else means
+	// some acknowledged commits go with the machine, which is a recovery
+	// point objective the server chose and nobody declared.
+	SyncBinlog                *int64 `json:"syncBinlog,omitempty"`
+	InnodbFlushLogAtTrxCommit *int64 `json:"innodbFlushLogAtTrxCommit,omitempty"`
+}
+
+// SemiSync is semi-synchronous replication as the source sees it.
+//
+// It is the only arrangement on these engines that could promise no data
+// loss, and it promises it only while every field below holds at once. The
+// one that catches people is Status: when the timeout elapses with no
+// replica answering, the source falls back to asynchronous replication on
+// its own, writes a line in its error log, and goes on accepting commits.
+// Nothing tells the application, and nothing tells a monitoring system that
+// reads only whether semi-synchronous replication is enabled.
+type SemiSync struct {
+	// Enabled is rpl_semi_sync_source_enabled, or the _master_ spelling on
+	// MariaDB and on MySQL before 8.0.26.
+	Enabled bool `json:"enabled"`
+	// Status is whether the source is waiting for acknowledgements right now.
+	Status bool `json:"status"`
+	// WaitPoint is AFTER_SYNC or AFTER_COMMIT. Only AFTER_SYNC withholds a
+	// commit from other clients until a replica has it; under AFTER_COMMIT
+	// another client can read a transaction that a failover would still lose.
+	// MariaDB has no such setting and commits after the wait, which is
+	// AFTER_SYNC in effect; it is reported as empty rather than as a value
+	// the server did not give.
+	WaitPoint string `json:"waitPoint,omitempty"`
+	// TimeoutMS is how long the source waits before giving up on a replica
+	// and continuing without one.
+	TimeoutMS *int64 `json:"timeoutMs,omitempty"`
+	// WaitNoReplica says the source keeps waiting when no replica is
+	// connected at all. With it off, the last replica disconnecting turns
+	// synchronous replication into asynchronous replication and says nothing.
+	WaitNoReplica *bool `json:"waitNoReplica,omitempty"`
+	// Clients is how many replicas the source counts as semi-synchronous,
+	// which is not the same as how many are connected.
+	Clients *int64 `json:"clients,omitempty"`
+}
+
+// GTID is global transaction identifier state.
+//
+// MySQL has a gtid_mode that can be off, and a server with it off can only
+// be followed by a file name and a byte offset, which no second source can
+// be repointed at. MariaDB always carries identifiers and has no such
+// setting. Known says whether the server has the setting at all, so "off"
+// and "this engine has no such thing" are not the same answer.
+type GTID struct {
+	Known bool   `json:"known"`
+	Mode  string `json:"mode,omitempty"`
+	// Set is the identifiers themselves, as the server writes them. It is
+	// clipped: a server that has followed many sources has an unbounded set,
+	// and the whole of it is not what any verdict turns on.
+	Set          string `json:"set,omitempty"`
+	SetTruncated bool   `json:"setTruncated,omitempty"`
+	// Transactions is how many transactions Set names, counted before it was
+	// clipped. It is the one figure here that means the same thing on both
+	// engines and that two of these can be subtracted from one another. Nil
+	// where the set would not parse, never 0.
+	Transactions *int64 `json:"transactions,omitempty"`
 }
 
 // Replica is one connected standby as the primary sees it. The byte
@@ -175,6 +343,14 @@ type Primary struct {
 // anything, never 0.
 type Replica struct {
 	ApplicationName string `json:"applicationName"`
+	// Identifier is the replica's own identity as the source reports it:
+	// Replica_UUID on MySQL, the server id on MariaDB. It is what ties a
+	// source's view of a replica to that replica's own report, because MySQL
+	// and MariaDB have nothing an operator can set to the name this product
+	// knows the source by, the way application_name is set in a PostgreSQL
+	// standby's primary_conninfo. Empty on PostgreSQL, where
+	// ApplicationName does that job.
+	Identifier string `json:"identifier,omitempty"`
 	// ClientAddress is the address the standby connected from, empty for
 	// one connected over a local socket.
 	ClientAddress     string     `json:"clientAddress,omitempty"`
@@ -258,6 +434,120 @@ type Standby struct {
 	LastTransactionReplayAt    *time.Time `json:"lastTransactionReplayAt,omitempty"`
 	LastTransactionReplayAgeMS *int64     `json:"lastTransactionReplayAgeMs,omitempty"`
 	Upstream                   Upstream   `json:"upstream"`
+	// Applier is a MySQL or MariaDB replica's own view of how far behind it
+	// is, which is what the LSN fields above are on PostgreSQL. Nil on
+	// PostgreSQL.
+	Applier *Applier `json:"applier,omitempty"`
+}
+
+// Applier is a MySQL or MariaDB replica's own view of how far behind it is.
+//
+// The reading everybody reaches for is SecondsBehind, and it is the figure
+// most likely to mislead a reader in this whole report. What it can and
+// cannot prove is written on the field itself, and the reason the positions
+// and the identifier sets are beside it is that none of them is enough
+// alone.
+type Applier struct {
+	// SourceIdentifier is the server this replica believes it is following:
+	// Source_UUID on MySQL, Source_Server_Id on MariaDB. A replica following
+	// a server that is not the one this group declares is a copy of
+	// something else, and no amount of lag would show that.
+	SourceIdentifier string `json:"sourceIdentifier,omitempty"`
+	// IOThread and SQLThread are the server's own words for whether each
+	// thread is running: Yes, No, or Connecting. They are kept as the words
+	// they are because Connecting is neither of the other two: a replica that
+	// is retrying is not cut off for good and is not receiving either.
+	IOThread  string `json:"ioThread,omitempty"`
+	SQLThread string `json:"sqlThread,omitempty"`
+	// ReadFile and ReadPosition are how far this replica has read from the
+	// source's binary log; AppliedFile and AppliedPosition how far it has
+	// applied. Both pairs are in the source's own coordinates, so they can be
+	// subtracted from one another only while the file names agree.
+	ReadFile        string `json:"readFile,omitempty"`
+	ReadPosition    *int64 `json:"readPosition,omitempty"`
+	AppliedFile     string `json:"appliedFile,omitempty"`
+	AppliedPosition *int64 `json:"appliedPosition,omitempty"`
+	// Received is every transaction this replica has taken from its source,
+	// and Applied every one it has run. PendingTransactions is how many are
+	// in the first and not the second, which is the only figure here that
+	// means the same thing on both engines and across a change of source.
+	// Nil, never 0, where either set was absent or would not parse.
+	Received            *GTID  `json:"received,omitempty"`
+	Applied             *GTID  `json:"applied,omitempty"`
+	PendingTransactions *int64 `json:"pendingTransactions,omitempty"`
+	// SecondsBehind is Seconds_Behind_Source exactly as the server gives it,
+	// and nil for NULL, which is a different answer from 0.
+	//
+	// What it proves: that the transaction this replica applied last was
+	// written on its source about this long ago, by the replica's own clock
+	// against a timestamp its source wrote.
+	//
+	// What it does not prove, which is most of what people read into it:
+	//
+	//   - It is measured against what this replica has received, not against
+	//     what the source has written. A replica whose receiving thread has
+	//     fallen behind applies what little it has promptly and reports a
+	//     small figure while being far behind its source.
+	//   - NULL where either thread is not running. A replica that stopped an
+	//     hour ago reports no figure at all rather than a large one.
+	//   - 0 on an idle source, which is right, and 0 the moment a stopped
+	//     applier is started again before it has applied anything, which is
+	//     not.
+	//   - On a deliberately delayed replica it counts the delay, so a replica
+	//     working perfectly reports its whole delay as lag.
+	//   - It is the replica's clock minus a timestamp from the source's
+	//     clock, so two hosts whose clocks disagree move it by the
+	//     difference.
+	//
+	// So it is reported, and nothing in a verdict places a recovery point
+	// from it alone.
+	SecondsBehind *int64 `json:"secondsBehind,omitempty"`
+	// DelaySeconds is SOURCE_DELAY: a replica told to stay this far behind
+	// its source on purpose. It is the one kind of replica that stands
+	// between a deletion and the data, for as long as the delay lasts.
+	DelaySeconds int64 `json:"delaySeconds"`
+	// RemainingDelaySeconds is how much of the delay is left on a transaction
+	// the replica is holding back right now, and nil when it is holding none.
+	RemainingDelaySeconds *int64 `json:"remainingDelaySeconds,omitempty"`
+	// The replica's own words about why a thread stopped, with the numbers
+	// the server gave. An applier stopped on an error stays stopped until
+	// somebody acts, whatever its positions say.
+	LastIOErrorNumber  int64  `json:"lastIoErrorNumber,omitempty"`
+	LastIOError        string `json:"lastIoError,omitempty"`
+	LastSQLErrorNumber int64  `json:"lastSqlErrorNumber,omitempty"`
+	LastSQLError       string `json:"lastSqlError,omitempty"`
+	// AutoPosition says this replica follows identifiers rather than a file
+	// name and an offset, which is what lets it be pointed at another source
+	// without being rebuilt.
+	AutoPosition bool `json:"autoPosition,omitempty"`
+	// SemiSync is whether this replica acknowledges a transaction before its
+	// source commits, as the replica itself reports it.
+	SemiSync *bool `json:"semiSync,omitempty"`
+}
+
+// Membership is Group Replication or Galera membership.
+//
+// A member of either is replicating whether or not it has a replica thread,
+// so a reading that found no replica thread must never be reported as a
+// server nobody replicates. Where the membership itself could not be read,
+// Readable is false and Reason says why, and that is reported rather than
+// taken for an absence.
+type Membership struct {
+	// Technology is group-replication or galera.
+	Technology string `json:"technology"`
+	Readable   bool   `json:"readable"`
+	Reason     string `json:"reason,omitempty"`
+	// State is the server's own word for this member's state: ONLINE,
+	// RECOVERING, ERROR, OFFLINE for Group Replication; Synced, Donor,
+	// Joining for Galera.
+	State string `json:"state,omitempty"`
+	// Members and MembersOnline are how many the server counts. A member of
+	// a group that has lost quorum is still a member.
+	Members       *int64 `json:"members,omitempty"`
+	MembersOnline *int64 `json:"membersOnline,omitempty"`
+	// Primary says this member accepts writes, where the technology has one
+	// that does.
+	Primary *bool `json:"primary,omitempty"`
 }
 
 // Upstream is the WAL receiver's state. Configured says primary_conninfo
