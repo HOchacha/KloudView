@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"sort"
 	"strings"
 	"time"
@@ -50,6 +52,14 @@ func (s *Server) sendTrafficWebhook(ctx context.Context, hook domain.TrafficWebh
 		result.Summary = "the webhook was not sent: " + result.Problem
 		return result
 	}
+	// Whether the request reached the wire, from the transport itself rather
+	// than guessed from the words of an error. It is the only thing that tells
+	// a far end holding a request it may have acted on from one that was never
+	// spoken to, and the difference is what somebody does next.
+	wrote := false
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		WroteRequest: func(httptrace.WroteRequestInfo) { wrote = true },
+	})
 	request, err := http.NewRequestWithContext(ctx, hook.Method, hook.URL, bytes.NewReader(body))
 	if err != nil {
 		result.Problem = "this switch's webhook URL cannot be requested"
@@ -67,6 +77,19 @@ func (s *Server) sendTrafficWebhook(ctx context.Context, hook domain.TrafficWebh
 		// already in the record, so the error is kept as it stands apart from
 		// the request's own prefix, which repeats it.
 		result.Problem = trafficRequestProblem(err, hook.URL)
+		// A request that was answered, however it was answered, is one whose
+		// outcome is known: a refused redirect is the far end saying no. A
+		// request that went out and was never answered is not. The far end may
+		// have received it and moved the traffic, and saying "it was not
+		// accepted" about that is what invites a second send. A request that
+		// never left -- no connection, a certificate this server would not
+		// accept -- did nothing at all, and says so.
+		if wrote && !errors.Is(err, errRefusedRedirect) {
+			result.AnswerLost = true
+			result.Summary = fmt.Sprintf("the webhook at %s was sent and never answered (%s): the far end may have received it and acted on it, so whether traffic moved is unknown. Do not send this switch again; have somebody read the far end's own record",
+				hook.URL, result.Problem)
+			return result
+		}
 		result.Summary = fmt.Sprintf("the webhook at %s was not accepted: %s", hook.URL, result.Problem)
 		return result
 	}
@@ -108,7 +131,8 @@ func trafficRequestProblem(err error, url string) string {
 // A plain http URL is not checked at all because there is nothing to check; it
 // is allowed because a load balancer's API on a management network often speaks
 // it, and refusing it would push an operator into not recording the switch at
-// all.
+// all. It is allowed only while the switch carries no credential: see
+// trafficCredentialOverPlainHTTP.
 func (s *Server) trafficTrust(hook domain.TrafficWebhook) (tlsTrust, error) {
 	if strings.HasPrefix(hook.URL, "http://") {
 		return tlsTrust{Mode: trustSystem}, nil
@@ -129,6 +153,11 @@ func (s *Server) trafficTrust(hook domain.TrafficWebhook) (tlsTrust, error) {
 // written anywhere else; the refusal names the reference and the field and
 // never anything the file holds.
 func (s *Server) trafficHeaders(hook domain.TrafficWebhook) (map[string]string, error) {
+	// Before a file is opened, never mind sent: see
+	// trafficCredentialOverPlainHTTP.
+	if err := trafficCredentialOverPlainHTTP(hook); err != nil {
+		return nil, err
+	}
 	wanted := map[string][]string{}
 	for _, header := range hook.Headers {
 		wanted[header.CredentialRef] = append(wanted[header.CredentialRef], header.Field)

@@ -148,10 +148,11 @@ type TrafficRecord struct {
 }
 
 // TrafficSwitchAttempt is one switch: what was sent, what came back, and what
-// the world outside says now. It is written before anything is sent, so a
-// server that stops in the middle leaves a record saying an update may be in
-// flight, which is what lets the next look settle it from outside rather than
-// by sending the update again.
+// the world outside says now. It is recorded before anything is sent, and it
+// stays open while nobody knows: that is what lets the next look settle it from
+// outside rather than by sending the update again, and what refuses a second
+// switch in the meantime. How far "recorded" goes is in store/traffic_switch.go
+// -- it is the shared state snapshot, so a few seconds of it are memory only.
 type TrafficSwitchAttempt struct {
 	ID        string    `json:"id"`
 	GroupID   string    `json:"groupId"`
@@ -378,6 +379,16 @@ func TrafficRecordSummary(result TrafficRecordResult, accepted bool) string {
 		}
 		return fmt.Sprintf("whether %s moved is unknown: %s", name, firstProblem(result.Observations))
 	}
+}
+
+// TrafficOpenRecordSummary is one name's line while the attempt that was going
+// to move it is still open. No resolver has been asked, because asking now and
+// believing the answer is how a switch that worked gets written down as one
+// that did not: inside the old TTL the two look the same. So it says what is
+// not known, and how long to wait before the looking means anything.
+func TrafficOpenRecordSummary(result TrafficRecordResult) string {
+	name := strings.TrimSuffix(result.Name, ".")
+	return fmt.Sprintf("whether %s moved to %s is not known: nobody answered. %s", name, result.Value, result.OldTTLSummary)
 }
 
 // AnsweredValues is every value any resolver answered with, sorted and without

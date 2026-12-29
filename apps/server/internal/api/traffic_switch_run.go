@@ -21,16 +21,30 @@ import (
 //  2. What each name answers with now, and the TTL it carries, are read before
 //     the update. After the update that number is gone, and it is the only
 //     honest answer to "how long may clients keep the old address".
-//  3. The attempt is written down, open, before anything leaves this server. A
-//     server that stops here leaves a record saying an update may be in flight.
+//  3. The attempt is written down, open, with what step 2 read in it, before
+//     anything leaves this server. A server that stops here comes back holding
+//     a record saying an update may be in flight and how long clients may keep
+//     the old address.
 //  4. The update is sent, then the webhook.
 //  5. Every name is resolved at every declared resolver, and the verdict comes
-//     from that and from nothing else.
+//     from that and from nothing else. Unless an answer was lost: then the
+//     attempt stays open, nothing more is sent, and a person is asked to settle
+//     it by looking from outside.
 //
 // Step 3 is what makes step 5 the only way to settle a lost answer. Sending the
 // update again would be the obvious thing and is the wrong thing: the first one
 // may have been applied, and a second one differs from the first only in that
 // nobody knows whether the first arrived.
+//
+// What step 3 does not promise is disk. The attempt goes into the store, which
+// is snapshotted with the rest of the operator's records every few seconds, so
+// a machine that loses power in that window comes back with no record of the
+// attempt at all and refuses nothing. Making the window zero would put a disk
+// write in front of every switch, on the one day the disk may be the thing that
+// failed, so the snapshot the rest of this product uses is kept and the window
+// is written down here and in the operator guide instead. What the record does
+// buy is every ordinary case: a process that was restarted, a request that was
+// cut off, an answer that never came back.
 
 // trafficInFlightError is a switch refused because an earlier one never heard
 // an answer. It is its own type so the API can answer 409 and name the attempt
@@ -39,6 +53,12 @@ type trafficInFlightError struct{ Open domain.TrafficSwitchAttempt }
 
 func (e *trafficInFlightError) Error() string {
 	return fmt.Sprintf("switch %s was started at %s and never heard an answer; settle it by looking from outside before sending another update",
+		e.Open.ID, e.Open.StartedAt.Format(time.RFC3339))
+}
+
+// deletionRefusal is the same attempt, said to somebody taking the switch away.
+func (e *trafficInFlightError) deletionRefusal() string {
+	return fmt.Sprintf("switch %s was started at %s and never heard an answer, and this record is the only thing saying an update may be in flight; settle it by looking from outside, then remove the switch",
 		e.Open.ID, e.Open.StartedAt.Format(time.RFC3339))
 }
 
@@ -140,34 +160,45 @@ func (s *Server) carryOutTrafficSwitch(ctx context.Context, group domain.Protect
 		before = s.readTrafficBefore(ctx, *record.DNS, exchange)
 	}
 
+	sentAt := time.Now().UTC()
 	attempt := domain.TrafficSwitchAttempt{
 		ID: fmt.Sprintf("ts-%d", time.Now().UnixNano()), GroupID: group.ID,
-		StartedAt: started, Outcome: domain.TrafficUnknown, StartedBy: subject,
+		StartedAt: started, SentAt: &sentAt, Outcome: domain.TrafficUnknown, StartedBy: subject,
 		Summary: "this switch was started and has not reported; look from outside to settle it",
 	}
 	if record.DNS != nil {
-		attempt.DNS = &domain.TrafficDNSResult{Server: record.DNS.Server, Zone: record.DNS.Zone, Records: []domain.TrafficRecordResult{}}
+		// What each name answered a moment ago goes into the attempt now, not
+		// after the update. It is the one number that cannot be read again, and
+		// without it a look taken after a restart would read a resolver serving
+		// its cache as proof the switch failed.
+		attempt.DNS = &domain.TrafficDNSResult{
+			Server: record.DNS.Server, Zone: record.DNS.Zone,
+			Records: trafficBeforeResults(*record.DNS, before),
+		}
 	}
 	if record.Webhook != nil {
 		attempt.Webhook = &domain.TrafficWebhookResult{Method: record.Webhook.Method, URL: record.Webhook.URL}
 	}
-	// Open, and on disk, before a byte leaves this server, and refused if
-	// another attempt is already waiting for an answer. The check and the
-	// write are one step in the store, so two requests arriving together
-	// cannot both get past it and both send an update.
+	// Open before a byte leaves this server, and refused if another attempt is
+	// already waiting for an answer. The check and the write are one step in the
+	// store, so two requests arriving together cannot both get past it and both
+	// send an update.
 	opened, began := s.store.BeginTrafficSwitchAttempt(attempt)
 	if !began {
 		return domain.TrafficSwitchAttempt{}, &trafficInFlightError{Open: opened}
 	}
 	attempt = opened
 
-	sentAt := time.Now().UTC()
 	if record.DNS != nil {
 		answer, err := exchange.update(ctx, record.DNS.Server, *record.DNS, plan.key)
 		attempt.DNS.Accepted, attempt.DNS.Rcode = answer.Accepted, answer.Rcode
 		switch {
+		case trafficAnswerLost(err):
+			attempt.DNS.AnswerLost = true
+			attempt.DNS.Problem = fmt.Sprintf("the update to %s was sent and never answered (%s): that server may have applied it",
+				record.DNS.Server, err)
 		case err != nil:
-			attempt.DNS.Problem = fmt.Sprintf("the update to %s was not answered: %s", record.DNS.Server, err)
+			attempt.DNS.Problem = fmt.Sprintf("the update to %s could not be sent: %s", record.DNS.Server, err)
 		case !answer.Accepted:
 			attempt.DNS.Problem = fmt.Sprintf("%s refused the update with %s", record.DNS.Server, answer.Rcode)
 		}
@@ -178,11 +209,76 @@ func (s *Server) carryOutTrafficSwitch(ctx context.Context, group domain.Protect
 		attempt.Webhook = &result
 	}
 
+	// A request nobody can account for is where this function stops. The
+	// attempt stays open, which is what refuses a second switch, and settling it
+	// is a person's job: see holdTrafficAttemptOpen.
+	if trafficAttemptLostAnAnswer(attempt) {
+		return s.holdTrafficAttemptOpen(attempt), nil
+	}
+
 	// The verdict, and the only part of this function that decides anything.
 	if record.DNS != nil {
 		attempt.DNS.Records = s.observeTrafficRecords(ctx, *record.DNS, before, sentAt, attempt.DNS.Accepted, exchange)
 	}
 	return s.finishTrafficAttempt(attempt, false), nil
+}
+
+// trafficAttemptLostAnAnswer reports whether either half of this switch left a
+// request somebody else may be holding.
+func trafficAttemptLostAnAnswer(attempt domain.TrafficSwitchAttempt) bool {
+	return (attempt.DNS != nil && attempt.DNS.AnswerLost) || (attempt.Webhook != nil && attempt.Webhook.AnswerLost)
+}
+
+// holdTrafficAttemptOpen writes down an attempt whose answer was lost and
+// leaves it open.
+//
+// Open is the whole of it. An open attempt refuses the next switch, so nothing
+// is sent twice on the strength of a silence, and it is the record a person
+// settles by resolving the names. Resolving them here instead would read a
+// resolver inside the old TTL as proof of failure and close the question on a
+// guess, which is the same mistake as retrying, taken from the other end.
+func (s *Server) holdTrafficAttemptOpen(attempt domain.TrafficSwitchAttempt) domain.TrafficSwitchAttempt {
+	if attempt.DNS != nil {
+		for i := range attempt.DNS.Records {
+			attempt.DNS.Records[i].Outcome = domain.TrafficUnknown
+			attempt.DNS.Records[i].Summary = domain.TrafficOpenRecordSummary(attempt.DNS.Records[i])
+		}
+	}
+	attempt.Outcome = domain.TrafficUnknown
+	attempt.Summary = domain.TrafficSwitchSummary(attempt)
+	return s.store.PutTrafficSwitchAttempt(attempt)
+}
+
+// trafficBeforeResults is each name as this switch asks for it, with what it
+// answered before the update and how long clients may keep that answer. It is
+// the frame an attempt is opened with and the frame a look with no update in
+// front of it starts from.
+func trafficBeforeResults(plan domain.TrafficDNSPlan, before map[string]trafficBefore) []domain.TrafficRecordResult {
+	results := make([]domain.TrafficRecordResult, 0, len(plan.Records))
+	for _, wanted := range plan.Records {
+		state := before[trafficRecordKey(wanted)]
+		results = append(results, domain.TrafficRecordResult{
+			Name: wanted.Name, Type: wanted.Type, Value: wanted.Value, TTL: wanted.TTL,
+			OldValues: state.Values, OldTTLKnown: state.TTLKnown, OldTTLSeconds: state.TTL,
+			OldTTLFromZone: state.FromZone,
+			OldTTLSummary:  domain.TrafficOldTTLSummary(state.TTLKnown, state.TTL, state.FromZone),
+			Observations:   []domain.TrafficObservation{},
+		})
+	}
+	return results
+}
+
+// trafficBeforeFromResults reads the before-state back out of an attempt. The
+// network no longer holds it; the attempt does.
+func trafficBeforeFromResults(results []domain.TrafficRecordResult) map[string]trafficBefore {
+	before := map[string]trafficBefore{}
+	for _, result := range results {
+		before[trafficRecordKey(domain.TrafficRecord{Name: result.Name, Type: result.Type})] = trafficBefore{
+			Values: result.OldValues, TTLKnown: result.OldTTLKnown, TTL: result.OldTTLSeconds,
+			FromZone: result.OldTTLFromZone,
+		}
+	}
+	return before
 }
 
 // trafficBefore is what one name answered with before the update, and the TTL
@@ -325,17 +421,15 @@ func (s *Server) settleTrafficAttempt(ctx context.Context, record domain.Traffic
 		attempt.FinishedAt, attempt.SettledFromOutside = &finished, true
 		return s.store.PutTrafficSwitchAttempt(attempt)
 	}
-	// What each name answered before this attempt, as the attempt recorded it.
-	// It is read from the attempt rather than from the network, because the
-	// network no longer holds it.
-	before := map[string]trafficBefore{}
-	for _, result := range attempt.DNS.Records {
-		before[trafficRecordKey(domain.TrafficRecord{Name: result.Name, Type: result.Type})] = trafficBefore{
-			Values: result.OldValues, TTLKnown: result.OldTTLKnown, TTL: result.OldTTLSeconds,
-			FromZone: result.OldTTLFromZone,
-		}
+	// What each name answered before the update, as the attempt recorded it, and
+	// when that update left. Both are read from the attempt rather than from the
+	// network, because the network no longer holds either.
+	before := trafficBeforeFromResults(attempt.DNS.Records)
+	sentAt := attempt.StartedAt
+	if attempt.SentAt != nil {
+		sentAt = *attempt.SentAt
 	}
-	attempt.DNS.Records = s.observeTrafficRecords(ctx, *record.DNS, before, attempt.StartedAt, attempt.DNS.Accepted, exchange)
+	attempt.DNS.Records = s.observeTrafficRecords(ctx, *record.DNS, before, sentAt, attempt.DNS.Accepted, exchange)
 	return s.finishTrafficAttempt(attempt, true)
 }
 

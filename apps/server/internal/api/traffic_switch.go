@@ -198,6 +198,16 @@ func (s *Server) deleteTrafficSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "this protection group has no traffic switch written down")
 		return
 	}
+	// An open attempt is the only record that an update may be in flight, and
+	// the only reason the next switch is refused. Deleting the switch would take
+	// it with it, so the deletion waits until somebody has settled the question
+	// from outside. There is nothing urgent about removing a switch, and a
+	// deletion is a plausible way to get past a 409 for somebody who does not
+	// know what the 409 is protecting.
+	if open, inFlight := s.store.OpenTrafficSwitchAttempt(group.ID); inFlight {
+		writeError(w, http.StatusConflict, "traffic_switch_in_flight", (&trafficInFlightError{Open: open}).deletionRefusal())
+		return
+	}
 	s.store.DeleteTrafficSwitch(group.ID)
 	s.recordTrafficSwitch(r, group, &before, nil, "deleted", "")
 	w.WriteHeader(http.StatusNoContent)
@@ -250,29 +260,53 @@ func (s *Server) observeTrafficSwitch(w http.ResponseWriter, r *http.Request) {
 	if !open {
 		// Nothing is in flight, so this is a plain look at what the names
 		// answer with now, recorded as its own attempt that sent nothing.
-		attempt = s.store.PutTrafficSwitchAttempt(domain.TrafficSwitchAttempt{
-			ID: fmt.Sprintf("ts-%d", time.Now().UnixNano()), GroupID: group.ID,
-			StartedAt: time.Now().UTC(), Outcome: domain.TrafficUnknown, StartedBy: s.subjectFromRequest(r),
-			DNS: trafficLookOnlyResult(record),
-		})
+		attempt = s.store.PutTrafficSwitchAttempt(s.trafficLookAttempt(record, s.subjectFromRequest(r)))
 	}
 	settled := s.settleTrafficAttempt(r.Context(), record, attempt, s.trafficExchange(record))
 	s.recordTrafficSwitch(r, group, nil, &record, "observed", string(settled.Outcome))
 	writeJSON(w, http.StatusOK, settled)
 }
 
-// trafficLookOnlyResult is the frame a look with no update in front of it fills
-// in: the names as this switch asks for them, with nothing answered yet and no
-// old TTL, because no update was sent for one to be read before.
-func trafficLookOnlyResult(record domain.TrafficSwitch) *domain.TrafficDNSResult {
-	if record.DNS == nil {
-		return nil
+// trafficLookAttempt is a look with no update in front of it, carrying what the
+// last update learned: when it left, and how long each name's old answer may be
+// held for.
+//
+// Without that, a look taken while clients may still be holding the old address
+// reads a resolver serving its cache as proof the switch failed, which is
+// exactly what a correct switch looks like in the minutes after it is sent. The
+// product already has the number -- the TTL the record carried before the
+// update, read by the attempt that sent it -- so the look uses it rather than
+// reaching a verdict it has no grounds for.
+//
+// A group with no attempt that ever sent anything has no window to inherit, and
+// the look says so: it claims no old TTL it never read.
+func (s *Server) trafficLookAttempt(record domain.TrafficSwitch, subject string) domain.TrafficSwitchAttempt {
+	attempt := domain.TrafficSwitchAttempt{
+		ID: fmt.Sprintf("ts-%d", time.Now().UnixNano()), GroupID: record.GroupID,
+		StartedAt: time.Now().UTC(), Outcome: domain.TrafficUnknown, StartedBy: subject,
 	}
-	results := make([]domain.TrafficRecordResult, 0, len(record.DNS.Records))
-	for _, wanted := range record.DNS.Records {
-		results = append(results, domain.TrafficRecordResult{Name: wanted.Name, Type: wanted.Type, Value: wanted.Value, TTL: wanted.TTL})
+	sentAt, before := s.lastTrafficSend(record.GroupID)
+	attempt.SentAt = sentAt
+	if record.DNS != nil {
+		attempt.DNS = &domain.TrafficDNSResult{
+			Server: record.DNS.Server, Zone: record.DNS.Zone,
+			Records: trafficBeforeResults(*record.DNS, before),
+		}
 	}
-	return &domain.TrafficDNSResult{Server: record.DNS.Server, Zone: record.DNS.Zone, Records: results}
+	return attempt
+}
+
+// lastTrafficSend is when this group's update last left this server and what
+// each name answered before it. A look that sends nothing settles nothing
+// without them.
+func (s *Server) lastTrafficSend(groupID string) (*time.Time, map[string]trafficBefore) {
+	for _, past := range s.store.TrafficSwitchAttempts(groupID) {
+		if past.SentAt == nil || past.DNS == nil {
+			continue
+		}
+		return past.SentAt, trafficBeforeFromResults(past.DNS.Records)
+	}
+	return nil, map[string]trafficBefore{}
 }
 
 // trafficExchange is how this server speaks DNS for one switch: the library in
@@ -341,6 +375,9 @@ func (s *Server) validateTrafficWebhook(ctx context.Context, hook *domain.Traffi
 	if code, err := s.validateTrafficHeaders(hook); err != nil {
 		return code, err
 	}
+	if err := trafficCredentialOverPlainHTTP(*hook); err != nil {
+		return "invalid_webhook", err
+	}
 	if hook.TimeoutSeconds < 0 || hook.TimeoutSeconds > trafficTimeoutLimit {
 		return "invalid_webhook", fmt.Errorf("timeoutSeconds is 1 to %d, or absent for the default", trafficTimeoutLimit)
 	}
@@ -380,6 +417,30 @@ func validateTrafficTrust(hook *domain.TrafficWebhook) (string, error) {
 		return "invalid_webhook", fmt.Errorf("trustMode is %q, %q or %q", trustCA, trustPin, trustSystem)
 	}
 	return "", nil
+}
+
+// trafficCredentialOverPlainHTTP refuses a header credential on a plain http
+// URL. A header's value is read out of the credential directory, and over http
+// it crosses the network as typed: anybody on the path between this server and
+// the far end reads the token that moves this bank's traffic, and can send it
+// again themselves at any time. Nothing authenticates the far end either, so
+// the token may be read by whoever answered rather than by whoever was meant to.
+//
+// It is refused when the switch is saved, so this is found in review and not on
+// the day, and again before the credential is read for a send, so a switch
+// written down before this rule existed does not put the token on the wire.
+//
+// A plain http webhook that carries no credential is still allowed: a load
+// balancer's API on a management network often speaks it, there is nothing on
+// the wire for anybody to take, and refusing it would push an operator into not
+// recording the switch at all.
+func trafficCredentialOverPlainHTTP(hook domain.TrafficWebhook) error {
+	if !strings.HasPrefix(strings.TrimSpace(hook.URL), "http://") || len(hook.Headers) == 0 {
+		return nil
+	}
+	header := hook.Headers[0]
+	return fmt.Errorf("header %s carries credential %s, and %s is plain http, where anybody on the path reads it and can send it again: give this webhook an https URL and a trustMode, or ask the far end for a way in that needs no credential",
+		header.Name, header.CredentialRef, hook.URL)
 }
 
 func (s *Server) validateTrafficHeaders(hook *domain.TrafficWebhook) (string, error) {

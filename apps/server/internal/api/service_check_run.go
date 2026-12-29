@@ -306,10 +306,10 @@ func dialFailure(target string, port int, timeout time.Duration, err error, resu
 func httpFailure(target string, check domain.ServiceCheck, timeout time.Duration, err error, result *domain.ServiceCheckResult) string {
 	words := err.Error()
 	switch {
-	// The guard's own words when it refused to follow one. Matching the
-	// guard's sentence rather than the word "redirect" keeps a service whose
-	// path happens to contain it out of this branch.
-	case strings.Contains(words, "this server does not follow one"):
+	// The guard's own refusal. Matching its sentinel rather than the word
+	// "redirect" keeps a service whose path happens to contain it out of this
+	// branch.
+	case errors.Is(err, errRefusedRedirect):
 		result.NotProven = append(result.NotProven, "nothing about the service: a redirect is a second address nobody vetted, so it was not followed and nothing was read")
 		return fmt.Sprintf("%s answered with a redirect, which this server does not follow: the endpoint that answers at this address is not the one this check describes", target)
 	case strings.Contains(words, "certificate"), strings.Contains(words, "x509"):

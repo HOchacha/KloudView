@@ -270,6 +270,11 @@ func (t tlsTrust) tlsConfig() (*tls.Config, error) {
 	}
 }
 
+// errRefusedRedirect is a redirect this server would not follow. It is a
+// sentinel so a caller can tell it from a request that was never answered: a
+// redirect is the far end answering, which is an outcome, and silence is not.
+var errRefusedRedirect = errors.New("this server does not follow a redirect")
+
 // httpClient is a client that dials only checked addresses, checks the
 // certificate as the trust says, and follows no redirect. A redirect is a
 // second address nobody vetted, and an endpoint that redirects is not the one
@@ -295,7 +300,7 @@ func (g outboundGuard) httpClient(trust tlsTrust, timeout time.Duration) (*http.
 			ForceAttemptHTTP2:     false,
 		},
 		CheckRedirect: func(req *http.Request, _ []*http.Request) error {
-			return fmt.Errorf("the endpoint answered with a redirect to %s; this server does not follow one", req.URL.Redacted())
+			return fmt.Errorf("the endpoint answered with a redirect to %s; %w", req.URL.Redacted(), errRefusedRedirect)
 		},
 	}, nil
 }

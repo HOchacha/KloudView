@@ -95,7 +95,11 @@ type trafficFixture struct {
 	groupID string
 	dns     *fakeDNS
 	hook    *fakeWebhook
+	// hookURL is the same far end over plain http, for the switches that carry
+	// no credential. One that carries a credential is refused over http, so
+	// hookTLS is the endpoint most of these tests use.
 	hookURL string
+	hookTLS *tlsFake
 }
 
 func newTrafficFixture(t *testing.T, records map[string]string, ttl int) *trafficFixture {
@@ -117,6 +121,7 @@ func newTrafficFixture(t *testing.T, records map[string]string, ttl int) *traffi
 		dns:               startFakeDNS(t, records, ttl),
 		hook:              hook,
 		hookURL:           server.URL + "/switch",
+		hookTLS:           startTLSFake(t, "switch.example.invalid", hook.handler()),
 	}
 	return f
 }
@@ -146,11 +151,15 @@ func (f *trafficFixture) dnsSwitch() string {
 		"resolvers":[%q],"timeoutSeconds":2}}`, f.dns.Addr, f.dns.Addr)
 }
 
-// webhookSwitch is a switch that only calls a webhook.
-func (f *trafficFixture) webhookSwitch() string {
-	return fmt.Sprintf(`{"webhook":{"method":"POST","url":%q,"trustMode":"system",
+// webhookSwitch is a switch that only calls a webhook. It carries a credential,
+// so it names an https endpoint: a token over plain http is refused when the
+// switch is saved. extra is written in front of the headers, for a test that
+// needs a field of its own.
+func (f *trafficFixture) webhookSwitch(extra ...string) string {
+	return fmt.Sprintf(`{"webhook":{"method":"POST","url":%q,"trustMode":"pin","pin":%q,%s
 		"headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}],
-		"bodyTemplate":"{\"group\":\"{{group.name}}\",\"to\":\"{{recoverySite}}\",\"records\":{{json.records}}}"}}`, f.hookURL)
+		"bodyTemplate":"{\"group\":\"{{group.name}}\",\"to\":\"{{recoverySite}}\",\"records\":{{json.records}}}"}}`,
+		f.hookTLS.URL+"/switch", f.hookTLS.Pin, strings.Join(extra, ""))
 }
 
 func (f *trafficFixture) save(body string) trafficSwitchBody {
@@ -386,7 +395,7 @@ func TestAWebhookThatFailsIsReportedAndNeverReadAsSuccess(t *testing.T) {
 	t.Run("a webhook that hangs is a failure and not a wait", func(t *testing.T) {
 		f := newTrafficFixture(t, nil, 0)
 		f.hook.delay = 3 * time.Second
-		f.save(strings.Replace(f.webhookSwitch(), `"trustMode":"system"`, `"trustMode":"system","timeoutSeconds":1`, 1))
+		f.save(f.webhookSwitch(`"timeoutSeconds":1,`))
 		started := time.Now()
 		attempt := f.switchNow()
 		if attempt.Webhook.Accepted {
@@ -504,12 +513,12 @@ func TestEveryCredentialIsReadBeforeAnythingIsSent(t *testing.T) {
 func TestNothingASwitchProducesCarriesATSIGSecretOrAWebhookToken(t *testing.T) {
 	f := newTrafficFixture(t, map[string]string{"core.example.com.|A": "192.0.2.5"}, 60)
 	both := fmt.Sprintf(`{"note":"the Seoul row moves to Busan",
-		"webhook":{"method":"POST","url":%q,"trustMode":"system",
+		"webhook":{"method":"POST","url":%q,"trustMode":"pin","pin":%q,
 		  "headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}],
 		  "bodyTemplate":"{\"message\":\"{{message}}\"}"},
 		"dns":{"server":%q,"zone":"example.com","tsigRef":"tsig-core",
 		  "records":[{"name":"core.example.com","type":"A","value":"203.0.113.10","ttl":30}],
-		  "resolvers":[%q],"timeoutSeconds":2}}`, f.hookURL, f.dns.Addr, f.dns.Addr)
+		  "resolvers":[%q],"timeoutSeconds":2}}`, f.hookTLS.URL+"/switch", f.hookTLS.Pin, f.dns.Addr, f.dns.Addr)
 
 	rendered := []string{}
 	collect := func(label string, got *httptest.ResponseRecorder) {

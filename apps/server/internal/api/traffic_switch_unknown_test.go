@@ -367,14 +367,13 @@ func TestNoWayOfNotKnowingCarriesASecret(t *testing.T) {
 		rendered = append(rendered, label+": "+got.Body.String())
 	}
 	// A webhook with a credential in it, over https, whose answer is lost.
-	hook := startTLSFake(t, "switch.example.invalid", f.hook.handler())
 	f.hook.delay = 2 * time.Second
 	collect("save", f.call(http.MethodPut, f.path(""), fmt.Sprintf(
 		`{"webhook":{"method":"POST","url":%q,"trustMode":"pin","pin":%q,"timeoutSeconds":1,
 		  "headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}]},
 		  "dns":{"server":%q,"zone":"example.com","tsigRef":"tsig-core",
 		  "records":[{"name":"core.example.com","type":"A","value":"203.0.113.10","ttl":30}],
-		  "resolvers":[%q],"timeoutSeconds":2}}`, hook.URL+"/switch", hook.Pin, f.dns.Addr, f.dns.Addr)))
+		  "resolvers":[%q],"timeoutSeconds":2}}`, f.hookTLS.URL+"/switch", f.hookTLS.Pin, f.dns.Addr, f.dns.Addr)))
 	collect("lost webhook answer", f.call(http.MethodPost, f.path("/switch"), ""))
 	collect("read with an open attempt", f.call(http.MethodGet, f.path(""), ""))
 	collect("delete refused", f.call(http.MethodDelete, f.path(""), ""))
