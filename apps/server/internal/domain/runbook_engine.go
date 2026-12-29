@@ -269,17 +269,67 @@ type ConditionResult struct {
 	Evidence   string    `json:"evidence"`
 	ObservedAt time.Time `json:"observedAt,omitempty"`
 	AgeSeconds int       `json:"ageSeconds,omitempty"`
+	// Pending marks the one unknown that is worth waiting for: an action has
+	// touched this node and the first reading taken since has not arrived. The
+	// reading is coming, so the step waits for it rather than deciding without
+	// it. Every other unknown is a question nobody is going to answer.
+	Pending bool `json:"pending,omitempty"`
+}
+
+// FactTime is what the server knows about when a fact was taken. Both instants
+// are read from the server's own clock and from nothing else.
+type FactTime struct {
+	// At is when the server recorded the reading.
+	At time.Time
+	// CollectedAfter is an instant the reading is known to have been collected
+	// after. It is zero when nothing proves one, which is the answer for every
+	// report that carries no token and for every agent built before the
+	// contract that carries it. Zero satisfies no barrier.
+	CollectedAfter time.Time
 }
 
 // FactReader hands the engine the observations it is allowed to read. Each
-// answer carries the moment it was observed, because the engine refuses to
-// treat an old reading as a current one.
+// answer carries what is known about when it was taken, because the engine
+// refuses to treat an old reading as a current one, and refuses to read a
+// reading from before an action as an account of what the action did.
 type FactReader interface {
-	ServiceState(targetID, unit string) (ServiceState, time.Time, bool)
-	PortListening(targetID string, port int) (bool, time.Time, bool)
-	MetricValue(targetID, metric string) (float64, time.Time, bool)
-	AgentLastSeen(targetID string) (time.Time, bool)
+	ServiceState(targetID, unit string) (ServiceState, FactTime, bool)
+	PortListening(targetID string, port int) (bool, FactTime, bool)
+	MetricValue(targetID, metric string) (float64, FactTime, bool)
+	AgentLastSeen(targetID string) (FactTime, bool)
 }
+
+// ConditionReading is everything one condition is read against.
+type ConditionReading struct {
+	// Target is the run's node, used when the condition names none.
+	Target string
+	// Now is the server's clock.
+	Now time.Time
+	// FreshAfter is, per node, the instant an action last finished there. A
+	// reading collected before it describes the state the action was meant to
+	// change, so it says nothing about whether the action worked. Empty until
+	// an action has touched a node, and it only ever moves forward.
+	FreshAfter map[string]time.Time
+	Facts      FactReader
+}
+
+// ConditionNode is the node a condition is about.
+func ConditionNode(condition RunCondition, target string) string {
+	if node := strings.TrimSpace(condition.TargetID); node != "" {
+		return node
+	}
+	return target
+}
+
+// FactFutureTolerance is how far ahead of the server's clock an observation may
+// be stamped and still be read. A node's clock and the server's drift by
+// fractions of a second and a report takes milliseconds to arrive, so anything
+// further ahead is a reading nobody can place in time: it is unknown, not true
+// and not false. It is deliberately far smaller than the five minutes a metric
+// report is accepted within, because a recovery is judged on the last few
+// seconds and a clock minutes ahead would make a stale reading look current for
+// as long as it is ahead.
+const FactFutureTolerance = 5 * time.Second
 
 // How old an observation may be when a condition does not say. Each default is
 // the one the product already holds that fact to, rather than a number this
@@ -313,44 +363,42 @@ func ConditionMaxAge(condition RunCondition) time.Duration {
 	}
 }
 
-// EvaluateCondition reads one condition. target is the run's target, used when
-// the condition names none.
-func EvaluateCondition(condition RunCondition, target string, now time.Time, facts FactReader) ConditionResult {
-	node := strings.TrimSpace(condition.TargetID)
-	if node == "" {
-		node = target
-	}
+// EvaluateCondition reads one condition against the facts the product holds.
+func EvaluateCondition(condition RunCondition, reading ConditionReading) ConditionResult {
+	node := ConditionNode(condition, reading.Target)
+	after := reading.FreshAfter[node]
 	maxAge := ConditionMaxAge(condition)
 	switch condition.Fact {
 	case FactServiceState:
-		state, observed, ok := facts.ServiceState(node, ServiceUnitName(condition.Unit))
+		unit := ServiceUnitName(condition.Unit)
+		state, observed, ok := reading.Facts.ServiceState(node, unit)
 		if !ok {
-			return missing(fmt.Sprintf("no state has been reported for %s on %s", ServiceUnitName(condition.Unit), node))
+			return unobserved(after, fmt.Sprintf("no state has been reported for %s on %s", unit, node))
 		}
-		if result, stale := staleness(observed, now, maxAge, fmt.Sprintf("%s on %s", ServiceUnitName(condition.Unit), node)); stale {
+		if result, refused := reading.refuse(observed, after, maxAge, fmt.Sprintf("%s on %s", unit, node)); refused {
 			return result
 		}
 		return decide(condition, string(state) == condition.Expect,
-			fmt.Sprintf("%s on %s is %s, expected %s", ServiceUnitName(condition.Unit), node, state, condition.Expect), observed, now)
+			fmt.Sprintf("%s on %s is %s, expected %s", unit, node, state, condition.Expect), observed, reading.Now)
 	case FactPortListening:
-		listening, observed, ok := facts.PortListening(node, condition.Port)
+		listening, observed, ok := reading.Facts.PortListening(node, condition.Port)
 		if !ok {
-			return missing(fmt.Sprintf("no listening socket has been reported for port %d on %s", condition.Port, node))
+			return unobserved(after, fmt.Sprintf("no listening socket has been reported for port %d on %s", condition.Port, node))
 		}
-		if result, stale := staleness(observed, now, maxAge, fmt.Sprintf("port %d on %s", condition.Port, node)); stale {
+		if result, refused := reading.refuse(observed, after, maxAge, fmt.Sprintf("port %d on %s", condition.Port, node)); refused {
 			return result
 		}
 		state := "not listening"
 		if listening {
 			state = "listening"
 		}
-		return decide(condition, listening, fmt.Sprintf("port %d on %s is %s", condition.Port, node, state), observed, now)
+		return decide(condition, listening, fmt.Sprintf("port %d on %s is %s", condition.Port, node, state), observed, reading.Now)
 	case FactMetricThreshold:
-		value, observed, ok := facts.MetricValue(node, condition.Metric)
+		value, observed, ok := reading.Facts.MetricValue(node, condition.Metric)
 		if !ok {
-			return missing(fmt.Sprintf("no reading of %s has been reported for %s", condition.Metric, node))
+			return unobserved(after, fmt.Sprintf("no reading of %s has been reported for %s", condition.Metric, node))
 		}
-		if result, stale := staleness(observed, now, maxAge, fmt.Sprintf("%s on %s", condition.Metric, node)); stale {
+		if result, refused := reading.refuse(observed, after, maxAge, fmt.Sprintf("%s on %s", condition.Metric, node)); refused {
 			return result
 		}
 		met := false
@@ -365,15 +413,20 @@ func EvaluateCondition(condition RunCondition, target string, now time.Time, fac
 			return ConditionResult{Outcome: ConditionUnknown, Evidence: fmt.Sprintf("%s is not a comparison the engine makes", condition.Compare)}
 		}
 		return decide(condition, met,
-			fmt.Sprintf("%s on %s is %s, %s %s", condition.Metric, node, trimFloat(value), condition.Compare, trimFloat(condition.Threshold)), observed, now)
+			fmt.Sprintf("%s on %s is %s, %s %s", condition.Metric, node, trimFloat(value), condition.Compare, trimFloat(condition.Threshold)), observed, reading.Now)
 	case FactAgentOnline:
-		seen, ok := facts.AgentLastSeen(node)
+		seen, ok := reading.Facts.AgentLastSeen(node)
 		if !ok {
-			return missing(fmt.Sprintf("no agent has reported for %s", node))
+			return unobserved(after, fmt.Sprintf("no agent has reported for %s", node))
 		}
-		online := !seen.Add(maxAge).Before(now)
+		// A heartbeat is the server's own observation of the node, so the one
+		// question left is whether it arrived after the action.
+		if result, refused := reading.refuse(seen, after, 0, fmt.Sprintf("the agent on %s", node)); refused {
+			return result
+		}
+		online := !seen.At.Add(maxAge).Before(reading.Now)
 		return decide(condition, online,
-			fmt.Sprintf("the agent on %s last reported %s ago", node, ageWords(now.Sub(seen))), seen, now)
+			fmt.Sprintf("the agent on %s last reported %s ago", node, ageWords(reading.Now.Sub(seen.At))), seen, reading.Now)
 	default:
 		return ConditionResult{Outcome: ConditionUnknown, Evidence: fmt.Sprintf("%s is not a fact the engine reads", condition.Fact)}
 	}
@@ -383,26 +436,59 @@ func missing(evidence string) ConditionResult {
 	return ConditionResult{Outcome: ConditionUnknown, Evidence: evidence}
 }
 
-// staleness refuses an observation older than the condition allows. It returns
-// unknown rather than false: nobody has said the check fails, only that nobody
-// has said anything lately.
-func staleness(observed, now time.Time, maxAge time.Duration, subject string) (ConditionResult, bool) {
-	if observed.IsZero() {
+// unobserved answers a fact nobody has reported. Once an action has touched the
+// node, the first reading taken since is on its way, so the step waits for it;
+// before that, nobody is going to say anything and the step decides now.
+func unobserved(after time.Time, evidence string) ConditionResult {
+	if after.IsZero() {
+		return missing(evidence)
+	}
+	return ConditionResult{Outcome: ConditionUnknown, Pending: true,
+		Evidence: evidence + "; waiting for the first reading taken after the step before it"}
+}
+
+// refuse is the gate every observation goes through before it is read as a fact
+// at all. It answers unknown rather than false throughout: nobody has said the
+// check fails, only that nobody has said anything the engine may read.
+//
+// A maxAge of zero means the condition judges the age itself.
+func (r ConditionReading) refuse(observed FactTime, after time.Time, maxAge time.Duration, subject string) (ConditionResult, bool) {
+	if observed.At.IsZero() {
 		return missing(fmt.Sprintf("the reading of %s carries no observation time", subject)), true
 	}
-	age := now.Sub(observed)
-	if age > maxAge {
+	// A reading stamped ahead of the server's clock cannot be placed in time,
+	// and read as current it would stay current for as long as it is ahead.
+	if observed.At.After(r.Now.Add(FactFutureTolerance)) {
 		return ConditionResult{
 			Outcome:    ConditionUnknown,
-			Evidence:   fmt.Sprintf("the reading of %s is %s old, past the %s this step allows", subject, ageWords(age), ageWords(maxAge)),
-			ObservedAt: observed,
-			AgeSeconds: int(age.Seconds()),
+			Evidence:   fmt.Sprintf("the reading of %s is dated %s in the future, past the %s the engine allows", subject, ageWords(observed.At.Sub(r.Now)), ageWords(FactFutureTolerance)),
+			ObservedAt: observed.At,
 		}, true
+	}
+	// Collected before the action, however recently it arrived. The state it
+	// describes is the state the action was meant to change.
+	if !after.IsZero() && observed.CollectedAfter.Before(after) {
+		return ConditionResult{
+			Outcome: ConditionUnknown, Pending: true,
+			Evidence:   fmt.Sprintf("the reading of %s was collected before the step before it finished; waiting for one taken after it", subject),
+			ObservedAt: observed.At,
+			AgeSeconds: int(r.Now.Sub(observed.At).Seconds()),
+		}, true
+	}
+	if maxAge > 0 {
+		if age := r.Now.Sub(observed.At); age > maxAge {
+			return ConditionResult{
+				Outcome:    ConditionUnknown,
+				Evidence:   fmt.Sprintf("the reading of %s is %s old, past the %s this step allows", subject, ageWords(age), ageWords(maxAge)),
+				ObservedAt: observed.At,
+				AgeSeconds: int(age.Seconds()),
+			}, true
+		}
 	}
 	return ConditionResult{}, false
 }
 
-func decide(condition RunCondition, met bool, evidence string, observed, now time.Time) ConditionResult {
+func decide(condition RunCondition, met bool, evidence string, observed FactTime, now time.Time) ConditionResult {
 	if condition.Negate {
 		met = !met
 	}
@@ -410,9 +496,9 @@ func decide(condition RunCondition, met bool, evidence string, observed, now tim
 	if met {
 		outcome = ConditionTrue
 	}
-	result := ConditionResult{Outcome: outcome, Evidence: evidence, ObservedAt: observed}
-	if !observed.IsZero() {
-		result.AgeSeconds = int(now.Sub(observed).Seconds())
+	result := ConditionResult{Outcome: outcome, Evidence: evidence, ObservedAt: observed.At}
+	if !observed.At.IsZero() {
+		result.AgeSeconds = int(now.Sub(observed.At).Seconds())
 	}
 	return result
 }
@@ -536,10 +622,15 @@ type RunbookRunStep struct {
 	Evidence       string `json:"evidence,omitempty"`
 	Error          string `json:"error,omitempty"`
 	// Decision is what the engine did next and why, in plain words.
-	Decision   string     `json:"decision,omitempty"`
-	Attempts   int        `json:"attempts"`
-	StartedAt  *time.Time `json:"startedAt,omitempty"`
-	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	// WaitingForNewReading says this check is waiting for the first reading
+	// the node takes after the step before it, rather than for anything the
+	// node is doing. The console says so, because the wait is time the
+	// operator is spending.
+	WaitingForNewReading bool       `json:"waitingForNewReading,omitempty"`
+	Attempts             int        `json:"attempts"`
+	StartedAt            *time.Time `json:"startedAt,omitempty"`
+	FinishedAt           *time.Time `json:"finishedAt,omitempty"`
 	// DeadlineAt is when this step runs out of time.
 	DeadlineAt *time.Time `json:"deadlineAt,omitempty"`
 	ApprovalID string     `json:"approvalId,omitempty"`
@@ -572,8 +663,14 @@ type RunbookRun struct {
 	Status             string           `json:"status"`
 	Cursor             int              `json:"cursor"`
 	Steps              []RunbookRunStep `json:"steps"`
-	RequestedBy        string           `json:"requestedBy"`
-	Reason             string           `json:"reason"`
+	// FactsAfter is, per node, the instant an action of this run last finished
+	// there, on the server's clock. A condition about that node is read only
+	// from a reading collected after it: a recovery is judged on what the node
+	// says once the action is done, never on what it said before. It only ever
+	// moves forward, and is persisted with the run so a restart keeps it.
+	FactsAfter  map[string]time.Time `json:"factsAfter,omitempty"`
+	RequestedBy string               `json:"requestedBy"`
+	Reason      string               `json:"reason"`
 	// StoppedBy and StopReason record who pressed stop, and what was left
 	// behind, which is what the screen shows afterwards.
 	StoppedBy  string     `json:"stoppedBy,omitempty"`

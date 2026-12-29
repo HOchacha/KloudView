@@ -224,6 +224,11 @@ func (p *Postgres) Runs() *PostgresRuns {
 type runDocument struct {
 	Procedure []domain.RunbookStep    `json:"procedure"`
 	Steps     []domain.RunbookRunStep `json:"steps"`
+	// FactsAfter is the instant an action last finished on each node. It is
+	// here rather than in a column because the engine is the only reader and
+	// it reads it with the run. A restart that lost it would read a node's
+	// reading from before the action as an account of what the action did.
+	FactsAfter map[string]time.Time `json:"factsAfter,omitempty"`
 }
 
 const runInsertSQL = `
@@ -245,7 +250,7 @@ WHERE id = $1 AND updated_at = $11`
 // transaction. ErrRunInFlight if the target already has a run the engine or a
 // person still owns.
 func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, approval *domain.RunbookApproval, events []domain.RunbookTimelineEvent) error {
-	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps})
+	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter})
 	if err != nil {
 		return err
 	}
@@ -287,7 +292,7 @@ func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, app
 // move does: a stored decision that says granted beside a run nobody approved
 // would be a record of something that did not happen.
 func (r *PostgresRuns) SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error {
-	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps})
+	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter})
 	if err != nil {
 		return err
 	}
@@ -514,6 +519,7 @@ func scanRun(row scanner) (domain.RunbookRun, error) {
 		if document.Steps != nil {
 			run.Steps = document.Steps
 		}
+		run.FactsAfter = document.FactsAfter
 	}
 	if run.TargetIDs == nil {
 		run.TargetIDs = []string{}

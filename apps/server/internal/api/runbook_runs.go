@@ -206,15 +206,20 @@ func (s *Server) resolveRunRequest(w http.ResponseWriter, r *http.Request, needR
 // runPlanStep is one step of a dry run: what it would do, where, what it would
 // check, and what it would be refused for.
 type runPlanStep struct {
-	Index          int      `json:"index"`
-	Name           string   `json:"name"`
-	Kind           string   `json:"kind"`
-	Operation      string   `json:"operation,omitempty"`
-	TargetIDs      []string `json:"targetIds"`
-	Checks         string   `json:"checks,omitempty"`
-	OnFailure      string   `json:"onFailure"`
-	TimeoutSeconds int      `json:"timeoutSeconds"`
-	Refusal        string   `json:"refusal,omitempty"`
+	Index     int      `json:"index"`
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Operation string   `json:"operation,omitempty"`
+	TargetIDs []string `json:"targetIds"`
+	Checks    string   `json:"checks,omitempty"`
+	// WaitsForNewReading says this check will wait for the first reading the
+	// node takes after the action before it, rather than reading what the node
+	// has already said. It is time the operator will be spending, so the dry
+	// run says so before anybody presses anything.
+	WaitsForNewReading bool   `json:"waitsForNewReading,omitempty"`
+	OnFailure          string `json:"onFailure"`
+	TimeoutSeconds     int    `json:"timeoutSeconds"`
+	Refusal            string `json:"refusal,omitempty"`
 }
 
 // planRunbookRun shows what a procedure would do without doing any of it: each
@@ -247,6 +252,7 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		switch plan.Kind {
 		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
 			plan.Checks = conditionWords(step.Condition)
+			plan.WaitsForNewReading = step.Condition != nil && actionBefore(runbook.Steps, index)
 		case domain.RunStepApproval:
 			plan.Checks = fmt.Sprintf("a person, within %s", limits.ApprovalValidity)
 		case domain.RunStepNotify:
@@ -258,6 +264,24 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
 		"steps": steps, "refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
 	})
+}
+
+// actionBefore reports whether any step before this one touches the host. A
+// check that follows one reads only what the node reported afterwards, so it
+// waits for that reading; a check with no action before it reads what the node
+// has already said.
+//
+// It reads the procedure as written rather than the way a branch may take
+// through it, so a check that only sometimes follows an action is shown as
+// waiting. Promising a wait that does not happen costs an operator nothing;
+// the other way round costs them the wait they did not plan for.
+func actionBefore(steps []domain.RunbookStep, index int) bool {
+	for _, step := range steps[:min(index, len(steps))] {
+		if domain.RunStepKind(step) == domain.RunStepAction {
+			return true
+		}
+	}
+	return false
 }
 
 // createRunbookRun starts a procedure. A run begins because a person asked for

@@ -41,7 +41,7 @@ func newEngineFixture(t *testing.T, capabilities ...string) *engineFixture {
 	memory := store.NewMemory()
 	memory.UpsertResource(domain.Resource{ID: engineNode, Name: engineNode, Type: domain.ResourceNode, AgentID: "agent-01"})
 	if capabilities == nil {
-		capabilities = []string{"inventory", "metrics", "services", domain.RunbookCapability}
+		capabilities = []string{"inventory", "metrics", "services", domain.RunbookCapability, "runbook_safe"}
 	}
 	memory.UpsertAgent(domain.Agent{
 		ID: "agent-01", NodeID: engineNode, Hostname: engineNode, Status: "online",
@@ -585,7 +585,7 @@ func TestAnApprovalThatNoLongerMatchesIsRefused(t *testing.T) {
 	other := f.procedure("low", stepApproval, stepStatus)
 	f.memory.UpsertResource(domain.Resource{ID: "node-03", Name: "node-03", Type: domain.ResourceNode, AgentID: "agent-03"})
 	f.memory.UpsertAgent(domain.Agent{ID: "agent-03", NodeID: "node-03", Status: "online",
-		Capabilities: []string{domain.RunbookCapability}, LastSeenAt: time.Now().UTC()})
+		Capabilities: []string{domain.RunbookCapability, domain.RunbookSafeCapability}, LastSeenAt: time.Now().UTC()})
 	code, raw = send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "alice", "",
 		fmt.Sprintf(`{"runbookId":%q,"targetIds":["node-03"],"reason":"x"}`, other)))
 	if code != http.StatusCreated {

@@ -125,10 +125,12 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 			continue
 		}
 		agent, ok := s.store.Agent(resource.AgentID)
-		if !ok || !slices.Contains(agent.Capabilities, domain.RunbookCapability) {
+		if !ok || !slices.Contains(agent.Capabilities, domain.RunbookCapability) ||
+			!slices.Contains(agent.Capabilities, domain.RunbookSafeCapability) {
 			refusals = append(refusals, runRefusal{
-				Limit:  "agent_capability",
-				Reason: fmt.Sprintf("the agent on %s does not report that it can refuse a repeated step, so this procedure cannot be run there until it is upgraded", s.resourceName(target)),
+				Limit: "agent_capability",
+				Reason: fmt.Sprintf("the agent on %s does not report that it records a step before it runs it, refuses a repeated one, "+
+					"and says when it collected what it reports, so this procedure cannot be run there until it is upgraded", s.resourceName(target)),
 			})
 		}
 		if held, err := s.runs.RunsHoldingTarget(ctx, target); err == nil && len(held) > 0 {
@@ -297,8 +299,15 @@ func (s *Server) stepRun(ctx context.Context, run *domain.RunbookRun, now time.T
 	case domain.RunStepDispatched:
 		return advanced(s.pollDispatchedStep(ctx, run, step, now))
 	case domain.RunStepRunning:
-		// A wait step is the only step that rests in running.
-		return advanced(s.pollWait(run, step, now))
+		// A condition step is the only kind that rests in running: a wait, or a
+		// check with nothing wrong but the node not having reported since the
+		// action. An approval also rests here, and is reached by the status of
+		// the run rather than of the step.
+		switch step.Kind {
+		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
+			return advanced(s.pollCondition(ctx, run, step, now))
+		}
+		return runAdvance{}
 	default:
 		return runAdvance{}
 	}
@@ -314,20 +323,10 @@ func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *do
 	switch step.Kind {
 	case domain.RunStepAction:
 		return advanced(s.dispatchAction(ctx, run, step, declared, now))
-	case domain.RunStepVerify:
-		result := domain.EvaluateCondition(derefCondition(declared.Condition), run.TargetIDs[0], now, runFacts{server: s})
-		step.Evidence = result.Evidence
-		if result.Outcome == domain.ConditionTrue {
-			return advanced(s.finishStep(run, step, now, result.Outcome, "the check holds"), true)
-		}
-		step.Error = "the check does not hold: " + result.Evidence
-		return advanced(s.failStep(ctx, run, step, declared, now, step.Error), true)
-	case domain.RunStepWait:
-		return advanced(s.pollWait(run, step, now))
+	case domain.RunStepVerify, domain.RunStepWait, domain.RunStepBranch:
+		return advanced(s.pollCondition(ctx, run, step, now))
 	case domain.RunStepApproval:
 		return s.openApproval(ctx, run, step, now)
-	case domain.RunStepBranch:
-		return advanced(s.takeBranch(run, step, declared, now))
 	case domain.RunStepNotify:
 		return advanced(s.sendNotify(run, step, declared, now))
 	default:
@@ -381,6 +380,42 @@ func (s *Server) dispatchAction(ctx context.Context, run *domain.RunbookRun, ste
 		fmt.Sprintf("%s sent to %s", declared.Operation, s.resourceName(run.TargetIDs[0]))), true
 }
 
+// factsTouched records that an action has just finished on this run's nodes.
+// From here a condition about one of them is read only from a reading the node
+// collected afterwards, because what it said before describes the state the
+// action was meant to change. The node is asked for that reading now rather
+// than on its five-minute cadence, which no recovery can wait out.
+//
+// The instant is the server's own clock as it records the outcome, which is at
+// or after the moment the host was touched, so the line is never drawn early.
+// It is the engine's only answer for a step the agent answered from its ledger,
+// where the host was touched before this server was even running.
+func (s *Server) factsTouched(run *domain.RunbookRun, now time.Time) {
+	if run.FactsAfter == nil {
+		run.FactsAfter = map[string]time.Time{}
+	}
+	for _, target := range run.TargetIDs {
+		if held, ok := run.FactsAfter[target]; !ok || held.Before(now) {
+			run.FactsAfter[target] = now
+		}
+		if resource, ok := s.store.Resource(target); ok {
+			s.facts.askForInventory(resource.AgentID, now)
+		}
+	}
+}
+
+// askForReading asks this run's nodes to collect now, because a check is
+// resting on a reading taken after the action and the five-minute cadence is
+// no use to a recovery. The instant asked from is the same line the check is
+// waiting on, so a reading already in flight does not answer it.
+func (s *Server) askForReading(run *domain.RunbookRun) {
+	for _, target := range run.TargetIDs {
+		if resource, ok := s.store.Resource(target); ok {
+			s.facts.askForInventory(resource.AgentID, run.FactsAfter[target])
+		}
+	}
+}
+
 // pollDispatchedStep reads what became of a step the agent holds.
 func (s *Server) pollDispatchedStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
 	declared := run.Procedure[step.Index]
@@ -391,15 +426,27 @@ func (s *Server) pollDispatchedStep(ctx context.Context, run *domain.RunbookRun,
 		step.Status = domain.RunStepUnknown
 		step.Error = "the record of this step is gone and whether it ran cannot be established"
 		step.FinishedAt = &now
+		s.factsTouched(run, now)
 		return s.moveRun(run, domain.RunEventStepUnknown, now, step.Index, "", step.Error), true
 	}
 	switch operation.Status {
 	case "succeeded":
 		step.Evidence = operation.Result
+		s.factsTouched(run, now)
 		return s.finishStep(run, step, now, domain.ConditionTrue, "the node reported it done"), true
 	case "failed":
-		step.Error = operation.Error
 		step.Evidence = operation.Result
+		step.Error = operation.Error
+		s.factsTouched(run, now)
+		if operation.OutcomeUnknown {
+			// The agent holds a start for this step and no finish: it was
+			// carried out, or part of it was, and nobody can say which. It is
+			// not run again and it is not read as a failure the procedure can
+			// recover from. A person is asked.
+			step.Status = domain.RunStepUnknown
+			step.FinishedAt = &now
+			return s.moveRun(run, domain.RunEventStepUnknown, now, step.Index, "", step.Error), true
+		}
 		return s.failStep(ctx, run, step, declared, now, operation.Error), true
 	}
 	if step.DeadlineAt != nil && !now.Before(*step.DeadlineAt) {
@@ -415,34 +462,110 @@ func (s *Server) pollDispatchedStep(ctx context.Context, run *domain.RunbookRun,
 		step.Status = domain.RunStepUnknown
 		step.Error = operation.Error
 		step.FinishedAt = &now
+		s.factsTouched(run, now)
 		return s.moveRun(run, domain.RunEventStepUnknown, now, step.Index, "", step.Error), true
 	}
 	return nil, false
 }
 
-// pollWait reads a wait step's condition. A reading that is false or that
-// nobody can make keeps waiting; only the deadline ends it.
-func (s *Server) pollWait(run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+// conditionReading is what the engine reads a condition against: the run's
+// node, the server's clock, and the instant an action last finished on each
+// node, which is the line a reading has to have been collected after.
+func (s *Server) conditionReading(run *domain.RunbookRun, now time.Time) domain.ConditionReading {
+	return domain.ConditionReading{
+		Target: run.TargetIDs[0], Now: now, FreshAfter: run.FactsAfter, Facts: runFacts{server: s},
+	}
+}
+
+// readCondition is what a step's condition says now, or what the step before it
+// said when a branch names no condition of its own.
+func (s *Server) readCondition(run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) domain.ConditionResult {
+	if declared.Condition == nil && step.Kind == domain.RunStepBranch {
+		if step.Index == 0 {
+			return domain.ConditionResult{Outcome: domain.ConditionUnknown,
+				Evidence: "the branch is the first step, so there is no result before it to read"}
+		}
+		previous := run.Steps[step.Index-1]
+		outcome := domain.ConditionFalse
+		if previous.Status == domain.RunStepSucceeded {
+			outcome = domain.ConditionTrue
+		}
+		return domain.ConditionResult{Outcome: outcome,
+			Evidence: fmt.Sprintf("the step before it, %s, is %s", previous.Name, previous.Status)}
+	}
+	return domain.EvaluateCondition(derefCondition(declared.Condition), s.conditionReading(run, now))
+}
+
+// pollCondition reads the condition of a wait, a verify or a branch, and acts
+// on what each of the three does with it. The three differ only in what a
+// reading that is not true means:
+//
+//   - wait: keep waiting, whatever the reading says, until the step's time runs
+//     out. That is what a wait step is.
+//   - verify: fail now, and let the step's failure policy decide.
+//   - branch: take the way the reading points, or hand over when it points
+//     nowhere.
+//
+// All three rest while the only thing missing is the first reading the node
+// takes after the action: that reading is on its way, and answering without it
+// is how an engine comes to report a recovery that did not happen. It is also
+// not a failure, so a check does not fail at once either.
+func (s *Server) pollCondition(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
 	declared := run.Procedure[step.Index]
-	result := domain.EvaluateCondition(derefCondition(declared.Condition), run.TargetIDs[0], now, runFacts{server: s})
+	result := s.readCondition(run, step, declared, now)
 	step.Evidence = result.Evidence
+	expired := step.DeadlineAt != nil && !now.Before(*step.DeadlineAt)
+
+	if !expired && result.Outcome != domain.ConditionTrue && (result.Pending || step.Kind == domain.RunStepWait) {
+		step.WaitingForNewReading = result.Pending
+		if result.Pending {
+			// Asked again on every turn of the sweep, for as long as the wait
+			// lasts. The ask costs a flag on a heartbeat answer, and asking
+			// once only would leave a run waiting out its whole limit when the
+			// one ask was lost: a server restarted since, or a node that sent
+			// a reading it had already collected and so answered nothing.
+			s.askForReading(run)
+		}
+		if step.Status == domain.RunStepRunning {
+			return nil, false
+		}
+		step.Status = domain.RunStepRunning
+		return s.moveRun(run, domain.RunEventWaitStarted, now, step.Index, "", waitWords(declared, result)), true
+	}
+	step.WaitingForNewReading = false
+
+	if step.Kind == domain.RunStepBranch {
+		// A branch with nowhere to send a reading it could not make hands over
+		// rather than picking a way through a procedure on somebody's behalf.
+		if result.Outcome == domain.ConditionUnknown && (declared.Branch == nil || declared.Branch.OnUnknown == "") {
+			step.Error = "the branch could not be read and names no way for that: " + step.Evidence
+			return s.failStep(ctx, run, step, declared, now, step.Error), true
+		}
+		return s.finishStep(run, step, now, result.Outcome, "branched on "+result.Outcome), true
+	}
 	if result.Outcome == domain.ConditionTrue {
 		if run.Status == domain.RunWaiting {
 			events := s.moveRun(run, domain.RunEventConditionMet, now, step.Index, "", result.Evidence)
 			return append(events, s.finishStep(run, step, now, result.Outcome, "the condition holds")...), true
 		}
-		return s.finishStep(run, step, now, result.Outcome, "the condition already held"), true
+		return s.finishStep(run, step, now, result.Outcome, "the check holds"), true
 	}
-	if step.DeadlineAt != nil && !now.Before(*step.DeadlineAt) {
+	if step.Status == domain.RunStepRunning {
 		step.Error = "the condition did not hold within the time this step allows: " + result.Evidence
-		return s.failStep(nil, run, step, declared, now, step.Error), true
+	} else {
+		step.Error = "the check does not hold: " + result.Evidence
 	}
-	if step.Status != domain.RunStepRunning {
-		step.Status = domain.RunStepRunning
-		return s.moveRun(run, domain.RunEventWaitStarted, now, step.Index, "",
-			fmt.Sprintf("waiting until %s", conditionWords(declared.Condition))), true
+	return s.failStep(ctx, run, step, declared, now, step.Error), true
+}
+
+// waitWords says what a resting step is resting on, in the words the record and
+// the console both show.
+func waitWords(declared domain.RunbookStep, result domain.ConditionResult) string {
+	if result.Pending {
+		return fmt.Sprintf("waiting for the first reading the node takes after the step before it, then %s",
+			conditionWords(declared.Condition))
 	}
-	return nil, false
+	return fmt.Sprintf("waiting until %s", conditionWords(declared.Condition))
 }
 
 // openApproval stops the run and asks a person, binding the request to the
@@ -519,6 +642,7 @@ func (s *Server) pollUndo(run *domain.RunbookRun, step *domain.RunbookRunStep, n
 	case "succeeded":
 		undo.Status = domain.RunStepSucceeded
 		undo.Evidence = operation.Result
+		s.factsTouched(run, now)
 		return append(
 			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-done", step.Index, "", undo.Operation, operation.Result)},
 			s.moveRun(run, domain.RunEventUndoSucceeded, now, step.Index, "", "the step was undone")...), true
@@ -526,6 +650,7 @@ func (s *Server) pollUndo(run *domain.RunbookRun, step *domain.RunbookRunStep, n
 		undo.Status = domain.RunStepFailed
 		undo.Evidence = operation.Result
 		undo.Error = operation.Error
+		s.factsTouched(run, now)
 		return append(
 			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-failed", step.Index, "", undo.Operation, operation.Error)},
 			s.moveRun(run, domain.RunEventUndoFailed, now, step.Index, "",
@@ -540,35 +665,12 @@ func (s *Server) pollUndo(run *domain.RunbookRun, step *domain.RunbookRunStep, n
 		s.store.PutOperation(operation)
 		undo.Status = domain.RunStepUnknown
 		undo.Error = operation.Error
+		s.factsTouched(run, now)
 		return append(
 			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-unknown", step.Index, "", undo.Operation, undo.Error)},
 			s.moveRun(run, domain.RunEventUndoFailed, now, step.Index, "", undo.Error)...), true
 	}
 	return nil, false
-}
-
-// takeBranch chooses the next step from the branch's condition, or from
-// whether the step before it succeeded.
-func (s *Server) takeBranch(run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
-	outcome := domain.ConditionUnknown
-	if declared.Condition != nil {
-		result := domain.EvaluateCondition(*declared.Condition, run.TargetIDs[0], now, runFacts{server: s})
-		outcome, step.Evidence = result.Outcome, result.Evidence
-	} else if step.Index > 0 {
-		previous := run.Steps[step.Index-1]
-		outcome = domain.ConditionFalse
-		if previous.Status == domain.RunStepSucceeded {
-			outcome = domain.ConditionTrue
-		}
-		step.Evidence = fmt.Sprintf("the step before it, %s, is %s", previous.Name, previous.Status)
-	}
-	// A branch with nowhere to send an unknown reading hands over rather than
-	// picking a way through a procedure on somebody's behalf.
-	if outcome == domain.ConditionUnknown && (declared.Branch == nil || declared.Branch.OnUnknown == "") {
-		step.Error = "the branch could not be read and names no way for that: " + step.Evidence
-		return s.failStep(nil, run, step, declared, now, step.Error), true
-	}
-	return s.finishStep(run, step, now, outcome, "branched on "+outcome), true
 }
 
 // sendNotify tells the declared routes. A notify step never fails the run: a

@@ -942,6 +942,58 @@ anything from an inventory, two minutes for a metric, thirty seconds for whether
 is online — and a reading older than that reads as unknown, not as false and never as
 true. Negating a condition does not turn an absent fact into a present one.
 
+A reading the node's report did not carry is not a reading of zero. `cpu`, `memory` and
+`disk` have a field each in a metric report, and a field nobody sent arrives as `0`, which
+is a real reading a procedure would act on. The engine reads what was not sent as unknown.
+Alert rules are unchanged and still read an absent `cpu` as `0`.
+
+A reading stamped more than five seconds ahead of the server's clock is unknown: it cannot
+be placed in time, and read as current it would stay current for as long as it is ahead.
+The only reading whose time is the node's own stamp is one loaded from the metric history
+after a restart; everything else is timed by the server.
+
+### Facts from after the action
+
+**A check that follows an action reads only what the node collected after that action
+finished.** Anything collected before it describes the state the action was meant to
+change, so reading it as an answer is how an engine comes to report a recovery that did
+not happen: restart a unit that will not come up, read the inventory from a minute before,
+and the procedure says the service is active.
+
+Neither clock settles which side of the action a reading is from. An inventory is stamped
+when it arrives, and arriving after the action is not the same as having been collected
+after it — a node can start collecting before the action finishes and send the result
+afterwards. The node's own clock cannot be trusted for it either; the product already
+measures node clocks rather than trusting them.
+
+Causality settles it. Every heartbeat answer carries `factsToken`, which is the server's
+own clock. The agent echoes it in the `X-KloudView-Facts-Token` header on the inventory and
+metric reports it collects while holding it. A node cannot echo a token it has not been
+given, so a report carrying the token minted at T was collected after T, whatever either
+clock reads. The agent binds the token when it collects, not when it sends, so a report
+held in the spool through an outage still says when it was taken; a tick's metrics are
+rates over the interval since the last tick, so they carry the token from when that
+interval opened. A report with no token claims nothing, which is what an agent from before
+this contract sends.
+
+A `verify`, `wait` or `branch` step whose only obstacle is that reading resting with the
+node carries `waitingForNewReading` and waits for it until the step's own time limit, then
+follows the step's failure policy. It does not fail at once and it does not pass. The dry
+run marks the same checks with `waitsForNewReading`, because the wait is time the operator
+will be spending.
+
+The inventory cadence is five minutes, which no recovery can wait out, so a heartbeat
+answer to a node an action has just touched carries `collectInventory: true` and the agent
+collects one immediately. The wait is then one agent tick for the request to reach the node
+(`KLOUDVIEW_AGENT_INTERVAL`, 10s by default), the collection itself, and up to one sweep
+(5s) for the engine to notice: about 20 seconds in all, inside the 300s step limit. A
+metric condition waits one tick longer, because the first sample after an action covers an
+interval that opened before it.
+
+The proofs live in the server's memory. After a server restart a reading counts as
+unproven until the next tagged report, which is one tick away; unproven reads as "waiting
+for a reading", never as a fact about what an action did.
+
 ### Approval
 
 An approval records who approved and why. It binds to the procedure's version and to the
@@ -972,10 +1024,35 @@ A step time limit longer than the run's is refused at startup rather than silent
 ### Resume, duplicates and the unknown
 
 Every step has a stable idempotency key, derived from the run, the step's position and the
-procedure's version. A step that already carries an operation is never sent again, whatever
-restarts in between. The agent keeps its own ledger of finished keys, refuses a repeat and
-answers with the result it recorded, so a duplicate delivery cannot act twice. A result
-that arrives for a step the record already closed changes nothing: the first answer stands.
+procedure's version. A step that already
+carries an operation is never sent again, whatever restarts in between. The agent keeps
+its own ledger, refuses a repeat and answers with the result it recorded, so a duplicate
+delivery cannot act twice. A result that arrives for a step the record already closed
+changes nothing: the first answer stands.
+
+**The agent records that a step has started before it touches the host.** A record written
+only after the action is missing in exactly the window that needs it — between a restart
+taking effect and the report reaching the server — and a redelivery in that window runs
+the restart a second time. So the ledger is written twice: a start before anything happens
+and the outcome after.
+
+A start the agent cannot write refuses the step. It does not run it unrecorded.
+
+A step with a start and no finish is a step whose outcome nobody knows. The agent does not
+run it again; it answers `status: failed` with `outcomeUnknown: true`, and the server
+records the step as `unknown` and hands the run to a person. **A record that does not read
+back counts as a start, never as "no record":** the file existing at all means it was
+written before the step ran, so it is kept where it is and read as an unknown outcome. A
+declared `undo` does not run on an unknown outcome either — an undo is an action, and
+sending one to a host that may never have been touched is the same wager as sending the
+step again.
+
+The ledger is bounded by `KLOUDVIEW_RUNBOOK_LEDGER_MAX`, and dropping a record to make
+room would make the step it names look like a step nobody has run. So a record is only
+dropped once it is 24 hours old, which is six times the longest a run may live, and a
+ledger full of records newer than that refuses the next step instead of making room. A
+refused step is a recovery that stops and asks; a dropped record is a restart nobody asked
+for.
 
 When a step passes its time limit with no answer, the product does not guess and does not
 retry. The step is recorded as `unknown`, its operation is closed so no agent can pick it
@@ -992,8 +1069,11 @@ than being shown one that looks complete.
 
 ### Agents
 
-A step is refused before the run starts if the node's agent cannot refuse a repeated one,
-and the refusal names the host. An agent declares this with the `runbook` capability.
-Agents that predate the engine keep working for everything else; they are simply not given
-procedures. The agent validates every action against its own allow list and does not take
-the server's word for it.
+A run is refused before it starts, naming the host, unless the node's agent reports both
+`runbook` and `runbook_safe`: that it keeps a ledger of finished steps and refuses a
+repeat, and that it records a step before it touches the host, answers a redelivered
+unfinished step with "nobody knows", and says when it collected what it reports. The
+second name exists because an agent built before that contract reports the first and does
+none of it. Agents that predate the engine keep working for everything else; they are
+simply not given procedures. The agent validates every action against its own allow list
+and does not take the server's word for it.

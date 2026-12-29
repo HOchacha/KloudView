@@ -20,24 +20,34 @@ type facts struct {
 	agentSeen   map[string]time.Time
 }
 
-func (f facts) ServiceState(target, unit string) (ServiceState, time.Time, bool) {
+func (f facts) ServiceState(target, unit string) (ServiceState, FactTime, bool) {
 	state, ok := f.service[unit]
-	return state, f.serviceSeen[unit], ok
+	return state, taken(f.serviceSeen[unit]), ok
 }
 
-func (f facts) PortListening(target string, port int) (bool, time.Time, bool) {
+func (f facts) PortListening(target string, port int) (bool, FactTime, bool) {
 	listening, ok := f.port[port]
-	return listening, f.portSeen[port], ok
+	return listening, taken(f.portSeen[port]), ok
 }
 
-func (f facts) MetricValue(target, metric string) (float64, time.Time, bool) {
+func (f facts) MetricValue(target, metric string) (float64, FactTime, bool) {
 	value, ok := f.metric[metric]
-	return value, f.metricSeen[metric], ok
+	return value, taken(f.metricSeen[metric]), ok
 }
 
-func (f facts) AgentLastSeen(target string) (time.Time, bool) {
+func (f facts) AgentLastSeen(target string) (FactTime, bool) {
 	seen, ok := f.agentSeen[target]
-	return seen, ok
+	return taken(seen), ok
+}
+
+// taken is a reading the server recorded at this instant and can place after
+// it, which is what a report tagged with the token of that moment amounts to.
+func taken(at time.Time) FactTime { return FactTime{At: at, CollectedAfter: at} }
+
+// reading is one condition read at this moment against these facts, with no
+// action having touched the node.
+func reading(at time.Time, from FactReader) ConditionReading {
+	return ConditionReading{Target: "node-01", Now: at, Facts: from}
 }
 
 // ---- the state machine ----
@@ -183,14 +193,14 @@ func TestAServiceConditionReadsTheStateThatWasReported(t *testing.T) {
 		service:     map[string]ServiceState{"sshd.service": ServiceActive},
 		serviceSeen: map[string]time.Time{"sshd.service": at.Add(-30 * time.Second)},
 	}
-	met := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive)}, "node-01", at, observed)
+	met := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive)}, reading(at, observed))
 	if met.Outcome != ConditionTrue {
 		t.Fatalf("an active unit read as %q: %s", met.Outcome, met.Evidence)
 	}
 	if met.AgeSeconds != 30 {
 		t.Errorf("the evidence says the reading is %ds old, want 30", met.AgeSeconds)
 	}
-	unmet := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceFailed)}, "node-01", at, observed)
+	unmet := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceFailed)}, reading(at, observed))
 	if unmet.Outcome != ConditionFalse {
 		t.Fatalf("an active unit expected to be failed read as %q", unmet.Outcome)
 	}
@@ -206,7 +216,7 @@ func TestAFactNobodyHasReportedIsNotTrue(t *testing.T) {
 		{Fact: FactAgentOnline},
 	}
 	for _, condition := range cases {
-		result := EvaluateCondition(condition, "node-01", at, empty)
+		result := EvaluateCondition(condition, reading(at, empty))
 		if result.Outcome != ConditionUnknown {
 			t.Errorf("%s with nothing reported read as %q", condition.Fact, result.Outcome)
 		}
@@ -233,7 +243,7 @@ func TestAnOldReadingIsNotTrue(t *testing.T) {
 		{Fact: FactMetricThreshold, Metric: "cpu", Compare: CompareBelow, Threshold: 90},
 	}
 	for _, condition := range cases {
-		result := EvaluateCondition(condition, "node-01", at, stale)
+		result := EvaluateCondition(condition, reading(at, stale))
 		if result.Outcome != ConditionUnknown {
 			t.Errorf("%s read from half an hour ago counted as %q", condition.Fact, result.Outcome)
 		}
@@ -242,7 +252,7 @@ func TestAnOldReadingIsNotTrue(t *testing.T) {
 		}
 	}
 	// The same reading inside a window the step widens is current again.
-	wide := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive), MaxAgeSeconds: 3600}, "node-01", at, stale)
+	wide := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive), MaxAgeSeconds: 3600}, reading(at, stale))
 	if wide.Outcome != ConditionTrue {
 		t.Fatalf("a half-hour-old reading inside an hour-long window read as %q", wide.Outcome)
 	}
@@ -278,7 +288,7 @@ func TestEachFactIsHeldToTheAgeTheProductAlreadyUses(t *testing.T) {
 // A reading with no observation time is a reading nobody can date.
 func TestAReadingWithNoObservationTimeIsNotTrue(t *testing.T) {
 	undated := facts{service: map[string]ServiceState{"sshd.service": ServiceActive}}
-	result := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive)}, "node-01", at, undated)
+	result := EvaluateCondition(RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive)}, reading(at, undated))
 	if result.Outcome != ConditionUnknown {
 		t.Fatalf("an undated reading counted as %q", result.Outcome)
 	}
@@ -286,12 +296,12 @@ func TestAReadingWithNoObservationTimeIsNotTrue(t *testing.T) {
 
 func TestAnAgentThatStoppedReportingIsNotOnline(t *testing.T) {
 	observed := facts{agentSeen: map[string]time.Time{"node-01": at.Add(-5 * time.Minute)}}
-	result := EvaluateCondition(RunCondition{Fact: FactAgentOnline}, "node-01", at, observed)
+	result := EvaluateCondition(RunCondition{Fact: FactAgentOnline}, reading(at, observed))
 	if result.Outcome != ConditionFalse {
 		t.Fatalf("an agent quiet for five minutes read as %q: %s", result.Outcome, result.Evidence)
 	}
 	fresh := facts{agentSeen: map[string]time.Time{"node-01": at.Add(-10 * time.Second)}}
-	if result := EvaluateCondition(RunCondition{Fact: FactAgentOnline}, "node-01", at, fresh); result.Outcome != ConditionTrue {
+	if result := EvaluateCondition(RunCondition{Fact: FactAgentOnline}, reading(at, fresh)); result.Outcome != ConditionTrue {
 		t.Fatalf("an agent that reported ten seconds ago read as %q", result.Outcome)
 	}
 }
@@ -314,12 +324,12 @@ func TestAMetricConditionComparesAgainstItsThreshold(t *testing.T) {
 		{CompareEquals, 90, ConditionFalse},
 	}
 	for _, tc := range cases {
-		result := EvaluateCondition(RunCondition{Fact: FactMetricThreshold, Metric: "cpu", Compare: tc.compare, Threshold: tc.value}, "node-01", at, observed)
+		result := EvaluateCondition(RunCondition{Fact: FactMetricThreshold, Metric: "cpu", Compare: tc.compare, Threshold: tc.value}, reading(at, observed))
 		if result.Outcome != tc.want {
 			t.Errorf("cpu 91.5 %s %v read as %q, want %q", tc.compare, tc.value, result.Outcome, tc.want)
 		}
 	}
-	unknown := EvaluateCondition(RunCondition{Fact: FactMetricThreshold, Metric: "cpu", Compare: "roughly", Threshold: 90}, "node-01", at, observed)
+	unknown := EvaluateCondition(RunCondition{Fact: FactMetricThreshold, Metric: "cpu", Compare: "roughly", Threshold: 90}, reading(at, observed))
 	if unknown.Outcome != ConditionUnknown {
 		t.Errorf("a comparison the engine does not make read as %q", unknown.Outcome)
 	}
@@ -332,18 +342,18 @@ func TestNegatingAConditionDoesNotInventAFact(t *testing.T) {
 		port:     map[int]bool{443: true},
 		portSeen: map[int]time.Time{443: at.Add(-5 * time.Second)},
 	}
-	negated := EvaluateCondition(RunCondition{Fact: FactPortListening, Port: 443, Negate: true}, "node-01", at, observed)
+	negated := EvaluateCondition(RunCondition{Fact: FactPortListening, Port: 443, Negate: true}, reading(at, observed))
 	if negated.Outcome != ConditionFalse {
 		t.Fatalf("a listening port asked to be free read as %q", negated.Outcome)
 	}
-	missing := EvaluateCondition(RunCondition{Fact: FactPortListening, Port: 8443, Negate: true}, "node-01", at, observed)
+	missing := EvaluateCondition(RunCondition{Fact: FactPortListening, Port: 8443, Negate: true}, reading(at, observed))
 	if missing.Outcome != ConditionUnknown {
 		t.Fatalf("negating a port nobody reported read as %q, want unknown", missing.Outcome)
 	}
 }
 
 func TestAFactTheEngineDoesNotReadIsRefused(t *testing.T) {
-	result := EvaluateCondition(RunCondition{Fact: "ask_the_operator"}, "node-01", at, facts{})
+	result := EvaluateCondition(RunCondition{Fact: "ask_the_operator"}, reading(at, facts{}))
 	if result.Outcome != ConditionUnknown {
 		t.Fatalf("an invented fact read as %q", result.Outcome)
 	}
@@ -395,6 +405,7 @@ func TestEveryActionTheEngineRunsDeclaresItsParameters(t *testing.T) {
 
 // The key is the same after a restart and the same on a retry. That is what
 // lets the agent refuse a repeat and answer with the result it already has.
+
 func TestAStepKeyIsTheSameEveryTimeItIsAsked(t *testing.T) {
 	first := StepIdempotencyKey("run-1", 2, 7)
 	if first != StepIdempotencyKey("run-1", 2, 7) {
@@ -583,3 +594,94 @@ func TestAStepsTimeLimitNeverReachesPastTheRuns(t *testing.T) {
 		t.Errorf("a step with no limit of its own ends at %s, want the engine's", fallback)
 	}
 }
+
+// ---- a reading from before the action is not an account of the action ----
+
+// Once an action has touched a node, a reading the node collected before it
+// describes the state the action was meant to change. It is unknown, and it is
+// the one unknown worth waiting for.
+func TestAReadingCollectedBeforeTheActionIsPendingRatherThanTrue(t *testing.T) {
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	action := at.Add(-30 * time.Second)
+	condition := RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive)}
+	before := held{state: ServiceActive, time: FactTime{At: at.Add(-10 * time.Second), CollectedAfter: action.Add(-time.Second)}}
+
+	result := EvaluateCondition(condition, ConditionReading{
+		Target: "node-01", Now: at, Facts: before,
+		FreshAfter: map[string]time.Time{"node-01": action},
+	})
+	if result.Outcome != ConditionUnknown || !result.Pending {
+		t.Fatalf("a reading from before the action is %s (pending %v), want unknown and pending: %q",
+			result.Outcome, result.Pending, result.Evidence)
+	}
+
+	// Negating it does not turn a reading nobody may read into one that
+	// answers. An unknown stays unknown whichever way round the question is.
+	negated := condition
+	negated.Negate = true
+	if flipped := EvaluateCondition(negated, ConditionReading{
+		Target: "node-01", Now: at, Facts: before,
+		FreshAfter: map[string]time.Time{"node-01": action},
+	}); flipped.Outcome != ConditionUnknown {
+		t.Errorf("negating a pending reading answered %s", flipped.Outcome)
+	}
+
+	// The same reading, collected after the action, is read as the fact it is.
+	after := held{state: ServiceActive, time: FactTime{At: at, CollectedAfter: action}}
+	if settled := EvaluateCondition(condition, ConditionReading{
+		Target: "node-01", Now: at, Facts: after,
+		FreshAfter: map[string]time.Time{"node-01": action},
+	}); settled.Outcome != ConditionTrue || settled.Pending {
+		t.Errorf("a reading collected at the instant the action finished is %s (pending %v): %q",
+			settled.Outcome, settled.Pending, settled.Evidence)
+	}
+
+	// A reading about another node is about another node: no action has
+	// touched it, so its age is the only question.
+	elsewhere := condition
+	elsewhere.TargetID = "node-02"
+	if other := EvaluateCondition(elsewhere, ConditionReading{
+		Target: "node-01", Now: at, Facts: before,
+		FreshAfter: map[string]time.Time{"node-01": action},
+	}); other.Outcome != ConditionTrue {
+		t.Errorf("a check about a node no action touched is %s: %q", other.Outcome, other.Evidence)
+	}
+}
+
+// A reading stamped ahead of the server's clock cannot be placed in time, and
+// read as current it would stay current for as long as it is ahead.
+func TestAReadingFromTheFutureIsUnknown(t *testing.T) {
+	at := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	condition := RunCondition{Fact: FactServiceState, Unit: "sshd", Expect: string(ServiceActive)}
+	for name, stamped := range map[string]time.Time{
+		"just inside the tolerance": at.Add(FactFutureTolerance - time.Second),
+		"beyond it":                 at.Add(FactFutureTolerance + time.Second),
+	} {
+		result := EvaluateCondition(condition, ConditionReading{Target: "node-01", Now: at,
+			Facts: held{state: ServiceActive, time: FactTime{At: stamped, CollectedAfter: stamped}}})
+		want := ConditionTrue
+		if stamped.After(at.Add(FactFutureTolerance)) {
+			want = ConditionUnknown
+		}
+		if result.Outcome != want {
+			t.Errorf("a reading %s is %s, want %s: %q", name, result.Outcome, want, result.Evidence)
+		}
+	}
+}
+
+// held is one reading of one unit, with the times the server knows about it.
+type held struct {
+	state ServiceState
+	time  FactTime
+}
+
+func (h held) ServiceState(target, unit string) (ServiceState, FactTime, bool) {
+	return h.state, h.time, true
+}
+func (h held) PortListening(target string, port int) (bool, FactTime, bool) {
+	return false, FactTime{}, false
+}
+func (h held) MetricValue(target, metric string) (float64, FactTime, bool) {
+	return 0, FactTime{}, false
+}
+func (h held) AgentLastSeen(target string) (FactTime, bool) { return FactTime{}, false }
