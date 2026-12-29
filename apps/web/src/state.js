@@ -159,6 +159,10 @@ export const state = {
   liveRunbookRuns: [],
   selectedRunbookRunId: null,
   selectedRunbookRun: null,
+  // The recovery record of the run on screen, for a run that says what service
+  // it was about. Read beside the run rather than on every refresh, because the
+  // record only moves when the run does.
+  selectedRunbookRecord: null,
   liveTerminals: [],
   liveAudit: [],
   // Judgement sheets (정기 판정표): the inspection days the server has judged,

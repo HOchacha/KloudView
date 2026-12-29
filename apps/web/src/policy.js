@@ -63,6 +63,14 @@ export const actionPermissions = {
   // The dry run and the record are reads of what a run would do and did.
   "plan-runbook-run": ["runbook-runs", "read"],
   "export-runbook-run": ["runbook-runs", "read"],
+  "export-runbook-record": ["runbook-runs", "read"],
+  // Service recovery. Opening the proposal is a read of the node's services and
+  // starts nothing, which is the grant the server answers it with. Asking for
+  // the recovery is asking for a run, and is gated no more loosely than asking
+  // for one by hand; copying the steps writes a runbook.
+  "recover-service": ["services", "read"],
+  "plan-service-recovery": ["runbook-runs", "read"],
+  "request-service-recovery": ["runbook-runs", "create"],
   "create-terminal-session": ["terminal", "create"],
   "connect-terminal": ["terminal", "create"],
   "approve-terminal": ["terminal", "approve"],

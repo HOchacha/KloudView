@@ -158,6 +158,61 @@ A run whose record touches a node outside the reader's scope is marked **Parts h
 with a count, rather than being drawn as though it were complete. The record downloads as
 JSON or CSV from the same page.
 
+**Service recovery** — a service that is not running carries a **Recover this service**
+button, beside it in the node's *Services* tab and on a service alert in the alerts list.
+An alert is treated as a service alert only where the rule that raised it watches service
+units: an alert's unit field carries a process, a port and a mount path too, and a
+recovery must not be offered for a port. The button opens the proposal and starts nothing.
+
+The proposal is everything a person needs before approving, on one screen: the verdict as
+a word, the one sentence under it, every fact the verdict rests on with its reading, where
+it came from and when, what the service needs with the one to recover first named, this
+host's own answer about restarting it, the database warning where there is one, everything
+that would refuse the run, and the procedure step by step with what each step checks or
+does. Where no built-in procedure fits the verdict — a service that is running, or a node
+whose report is missing or too old — it says which and offers nothing.
+
+Three things the product cannot know are written on it rather than left to be inferred
+from a quiet screen:
+
+- The host's allow list has **three** answers, not two. An agent that did not report its
+  list has refused nothing, so the screen says the answer is unknown and that this is not
+  the same as no. Where the host does say no, the exact `KLOUDVIEW_ALLOWED_SERVICES=` line
+  to put in the agent's environment file is shown with a copy button; nothing in the
+  console can widen a host's allow list, and the line says so.
+- A service that runs a database warns, lists what is known — the program, where its data
+  is, the role of the site the node is in — and then names what the product does not read:
+  whether the server is a standby, whether it is replaying its log, and whether it is one
+  member of a protection group. Each of the three says what restarting it anyway could do.
+- The moment a failure *began* is between two readings about five minutes apart, so the
+  record marks it as a thing nobody can know and says why, instead of showing a time.
+
+**Dry run** on the proposal is the ordinary dry run against the built-in procedure.
+**Request this recovery** asks for the run and opens it; the reason is required, because
+the record answers "why" as well as "what".
+
+There is no "copy as an editable procedure" button yet, and the reason is worth knowing.
+Every built-in captures the service's logs before it touches anything, and a *stored*
+runbook may not: `validateRunbookStep` allows an action step only `inventory.refresh`,
+`service.status` and `service.restart`, so `POST /api/v1/runbooks` refuses any built-in
+with `unsupported operation`. A copy that dropped the log capture to get itself stored
+would hand somebody a procedure that restarts a service without first keeping the
+evidence of why it failed, which is the one thing this feature exists to preserve. Adding
+`logs.capture` to that allowlist is what the button is waiting on.
+
+A run that was asked for this way carries two more cards on its own page. *What this
+recovery is about* is the verdict and the evidence **as they stood when the recovery was
+asked for** — it is never read again, and the card says so, because a record that silently
+restated the present would not be a record. *Recovery record* is the times the recovery is
+measured by, each marked measured, not knowable with the reason, or absent from the
+record; what each step recorded; who approved and why; and the whole record as a JSON or
+CSV download.
+
+Every time the node's own clock said — when systemd says it went down, when it entered
+active — is labelled as the node's clock wherever it appears. The console never compares
+it with the server's clock, and where systemd reports no such time it says so rather than
+showing a dash that could be read as zero.
+
 **Dry run** shows the whole procedure — every step, its targets, what it would check, what
 it would do on failure, and anything that would be refused — under the heading *Nothing
 has been started*. It is the way to read a procedure against a real fleet without touching
@@ -207,6 +262,7 @@ and delivery), and the Audit log.
 | `src/app.js` | Pages, the action dispatcher, `bind()`, routing, data loading |
 | `src/components.js` | Shell, navigation, page head, KPI tiles, cards, icons |
 | `src/state.js` | The single mutable state object |
+| `src/runbook-runs.js` | Run views, the recovery proposal and the recovery record, and their vocabulary |
 | `src/policy.js` | Action-to-permission mapping |
 | `src/api.js` | Fetch wrapper and cursor-following collection loader |
 | `src/i18n.js` | Korean dictionary and dynamic patterns |
