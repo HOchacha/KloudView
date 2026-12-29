@@ -148,6 +148,66 @@ its registration and the fresh token goes unused.
 The binary lives under the state directory rather than `/usr/local/bin` so the agent
 can replace it during a self-update without running as root.
 
+### The actuator
+
+| Option | Turns on |
+|---|---|
+| `--actuator` | A separate root-owned helper that can restart, start and hold down a service, promote a PostgreSQL standby and move a virtual IP on this host |
+
+Without it nothing on the host changes. The agent runs as the unprivileged
+`kloudview` account with `NoNewPrivileges=true`, and under those settings systemd
+refuses it every `systemctl` verb but a read. With it, a procedure an approver
+signs off in the console can stop a service on this host and hold it down so
+nothing starts it again, promote a database, and move a service address.
+
+**Installing it adds no power.** What the helper may do is decided by
+`/etc/kloudview/actions.json` on the host, which the installer creates as
+`{"version":1}`. That allows nothing. Until somebody with root on the host
+writes into that file, every action is refused. Neither the server nor the agent
+can read it or change it.
+
+```bash
+curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s -- <token> --actuator
+```
+
+The install prints `actuator: on`, and on a fresh host a note saying the actuator
+allows nothing yet and where to say what it allows. It leaves a filled-in example
+beside the declaration at `/etc/kloudview/actions.json.example`.
+
+What it writes:
+
+| Path | Mode | What it is |
+|---|---|---|
+| `/usr/local/lib/kloudview/kloudview-actuator` | 0755 root | A copy of the agent binary the installer just verified |
+| `/etc/systemd/system/kloudview-actuator.socket` | 0644 root | Creates `/run/kloudview-actuator.sock`, root-owned, group `kloudview`, mode 0660 |
+| `/etc/systemd/system/kloudview-actuator.service` | 0644 root | The helper itself, socket-activated, stopping again when nothing has asked for anything |
+| `/var/lib/kloudview-actuator` | 0700 root | Its journal, its record and what each hold changed |
+| `/etc/kloudview/actions.json` | 0600 root | What this host allows, created empty and only when there is none |
+
+The binary is a root-owned copy in a directory the `kloudview` account cannot
+write, which is what keeps the agent's self-update out of it. Update the actuator
+by running the installer again with `--actuator`. There is no other way, and the
+server cannot do it.
+
+Unlike `--terminal` and `--auto-update`, this option is not refused over plain
+http. Nothing the server sends decides what the helper does, so a server reached
+in the clear cannot widen it. A procedure still reaches the host over that
+connection, so serve the console over https before you rely on one.
+
+`--no-actuator` removes it. It first lets go of every unit the helper is holding
+down and names each one, and says that each service is still stopped. The
+journal, the record and the declaration are kept. A rerun without `--actuator`
+removes it too, because the installer is what decides this host's answer.
+
+Read [the actuator guide](actuator.md) before you write the declaration. It
+covers the file field by field, every refusal and what to do about it, what each
+action proves and does not prove, the one grant a DBA makes for a promote, and
+what a fully compromised agent account can still ask for.
+
+The console's install dialog has no actuator toggle. Install a host that is to
+have one from the command line, or set `kloudview_agent_actuator: true` in
+Ansible (see [deploy/ansible/README.md](../deploy/ansible/README.md)).
+
 ### Reboot logs
 
 The logs that say why a node rebooted are only there after the reboot if journald
@@ -285,6 +345,7 @@ with `--no-logs`.
 | `KLOUDVIEW_SERVER_CA` | none | PEM of the CA that signed the server's certificate. Set, it is the only authority accepted for the server, for the API, the release download and the terminal stream alike. A file that cannot be read or holds no certificate stops the agent; it never falls back to the system roots. Empty uses the system roots |
 | `KLOUDVIEW_ALLOW_INSECURE_HTTP` | `false` | Start against an `http://` server. The agent refuses one otherwise. The installer writes `true` when the server URL is http, and says what it costs |
 | `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true` only with `--auto-update` over https |
+| `KLOUDVIEW_ACTUATOR_SOCKET` | `/run/kloudview-actuator.sock` | Where the agent asks the privileged helper. The installer does not write this line, because the helper's socket unit is what decides the path. Whether the socket is there is what the agent advertises the `actuator` capability on, and so what decides whether the server will send this host a procedure that needs one. Pointing it elsewhere grants nothing. The helper still answers only the agent's account, and still does only what `/etc/kloudview/actions.json` names. See [the actuator guide](actuator.md) |
 
 ### Metrics through an outage
 
@@ -475,6 +536,16 @@ run on a host that never had the agent, and safe to run twice.
 Nothing is kept, identity included. `--dry-run` prints what it would remove and
 changes nothing.
 
+**On a host with an actuator, remove the actuator first.** The uninstaller takes
+the agent off and nothing else. It deletes `/etc/kloudview`, which takes
+`actions.json` with it, and it deletes the `kloudview` account and group. It does
+not touch the actuator's units, its binary or `/var/lib/kloudview-actuator`, and
+it does not release a unit the helper is holding stopped. Run the installer with
+`--no-actuator` first, which releases every hold and names it, and then the
+uninstaller. In the other order the units stay masked, the socket unit names a
+group that no longer exists, and nothing says so. See
+[Removing it](actuator.md#removing-it).
+
 Setting the host up again is the install command again. An agent id is derived from
 the hostname, so the host enrols into the record it had before and keeps its history;
 there is nothing on disk worth carrying across a removal. Re-running the install
@@ -503,6 +574,14 @@ The range is one contiguous span of gids, so naming only the `kloudview` gid gra
 
 The default unit runs as the unprivileged `kloudview` user with the supplementary
 groups its enabled collections need (see [Collection options](#collection-options)). Inventory and Metrics collect only readable kernel and runtime information. `service.restart` should succeed only on hosts where both the allowlist and a separate least-privilege policy are configured. Root privileges are not granted to the entire Agent process.
+
+Anything that changes a service, promotes a cluster or moves an address goes
+through the actuator, a separate root-owned binary, and never through the agent
+process. The agent asks over a local socket and is told what happened. What it
+may ask for is decided by `/etc/kloudview/actions.json`, a root-owned file the
+agent can neither read nor write, and nothing is allowed by default. So a fully
+compromised agent account can ask for the actions an operator already wrote down
+on that host, and for nothing else. See [the actuator guide](actuator.md).
 
 The terminal relay is disabled by default. Enabling it runs the shell commands of an approved session with the Agent user's privileges, so a separate sandbox and least-privilege policy must be configured first. Compose leaves it enabled for local development only.
 
