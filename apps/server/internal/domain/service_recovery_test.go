@@ -369,3 +369,42 @@ func TestTheResourceProcedureCollectsAndStops(t *testing.T) {
 		t.Fatalf("the procedure does not end by checking the reading is back below its limit: %+v", last.Condition)
 	}
 }
+
+// A dependency the product never observes gets no check. Every real service
+// requires at least one target -- sysinit.target, network.target, basic.target
+// -- and a target is not a service: the agent lists units with --type=service,
+// so a target's state is never reported and reads as unknown.
+//
+// A check on one cannot pass. The engine resolves a condition's unit through
+// ServiceUnitName, which appends .service to a name that lacks it, so a check
+// on sysinit.target asks after sysinit.target.service: a unit that does not
+// exist on any host. Measured on a live run, that failed the step and stopped
+// the recovery at the dependency gate, before the restart, on a service whose
+// dependencies were all fine. Every real service would have hit it.
+//
+// So a dependency is checked when the product read its state and skipped when
+// it did not. An unread dependency is still named in the diagnosis an operator
+// approves from, which is where "nobody could read this one" belongs -- a step
+// that cannot pass is not a way of saying it.
+func TestADependencyNobodyCouldReadGetsNoCheck(t *testing.T) {
+	steps := dependencyChecks([]DependencyState{
+		{Kind: "service", Name: "sysinit.target", State: DependencyStateUnknown},
+		{Kind: "service", Name: "postgresql.service", State: string(ServiceActive)},
+		{Kind: "service", Name: "kv-prep.service", State: string(ServiceFailed), Down: true},
+		{Kind: "mount", Name: "/var/lib/pgsql", State: DependencyStateUnknown},
+	})
+	checked := []string{}
+	for _, step := range steps {
+		if step.Condition == nil {
+			t.Fatalf("step %q checks nothing", step.Name)
+		}
+		checked = append(checked, step.Condition.Unit)
+	}
+	// The one that is up is still checked: a dependency can fail between the
+	// proposal an operator read and the restart reaching the host, and that is
+	// what re-reading it before touching anything is for.
+	want := []string{"postgresql.service", "kv-prep.service"}
+	if !slices.Equal(checked, want) {
+		t.Fatalf("the procedure checks %v, want %v", checked, want)
+	}
+}

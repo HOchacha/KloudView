@@ -315,6 +315,22 @@ func dependencyChecks(dependencies []DependencyState) []RunbookStep {
 		if dependency.Kind != "service" || len(steps) == MaxBuiltinDependencies {
 			continue
 		}
+		// A dependency whose state nobody read gets no check, because a check
+		// on it cannot pass. Every real service requires at least one target,
+		// and a target is not a service: the agent lists units with
+		// --type=service, so a target is never reported and reads as unknown.
+		// The engine resolves a condition's unit through ServiceUnitName,
+		// which appends .service to a name without it, so a check on
+		// sysinit.target asks after sysinit.target.service -- a unit no host
+		// has. On a live run that stopped the recovery at the dependency gate,
+		// before the restart, on a service whose dependencies were all fine.
+		//
+		// An unread dependency is still named in the diagnosis the operator
+		// approves from. That is where "nobody could read this one" belongs; a
+		// step that cannot pass is not a way of saying it.
+		if dependency.State == DependencyStateUnknown {
+			continue
+		}
 		steps = append(steps, RunbookStep{
 			Name:      "Check " + dependency.Name + " is up",
 			Kind:      RunStepVerify,
