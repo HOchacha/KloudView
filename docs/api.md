@@ -529,11 +529,11 @@ Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT
 | `400 invalid_description`, `400 invalid_tags`, `400 too_many_nodes`, `400 invalid_nodes` | a description over 1000 characters, more than 32 tags, more than 500 nodes, or a node id listed twice |
 | `400 node_not_found` | a node id the fleet does not have |
 | `403 access_denied` | the site's tags, or one of its nodes, is outside the caller's scope |
-| `409 node_in_other_site` | another site holds that node |
+| `409 node_in_other_site` | another site holds that node; the message names that site and the node by name, not by id |
 
 ### A node's services
 
-`GET /api/v1/resources/{id}/services` is what runs on one node and which of it holds data a recovery would have to bring along. It takes `resources:read`, as the node's watch list does.
+`GET /api/v1/resources/{id}/services` is what runs on one node and which of it holds data a recovery would have to bring along. It takes `resources:read`, as the node's watch list does. Only a `node` or `hypervisor` has a service list: every process, container and VM the inventory materializes carries its node's agent id, so asking one of those for a service list answers `404 not_found` rather than repeating the node's list under the process's name.
 
 ```json
 {"items": [

@@ -128,8 +128,13 @@ func TestANodeIsInOneSiteAndMovingItIsRefused(t *testing.T) {
 	first := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`)
 
 	got := f.call(http.MethodPost, "/api/v1/sites", `{"name":"Busan","role":"recovery","nodeIds":["node-b","node-c"]}`)
-	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "node_in_other_site") || !strings.Contains(got.Body.String(), first.ID) {
-		t.Fatalf("taking a node from another site = %d %s, want 409 naming %s", got.Code, got.Body.String(), first.ID)
+	// The refusal names the site in words, not by id: the console shows this
+	// message and nothing else, and has no second request to resolve an id.
+	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "node_in_other_site") || !strings.Contains(got.Body.String(), first.Name) {
+		t.Fatalf("taking a node from another site = %d %s, want 409 naming %q", got.Code, got.Body.String(), first.Name)
+	}
+	if strings.Contains(got.Body.String(), first.ID) {
+		t.Fatalf("the refusal shows a site id an operator cannot read: %s", got.Body.String())
 	}
 	// The first site still holds it, and the refused site was not created.
 	if held := f.memory.NodeSites(); held["node-b"] != first.ID {

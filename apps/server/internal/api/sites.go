@@ -135,7 +135,19 @@ func (s *Server) sitesNodesAllowed(w http.ResponseWriter, r *http.Request, actio
 func (s *Server) assignSiteNodes(w http.ResponseWriter, siteID string, nodeIDs []string) bool {
 	conflict, ok := s.store.AssignSiteNodes(siteID, nodeIDs)
 	if !ok {
-		writeError(w, http.StatusConflict, "node_in_other_site", fmt.Sprintf("node %s is already in site %s; remove it there first", conflict.NodeID, conflict.SiteID))
+		// The names an operator recognises, not the ids they would have to look
+		// up:
+		// this message is the whole of what the console shows them, which has
+		// no second request to resolve either id with.
+		node := conflict.NodeID
+		if resource, found := s.store.Resource(conflict.NodeID); found {
+			node = resource.DisplayName()
+		}
+		site := conflict.SiteID
+		if held, found := s.store.Site(conflict.SiteID); found {
+			site = held.Name
+		}
+		writeError(w, http.StatusConflict, "node_in_other_site", fmt.Sprintf("node %s is already in site %s; remove it there first", node, site))
 		return false
 	}
 	return true

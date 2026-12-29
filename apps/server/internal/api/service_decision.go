@@ -69,10 +69,12 @@ func (s *Server) confirmResourceService(w http.ResponseWriter, r *http.Request) 
 			decision.Kind = before.Kind
 		}
 	}
-	// A service the current report lists is here now. One it does not is
-	// confirmed without a sighting, and carries no first-seen moment rather
-	// than a made-up one.
-	if isReported && !inventory.ObservedAt.IsZero() {
+	// A service the report still lists is here now, whether or not the report
+	// goes on to describe it: being dropped from the agent's DR filter is not
+	// disappearing. One the report does not list at all is confirmed without a
+	// sighting, and carries no first-seen moment rather than a made-up one.
+	row, stillListed := report.rows[name]
+	if (isReported || stillListed) && !inventory.ObservedAt.IsZero() {
 		if decision.FirstSeenAt.IsZero() {
 			decision.FirstSeenAt = inventory.ObservedAt
 		}
@@ -80,9 +82,25 @@ func (s *Server) confirmResourceService(w http.ResponseWriter, r *http.Request) 
 	}
 	stored := s.store.PutServiceDecision(decision)
 	s.recordServiceDecision(r, resource, stored, existed, before)
+	// What this answer may call missing is what a read of the same node would,
+	// because the console draws this reply in place of the row it just sent:
+	// disagreeing here paints a running service red until the next refresh.
+	// Missing is a claim only a readable report earns.
 	service := reported
-	if !isReported {
+	switch {
+	case isReported:
+	case stillListed:
+		service = undescribedService(name, stored, row, report.truncated)
+	case report.status == serviceStatusOK:
 		service = missingService(name, stored)
+	default:
+		// The report does not speak for now, so nothing about this service is
+		// known -- least of all that it is gone.
+		service = missingService(name, stored)
+		service.Missing, service.State, service.StatefulReason = false, domain.ServiceStateUnknown, ""
+		if !report.discovery {
+			service.StatefulReason = reasonAgentUpdate
+		}
 	}
 	writeJSON(w, http.StatusOK, confirm(service, stored))
 }

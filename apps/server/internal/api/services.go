@@ -319,6 +319,20 @@ func confirm(service domain.NodeService, decision domain.ServiceDecision) domain
 	return service
 }
 
+// runsServices reports whether a resource is the thing an agent runs on, which
+// is the only thing that has a service list.
+//
+// Every process, container and VM the inventory materializes carries the
+// reporting agent's AgentID, exactly as its node does. Reading a service list
+// off AgentID alone therefore answers a node's whole list once per resource
+// that shares the agent: on one host with 38 processes the fleet list came
+// back 39 times over, attributing the node's services to process rows. Only
+// the node resource is typed node or hypervisor, so the type is the question
+// to ask.
+func runsServices(resource domain.Resource) bool {
+	return resource.Type == domain.ResourceNode || resource.Type == domain.ResourceHypervisor
+}
+
 // nodeServices reads one node's services: what its latest inventory discovered
 // and what operators decided about each.
 func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceReport, []domain.NodeService, domain.AgentInventory) {
@@ -351,6 +365,10 @@ func (s *Server) listResourceServices(w http.ResponseWriter, r *http.Request) {
 	resource, ok := s.store.Resource(r.PathValue("id"))
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+		return
+	}
+	if !runsServices(resource) {
+		writeError(w, http.StatusNotFound, "not_found", "only a node or hypervisor runs services")
 		return
 	}
 	if !s.authorizeResourceTarget(r, "resources", "read", resource.ID) {
@@ -405,7 +423,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	}
 	items, unknown := []fleetService{}, 0
 	for _, resource := range s.store.ListResources() {
-		if resource.AgentID == "" || !allowed(resource.ID) {
+		if resource.AgentID == "" || !runsServices(resource) || !allowed(resource.ID) {
 			continue
 		}
 		siteID := nodeSites[resource.ID]

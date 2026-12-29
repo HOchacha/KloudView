@@ -771,3 +771,109 @@ func TestAConfirmedServiceStillListedIsNotMissing(t *testing.T) {
 		t.Fatalf("an undescribed service in a cut-short list = %q, want %q", mysql.StatefulReason, reasonServiceTruncated)
 	}
 }
+
+// TestAFleetListCountsEachNodesServicesOnce holds the line between a node and
+// the things running on it. Every process, container and VM the inventory
+// materializes carries the node's own AgentID, so a fleet walk that reads a
+// service list off AgentID answers the node's whole list once per resource
+// sharing the agent. On a real host with 38 processes this returned 1584 rows
+// for 41 services and labelled them with process names.
+func TestAFleetListCountsEachNodesServicesOnce(t *testing.T) {
+	f := newServiceModelFixture(t)
+	body := `{"hostname":"node-01","services":[` + mysqlRow + `,` + redisRow + `],` +
+		`"processes":[{"pid":101,"name":"postgres"},{"pid":102,"name":"(sd-pam)"},{"pid":103,"name":"2.1.337"}],` +
+		`"containers":[{"id":"abc123","name":"redis","image":"redis:7","state":"running"}]}`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("inventory = %d %s", recorder.Code, recorder.Body.String())
+	}
+	got := f.call(http.MethodGet, "/api/v1/services", "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("services = %d %s", got.Code, got.Body.String())
+	}
+	var answer struct {
+		Items []struct {
+			NodeID   string `json:"nodeId"`
+			NodeName string `json:"nodeName"`
+			Name     string `json:"name"`
+		} `json:"items"`
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	if answer.Total != 2 {
+		t.Fatalf("total = %d, want 2: one row per service of the one node, not one per resource sharing its agent", answer.Total)
+	}
+	for _, item := range answer.Items {
+		if item.NodeID != f.nodeID {
+			t.Fatalf("service %q is attributed to %q (%q), want the node %q", item.Name, item.NodeID, item.NodeName, f.nodeID)
+		}
+	}
+}
+
+// TestOnlyANodeHasAServiceList is the same boundary on the per-node route: a
+// process is not a thing services run on, and answering with its node's list
+// would say that the process runs them.
+func TestOnlyANodeHasAServiceList(t *testing.T) {
+	f := newServiceModelFixture(t)
+	body := `{"hostname":"node-01","services":[` + mysqlRow + `],"processes":[{"pid":101,"name":"postgres"}]}`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	var listed struct {
+		Items []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(f.call(http.MethodGet, "/api/v1/resources", "").Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	process := ""
+	for _, item := range listed.Items {
+		if item.Type == "process" {
+			process = item.ID
+		}
+	}
+	if process == "" {
+		t.Fatal("the inventory materialized no process resource, so this proves nothing")
+	}
+	if got := f.call(http.MethodGet, "/api/v1/resources/"+process+"/services", ""); got.Code != http.StatusNotFound {
+		t.Fatalf("a process answered its node's service list: %d %s", got.Code, got.Body.String())
+	}
+}
+
+// TestConfirmingAServiceNeverCallsAListedOneMissing pins the confirm answer to
+// what a read of the same node says. The console redraws the row from this
+// reply, so a reply that says missing paints a running service red until the
+// next refresh.
+func TestConfirmingAServiceNeverCallsAListedOneMissing(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow, oneshotRow)
+	got := f.call(http.MethodPut, "/api/v1/resources/"+f.nodeID+"/services/apparmor.service", `{"operatorStateful":"no"}`)
+	if got.Code != http.StatusOK {
+		t.Fatalf("confirm = %d %s", got.Code, got.Body.String())
+	}
+	var confirmed struct {
+		Missing bool   `json:"missing"`
+		Reason  string `json:"statefulReason"`
+		State   string `json:"state"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &confirmed); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed.Missing {
+		t.Fatalf("confirming a listed service answered missing: %s", got.Body.String())
+	}
+	if confirmed.Reason != "not-described" {
+		t.Fatalf("statefulReason = %q, want not-described", confirmed.Reason)
+	}
+	if confirmed.State != "active" {
+		t.Fatalf("state = %q, want active: it is still running, only what it holds is unknown", confirmed.State)
+	}
+}
