@@ -734,7 +734,7 @@ func validateSite(site *domain.Site, nodeIDs []string) (string, error) {
 		return "fields_required", err
 	}
 	if !site.Role.Valid() {
-		return "invalid_role", fmt.Errorf("role must be %s, %s or %s", domain.SitePrimary, domain.SiteSecondary, domain.SiteWitness)
+		return "invalid_role", fmt.Errorf("role must be %s or %s", domain.SitePrimary, domain.SiteRecovery)
 	}
 	site.Description = strings.TrimSpace(site.Description)
 	if len(site.Description) > siteDescriptionLimit {

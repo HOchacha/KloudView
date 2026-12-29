@@ -5164,7 +5164,7 @@
             "description": "Successful response"
           },
           "400": {
-            "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary, secondary or witness, a bound exceeded, or a node id the fleet does not have"
+            "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary or recovery, a bound exceeded, or a node id the fleet does not have"
           },
           "409": {
             "description": "node_in_other_site: another site holds a node this one names, and is named in the message; nothing was written"

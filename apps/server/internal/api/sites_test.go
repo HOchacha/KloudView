@@ -85,12 +85,12 @@ func TestASiteIsCreatedListedEditedAndDeleted(t *testing.T) {
 		t.Fatalf("listed sites = %+v", listed)
 	}
 
-	got := f.call(http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul DR","role":"secondary","nodeIds":["node-b","node-c"]}`)
+	got := f.call(http.MethodPut, "/api/v1/sites/"+site.ID, `{"name":"Seoul DR","role":"recovery","nodeIds":["node-b","node-c"]}`)
 	if got.Code != http.StatusOK {
 		t.Fatalf("update = %d %s", got.Code, got.Body.String())
 	}
 	updated := f.sites()
-	if len(updated) != 1 || updated[0].Name != "Seoul DR" || updated[0].Role != domain.SiteSecondary {
+	if len(updated) != 1 || updated[0].Name != "Seoul DR" || updated[0].Role != domain.SiteRecovery {
 		t.Fatalf("after the edit: %+v", updated)
 	}
 	// node-a was dropped from the body, so it is in no site and free to join
@@ -127,7 +127,7 @@ func TestANodeIsInOneSiteAndMovingItIsRefused(t *testing.T) {
 	f := newSiteFixture(t)
 	first := f.create(`{"name":"Seoul","role":"primary","nodeIds":["node-a","node-b"]}`)
 
-	got := f.call(http.MethodPost, "/api/v1/sites", `{"name":"Busan","role":"secondary","nodeIds":["node-b","node-c"]}`)
+	got := f.call(http.MethodPost, "/api/v1/sites", `{"name":"Busan","role":"recovery","nodeIds":["node-b","node-c"]}`)
 	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "node_in_other_site") || !strings.Contains(got.Body.String(), first.ID) {
 		t.Fatalf("taking a node from another site = %d %s, want 409 naming %s", got.Code, got.Body.String(), first.ID)
 	}
@@ -143,8 +143,8 @@ func TestANodeIsInOneSiteAndMovingItIsRefused(t *testing.T) {
 		t.Fatalf("node-c joined a site that was refused: %q", held["node-c"])
 	}
 
-	second := f.create(`{"name":"Busan","role":"secondary","nodeIds":["node-c"]}`)
-	if got := f.call(http.MethodPut, "/api/v1/sites/"+second.ID, `{"name":"Busan","role":"secondary","nodeIds":["node-a","node-c"]}`); got.Code != http.StatusConflict {
+	second := f.create(`{"name":"Busan","role":"recovery","nodeIds":["node-c"]}`)
+	if got := f.call(http.MethodPut, "/api/v1/sites/"+second.ID, `{"name":"Busan","role":"recovery","nodeIds":["node-a","node-c"]}`); got.Code != http.StatusConflict {
 		t.Fatalf("an edit taking another site's node = %d %s, want 409", got.Code, got.Body.String())
 	}
 	if held := f.memory.NodeSites(); held["node-a"] != first.ID {
@@ -154,7 +154,7 @@ func TestANodeIsInOneSiteAndMovingItIsRefused(t *testing.T) {
 	if got := f.call(http.MethodPut, "/api/v1/sites/"+first.ID, `{"name":"Seoul","role":"primary","nodeIds":["node-b"]}`); got.Code != http.StatusOK {
 		t.Fatalf("releasing node-a = %d %s", got.Code, got.Body.String())
 	}
-	if got := f.call(http.MethodPut, "/api/v1/sites/"+second.ID, `{"name":"Busan","role":"secondary","nodeIds":["node-a","node-c"]}`); got.Code != http.StatusOK {
+	if got := f.call(http.MethodPut, "/api/v1/sites/"+second.ID, `{"name":"Busan","role":"recovery","nodeIds":["node-a","node-c"]}`); got.Code != http.StatusOK {
 		t.Fatalf("taking a released node = %d %s", got.Code, got.Body.String())
 	}
 }
@@ -163,7 +163,7 @@ func TestANodeIsInOneSiteAndMovingItIsRefused(t *testing.T) {
 // taken and a site with none is refused rather than guessed at.
 func TestASiteTakesOnlyAKnownRole(t *testing.T) {
 	f := newSiteFixture(t)
-	for _, role := range []string{"primary", "secondary", "witness"} {
+	for _, role := range []string{"primary", "recovery"} {
 		if got := f.call(http.MethodPost, "/api/v1/sites", `{"name":"Site `+role+`","role":"`+role+`"}`); got.Code != http.StatusCreated {
 			t.Fatalf("%s = %d %s", role, got.Code, got.Body.String())
 		}

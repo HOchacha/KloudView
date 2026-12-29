@@ -518,14 +518,14 @@ Recovering a service means knowing where a node runs and what each of its servic
  "tags": {"region": "kr"}, "nodeIds": ["node-r1n10", "node-r1n11"], "createdAt": "...", "updatedAt": "..."}
 ```
 
-`role` is `primary` (where the services run today), `secondary` (where they are meant to come back) or `witness` (holds no services of its own and is there to break a tie). It is required: a site's role says where recovery would go, and nothing guesses that for an operator. A site stored before roles existed carries none and reads as `primary`, which claims nothing about taking over.
+`role` is `primary` (where the services run today) or `recovery` (where they are meant to come back). It is required: a site's role says where recovery would go, and nothing guesses that for an operator. A site stored before roles existed carries none and reads as `primary`, which claims nothing about taking over.
 
 Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT` writes the whole list: a node left out of it is in no site afterwards. **A node is in at most one site.** That is structural rather than a rule: assignment is kept as a node-to-site map, which cannot hold two sites for one node. Naming a node another site holds is refused with `409 node_in_other_site`, naming that site, rather than moving it: the operator would otherwise have silently changed a record they were not looking at. Release it there first. Nothing is written when one node is refused, so a site is never left half assigned. Deleting a site leaves its nodes in no site, and deleting a node takes it out of its site.
 
 | Refusal | Why |
 |---|---|
 | `400 fields_required` | no name, a name of spaces, or one over 128 characters |
-| `400 invalid_role` | a role that is not `primary`, `secondary` or `witness`, the empty role included |
+| `400 invalid_role` | a role that is not `primary` or `recovery`, the empty role included |
 | `400 invalid_description`, `400 invalid_tags`, `400 too_many_nodes`, `400 invalid_nodes` | a description over 1000 characters, more than 32 tags, more than 500 nodes, or a node id listed twice |
 | `400 node_not_found` | a node id the fleet does not have |
 | `403 access_denied` | the site's tags, or one of its nodes, is outside the caller's scope |

@@ -139,7 +139,7 @@ var documentedResponses = map[string]map[string]any{
 		"503": map[string]any{"description": "sheets_unavailable: the server keeps no database"},
 	},
 	"post /api/v1/sites": {
-		"400": map[string]any{"description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary, secondary or witness, a bound exceeded, or a node id the fleet does not have"},
+		"400": map[string]any{"description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary or recovery, a bound exceeded, or a node id the fleet does not have"},
 		"409": map[string]any{"description": "node_in_other_site: another site holds a node this one names, and is named in the message; nothing was written"},
 	},
 	"put /api/v1/sites/{id}": {

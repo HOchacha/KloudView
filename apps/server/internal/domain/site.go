@@ -10,17 +10,15 @@ type SiteRole string
 const (
 	// SitePrimary is where the services run today.
 	SitePrimary SiteRole = "primary"
-	// SiteSecondary is where they are meant to come back.
-	SiteSecondary SiteRole = "secondary"
-	// SiteWitness holds no services of its own and is there to break a tie.
-	SiteWitness SiteRole = "witness"
+	// SiteRecovery is where they are meant to come back.
+	SiteRecovery SiteRole = "recovery"
 )
 
-// Valid reports whether the role is one of the three. An empty role is not
+// Valid reports whether the role is one of the two. An empty role is not
 // valid to write; see EffectiveRole for what an already stored one means.
 func (r SiteRole) Valid() bool {
 	switch r {
-	case SitePrimary, SiteSecondary, SiteWitness:
+	case SitePrimary, SiteRecovery:
 		return true
 	}
 	return false
@@ -42,7 +40,7 @@ type Site struct {
 // EffectiveRole is the role of a site stored before roles existed, which
 // carries none: it is where services run today, because that is the only site
 // anyone had. A site a recovery may move services to is one somebody marked
-// secondary, so nothing here ever claims a site can take over.
+// recovery, so nothing here ever claims a site can take over.
 func (s Site) EffectiveRole() SiteRole {
 	if s.Role == "" {
 		return SitePrimary
