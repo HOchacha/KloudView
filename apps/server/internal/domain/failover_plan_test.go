@@ -598,3 +598,44 @@ func TestASharedBaseThatIsInPlaceBlocksNothing(t *testing.T) {
 		t.Fatalf("the plan does not show what it depends on: %+v", plan.DependsOn)
 	}
 }
+
+// The recovery host that has said nothing is the only silence that quietly
+// changes the procedure instead of only the warnings. It was found by running
+// the product: an agent whose declaration report was refused left a plan that
+// read runnable, warned about the other side's services, and had no address
+// move in it at all.
+func TestARecoveryHostThatHasSaidNothingIsSaidToCostTheAddressMove(t *testing.T) {
+	input := postgresPair()
+	delete(input.Actuators, newPrimary)
+	plan := BuildFailoverPlan(input)
+	if _, _, ok := stepNamed(plan.Procedure, "vip.add"); ok {
+		t.Fatal("the plan moves an address onto a host that has not said it would")
+	}
+	gap, ok := gapNamed(plan.Gaps, GapActuatorUnreported)
+	if !ok {
+		t.Fatalf("the plan says nothing about the host that has said nothing: %+v", plan.Gaps)
+	}
+	if gap.Subject != newPrimary {
+		t.Errorf("the gap is about %s, and the host that said nothing is %s", gap.Subject, newPrimary)
+	}
+	if !strings.Contains(gap.Problem, "address") {
+		t.Errorf("the gap does not say the address move is missing: %q", gap.Problem)
+	}
+	// Still a plan. A group whose clients reach it by DNS has no address to
+	// declare, and refusing to plan its failover would be the worse answer.
+	if !plan.Runnable {
+		t.Error("a plan that could still be run was refused")
+	}
+}
+
+// And the host that did report keeps the step, so the gap above is about the
+// silence and not about the address.
+func TestAHostThatDeclaredItsAddressStillGetsTheMove(t *testing.T) {
+	plan := BuildFailoverPlan(postgresPair())
+	if _, _, ok := stepNamed(plan.Procedure, "vip.add"); !ok {
+		t.Fatal("the plan does not move the declared address")
+	}
+	if _, ok := gapNamed(plan.Gaps, GapActuatorUnreported); ok {
+		t.Error("the plan calls a host that reported unreported")
+	}
+}

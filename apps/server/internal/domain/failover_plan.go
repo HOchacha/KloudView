@@ -473,6 +473,37 @@ func planPromoteGaps(input PlanInput, starting []string) []FailoverGap {
 	for _, node := range starting {
 		onStartingSide[node] = true
 	}
+	// A recovery-side host that has an actuator and has not said what it allows
+	// is the one silence this plan reads past everywhere else, and the one
+	// place where reading past it changes the procedure instead of only the
+	// warnings. The promote is still planned, because a host that has said
+	// nothing is not a host that said no -- but the address move is not, and
+	// nothing else here says why. A plan that promotes a standby and leaves
+	// every client pointed at the old host is not a failover, and an operator
+	// reading a procedure with no address move in it has no way to tell that
+	// from a group whose clients were never going to reach it by an address.
+	//
+	// It stays a warning. A group that moves its customers by DNS or by a
+	// traffic switch has no address to declare, and this product cannot tell
+	// the two apart; what it can do is say so in one sentence.
+	for _, node := range sortedCopy(starting) {
+		if !input.Agents[node].HasActuator {
+			continue // planStandingGaps says what a host with no actuator costs.
+		}
+		if _, reported := input.Actuators[node]; reported {
+			continue
+		}
+		gaps = append(gaps, FailoverGap{
+			Code: GapActuatorUnreported, Severity: GapWarning, Subject: node,
+			Problem: fmt.Sprintf("%s has an actuator and has not said what its declaration allows. This plan cannot "+
+				"tell whether the promote it would send is declared there, and it adds no service address on that "+
+				"host: a procedure with no address move promotes the standby and leaves clients reaching the old "+
+				"one", input.name(node)),
+			Close: "run " + ActuatorCheckCommand + " on that host and read what it prints. An agent too old to " +
+				"report its declaration says nothing here, which is not a host that allows nothing. If this group's " +
+				"clients do not reach it by an address, there is nothing to add and this plan is complete",
+		})
+	}
 	promotable := 0
 	for _, source := range sortedSources(input.Group.Sources) {
 		if !source.Kind.IsReplication() || !onStartingSide[source.NodeID] {

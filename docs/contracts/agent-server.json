@@ -576,6 +576,41 @@
     "start",
     "fence"
   ],
+  "_actuatorDeclarationComment": [
+    "The fields of the declaration body an agent posts to",
+    "POST /api/v1/agents/{id}/actuator-declaration. The server refuses an",
+    "unknown field, so a field the agent adds and the server does not know",
+    "makes every one of that agent's reports a 400 and the host's",
+    "declaration permanently unreported -- which reads on the plan page as",
+    "a warning about that host's services rather than as the missing",
+    "address move it really is. Both sides test themselves against this",
+    "list: the agent that its summary plus observedAt carries exactly",
+    "these keys, the server that a body of exactly these keys decodes with",
+    "the strict reader the route uses.",
+    "observedAt is the agent's and required; the server refuses a report",
+    "that does not say when it was read. nodeId and receivedAt are not",
+    "here: the server takes the node from the request and the arrival from",
+    "its own clock, and overwrites whatever the body said."
+  ],
+  "actuatorDeclarationFields": [
+    "state",
+    "reason",
+    "digest",
+    "services",
+    "clusters",
+    "addresses",
+    "drills",
+    "observedAt"
+  ],
+  "actuatorDeclarationServiceFields": [
+    "unit",
+    "verbs",
+    "hold",
+    "cannotHold",
+    "reason",
+    "remedy",
+    "held"
+  ],
   "_operationCompletionComment": [
     "The fields an agent sends when it reports an operation's outcome.",
     "The server refuses an unknown field, and the server is deployed",

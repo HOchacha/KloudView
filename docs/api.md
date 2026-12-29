@@ -109,7 +109,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Service checks | `/api/v1/service-checks` | How a service can be proved to answer, from outside its node, by the KloudView server itself, and one reading of it now |
 | Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
 | Protection | `/api/v1/agents/{id}/protection`, `/api/v1/protection` | A node's recovery evidence: what the agent read of PostgreSQL replication and of the backups taken, and since when it has read the same |
-| Actuator declarations | `/api/v1/agents/{id}/actuator-declaration`, `/api/v1/actuator-declarations` | What each host's privileged helper says it allows: which units with which verbs, which clusters it would promote, which addresses it would move |
+| Actuator declarations | `/api/v1/agents/{id}/actuator-declaration`, `/api/v1/actuator-declarations` | What each host's privileged helper says it allows: which units with which verbs, which clusters it would promote, which addresses it would move, which drills it would run |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
 | Audit | `GET /api/v1/audit-events` | Mutation and approval audit records |
 
@@ -1034,7 +1034,14 @@ file from it.
 
 `POST /api/v1/agents/{id}/actuator-declaration` is the agent's report, with
 `{"nodeId": "...", "declaration": {...}}` and agent authentication, shaped like the
-protection report. An agent may report only for the node it manages: `403
+protection report. The declaration carries `state`, `reason`, `digest`, `services`,
+`clusters`, `addresses`, `drills` and `observedAt`, and nothing else: the reader refuses an
+unknown field, so one extra key makes every report of every agent a `400` and leaves the
+host's declaration permanently unreported. `docs/contracts/agent-server.json` holds that
+field list as `actuatorDeclarationFields` and both sides test themselves against it -- the
+agent that it sends exactly these, the server that a body of exactly these decodes. `nodeId`
+and `receivedAt` are the server's: it takes the node from the request and the arrival from
+its own clock, whatever the body said. An agent may report only for the node it manages: `403
 resource_ownership_mismatch` otherwise, because an agent that could write another node's
 row could tell the fleet that host allows a fence of anything. A declaration that fails any
 check is refused whole with `400 invalid_request`, because a half-accepted one would say a
@@ -1061,7 +1068,7 @@ carries `declarationPath` once, because every remedy read off it ends in editing
                   {"unit": "api.service", "verbs": ["fence"], "cannotHold": true,
                    "reason": "systemd does not know this unit",
                    "remedy": "install the unit on this host, or take it out of the declaration"}],
-     "clusters": ["pg-main"], "addresses": ["pg-vip"]}},
+     "clusters": ["pg-main"], "addresses": ["pg-vip"], "drills": ["nightly-ledger"]}},
   {"nodeId": "node-r1n11", "agentId": "agent-r1n11", "status": "awaiting-report"},
   {"nodeId": "node-r1n12", "agentId": "agent-r1n12", "status": "not-reported"}]}
 ```
