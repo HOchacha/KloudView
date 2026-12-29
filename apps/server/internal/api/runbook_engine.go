@@ -519,7 +519,17 @@ func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *do
 	// policy acts on, and there is no policy for this: a person has to settle
 	// whether the old server can still write, and nothing else moves until they
 	// have.
-	if refusal := domain.WriteRefusedByRecord(*run, step.Index); refusal != "" {
+	// Two questions, and the run has to satisfy both. The first is what this
+	// run itself did: the servers the group named and the nodes its own fence
+	// steps aimed at. The second is what this server's own records say -- which
+	// protection group the cluster, the address, the traffic or the unit
+	// belongs to, and who else could still be writing it -- because the run says
+	// whatever its author wanted it to say. See write_ownership.go.
+	//
+	// The second is asked again at every step, so a group edited after the
+	// approval, or a host that began reporting a primary a minute ago, is
+	// caught before the next write rather than only at the first.
+	if refusal := s.writeRefused(ctx, *run, step.Index); refusal != "" {
 		step.Error = refusal
 		step.Evidence = refusal
 		return advanced(s.unknownStep(run, step, now, refusal), true)

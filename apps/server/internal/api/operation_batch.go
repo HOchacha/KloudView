@@ -60,6 +60,12 @@ func (s *Server) createOperationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "a target resource scope is not assigned")
 		return
 	}
+	// Never two writers. A batch is many one-off operations and is held to the
+	// same answer, on every host in it. See write_ownership.go.
+	if refusal := s.operationRefusedByOwnership(r.Context(), batch.Type, batch.Parameters, batch.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
+		return
+	}
 	batch.ID = fmt.Sprintf("batch-%d", time.Now().UnixNano())
 	batch.RequestedBy = s.subjectFromRequest(r)
 	batch.ApprovedBy = ""

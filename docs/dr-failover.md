@@ -6,7 +6,9 @@ This page is for the night a whole protection group has to come up somewhere els
 
 **Read this first.** There is one rule this product will not let you round, and one sentence it will not let you skip.
 
-> **Never two writers.** Nothing on the recovery side is promoted, given a service address or given traffic until every server that could still be writing this group's data has been stopped from writing: its services held down and proven on the host, its power cut and read back off, or two people have each put their name to it being off. This is enforced when a procedure is saved, again when a run starts, and once more inside the engine as each step begins — against the run's own record, not against the procedure. An edited, copied or hand-written runbook meets the same refusal. A person who chooses to carry on past an unproven fence may advance the run and still cannot unlock a write.
+> **Never two writers.** Nothing on the recovery side is promoted, given a service address or given traffic until every server that could still be writing this group's data has been stopped from writing: its services held down and proven on the host, its power cut and read back off, or two people have each put their name to it being off. This is enforced in four places — when a procedure is saved, when a run starts, inside the engine as each step begins against the run's own record, and at that same moment against this server's own records of whose data it is. An edited, copied or hand-written runbook meets the same refusal, and so does a one-off operation or a batch. A person who chooses to carry on past an unproven fence may advance the run and still cannot unlock a write.
+
+> **A group's data is written only through that group's failover.** Before a promote, an address move or a traffic switch, the server works out from its own records which protection group the cluster, the address or the traffic belongs to, and who else could still be writing it. If it belongs to a group, it may only be written by that group's own failover, failback or planned switch, under a declaration somebody made and a second person approved — a procedure that reached the same end by another road would be a recovery with nobody's name on it. If the records cannot say whose data it is, the write is refused and the refusal says what would make it answerable. See [the rule in full](#whose-data-is-this).
 
 > **Say what is lost.** Nobody approves a failover without being shown how much recent data may be lost, or being told that it cannot be known. The approval carries the figure back, and an approval that does not match what the page showed is refused.
 
@@ -172,6 +174,44 @@ If this server runs at the group's primary site, a disaster that takes that site
 - give you the whole procedure as numbered instructions you can follow with nothing installed.
 
 Running a second KloudView at the recovery site, with the credential directory copied there, is the other half and is a decision for you.
+
+## Whose data is this
+
+The rule above is held in four places. The first three read the procedure and the run; the fourth reads this server's own records, because a procedure and a run both say whatever their author wanted them to say. A hand-written procedure can fence a server that has nothing to do with a group and then promote that group's standby while the group's primary is up and taking writes on another host. Read as a procedure and read as a run, nothing about it is wrong.
+
+So before any step that would let a host write, the server works out two things for itself.
+
+**Whose data it is.** A promote names a cluster, and a protection group declares a replicated source by that name. An address move names an address, and the hosts that may hold it declare it to their own privileged helper. A traffic switch names the group outright. A start names a unit, and a group's members are units on nodes.
+
+| What it reads | Where it comes from |
+| --- | --- |
+| The cluster's group | the group's protection sources, by source name |
+| The address's group | the groups of the hosts whose declaration names an address of that name |
+| The traffic's group | the run's own group, which a traffic switch cannot be without |
+| The unit's group | the group's member list |
+
+**Who else could still be writing it.** For a cluster: every other host the group declares a copy of it on, and every host in the fleet whose own database reading says it holds a primary of that exact cluster identity — including a host in no group at all. For an address: every other host whose declaration names an address of that name, because an address is a thing exactly one host may answer for. For a unit: every other host of its group that reports holding a primary of that group's data.
+
+Then:
+
+1. **Two groups naming one thing is refused**, and the refusal names both. That is how you find out your two groups are describing one cluster.
+2. **Data in a group is written only through that group's own failover, failback or planned switch**, under a declaration somebody made and a second person approved. This applies to the promote, the address and the traffic switch — the three steps a failover is made of.
+3. **Every server the records say could still be writing has to have settled in this run**, however it was settled, whatever the run itself says about which servers those are.
+4. **Records that cannot say are a refusal, not a pass.** A cluster no group declares and no host reports cannot be placed, so promoting it is refused; the refusal says to put the cluster in a protection group on both hosts. An address no host declares cannot be placed either; the refusal says the hosts have to declare it first. Unknown is not "nobody": a product that cannot see who writes a bank's ledger must not be the one to say nothing does.
+
+### Starting and restarting a service
+
+A start is not one of the three. Holding every start of a group's unit behind a declaration would refuse the ordinary service recovery that most of this product is for, so a start is held to rule 3 alone and not to rule 2.
+
+What that means in practice: **a group's unit is started only where no other host is reported holding a primary of that group's data.** Restarting the group's database on the side that holds the primary is service recovery and goes straight through. Starting it on the side that does not is a second writer — a PostgreSQL unit whose data directory holds no standby signal comes up as a primary, and an application unit starts writing the moment its own scheduled jobs do — and is refused until the host that holds the primary has been stopped. After a failover the two sides have swapped, and so has the answer: the start that was allowed yesterday is refused today, from the same records, with no bookkeeping about sides at all.
+
+A unit no protection group names is one host's own service. Nothing here is about it.
+
+### One-off operations and batches
+
+`POST /api/v1/operations` and `POST /api/v1/operation-batches` carry no fence, no declaration and no record of what settled, so there is nothing to hold them to. They are held to the same derivation and refused with `409 write_refused` when it places the claim in a protection group, or names another host that could be writing. What is left through is the case the records can answer safely: data in no group that nothing else could be writing — an address on a standalone host, for instance.
+
+If you find yourself wanting a one-off promote, what you want is the group's failover. It is one request and it carries the declaration, the approval, the fence and the record.
 
 ## Permissions
 

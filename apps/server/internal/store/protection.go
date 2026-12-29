@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -260,4 +262,75 @@ func (m *MemoryProtection) ProtectionReports(_ context.Context, nodeIDs []string
 		}
 	}
 	return reports, nil
+}
+
+// ClusterPrimaries is every node whose newest report says it holds a primary of
+// one of these database clusters, named by the cluster's own identity or by its
+// name where no identity is carried.
+//
+// It is its own question and not a read of every report, because it is asked at
+// the one moment a step is about to let a side write and the answer decides
+// whether it may. A server with forty-three agents would otherwise read
+// forty-three whole reports to find out whether any of them says "primary",
+// every time a failover reaches its promote. The fleet is asked here in one
+// statement that returns one row per primary, and nothing else.
+func (p *PostgresProtection) ClusterPrimaries(ctx context.Context, identities, names []string) ([]domain.ClusterPrimary, error) {
+	primaries := []domain.ClusterPrimary{}
+	if len(identities) == 0 && len(names) == 0 {
+		return primaries, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, protectionTimeout)
+	defer cancel()
+	err := p.run(ctx, true, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, clusterPrimariesSQL, identities, names)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var found domain.ClusterPrimary
+			if err := rows.Scan(&found.NodeID, &found.Identity, &found.Name); err != nil {
+				return err
+			}
+			primaries = append(primaries, found)
+		}
+		return rows.Err()
+	})
+	return primaries, err
+}
+
+// clusterPrimariesSQL walks each report's database readings and keeps the ones
+// that say primary. The reports ride as jsonb, so databases may be absent
+// entirely on a report from an agent that read none, which is what the coalesce
+// is for: expanding a missing array is an error and not an empty answer.
+const clusterPrimariesSQL = `
+SELECT r.node_id,
+       coalesce(d->'cluster'->>'systemIdentifier', ''),
+       coalesce(d->>'name', '')
+  FROM protection_reports r,
+       jsonb_array_elements(coalesce(r.report->'databases', '[]'::jsonb)) AS d
+ WHERE d->'cluster'->>'role' = 'primary'
+   AND (d->'cluster'->>'systemIdentifier' = ANY($1) OR d->>'name' = ANY($2))`
+
+// ClusterPrimaries over the reports this server holds in memory.
+func (m *MemoryProtection) ClusterPrimaries(_ context.Context, identities, names []string) ([]domain.ClusterPrimary, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	primaries := []domain.ClusterPrimary{}
+	for node, stored := range m.latest {
+		for _, database := range stored.Report.Databases {
+			cluster := database.Cluster
+			if cluster == nil || cluster.Role != domain.ProtectionRolePrimary {
+				continue
+			}
+			if !slices.Contains(identities, cluster.SystemIdentifier) && !slices.Contains(names, database.Name) {
+				continue
+			}
+			primaries = append(primaries, domain.ClusterPrimary{
+				NodeID: node, Identity: cluster.SystemIdentifier, Name: database.Name,
+			})
+		}
+	}
+	sort.Slice(primaries, func(i, j int) bool { return primaries[i].NodeID < primaries[j].NodeID })
+	return primaries, nil
 }

@@ -330,6 +330,14 @@ What a node is asked to collect is a function of the rules and of the node's sco
 
 `POST /api/v1/operation-batches` runs one operation on up to 500 agent-managed nodes: `{"type", "parameters", "reason", "targetIds", "batchSize", "maxFailures"}`. Each target becomes a child operation in the `queued` state, which agents do not claim; the server releases at most `batchSize` (1-100) at a time as earlier ones finish, and once more than `maxFailures` have failed it cancels the rest (`canceled`) and the batch is `halted`. A type that needs approval leaves the batch `awaiting_approval` until `POST /operation-batches/{id}/approve`, which approves every child under the same separation-of-duties rule as a single operation. `POST /operation-batches/{id}/abort` cancels what has not started; hosts already working finish. A batch ends `succeeded`, `partial` (failures within tolerance), `halted`, or `aborted`, and records each target's `status` and `error` itself, so its progress outlives operation history pruning. Creating needs `operations:create` on every target and approving needs `operations:approve` on every target. A batch is listed to anyone who can read one of its targets, but `targetIds` and `targets` hold only the targets the caller can read; `progress` (`total`, `queued`, `inFlight`, `succeeded`, `failed`, `canceled`) counts the whole batch without naming hosts. The newest 100 finished batches are kept; batches still running or awaiting approval are never dropped.
 
+`POST /api/v1/operations` and `POST /api/v1/operation-batches` are refused with `409 write_refused` for an
+action that would let a host write data this server's own records place in a protection group, or data another
+host could still be writing. Neither route carries a fence, a declaration or a record of what settled, so there
+is nothing to hold such an action to: a promote, an address move, or a start of a group's own unit on a host
+that is not where the group's primary is reported, is refused here and the message names the group and the
+failover path instead. What is left through is the case the records can answer safely -- data in no protection
+group that nothing else could be writing. See [failing a protection group over](dr-failover.md#whose-data-is-this).
+
 `GET /api/v1/agents/rollout` reports whether the fleet is released and why, how many
 agents are on the target, and names any whose turn has passed and are still not running
 it. Released means the build was offered: an agent installs one only where self-update

@@ -2297,6 +2297,14 @@ func (s *Server) createOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameters", err.Error())
 		return
 	}
+	// Never two writers. One operation on one host carries no fence, no
+	// declaration and no record, so an action that would let a host write is
+	// held to what this server's own records say about whose data it is. See
+	// write_ownership.go.
+	if refusal := s.operationRefusedByOwnership(r.Context(), operation.Type, operation.Parameters, operation.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
+		return
+	}
 	operation.ID = fmt.Sprintf("operation-%d", time.Now().UnixNano())
 	operation.RequestedBy = s.subjectFromRequest(r)
 	operation.ApprovedBy = ""

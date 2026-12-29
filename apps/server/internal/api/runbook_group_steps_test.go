@@ -166,6 +166,11 @@ func (f *groupStepFixture) startGroupRun(steps ...string) domain.RunbookRun {
 	run := f.server.buildRun(runbook, runRequest{TargetIDs: []string{engineNode, recoveryNode},
 		GroupID: f.groupID, Reason: "the ledger primary does not answer"}, "alice", now)
 	run.FenceRequired = []string{engineNode}
+	// A run that names a group carries the declaration that authorised it:
+	// there is no route that makes one without. It is set here because a group
+	// run with none is refused at its first write, and what these tests are
+	// about is the step after that.
+	run.DeclarationID = "declaration-" + f.groupID
 	for index := 0; index < firstGroupStep; index++ {
 		run.Steps[index].Status = domain.RunStepSucceeded
 		run.Steps[index].FinishedAt = &now
