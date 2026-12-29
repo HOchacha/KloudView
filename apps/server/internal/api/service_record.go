@@ -136,8 +136,14 @@ func (s *Server) getRunbookRunRecord(w http.ResponseWriter, r *http.Request) {
 			recoveryRows(record, query), recoveryRow.values)
 		return
 	}
-	// The JSON is the record itself. writeExport reads the cells function only
-	// for a CSV, so there is none to give it here.
+	// The record goes out in the same envelope every export here uses --
+	// {generatedAt, timezone, items} with the record as the one item -- rather
+	// than as a bare object, so the console reads a download from this route
+	// exactly as it reads one from the timeline. writeExport reads the cells
+	// function only for a CSV, so there is none to give it here.
+	//
+	// The shape is held on both sides: the test below decodes items[0], and the
+	// console's own test answers in this envelope.
 	writeExport[recoveryRecord](w, "recovery-"+run.ID, query, false, nil, []recoveryRecord{record}, nil)
 }
 
