@@ -125,7 +125,12 @@ export function auditFilterBar(actor, action) {
 // A checkbox list with a text filter, one chip per kind present, and a
 // "Selected" chip to review what is ticked. Rows are hidden rather than
 // rebuilt, so a tick survives any filter. Ticked rows lead the list.
-// items: { value, title, sub, kind, text, checked }; kinds: [[kind, label]].
+// items: { value, title, sub, kind, text, checked, order }; kinds: [[kind, label]].
+//
+// `order` adds a number beside the tick, for a list whose items carry a
+// position as well as a choice: a recovery's start order. It is left out
+// where an item has none, and the checkbox stays the row's first input, which
+// is the one the filter reads.
 export function checkPicker(name, items, kinds = [], opts = {}) {
   if (!items.length)
     return `<div class="muted">${escapeHTML(opts.empty || "Nothing to choose from")}</div>`;
@@ -143,7 +148,7 @@ export function checkPicker(name, items, kinds = [], opts = {}) {
   const rows = sorted
     .map(
       (i) =>
-        `<label class="relation-node member-option" data-picker-row data-kind="${escapeHTML(i.kind || "")}" data-text="${escapeHTML(String(i.text || i.title).toLowerCase())}"><input type="checkbox" value="${escapeHTML(i.value)}" ${i.checked ? "checked" : ""}><div><b data-i18n-skip>${escapeHTML(i.title)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(i.sub || "")}</div></div></label>`,
+        `<label class="relation-node member-option" data-picker-row data-kind="${escapeHTML(i.kind || "")}" data-text="${escapeHTML(String(i.text || i.title).toLowerCase())}"><input type="checkbox" value="${escapeHTML(i.value)}" ${i.checked ? "checked" : ""}><div><b data-i18n-skip>${escapeHTML(i.title)}</b><div class="muted mono" data-i18n-skip>${escapeHTML(i.sub || "")}</div></div>${i.order === undefined ? "" : `<input type="number" class="mono picker-order" data-picker-order min="1" max="9999" value="${Number(i.order) || 1}" aria-label="${escapeHTML(opts.orderLabel || "Order")}" title="${escapeHTML(opts.orderLabel || "Order")}">`}</label>`,
     )
     .join("");
   return `<div class="check-picker" data-picker="${escapeHTML(name)}"><div class="filterbar member-filter"><input data-picker-search placeholder="${escapeHTML(opts.placeholder || "Filter by name, type, or id…")}" autocomplete="off">${chips}<button type="button" class="filter-chip" data-picker-only>Selected</button><span class="result-count" data-picker-count></span></div><div class="member-list scroll-list">${rows}</div></div>`;

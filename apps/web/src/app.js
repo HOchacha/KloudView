@@ -3613,6 +3613,448 @@ function sitesPage() {
   );
 }
 
+// Protection groups: which services fail over together, how fast and how
+// completely they must come back, and what protects their data.
+//
+// Nothing on this page is discovered. Every figure here is somebody's answer,
+// which is why the page shows where each one came from and what it does not
+// meet, rather than a verdict of its own.
+
+// A recovery target in the words an operator reads: the largest unit the
+// figure divides into exactly, so 180 minutes is "3 hours" and 90 is
+// "90 minutes". The number cannot live in the dictionary, so i18n translates
+// the unit around it; see DURATION_WORDS there.
+function durationWords(minutes) {
+  const value = Number(minutes);
+  if (!Number.isFinite(value) || value < 0) return "";
+  if (value >= 1440 && value % 1440 === 0) return countedUnit(value / 1440, "day");
+  if (value >= 60 && value % 60 === 0) return countedUnit(value / 60, "hour");
+  return countedUnit(value, "minute");
+}
+const countedUnit = (count, unit) => `${Number(count)} ${unit}${count === 1 ? "" : "s"}`;
+
+// A target cell. Zero is an answer -- a recovery point of 0 is continuous
+// replication -- and absent is a question nobody has answered yet, so the two
+// never read the same.
+const targetCell = (minutes) =>
+  minutes == null
+    ? `<span>Not set</span>`
+    : `<span class="mono">${durationWords(minutes)}</span>`;
+
+// What a group's own figures do not meet, as the console says it. The server
+// sends the code, the figure and the article; the sentence is written here
+// because a sentence with a number in it cannot be translated as a whole.
+const FINDING_SENTENCES = {
+  rto_required: "No recovery time is set",
+  rpo_required: "No recovery point is set",
+  rto_over_limit: "The recovery time is longer than this standard allows",
+  rpo_over_limit: "The recovery point is longer than this standard allows",
+  recovery_site_required: "No recovery site is chosen",
+  tier_required: "No tier of this standard is chosen",
+  core_tier_mismatch: "The core business marking and the tier do not agree",
+};
+// A requirement is a document obliging its reader, quoted with the article
+// that obliges it. A suggestion is a figure a document proposes, or a silence
+// somebody still has to fill. Neither ever blocks a save: a group recording
+// what it has today is how a gap becomes visible.
+const FINDING_SEVERITIES = {
+  requirement: ["critical", "Does not meet a requirement"],
+  suggestion: ["warn", "Differs from the chosen tier"],
+};
+
+// Where one finding is written down. A citation is not translated.
+function findingCitation(source = {}) {
+  const article = source.article
+    ? `<span class="mono" data-i18n-skip>${escapeHTML(source.article)}</span> `
+    : "";
+  return `<div class="muted">${article}<span data-i18n-skip>${escapeHTML(source.document || "")}</span></div>`;
+}
+
+function findingsCell(group) {
+  // A group pinned to a version this server no longer defines is read against
+  // nothing: reading it against whatever the newest version says is exactly
+  // what pinning prevents.
+  if (group.profileKnown === false)
+    return `<td class="muted"><span>This group follows a version of its standard this server no longer defines, so nothing is judged.</span></td>`;
+  const findings = group.findings || [];
+  if (!findings.length) return `<td class="ok"><i class="dot"></i><span>Nothing to answer for</span></td>`;
+  return `<td>${findings
+    .map((finding) => {
+      const [tone, verdict] = FINDING_SEVERITIES[finding.severity] || FINDING_SEVERITIES.suggestion;
+      const limit =
+        finding.limitMinutes == null
+          ? ""
+          : `<div class="muted"><span>Limit</span> <span class="mono">${durationWords(finding.limitMinutes)}</span></div>`;
+      return `<div class="finding ${tone}"><div><span>${FINDING_SENTENCES[finding.code] || "This group does not meet something its standard asks for"}</span></div><div class="muted"><span>${verdict}</span></div>${limit}${findingCitation(finding.source)}</div>`;
+    })
+    .join("")}</td>`;
+}
+
+// One version of one standard, by id and the version a group pinned. A group
+// whose version this server no longer defines falls back to nothing, and the
+// page says so rather than quoting figures the group never agreed to.
+const criteriaProfile = (id, version) =>
+  (state.liveCriteriaProfiles || []).find(
+    (profile) => profile.id === id && profile.version === version,
+  );
+// The newest version of one standard: what a new group is written against.
+const latestCriteriaProfile = (id) =>
+  (state.liveCriteriaProfiles || [])
+    .filter((profile) => profile.id === id)
+    .sort((a, b) => Number(a.version) - Number(b.version))
+    .at(-1);
+// Every standard a group may name, newest version of each, in the order the
+// API lists them.
+const criteriaProfileChoices = () =>
+  [...new Set((state.liveCriteriaProfiles || []).map((profile) => profile.id))]
+    .map((id) => latestCriteriaProfile(id))
+    .filter(Boolean);
+
+// The tier a group named, as the standard labels it. A customer following
+// their own policy types their own, and this server labels none of them.
+function tierLabel(profile, tier) {
+  if (!tier) return "";
+  return profile?.tiers?.find((candidate) => candidate.name === tier)?.label || tier;
+}
+
+// What a tier says about one of RTO and RPO: the figure a form fills in, how
+// the source writes it, and the article it is written in. Null where the
+// standard has no such tier, so nothing is filled in from a guess.
+function protectionTierFill(profiles, profileId, version, tierName) {
+  const profile = (profiles || []).find(
+    (candidate) => candidate.id === profileId && candidate.version === version,
+  );
+  const tier = profile?.tiers?.find((candidate) => candidate.name === tierName);
+  if (!tier) return null;
+  return {
+    rtoMinutes: tier.rto?.minutes ?? null,
+    rpoMinutes: tier.rpo?.minutes ?? null,
+    rtoText: tier.rto?.text || "",
+    rpoText: tier.rpo?.text || "",
+    rtoArticle: tier.rto?.source?.article || "",
+    rpoArticle: tier.rpo?.source?.article || "",
+  };
+}
+
+// What the standard says beside a target field: how the source writes the
+// figure, the article it is in, and -- where it names no number -- that this
+// one is the operator's to choose.
+function targetSource(text, article, known) {
+  if (!text && !article) return "";
+  const cited = article
+    ? ` <span class="mono" data-i18n-skip>${escapeHTML(article)}</span>`
+    : "";
+  const ours = known
+    ? ""
+    : ` <span>This standard names no number here, so this one is yours to choose.</span>`;
+  return `<div class="field-hint"><span class="mono" data-i18n-skip>${escapeHTML(text)}</span>${cited}</div>${ours ? `<div class="field-hint">${ours.trim()}</div>` : ""}`;
+}
+
+// What a group holds and its reader may not name. The server answers the
+// services and sources in their scope and a count of the rest, because a
+// filtered list with nothing beside it reads as the whole of what the group
+// protects -- the wrong thing to believe before a recovery.
+function protectionHidden(group) {
+  const line = (label, count) =>
+    count
+      ? `<div class="muted"><span>${label}</span> <span class="mono" data-i18n-skip>${Number(count)}</span></div>`
+      : "";
+  return (
+    line("Services outside your scope", group.hiddenMembers) +
+    line("Protection sources outside your scope", group.hiddenSources)
+  );
+}
+
+const siteNameOf = (id) =>
+  (state.liveSites || []).find((site) => site.id === id)?.name || id || "";
+
+// Where a group runs and where it is meant to come back. A group with nowhere
+// to go says so: that is the gap an operator most needs to see.
+function protectionSitesCell(group) {
+  const recovery = group.recoverySiteId
+    ? `<span data-i18n-skip>${escapeHTML(siteNameOf(group.recoverySiteId))}</span>`
+    : `<span class="warn">Not chosen yet</span>`;
+  return `<td><span data-i18n-skip>${escapeHTML(siteNameOf(group.primarySiteId))}</span> <span class="muted" data-i18n-skip>→</span> ${recovery}</td>`;
+}
+
+function protectionGroupsTable(data) {
+  const table = sortedTable("protection-groups", data, [
+    { key: "name", label: "Group", value: (g) => g.name },
+    { key: "sites", label: "Sites", value: (g) => siteNameOf(g.primarySiteId) },
+    {
+      key: "standard",
+      label: "Standard and tier",
+      value: (g) => criteriaProfile(g.profileId, g.profileVersion)?.name || g.profileId,
+    },
+    { key: "rto", label: "Recovery time", num: true, value: (g) => g.rtoMinutes },
+    { key: "rpo", label: "Recovery point", num: true, value: (g) => g.rpoMinutes },
+    { key: "members", label: "Services", num: true, value: (g) => (g.members || []).length },
+    {
+      key: "findings",
+      label: "What it does not meet",
+      num: true,
+      value: (g) => (g.findings || []).length,
+    },
+    { key: "updated", label: "Updated", value: (g) => instant(g.updatedAt) },
+    { key: "actions", label: "Actions" },
+  ]);
+  const row = (g) => {
+    const profile = criteriaProfile(g.profileId, g.profileVersion);
+    const tier = tierLabel(profile, g.tier);
+    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
+  };
+  return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+    data.length
+      ? table.rows.map(row).join("")
+      : '<tr><td colspan="9"><div class="empty">No protection groups</div></td></tr>'
+  }</tbody></table></div>`;
+}
+
+// Services that hold data and no group protects. This is the first thing a
+// customer has to see, so it is on the page rather than behind a filter.
+function unprotectedServicesCard() {
+  const report = state.liveUnprotectedServices || {};
+  const items = report.items || [];
+  const unknown = Number(report.unknownNodes || 0);
+  // A node that could not answer is not a node with nothing on it, and an
+  // operator reading this list has to be able to tell the two apart.
+  const partial = unknown
+    ? `<div class="warning-box"><span>Some nodes could not answer, so services they hold may be missing from this list.</span> <span>Nodes that could not answer</span> <span class="mono" data-i18n-skip>${Number(unknown)}</span></div>`
+    : "";
+  const page = pagedList(items, "unprotected-services");
+  const row = (x) =>
+    `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(x.nodeName || x.nodeId)}</span></td><td><span class="mono" data-i18n-skip>${escapeHTML(x.name)}</span><div class="muted">${kindLabel(x.kind)}</div></td><td>${pathRows(x.dataPaths || []) || (x.database ? `<div><span>Database</span> <span class="mono" data-i18n-skip>${escapeHTML(x.database)}</span></div>` : `<span class="muted">—</span>`)}</td><td><button class="btn btn-sm" data-action="protect-service" data-node-id="${escapeHTML(x.nodeId)}" data-service-name="${escapeHTML(x.name)}">Put in a group</button></td></tr>`;
+  return (
+    card(
+      "Services holding data in no protection group",
+      `${partial}<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Service</th><th>What holds data</th><th>Actions</th></tr></thead><tbody>${
+        items.length
+          ? page.slice.map(row).join("")
+          : '<tr><td colspan="4"><div class="empty">Every service that holds data is in a group</div></td></tr>'
+      }</tbody></table></div>${page.bar}`,
+    )
+  );
+}
+
+function protectionGroupsPage() {
+  const data = state.liveProtectionGroups || [];
+  return (
+    pageHead(
+      "Protection groups",
+      "Say which services fail over together, how fast they must come back, and what protects their data",
+      `<button class="btn btn-primary" data-action="create-protection-group">+ Add protection group</button>`,
+    ) +
+    card("Protection groups", protectionGroupsTable(data)) +
+    `<div style="height:12px"></div>` +
+    unprotectedServicesCard()
+  );
+}
+
+// The services a group may take: the ones it already holds, then the ones
+// that hold data and no group protects. A service another group holds is not
+// offered, because taking it is refused by name rather than moved.
+function protectionMemberItems(group) {
+  const held = (group.members || []).map((member) => ({
+    value: `${member.nodeId}|${member.service}`,
+    title: member.service,
+    sub: resourceName(member.nodeId),
+    text: `${member.service} ${resourceName(member.nodeId)}`.toLowerCase(),
+    checked: true,
+    order: member.startOrder || 1,
+  }));
+  const taken = new Set(held.map((item) => item.value));
+  const free = (state.liveUnprotectedServices?.items || [])
+    .map(({ nodeId, nodeName, name }) => ({
+      value: `${nodeId}|${name}`,
+      title: name,
+      sub: nodeName || nodeId,
+      text: `${name} ${nodeName || nodeId}`.toLowerCase(),
+      checked: false,
+      order: 1,
+    }))
+    .filter((item) => !taken.has(item.value));
+  return [...held, ...free];
+}
+
+// The kinds a source may carry, in the order the server offers them. The
+// tools are named as their makers name them.
+const PROTECTION_SOURCE_KINDS = [
+  ["postgresql-replication", "PostgreSQL replication"],
+  ["pgbackrest", "pgBackRest"],
+  ["restic", "restic"],
+  ["result-file", "Result file"],
+  ["other", "Outside KloudView"],
+];
+
+// One protection source: what protects which data, as an operator declares it.
+// A row names the node, kind and name its evidence will arrive under, never
+// the evidence itself -- a source whose report has not arrived is a source all
+// the same.
+function protectionSourceFields(source = {}) {
+  const nodes = siteNodes();
+  const offered = [...new Set([source.nodeId, ...nodes.map((node) => node.id)].filter(Boolean))];
+  const kind = source.kind || "pgbackrest";
+  return `<div class="card-body" data-protection-source data-source-id="${escapeHTML(source.id || "")}"><div style="display:flex;align-items:center;justify-content:space-between"><label>PROTECTION SOURCES</label><button type="button" class="btn btn-sm btn-danger" data-remove-source>Remove</button></div><div class="form-row"><label>KIND</label><select data-source-kind>${PROTECTION_SOURCE_KINDS.map(([value, label]) => `<option value="${value}" ${value === kind ? "selected" : ""}>${label}</option>`).join("")}</select></div><div class="form-row"><label>NODE</label><select data-source-node data-i18n-skip>${offered.map((id) => `<option value="${escapeHTML(id)}" ${id === source.nodeId ? "selected" : ""}>${escapeHTML(resourceName(id))}</option>`).join("")}</select></div><div class="form-row"><label>SOURCE NAME</label><input data-source-name value="${escapeHTML(source.name || "")}" placeholder="ledger-backup"></div><div class="form-row"><label>COVERED PATHS</label><input data-source-paths value="${escapeHTML((source.paths || []).join(", "))}" placeholder="/var/lib/postgresql"><div class="field-hint">Comma-separated absolute paths, such as /var/lib/postgresql.</div></div><div class="form-row"><label>DATABASE</label><input data-source-database value="${escapeHTML(source.database || "")}" placeholder="ledger"></div><div class="form-row"><label>RETENTION DAYS</label><input data-source-retention type="number" min="0" max="3650" value="${source.retentionDays ? Number(source.retentionDays) : ""}"></div><div class="form-row"><label>NOTE</label><input data-source-note value="${escapeHTML(source.note || "")}" placeholder="nightly, verified weekly"></div></div>`;
+}
+
+// A user or a team, as the group records them: an existing record, because a
+// name typed into a box is nobody to call at three in the morning.
+const principalValue = (principal) => `${principal.kind}|${principal.id}`;
+function principalChoices() {
+  return [
+    ...(state.liveUsers || []).map((user) => [
+      `user|${user.id}`,
+      user.displayName || user.username || user.id,
+    ]),
+    ...(state.liveTeams || []).map((team) => [`team|${team.id}`, team.name || team.id]),
+  ];
+}
+function principalFrom(value) {
+  const text = String(value || "");
+  const divider = text.indexOf("|");
+  if (divider < 0) return { kind: "user", id: "" };
+  return {
+    kind: text.slice(0, divider) === "team" ? "team" : "user",
+    id: text.slice(divider + 1),
+  };
+}
+
+function protectionGroupFields(group = {}) {
+  const profiles = criteriaProfileChoices();
+  const chosen = criteriaProfile(group.profileId, group.profileVersion) ||
+    latestCriteriaProfile(group.profileId) ||
+    profiles[0] || { tiers: [] };
+  const fill = protectionTierFill(state.liveCriteriaProfiles || [], chosen.id, chosen.version, group.tier);
+  const sites = state.liveSites || [];
+  const owner = group.owner ? principalValue(group.owner) : "";
+  const declarers = new Set((group.declarers || []).map(principalValue));
+  const people = principalChoices();
+  const sources = group.sources?.length ? group.sources : [{}];
+  // The lists this form posts hold only what its reader may see, so the server
+  // keeps the rest where they are rather than reading their absence as a
+  // release. Saying so is the difference between a kept service and a surprise.
+  const hidden = group.hiddenMembers
+    ? `<div class="field-hint">Services outside your scope stay in this group when it is saved.</div>`
+    : "";
+  const siteOptions = (selected, empty) =>
+    `${empty ? `<option value="">Not chosen yet</option>` : ""}${sites.map((site) => `<option value="${escapeHTML(site.id)}" ${site.id === selected ? "selected" : ""}>${escapeHTML(site.name)}</option>`).join("")}`;
+  return (
+    `<div class="form-row"><label>NAME</label><input id="pg-name" value="${escapeHTML(group.name || "")}" placeholder="Core banking"></div>` +
+    `<div class="form-row"><label>DESCRIPTION</label><input id="pg-desc" value="${escapeHTML(group.description || "")}" placeholder="The ledger and what it needs"></div>` +
+    `<div class="form-row"><label>PRIMARY SITE</label><select id="pg-primary-site" data-i18n-skip>${siteOptions(group.primarySiteId, false)}</select></div>` +
+    `<div class="form-row"><label>RECOVERY SITE</label><select id="pg-recovery-site">${siteOptions(group.recoverySiteId, true)}</select></div>` +
+    `<div class="form-row"><label>STANDARD</label><select id="pg-profile" data-i18n-skip>${profiles.map((profile) => `<option value="${escapeHTML(profile.id)}" data-version="${Number(profile.version)}" ${profile.id === chosen.id ? "selected" : ""}>${escapeHTML(profile.name)}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>TIER</label>${protectionTierControl(chosen, group.tier)}<div class="field-hint">Choosing a tier fills in the figures that tier's standard gives.</div></div>` +
+    `<div class="form-row"><label>RECOVERY TIME</label><input id="pg-rto" type="number" min="0" max="525600" value="${group.rtoMinutes == null ? "" : Number(group.rtoMinutes)}"><div class="field-hint">How long these services may be down before they are back, in minutes.</div><div id="pg-rto-source">${targetSource(fill?.rtoText, fill?.rtoArticle, fill?.rtoMinutes != null)}</div></div>` +
+    `<div class="form-row"><label>RECOVERY POINT</label><input id="pg-rpo" type="number" min="0" max="525600" value="${group.rpoMinutes == null ? "" : Number(group.rpoMinutes)}"><div class="field-hint">How much recent data a recovery may lose, in minutes.</div><div id="pg-rpo-source">${targetSource(fill?.rpoText, fill?.rpoArticle, fill?.rpoMinutes != null)}</div></div>` +
+    `<div class="form-row"><label>CORE BUSINESS FUNCTION</label><label class="check-row"><input id="pg-core" type="checkbox" ${group.coreBusinessFunction ? "checked" : ""}> <span>This group carries a core business function</span></label></div>` +
+    `<div class="form-row"><label>OWNER</label><select id="pg-owner" data-i18n-skip>${people.map(([value, label]) => `<option value="${escapeHTML(value)}" ${value === owner ? "selected" : ""}>${escapeHTML(label)}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>WHO MAY DECLARE A DISASTER</label><select id="pg-declarers" multiple size="5" data-i18n-skip>${people.map(([value, label]) => `<option value="${escapeHTML(value)}" ${declarers.has(value) ? "selected" : ""}>${escapeHTML(label)}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>SERVICES</label>${checkPicker("pg-members", protectionMemberItems(group), [], { placeholder: "Filter by service or node…", empty: "No service that holds data is free to join a group", orderLabel: "Start order" })}<div class="field-hint">Services with the same number start together, lowest first.</div><div class="field-hint">A service belongs to one protection group. Naming one that another group holds is refused, and the refusal names that group.</div>${hidden}</div>` +
+    `<div class="card" data-protection-sources>${sources.map(protectionSourceFields).join("")}</div>` +
+    `<button type="button" class="btn" data-add-protection-source>+ Add protection source</button>` +
+    `<div class="field-hint">Something that protects this group's data outside KloudView is recorded here too, so the cover is written down in full.</div>`
+  );
+}
+
+// How a group names its tier. A standard with tiers offers exactly those; a
+// customer following their own policy has whatever tiers they use, so the
+// control is a box they type their own into and this server checks none of
+// them. Both carry the same id, so the payload reads one field.
+function protectionTierControl(profile, tier) {
+  if (!profile?.tiers?.length)
+    return `<input id="pg-tier" value="${escapeHTML(tier || "")}" placeholder="A1" data-i18n-skip>`;
+  return `<select id="pg-tier" data-i18n-skip>${profile.tiers
+    .map(
+      (candidate) =>
+        `<option value="${escapeHTML(candidate.name)}" ${candidate.name === tier ? "selected" : ""}>${escapeHTML(candidate.label)}</option>`,
+    )
+    .join("")}</select>`;
+}
+
+// Putting one service into an existing group, from the row that found it. The
+// group is named here and everything else about it is left alone; where it
+// starts in a recovery is the group's own form to answer.
+function protectServiceFields(nodeId, service) {
+  const groups = state.liveProtectionGroups || [];
+  const named = `<p class="confirm-target"><strong data-i18n-skip>${escapeHTML(service || "")}</strong> <span class="mono muted" data-i18n-skip>${escapeHTML(resourceName(nodeId))}</span></p>`;
+  if (!groups.length)
+    return `${named}<p><span>No protection group exists yet. Create one and name this service in it.</span></p>`;
+  return `${named}<div class="form-row"><label>PROTECTION GROUP</label><select id="protect-group" data-i18n-skip>${groups
+    .map((group) => `<option value="${escapeHTML(group.id)}">${escapeHTML(group.name)}</option>`)
+    .join("")}</select><div class="field-hint">The service joins in the first start order. Edit the group to say when it starts.</div></div>`;
+}
+
+const minutesField = (selector) => {
+  const raw = $(selector).value.trim();
+  return raw === "" ? null : Number(raw);
+};
+
+// The services ticked in the member picker, each with the order a recovery
+// would start it in.
+function pickedMembers() {
+  return [...document.querySelectorAll('[data-picker="pg-members"] [data-picker-row]')]
+    .filter((row) => row.querySelector("input").checked)
+    .map((row) => {
+      const value = String(row.querySelector("input").value);
+      const divider = value.indexOf("|");
+      return {
+        nodeId: value.slice(0, divider),
+        service: value.slice(divider + 1),
+        startOrder: Number(row.querySelector("[data-picker-order]")?.value) || 1,
+      };
+    });
+}
+
+// The source rows as filled in. A row nobody typed a name into is not a
+// statement about anything, so it is not sent.
+function protectionSourceRows() {
+  return [...document.querySelectorAll("[data-protection-source]")]
+    .map((row) => ({
+      id: row.dataset.sourceId || "",
+      kind: row.querySelector("[data-source-kind]").value,
+      nodeId: row.querySelector("[data-source-node]").value,
+      name: row.querySelector("[data-source-name]").value.trim(),
+      paths: row
+        .querySelector("[data-source-paths]")
+        .value.split(",")
+        .map((path) => path.trim())
+        .filter(Boolean),
+      database: row.querySelector("[data-source-database]").value.trim(),
+      retentionDays: Number(row.querySelector("[data-source-retention]").value) || 0,
+      note: row.querySelector("[data-source-note]").value.trim(),
+    }))
+    .filter((source) => source.name);
+}
+
+// The server stores the group as sent, so the tags this form does not edit are
+// sent back as they were: they decide who may see and change the group. The
+// version is sent explicitly, as the one whose tiers the form showed, so an
+// edit never moves a group to another version of its standard unseen.
+function protectionGroupPayload(group = {}) {
+  const profile = $("#pg-profile").selectedOptions[0];
+  return {
+    id: group.id,
+    tags: group.tags || {},
+    name: $("#pg-name").value,
+    description: $("#pg-desc").value,
+    primarySiteId: $("#pg-primary-site").value,
+    recoverySiteId: $("#pg-recovery-site").value,
+    profileId: profile?.value || "",
+    profileVersion: Number(profile?.dataset?.version) || 0,
+    tier: $("#pg-tier").value,
+    rtoMinutes: minutesField("#pg-rto"),
+    rpoMinutes: minutesField("#pg-rpo"),
+    coreBusinessFunction: $("#pg-core").checked,
+    owner: principalFrom($("#pg-owner").value),
+    declarers: [...$("#pg-declarers").selectedOptions].map((option) =>
+      principalFrom(option.value),
+    ),
+    members: pickedMembers(),
+    sources: protectionSourceRows(),
+  };
+}
+
 // Fallback for an unrecognized route; every real page routes to its own view.
 function generic() {
   return (
@@ -3961,7 +4403,9 @@ function pageContent() {
                                                   ? teamsPage()
                                                   : state.page === "sites"
                                                     ? sitesPage()
-                                                    : generic(state.page);
+                                                    : state.page === "protection-groups"
+                                                      ? protectionGroupsPage()
+                                                      : generic(state.page);
 }
 
 // Remote shell is something agents offer, each only when started with it
@@ -4403,6 +4847,75 @@ function modal(
       renumber();
     };
     renumber();
+  }
+  // A protection group's sources are a list an operator adds rows to. A row
+  // added after the dialog opened is written through setHTML, so it is
+  // sanitised and translated like everything else the console draws.
+  const sourceList = $("[data-protection-sources]");
+  if (sourceList && $("[data-add-protection-source]")) {
+    const sourceRows = () => sourceList.querySelectorAll("[data-protection-source]");
+    const updateSourceButtons = () =>
+      sourceRows().forEach(
+        (row) => (row.querySelector("[data-remove-source]").disabled = sourceRows().length === 1),
+      );
+    sourceList.onclick = (event) => {
+      const remove = event.target.closest("[data-remove-source]");
+      if (!remove || remove.disabled) return;
+      remove.closest("[data-protection-source]").remove();
+      updateSourceButtons();
+    };
+    $("[data-add-protection-source]").onclick = () => {
+      const holder = document.createElement("div");
+      setHTML(holder, protectionSourceFields());
+      while (holder.firstChild) sourceList.appendChild(holder.firstChild);
+      updateSourceButtons();
+    };
+    updateSourceButtons();
+  }
+  // Choosing a standard and a tier is choosing that tier's figures: the two
+  // target fields are filled from the table the standard publishes, and each
+  // says which article it came from. The dialog does not fill them when it
+  // opens, because what is already in them is what the group committed to.
+  if ($("#pg-profile")) {
+    const profileSelect = $("#pg-profile");
+    const chosenProfile = () =>
+      criteriaProfile(
+        profileSelect.value,
+        Number(profileSelect.selectedOptions[0]?.dataset.version) || 0,
+      );
+    const applyTier = () => {
+      const profile = chosenProfile();
+      const fill = protectionTierFill(
+        state.liveCriteriaProfiles || [],
+        profile?.id,
+        profile?.version,
+        $("#pg-tier").value,
+      );
+      if (!fill) {
+        setHTML($("#pg-rto-source"), "");
+        setHTML($("#pg-rpo-source"), "");
+        return;
+      }
+      $("#pg-rto").value = fill.rtoMinutes == null ? "" : fill.rtoMinutes;
+      $("#pg-rpo").value = fill.rpoMinutes == null ? "" : fill.rpoMinutes;
+      setHTML(
+        $("#pg-rto-source"),
+        targetSource(fill.rtoText, fill.rtoArticle, fill.rtoMinutes != null),
+      );
+      setHTML(
+        $("#pg-rpo-source"),
+        targetSource(fill.rpoText, fill.rpoArticle, fill.rpoMinutes != null),
+      );
+    };
+    const wireTier = () => ($("#pg-tier").onchange = applyTier);
+    profileSelect.onchange = () => {
+      const holder = document.createElement("div");
+      setHTML(holder, protectionTierControl(chosenProfile(), ""));
+      $("#pg-tier").replaceWith(holder.firstChild);
+      wireTier();
+      applyTier();
+    };
+    wireTier();
   }
   let permissionList = $("[data-role-permissions]");
   if (permissionList && $("[data-add-role-permission]")) {
@@ -6016,7 +6529,87 @@ async function action(a, el) {
         await hydrate();
       },
     );
-  else if (a === "confirm-service") {
+  else if (a === "create-protection-group")
+    modal(
+      "Add protection group",
+      protectionGroupFields(),
+      "Create protection group",
+      false,
+      async () => {
+        // A service another group holds is refused by the server, naming that
+        // group. The dialog reports the refusal and stays open, so the
+        // operator can untick that service rather than retype the whole form.
+        await api("/api/v1/protection-groups", {
+          method: "POST",
+          body: JSON.stringify(protectionGroupPayload()),
+        });
+        await hydrate();
+      },
+      { wide: true },
+    );
+  else if (a === "edit-protection-group") {
+    const group =
+      (state.liveProtectionGroups || []).find((g) => g.id === el.dataset.groupId) || {};
+    modal(
+      "Edit protection group",
+      protectionGroupFields(group),
+      "Save changes",
+      false,
+      async () => {
+        await api(`/api/v1/protection-groups/${encodeURIComponent(group.id)}`, {
+          method: "PUT",
+          body: JSON.stringify(protectionGroupPayload(group)),
+        });
+        await hydrate();
+      },
+      { wide: true },
+    );
+  } else if (a === "delete-protection-group")
+    modal(
+      "Delete protection group",
+      confirmTarget(
+        el,
+        "This removes the protection group. The services it held are released and belong to no group until one is assigned.",
+      ),
+      "Delete",
+      true,
+      async () => {
+        await api(
+          `/api/v1/protection-groups/${encodeURIComponent(el.dataset.groupId)}`,
+          { method: "DELETE" },
+        );
+        await hydrate();
+      },
+    );
+  else if (a === "protect-service") {
+    // One service joining one group: the group is sent back as it stands with
+    // the service added, so nothing else about it changes on the way through.
+    const nodeId = el.dataset.nodeId;
+    const service = el.dataset.serviceName;
+    modal(
+      "Put in a group",
+      protectServiceFields(nodeId, service),
+      "Save changes",
+      false,
+      async () => {
+        const group = (state.liveProtectionGroups || []).find(
+          (candidate) => candidate.id === $("#protect-group").value,
+        );
+        if (!group) return true;
+        await api(`/api/v1/protection-groups/${encodeURIComponent(group.id)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            ...group,
+            members: [
+              ...(group.members || []),
+              { nodeId, service, startOrder: 1 },
+            ],
+          }),
+        });
+        await hydrate();
+      },
+    );
+  } else if (a === "confirm-service") {
     const name = el.dataset.serviceName;
     const service =
       (state.resourceServices.items || []).find((x) => x.name === name) || { name };
@@ -9247,6 +9840,9 @@ async function refresh() {
       users,
       teams,
       sites,
+      protectionGroups,
+      criteriaProfiles,
+      unprotectedServices,
       utilization,
     ] = await Promise.all([
       api("/api/v1/agents"),
@@ -9283,6 +9879,13 @@ async function refresh() {
       api("/api/v1/users").catch(() => ({})),
       api("/api/v1/teams").catch(() => ({})),
       api("/api/v1/sites").catch(() => ({})),
+      // Protection groups and the standards their targets come from each need
+      // their own read permission, as do the fleet's services. The services
+      // asked for are the ones that hold data and no group protects, which is
+      // the question the protection groups page opens with.
+      api("/api/v1/protection-groups").catch(() => ({})),
+      api("/api/v1/criteria-profiles").catch(() => ({})),
+      api("/api/v1/services?stateful=yes&group=none").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
     if (superseded()) return;
@@ -9307,6 +9910,13 @@ async function refresh() {
     state.liveUsers = users.items || [];
     state.liveTeams = teams.items || [];
     state.liveSites = sites.items || [];
+    state.liveProtectionGroups = protectionGroups.items || [];
+    state.liveCriteriaProfiles = criteriaProfiles.items || [];
+    state.liveUnprotectedServices = {
+      items: unprotectedServices.items || [],
+      total: unprotectedServices.total || 0,
+      unknownNodes: unprotectedServices.unknownNodes || 0,
+    };
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])
       .catch(() => []);

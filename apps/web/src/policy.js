@@ -65,6 +65,11 @@ export const actionPermissions = {
   "create-site": ["sites", "create"],
   "edit-site": ["sites", "update"],
   "delete-site": ["sites", "delete"],
+  "create-protection-group": ["protection-groups", "create"],
+  "edit-protection-group": ["protection-groups", "update"],
+  "delete-protection-group": ["protection-groups", "delete"],
+  // Putting a service into a group is a change to that group.
+  "protect-service": ["protection-groups", "update"],
   "create-team": ["teams", "create"],
   "edit-team": ["teams", "update"],
   "delete-team": ["teams", "delete"],
@@ -100,6 +105,7 @@ export const directPermissions = [
   ["alert-rules", "read-secrets"],
   ["services", "read"],
   ["sites", "read"],
+  ["protection-groups", "read"],
 ];
 
 // Every permission the console needs a decision for, deduplicated.

@@ -1294,6 +1294,115 @@ export const ko = {
   "This removes the site. The nodes it held are not affected, and belong to no site until one is assigned.":
     "사이트를 삭제합니다. 속해 있던 노드는 그대로이며, 다시 지정하기 전까지 어느 사이트에도 속하지 않습니다.",
 
+  // Protection groups: which services fail over together, how fast and how
+  // completely they must come back, and what protects their data. The figures
+  // are an operator's own answers, so the words around them say where each
+  // came from and what it does not meet.
+  "Protection groups": "보호 그룹",
+  "Protection group": "보호 그룹",
+  "Say which services fail over together, how fast they must come back, and what protects their data":
+    "어떤 서비스가 함께 전환되는지, 얼마나 빨리 복구되어야 하는지, 그 데이터를 무엇이 지키는지 적어 둡니다",
+  "+ Add protection group": "+ 보호 그룹 추가",
+  "Add protection group": "보호 그룹 추가",
+  "Create protection group": "보호 그룹 생성",
+  "Edit protection group": "보호 그룹 편집",
+  "Delete protection group": "보호 그룹 삭제",
+  "No protection groups": "보호 그룹 없음",
+  "This removes the protection group. The services it held are released and belong to no group until one is assigned.":
+    "보호 그룹을 삭제합니다. 속해 있던 서비스는 보호 그룹에서 해제되며, 다시 지정하기 전까지 어느 그룹에도 속하지 않습니다.",
+  "Standard and tier": "기준과 등급",
+  "Recovery time": "복구 목표 시간",
+  "Recovery point": "복구 목표 시점",
+  "What it does not meet": "충족하지 못한 항목",
+  "Not set": "정해지지 않음",
+  "Not chosen yet": "아직 정하지 않음",
+  "Nothing to answer for": "지적 사항 없음",
+  "Services outside your scope": "권한 밖 서비스",
+  "Protection sources outside your scope": "권한 밖 보호 수단",
+  "This group follows a version of its standard this server no longer defines, so nothing is judged.":
+    "이 그룹이 따르는 기준 버전을 이 서버가 더 이상 정의하지 않아, 아무것도 판정하지 않습니다.",
+  "Does not meet a requirement": "의무 사항 미충족",
+  "Differs from the chosen tier": "선택한 등급과 차이 있음",
+  "No recovery time is set": "복구 목표 시간이 정해져 있지 않습니다",
+  "No recovery point is set": "복구 목표 시점이 정해져 있지 않습니다",
+  "The recovery time is longer than this standard allows":
+    "복구 목표 시간이 이 기준이 허용하는 것보다 깁니다",
+  "The recovery point is longer than this standard allows":
+    "복구 목표 시점이 이 기준이 허용하는 것보다 깁니다",
+  "No recovery site is chosen": "복구 사이트가 지정되어 있지 않습니다",
+  "No tier of this standard is chosen": "이 기준의 등급이 지정되어 있지 않습니다",
+  "The core business marking and the tier do not agree":
+    "핵심업무 표시와 등급이 서로 맞지 않습니다",
+  "This group does not meet something its standard asks for":
+    "이 그룹이 기준이 요구하는 사항 중 하나를 충족하지 못했습니다",
+
+  // The services nothing protects: the first thing a customer has to see.
+  "Services holding data in no protection group": "어느 보호 그룹에도 없는, 데이터를 가진 서비스",
+  "Every service that holds data is in a group": "데이터를 가진 서비스가 모두 그룹에 속해 있습니다",
+  "Some nodes could not answer, so services they hold may be missing from this list.":
+    "일부 노드가 응답하지 못해, 그 노드의 서비스가 이 목록에서 빠져 있을 수 있습니다.",
+  "Nodes that could not answer": "응답하지 못한 노드",
+  "What holds data": "데이터를 가진 부분",
+  "Put in a group": "그룹에 넣기",
+  Database: "데이터베이스",
+  "No protection group exists yet. Create one and name this service in it.":
+    "아직 보호 그룹이 없습니다. 먼저 그룹을 만들고 그 안에 이 서비스를 지정하세요.",
+  "PROTECTION GROUP": "보호 그룹",
+  "The service joins in the first start order. Edit the group to say when it starts.":
+    "서비스는 시작 순서 1번으로 들어갑니다. 시작 순서는 그룹 편집에서 바꾸세요.",
+
+  // The protection group form.
+  "PRIMARY SITE": "주 사이트",
+  "RECOVERY SITE": "복구 사이트",
+  STANDARD: "기준",
+  TIER: "등급",
+  "RECOVERY TIME": "복구 목표 시간",
+  "RECOVERY POINT": "복구 목표 시점",
+  "CORE BUSINESS FUNCTION": "핵심업무",
+  OWNER: "책임자",
+  "WHO MAY DECLARE A DISASTER": "재해 선포 권한",
+  SERVICES: "서비스",
+  "PROTECTION SOURCES": "보호 수단",
+  "SOURCE NAME": "보호 수단 이름",
+  "COVERED PATHS": "보호 대상 경로",
+  DATABASE: "데이터베이스",
+  "RETENTION DAYS": "보관 일수",
+  NODE: "노드",
+  KIND: "종류",
+  "+ Add protection source": "+ 보호 수단 추가",
+  "This group carries a core business function": "이 그룹은 핵심업무를 담당합니다",
+  "How long these services may be down before they are back, in minutes.":
+    "이 서비스들이 복구될 때까지 중단되어 있어도 되는 시간입니다. 분 단위로 적으세요.",
+  "How much recent data a recovery may lose, in minutes.":
+    "복구할 때 잃어도 되는 최근 데이터의 양입니다. 분 단위로 적으세요.",
+  "This standard names no number here, so this one is yours to choose.":
+    "이 기준은 여기에 숫자를 정해 두지 않았으므로, 직접 정해야 합니다.",
+  "Choosing a tier fills in the figures that tier's standard gives.":
+    "등급을 고르면 그 등급의 기준이 정한 수치가 채워집니다.",
+  "Services outside your scope stay in this group when it is saved.":
+    "권한 밖 서비스는 저장해도 이 그룹에 그대로 남습니다.",
+  "Services with the same number start together, lowest first.":
+    "같은 번호를 가진 서비스는 함께 시작하며, 번호가 작을수록 먼저 시작합니다.",
+  "A service belongs to one protection group. Naming one that another group holds is refused, and the refusal names that group.":
+    "서비스는 보호 그룹 하나에만 속합니다. 다른 그룹이 가진 서비스를 지정하면 거부되며, 거부 메시지에 그 그룹 이름이 들어갑니다.",
+  "Comma-separated absolute paths, such as /var/lib/postgresql.":
+    "쉼표로 구분한 절대 경로입니다. 예: /var/lib/postgresql",
+  "Something that protects this group's data outside KloudView is recorded here too, so the cover is written down in full.":
+    "KloudView 밖에서 이 그룹의 데이터를 지키는 수단도 여기에 적어 두어, 보호 범위를 빠짐없이 남깁니다.",
+  "No service that holds data is free to join a group":
+    "그룹에 넣을 수 있는, 데이터를 가진 서비스가 없습니다",
+  // Prose the form shows as an example in an empty field.
+  "The ledger and what it needs": "원장과 원장에 필요한 것들",
+  "nightly, verified weekly": "매일 밤 수행, 주 1회 검증",
+  "Filter by service or node…": "서비스나 노드로 검색…",
+  "Start order": "시작 순서",
+  "No tier": "등급 없음",
+  // What protects a group's data. The tools are named as their makers name
+  // them; the two that are words are translated.
+  "PostgreSQL replication": "PostgreSQL 복제",
+  "Result file": "결과 파일",
+  "Outside KloudView": "KloudView 밖의 수단",
+
   Events: "이벤트",
   "System information": "시스템 정보",
   Hostname: "호스트명",
@@ -2400,7 +2509,24 @@ const patterns = [
     (m) => `점검 기간의 ${m[1]}% 미만만 수집된 날짜는 수집 실패로 봅니다.`,
   ],
   [/^Generated (.+)\.$/, (m) => `생성 시각 ${m[1]}`],
+  // A recovery target, as a protection group writes it: "3 hours", "5
+  // minutes", "1 day". The number cannot be a dictionary key, so the unit is
+  // translated around it and Korean takes no space before it.
+  [
+    /^(\d+) (minute|minutes|hour|hours|day|days)$/,
+    (m) => `${m[1]}${DURATION_WORDS[m[2]]}`,
+  ],
 ];
+
+// The units a recovery target is written in, in both numbers.
+const DURATION_WORDS = {
+  minute: "분",
+  minutes: "분",
+  hour: "시간",
+  hours: "시간",
+  day: "일",
+  days: "일",
+};
 
 // Resolve the Korean form of a trimmed English text node: exact dictionary
 // first, then dynamic patterns. Returns undefined when nothing applies.

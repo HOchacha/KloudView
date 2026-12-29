@@ -654,6 +654,8 @@ test("every word the protection groups page adds has Korean", () => {
     "No recovery site is chosen",
     "No tier of this standard is chosen",
     "The core business marking and the tier do not agree",
+    "This group does not meet something its standard asks for",
+    "Nothing to answer for",
     // The services nothing protects.
     "Services holding data in no protection group",
     "Every service that holds data is in a group",
@@ -663,6 +665,10 @@ test("every word the protection groups page adds has Korean", () => {
     "Service",
     "What holds data",
     "Put in a group",
+    "Database",
+    "PROTECTION GROUP",
+    "No protection group exists yet. Create one and name this service in it.",
+    "The service joins in the first start order. Edit the group to say when it starts.",
     // The form.
     "PRIMARY SITE",
     "RECOVERY SITE",
@@ -693,6 +699,15 @@ test("every word the protection groups page adds has Korean", () => {
     "A service belongs to one protection group. Naming one that another group holds is refused, and the refusal names that group.",
     "Comma-separated absolute paths, such as /var/lib/postgresql.",
     "Something that protects this group's data outside KloudView is recorded here too, so the cover is written down in full.",
+    "Choosing a tier fills in the figures that tier's standard gives.",
+    "No service that holds data is free to join a group",
+    "Filter by service or node…",
+    "Start order",
+    "No tier",
+    // What protects the data, as the server names each kind.
+    "PostgreSQL replication",
+    "Result file",
+    "Outside KloudView",
   ];
   for (const s of strings) {
     assert.ok(ko[s], s);
