@@ -4082,7 +4082,7 @@ function resourceFields(resource = {}) {
     .map(([key, value]) => `${escapeHTML(key)}=${escapeHTML(value)}`)
     .join(
       ", ",
-    )}" placeholder="ip=10.0.0.10, os=linux"></div>${resource.agentId ? '<div class="warning-box">This resource is described by its agent. Only the alias and tags can be changed here.</div>' : ""}`;
+    )}" placeholder="ip=192.0.2.10, os=linux"></div>${resource.agentId ? '<div class="warning-box">This resource is described by its agent. Only the alias and tags can be changed here.</div>' : ""}`;
 }
 function resourcePayload() {
   return {

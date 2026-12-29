@@ -839,7 +839,7 @@ export const ko = {
   Configure: "설정",
   "Install the unit and start it": "유닛 설치 후 시작",
   "environment=production, owner=platform": "environment=production, owner=platform",
-  "ip=10.0.0.10, os=linux": "ip=10.0.0.10, os=linux",
+  "ip=192.0.2.10, os=linux": "ip=192.0.2.10, os=linux",
   "leave blank to keep current": "비워 두면 현재 값 유지",
   "e.g. DC-1 Production": "예: DC-1 Production",
   "Filter nodes…": "노드 검색",
