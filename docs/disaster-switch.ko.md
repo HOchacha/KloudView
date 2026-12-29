@@ -207,7 +207,7 @@ secret = <DNS 서버에서 받은 base64 키>
 | its group can replace it | `chmod g-w` |
 | is not in …, 그런데 파일이 보임 | 서버의 그룹이 디렉터리에 들어가지 못합니다. 1번의 번호를 확인하세요 |
 | is not a plain file | 링크는 거부됩니다. 파일을 복사해 넣으세요 |
-| the credential directory … is not there | 컨테이너 안에 디렉터리가 없습니다. 제공되는 Compose 파일을 쓴다면 `KLOUDVIEW_CREDENTIAL_DIR`을 설정하지 마세요 |
+| the credential directory … is not there | 컨테이너 안에 디렉터리가 없습니다. 제공되는 Compose 파일을 쓴다면 호스트의 디렉터리를 `KLOUDVIEW_CREDENTIAL_HOST_DIR`로 지정하세요. 컨테이너 안의 경로는 고정이며 바꾸지 않습니다 |
 
 제품은 권한만 확인하고 소유자는 확인하지 않습니다. 그래도 파일은 root 소유로 두세요. 소유자는 파일을 바꿀 수 있습니다.
 

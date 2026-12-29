@@ -1939,7 +1939,7 @@ asks for no second person and does not look for a declaration. Give the grant ac
 | Field | |
 |---|---|
 | `kind` | `redfish` or `ipmi`. Required |
-| `address` | A host or an address with an optional `:port`, 443 when absent. No scheme and no path. Required, at most 253 characters. Write IPv6 with its port, `[2001:db8::10]:443` |
+| `address` | A host or an address with an optional `:port`, 443 when absent. No scheme and no path. Required, at most 253 characters. Write IPv6 in brackets, `[2001:db8::10]` or `[2001:db8::10]:443`; a bare `2001:db8::10` is taken as the address with the default port |
 | `systemId` | Which server, on a controller that manages several, such as a blade chassis. At most 64 characters. Absent means the controller has exactly one, and one with more is not guessed at |
 | `verify` | `ca` checks the certificate against an authority; `pin` accepts one certificate. Required |
 | `caRef` | The credential holding the authority. Required with `ca`, cleared with `pin` |
@@ -2063,6 +2063,7 @@ somebody can weigh afterwards.
  "attestations": [{"id": "attest-1767000552000000000", "runId": "run-7", "nodeId": "node-r1n10",
                    "state": "off", "method": "pdu", "checked": "outlet B14 on pdu-r12-b reads 0 W",
                    "by": "sujin", "at": "2026-12-29T02:09:12Z", "expiresAt": "2026-12-29T02:39:12Z"}],
+ "counted": [{"id": "attest-1767000552000000000", "...": "the same shape"}],
  "validitySeconds": 1800, "wanted": 2}
 ```
 
@@ -2076,11 +2077,21 @@ proof by accident.
   `expiresAt` is `0001-01-01T00:00:00Z`.
 - **One run and one server.** A word given in another run, or about another server, does not
   count, and a finished run takes none.
-- `attestations` is every word on record, expired ones included. Read `attested` and `by` for
-  what counts.
+- `attestations` is every word on record, expired ones and corrected ones included: it is the
+  history, for a screen that shows what each person checked.
+- `counted` is the subset this verdict rests on -- the live, newest word from each person.
+  Anything deciding whether these words are enough reads `counted`; reading `attestations`
+  instead counts a word that ran out an hour ago, or somebody's corrected first attempt. A
+  `fence.attested` step that asks for a particular `state` matches it against `counted` only.
 
 An attestation finishes a `fence.attested` step and does nothing else. It never turns a fence
 into `fenced` and never satisfies a `power.fence` step.
+
+**A procedure is not a way round a grant.** `POST /api/v1/runbook-runs` is refused with `403
+access_denied` when the procedure carries a `power.fence` step and the person asking does not
+hold `power-fencing:fence` on every target, and the step itself refuses again when it runs, for
+a run whose requester has since lost the grant. Somebody refused at
+`/api/v1/power-controllers/{nodeId}/fence` is refused by both roads.
 
 ### Refusals
 

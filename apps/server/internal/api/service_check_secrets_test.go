@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -250,5 +252,32 @@ func holdUntilClosed(peak *atomic.Int64) func(net.Conn) {
 		_, _ = io.Copy(io.Discard, conn)
 		open.Add(-1)
 		_ = conn.Close()
+	}
+}
+
+// A password added to a credential file after the check was saved. The rule
+// that a password never crosses a connection nothing encrypted is checked
+// where the password is in hand, not only where the check was written: a
+// credential is a file on this host, and the person who edits one is not
+// always the person who wrote the check.
+func TestAPasswordAddedAfterTheCheckWasSavedStillWillNotCrossInTheOpen(t *testing.T) {
+	// A credential with a username and no password, and a check with no TLS,
+	// which is allowed on purpose: the database decides by its own host-based
+	// rules and nothing secret is on the wire.
+	f := newCheckFixture(t, map[string]string{"db-login": "username=kloudview\n"})
+	check := f.declare(fmt.Sprintf(`{"nodeId":%q,"service":"mysql","name":"accepts writes","kind":"postgresql","address":"192.0.2.60","port":5432,"timeoutSeconds":5,"database":{"database":"core","credentialRef":"db-login"}}`, f.nodeA))
+
+	// Somebody adds a password to the file afterwards.
+	if err := os.WriteFile(filepath.Join(f.server.credentials.dir, "db-login"), []byte("username=kloudview\npassword=s3cret-after-the-fact\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	got := f.call(http.MethodPost, "/api/v1/service-checks/"+check.ID+"/run", "")
+	body := got.Body.String()
+	if !strings.Contains(body, "no TLS") {
+		t.Fatalf("the check did not refuse to send the password in the open: %d %s", got.Code, body)
+	}
+	if strings.Contains(body, "s3cret-after-the-fact") {
+		t.Fatalf("the answer carries the password: %s", body)
 	}
 }

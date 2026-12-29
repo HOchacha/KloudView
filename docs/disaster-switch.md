@@ -207,7 +207,7 @@ The refusal names the file and the reason.
 | its group can replace it | `chmod g-w` it |
 | it is not in the directory, and you can see it there | The server's group cannot enter the directory. Check the number from step 1 |
 | it is not a plain file | Links are refused. Copy the file in |
-| the credential directory is not there | It does not exist inside the container. With the shipped Compose files, leave `KLOUDVIEW_CREDENTIAL_DIR` unset |
+| the credential directory is not there | It does not exist inside the container. With the shipped Compose files, point `KLOUDVIEW_CREDENTIAL_HOST_DIR` at the directory on the host; the path inside the container is fixed and is not yours to set |
 
 The product checks the mode and does not check the owner. Keep the files owned by root all the same: whoever owns one can change it.
 

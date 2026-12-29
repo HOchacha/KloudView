@@ -143,6 +143,15 @@ func (s *Server) postgresConfig(check domain.ServiceCheck, timeout time.Duration
 	}
 	config.DialFunc = s.outbound.dialContext
 	if !check.Database.Trust.Uses() {
+		// The same rule the declaration was saved under, applied where the
+		// password is actually in hand. Saving is not the moment that matters:
+		// a credential file is a file on this host, and somebody adding a
+		// password line to one after the check was saved would otherwise have
+		// that password cross the network in the open at every check, with
+		// nothing on any screen saying so.
+		if config.Password != "" {
+			return nil, fmt.Errorf("credential %s now names a password and this check uses no TLS, so the password would cross the network in the open: name a certificate authority or a pinned certificate on the check, or take the password out of the credential", check.Database.CredentialRef)
+		}
 		config.TLSConfig = nil
 		return config, nil
 	}
