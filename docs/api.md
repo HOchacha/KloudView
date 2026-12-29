@@ -1264,7 +1264,7 @@ route refuses typed steps.
 
 | Procedure | For | What it does |
 |---|---|---|
-| `builtin/service-restart` | `stopped`, `failed` | approve → check the agent is reporting → capture the log → check each dependency that was read → restart → wait for active → check the port, if one is set → **prove it stayed up** |
+| `builtin/service-restart` | `stopped`, `failed` | approve → check the agent is reporting → capture the log → check each dependency that was read → restart → wait for active → check the port is listening, if one is set → **prove it stayed up** |
 | `builtin/service-restart-database` | the same, for a service known to run a database | the same, with a second approval immediately before the restart |
 | `builtin/service-crash-loop` | `crash-loop` | approve → capture a longer log → check whether it is up. **It restarts nothing** |
 | `builtin/service-dependency` | `dependency-down` | approve → capture the log → check the dependencies, bottom of the chain first. **It does not restart the service that waits** |
