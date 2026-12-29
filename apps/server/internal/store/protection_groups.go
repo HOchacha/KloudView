@@ -201,6 +201,10 @@ func (s *Memory) DeleteProtectionGroup(id string, expected []domain.ProtectionMe
 			delete(s.protectionMembers, key)
 		}
 	}
+	// A traffic switch is a standing instruction to move a named group's
+	// traffic, so it goes with the group rather than being left behind as a
+	// record nothing can reach and nobody will review.
+	s.deleteTrafficSwitchLocked(id)
 	return nil
 }
 
