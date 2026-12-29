@@ -14,7 +14,55 @@
   "inventory",
   "metrics",
   "terminal",
-  "logs"
+  "logs",
+  "services"
+ ],
+ "_serviceDiscoveryComment": [
+  "An agent advertises 'services' when it reports what each service on the",
+  "node runs from and writes, rather than only the four columns list-units",
+  "prints. The capability is how the console can say 'not reported by this",
+  "agent' for an older one instead of 'this node runs nothing stateful',",
+  "which is the same distinction the watch rows draw between an empty list",
+  "and a missing one.",
+  "",
+  "serviceKinds is what a reported service is. 'unit' is a systemd service",
+  "unit and is also what a service with no kind at all means, because every",
+  "service an older agent reported came from list-units.",
+  "",
+  "serviceDataSignals and serviceConfigSignals name what found a path. The",
+  "signal travels with the path because 'this is a data directory' is a",
+  "guess, and an operator confirming it needs to see what the guess rests",
+  "on: a StateDirectory= is near certain, a container's bind mount could be",
+  "either, and a database's data directory was read from how the process was",
+  "started. Nothing here is read from a config file's contents, an",
+  "environment value or a command line: unit properties come from a fixed",
+  "allowlist that excludes Environment, EnvironmentFile and ExecStart, and a",
+  "database directory from an allowlist of flags on an allowlist of process",
+  "names.",
+  "",
+  "serviceUnreadableReasons say why a service's detail is missing, so it",
+  "reads as unreadable rather than as absent."
+ ],
+ "serviceKinds": [
+  "unit",
+  "container"
+ ],
+ "serviceDataSignals": [
+  "state-directory",
+  "logs-directory",
+  "working-directory",
+  "writable-path",
+  "bind-mount",
+  "volume",
+  "database-data-directory"
+ ],
+ "serviceConfigSignals": [
+  "configuration-directory",
+  "unit-file"
+ ],
+ "serviceUnreadableReasons": [
+  "properties",
+  "mounts"
  ],
  "_terminalMessageTypesComment": [
   "Every message type that crosses the terminal WebSocket. The server sends",
