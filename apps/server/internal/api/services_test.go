@@ -112,9 +112,7 @@ func (f *serviceModelFixture) report(rows ...string) {
 type serviceList struct {
 	Items      []domain.NodeService `json:"items"`
 	ObservedAt *time.Time           `json:"observedAt"`
-	Reported   bool                 `json:"reported"`
-	Listed     bool                 `json:"listed"`
-	Stale      bool                 `json:"stale"`
+	Status     string               `json:"status"`
 	Truncated  bool                 `json:"truncated"`
 }
 
@@ -149,8 +147,8 @@ func TestANodesServicesCarryTheirDataPathsAndTheSignalBehindEach(t *testing.T) {
 	f.report(mysqlRow, sshRow, oneshotRow, lockedRow, redisRow)
 
 	list := f.services()
-	if !list.Reported || !list.Listed || list.Stale {
-		t.Fatalf("list = reported %v listed %v stale %v, want a live report", list.Reported, list.Listed, list.Stale)
+	if list.Status != serviceStatusOK {
+		t.Fatalf("list status = %q, want %q", list.Status, serviceStatusOK)
 	}
 	mysql, ok := list.byName("mysql.service")
 	if !ok {
@@ -212,11 +210,11 @@ func TestAnAgentOlderThanServiceDiscoveryIsUnknownAndNotNothing(t *testing.T) {
 		`{"name":"nginx.service","load":"loaded","active":"failed","sub":"failed"}`)
 
 	list := f.servicesOf(old.Agent.NodeID)
-	if list.Reported {
-		t.Fatal("an agent that reports no discovery reads as reporting it")
+	if list.Status != serviceStatusNotReported {
+		t.Fatalf("an agent that reports no discovery reads %q, want %q", list.Status, serviceStatusNotReported)
 	}
-	if !list.Listed || len(list.Items) != 2 {
-		t.Fatalf("listed %v with %d items, want both services listed", list.Listed, len(list.Items))
+	if len(list.Items) != 2 {
+		t.Fatalf("%d items, want both services listed", len(list.Items))
 	}
 	for _, service := range list.Items {
 		if service.StatefulCandidate != domain.StatefulUnknown {
@@ -237,8 +235,8 @@ func TestAnAgentOlderThanServiceDiscoveryIsUnknownAndNotNothing(t *testing.T) {
 func TestANodeThatReportsNoServicesIsToldApartFromOneThatCannotSay(t *testing.T) {
 	f := newServiceModelFixture(t)
 	f.report()
-	if list := f.services(); !list.Reported || !list.Listed || len(list.Items) != 0 {
-		t.Fatalf("an empty list from a discovery agent = reported %v listed %v %d items", list.Reported, list.Listed, len(list.Items))
+	if list := f.services(); list.Status != serviceStatusOK || len(list.Items) != 0 {
+		t.Fatalf("an empty list from a discovery agent = %q with %d items, want ok and none", list.Status, len(list.Items))
 	}
 	// A report with no services list at all is unknown, not empty: systemctl
 	// was not read.
@@ -246,8 +244,8 @@ func TestANodeThatReportsNoServicesIsToldApartFromOneThatCannotSay(t *testing.T)
 	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
 	recorder := httptest.NewRecorder()
 	f.handler.ServeHTTP(recorder, request)
-	if list := f.services(); list.Listed {
-		t.Fatalf("a report with no services list reads as listed: %+v", list)
+	if list := f.services(); list.Status != serviceStatusUnreadable {
+		t.Fatalf("a report with no services list reads %q, want %q", list.Status, serviceStatusUnreadable)
 	}
 }
 
@@ -261,8 +259,8 @@ func TestAStaleReportSaysNothingAboutANodesServices(t *testing.T) {
 	f.memory.PutInventory(inventory)
 
 	list := f.services()
-	if !list.Stale || list.Listed || len(list.Items) != 0 {
-		t.Fatalf("an 11-minute-old report = stale %v listed %v with %d items", list.Stale, list.Listed, len(list.Items))
+	if list.Status != serviceStatusStale || len(list.Items) != 0 {
+		t.Fatalf("an 11-minute-old report = %q with %d items, want stale and none", list.Status, len(list.Items))
 	}
 }
 
@@ -731,5 +729,45 @@ func TestATruncatedServiceListIsNotANodeHoldingNothing(t *testing.T) {
 	// in full, so "no stateful services here" is never read off it.
 	if got := f.fleet("admin", "?stateful=yes"); got.Total != 0 || got.UnknownNodes != 1 {
 		t.Fatalf("a cut-short list = %d rows and %d unknown nodes, want 0 and 1", got.Total, got.UnknownNodes)
+	}
+}
+
+// A confirmed service a report still lists but no longer describes has not
+// disappeared: it has left the agent's DR filter, usually because a grown host
+// hit the describe cap. Calling that missing would tell an operator a running
+// service is gone.
+func TestAConfirmedServiceStillListedIsNotMissing(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow, sshRow)
+	f.confirm("mysql.service", `{"operatorStateful":"yes"}`)
+	seen, _ := f.memory.ServiceDecision(f.nodeID, "mysql.service")
+
+	// The same unit is still listed, now with no detail, as a unit outside
+	// the filter is reported.
+	f.report(`{"name":"mysql.service","load":"loaded","active":"active","sub":"running","dataPaths":null}`, sshRow)
+	mysql, ok := f.services().byName("mysql.service")
+	if !ok {
+		t.Fatalf("a confirmed service that lost its detail vanished: %+v", f.services().Items)
+	}
+	if mysql.Missing {
+		t.Fatalf("a service the report still lists reads as missing: %+v", mysql)
+	}
+	if mysql.StatefulCandidate != domain.StatefulUnknown || mysql.StatefulReason != reasonServiceNotDescribed {
+		t.Fatalf("an undescribed service = %q because %q, want unknown because %q", mysql.StatefulCandidate, mysql.StatefulReason, reasonServiceNotDescribed)
+	}
+	// It is still running and still confirmed, and it has still been seen.
+	if mysql.State != domain.ServiceActive || !mysql.Confirmed {
+		t.Fatalf("the undescribed service = %+v", mysql)
+	}
+	if mysql.LastSeenAt == nil || !mysql.LastSeenAt.After(seen.LastSeenAt) {
+		t.Fatalf("a service still listed was last seen %v, want later than %v", mysql.LastSeenAt, seen.LastSeenAt)
+	}
+	// When the list was cut short, the reason says which cap did it.
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory",
+		strings.NewReader(`{"hostname":"node-01","services":[{"name":"mysql.service","load":"loaded","active":"active","sub":"running","dataPaths":null},`+sshRow+`],"servicesTruncated":true}`))
+	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
+	f.handler.ServeHTTP(httptest.NewRecorder(), request)
+	if mysql, _ := f.services().byName("mysql.service"); mysql.StatefulReason != reasonServiceTruncated {
+		t.Fatalf("an undescribed service in a cut-short list = %q, want %q", mysql.StatefulReason, reasonServiceTruncated)
 	}
 }

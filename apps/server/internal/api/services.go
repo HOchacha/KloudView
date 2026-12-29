@@ -17,9 +17,15 @@ import (
 // systemctl list-units prints. See docs/contracts/agent-server.json.
 const serviceCapability = "services"
 
-// reasonServiceMissing is why a confirmed service's verdict is unknown: the
-// current report does not carry it, so nothing can be read of it now.
-const reasonServiceMissing = "missing"
+// Why a confirmed service's verdict is unknown when the report says less than
+// it did. missing is a report that does not carry it at all; the other two are
+// a report that lists it and no longer describes it, which is the agent's DR
+// filter and not the service going away.
+const (
+	reasonServiceMissing      = "missing"
+	reasonServiceNotDescribed = "not-described"
+	reasonServiceTruncated    = "truncated"
+)
 
 // servicePathLimit and serviceNameLimit bound what one reported service may
 // carry into a response. The agent bounds its own report; these bound what a
@@ -30,20 +36,38 @@ const (
 	serviceNameLimit = 128
 )
 
+// What a node's report can say about its services, in one word. Three
+// booleans would express eleven states that must never occur, and the
+// precedence between them is a decision about what is true: resolved here
+// once, rather than in every client that reads a services list.
+const (
+	// serviceStatusOK is a live report from an agent that reports discovery.
+	// Only here does an empty list mean the node runs nothing stateful.
+	serviceStatusOK = "ok"
+	// serviceStatusStale is a report past twice the collection cadence. It
+	// says nothing about now, whatever it carries.
+	serviceStatusStale = "stale"
+	// serviceStatusNotReported is an agent older than service discovery. Its
+	// node is not a node holding nothing.
+	serviceStatusNotReported = "not-reported"
+	// serviceStatusUnreadable is an agent that reports discovery and sent no
+	// list: systemctl was not read.
+	serviceStatusUnreadable = "unreadable"
+)
+
 // serviceReport is what one node's latest inventory says about its services.
-// The three flags answer three different questions, and a reader needs all
-// three to tell "this node runs nothing stateful" from "nobody can say":
-//
-//   - stale: the report is older than twice the collection cadence, so it says
-//     nothing about now, whatever it carries.
-//   - reported: this agent reports service discovery at all. False is an agent
-//     older than it, which is "not reported by this agent", not "nothing here".
-//   - listed: this report carried a services list. False from an agent that
-//     does discovery is systemctl unread, which is unknown too.
 type serviceReport struct {
-	services  []domain.NodeService
-	reported  bool
-	listed    bool
+	services []domain.NodeService
+	// status is what this report can say, in one of the four words above.
+	status string
+	// discovery says the agent reports service discovery at all. It decides
+	// how a row with no detail reads, which is why it is kept apart from
+	// status: a stale report from a discovery agent is still stale.
+	discovery bool
+	// rows is every name the agent's list carried, described or not. A
+	// confirmed service absent from it has disappeared; one in it carrying no
+	// detail has only left the agent's DR filter.
+	rows      map[string]reportedUnit
 	truncated bool
 }
 
@@ -65,12 +89,23 @@ type serviceReport struct {
 // it; it is not a service this model is about.
 func readServices(data map[string]any, discovers bool) serviceReport {
 	rows, listed := reportedRows(data, "services")
-	report := serviceReport{services: []domain.NodeService{}, reported: discovers, listed: listed}
+	report := serviceReport{services: []domain.NodeService{}, discovery: discovers, rows: map[string]reportedUnit{}}
 	report.truncated, _ = data["servicesTruncated"].(bool)
 	for _, row := range rows {
 		if _, carries := row["dataPaths"]; carries {
-			report.reported = true
+			report.discovery = true
 		}
+		if name := stringField(row, "name"); name != "" {
+			report.rows[name] = reportedUnit{load: stringField(row, "load"), active: stringField(row, "active"), sub: stringField(row, "sub")}
+		}
+	}
+	switch {
+	case !report.discovery:
+		report.status = serviceStatusNotReported
+	case !listed:
+		report.status = serviceStatusUnreadable
+	default:
+		report.status = serviceStatusOK
 	}
 	for _, row := range rows {
 		name, _ := row["name"].(string)
@@ -99,7 +134,7 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 		// An agent older than service discovery sends the four list-units
 		// columns and nothing else. Every service it reports is listed with
 		// the question open, because what each holds was never looked at.
-		if !report.reported {
+		if !report.discovery {
 			service.StatefulCandidate, service.StatefulReason = domain.StatefulUnknown, reasonAgentUpdate
 			report.services = append(report.services, service)
 			continue
@@ -227,16 +262,31 @@ func withDecisions(report serviceReport, decisions map[string]domain.ServiceDeci
 		}
 		services = append(services, service)
 	}
-	// A confirmed service the current report does not list is shown as
-	// missing rather than deleted: an operator's decision outlives the
-	// service going away, and its absence is the news. While the list is
-	// unknown nothing is missing, because nothing is known.
-	if report.reported && report.listed {
+	// A confirmed service the current report does not carry at all is shown
+	// as missing rather than deleted: an operator's decision outlives the
+	// service going away, and its absence is the news. One the report still
+	// lists but no longer describes has not disappeared; it has left the
+	// agent's DR filter, usually because a grown host hit the describe cap,
+	// and calling that missing would raise a false alarm in the one direction
+	// this model exists to avoid. While the list is unknown nothing is
+	// missing, because nothing is known.
+	if report.status == serviceStatusOK {
 		for name, decision := range decisions {
 			if slices.ContainsFunc(report.services, func(service domain.NodeService) bool { return service.Name == name }) {
 				continue
 			}
-			services = append(services, confirm(missingService(name, decision), decision))
+			row, stillListed := report.rows[name]
+			if !stillListed {
+				services = append(services, confirm(missingService(name, decision), decision))
+				continue
+			}
+			// It is still listed, so it is still there: its last-seen moment
+			// is this report's, as for any service the report carries.
+			undescribed := confirm(undescribedService(name, decision, row, report.truncated), decision)
+			if !seen.IsZero() {
+				undescribed.LastSeenAt = &seen
+			}
+			services = append(services, undescribed)
 		}
 	}
 	sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
@@ -271,7 +321,7 @@ func confirm(service domain.NodeService, decision domain.ServiceDecision) domain
 
 // nodeServices reads one node's services: what its latest inventory discovered
 // and what operators decided about each.
-func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceReport, []domain.NodeService, domain.AgentInventory, bool) {
+func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceReport, []domain.NodeService, domain.AgentInventory) {
 	inventory, _ := s.store.Inventory(resource.AgentID)
 	stale := inventoryStale(inventory, now)
 	data := inventory.Data
@@ -279,7 +329,12 @@ func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceR
 		data = nil
 	}
 	report := readServices(data, s.agentDiscoversServices(resource.AgentID))
-	return report, withDecisions(report, s.store.ServiceDecisionsByNode()[resource.ID], inventory.ObservedAt), inventory, stale
+	// A report too old to speak for now is stale whatever else it is, so the
+	// one word says that rather than what the agent can do.
+	if stale {
+		report.status = serviceStatusStale
+	}
+	return report, withDecisions(report, s.store.ServiceDecisionsByNode()[resource.ID], inventory.ObservedAt), inventory
 }
 
 func (s *Server) agentDiscoversServices(agentID string) bool {
@@ -290,8 +345,8 @@ func (s *Server) agentDiscoversServices(agentID string) bool {
 // listResourceServices is what runs on one node and which of it holds data a
 // recovery would have to bring along. A node whose agent does not report
 // service discovery, whose report carries no services list, or whose report is
-// too old to speak for now answers no services and says which of the three it
-// is, rather than answering that the node holds nothing.
+// too old to speak for now answers no services and says in one word which of
+// the three it is, rather than answering that the node holds nothing.
 func (s *Server) listResourceServices(w http.ResponseWriter, r *http.Request) {
 	resource, ok := s.store.Resource(r.PathValue("id"))
 	if !ok {
@@ -302,15 +357,12 @@ func (s *Server) listResourceServices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "resource scope is not assigned")
 		return
 	}
-	report, items, inventory, stale := s.nodeServices(resource, time.Now().UTC())
+	report, items, inventory := s.nodeServices(resource, time.Now().UTC())
 	var observedAt *time.Time
 	if !inventory.ObservedAt.IsZero() {
 		observedAt = &inventory.ObservedAt
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items, "observedAt": observedAt,
-		"reported": report.reported, "listed": report.listed && !stale, "stale": stale, "truncated": report.truncated,
-	})
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "observedAt": observedAt, "status": report.status, "truncated": report.truncated})
 }
 
 // fleetService is one service on one node as the fleet list returns it.
@@ -360,8 +412,8 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		if site != "" && siteID != site {
 			continue
 		}
-		report, services, _, stale := s.nodeServices(resource, now)
-		if stale || !report.reported || !report.listed || report.truncated {
+		report, services, _ := s.nodeServices(resource, now)
+		if report.status != serviceStatusOK || report.truncated {
 			unknown++
 		}
 		for _, service := range services {

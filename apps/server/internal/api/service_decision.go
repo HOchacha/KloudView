@@ -53,7 +53,7 @@ func (s *Server) confirmResourceService(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	now := time.Now().UTC()
-	report, _, inventory, _ := s.nodeServices(resource, now)
+	report, _, inventory := s.nodeServices(resource, now)
 	reported, isReported := serviceNamed(report, name)
 	decision := domain.ServiceDecision{
 		NodeID: resource.ID, Service: name, Kind: reported.Kind,
@@ -148,6 +148,26 @@ func missingService(name string, decision domain.ServiceDecision) domain.NodeSer
 	}
 }
 
+// undescribedService is the row for a confirmed service a report still lists
+// but no longer describes. It has not disappeared, so it is not missing; what
+// it holds is simply unknown again.
+func undescribedService(name string, decision domain.ServiceDecision, row reportedUnit, truncated bool) domain.NodeService {
+	reason := reasonServiceNotDescribed
+	if truncated {
+		reason = reasonServiceTruncated
+	}
+	state := domain.ObserveService(row.load, row.active)
+	if row.active == "" && state != domain.ServiceAbsent {
+		state = domain.ServiceStateUnknown
+	}
+	return domain.NodeService{
+		Name: name, Kind: decision.Kind, State: state, Sub: row.sub,
+		StatefulCandidate: domain.StatefulUnknown, StatefulReason: reason,
+		DataPaths: []domain.ServicePath{}, ConfigPaths: []domain.ServicePath{},
+		DependsOn: []string{}, NeedsMounts: []string{}, OperatorDataPaths: []string{},
+	}
+}
+
 // validateServiceDecision answers for a service name in a path and the
 // decision an operator wrote about it.
 func validateServiceDecision(name string, input *serviceDecisionInput) (string, error) {
@@ -215,14 +235,14 @@ func validServiceName(name string) bool {
 // that a new report still carries. A confirmed service a report no longer
 // carries keeps the moment it was last there, which is what lets it read as
 // missing rather than as never having existed.
+//
+// It goes by every name the report listed, described or not: a service that
+// has left the agent's DR filter is still running, so it has still been seen.
 func (s *Server) seeServices(inventory domain.AgentInventory) {
 	report := readServices(inventory.Data, s.agentDiscoversServices(inventory.AgentID))
-	if !report.listed {
-		return
-	}
-	names := make([]string, 0, len(report.services))
-	for _, service := range report.services {
-		names = append(names, service.Name)
+	names := make([]string, 0, len(report.rows))
+	for name := range report.rows {
+		names = append(names, name)
 	}
 	s.store.SeeServices(inventory.NodeID, names, inventory.ObservedAt)
 }

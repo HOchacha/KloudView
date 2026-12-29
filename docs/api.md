@@ -549,7 +549,7 @@ Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT
     "operatorStateful": "yes", "operatorDataPaths": ["/srv/dump"], "operatorNote": "replicated nightly",
     "healthCheck": {"type": "listen-port", "port": 3306},
     "missing": false, "firstSeenAt": "2026-12-28T21:00:00Z", "lastSeenAt": "2026-12-29T05:27:03Z"}],
- "observedAt": "2026-12-29T05:27:03Z", "reported": true, "listed": true, "stale": false, "truncated": false}
+ "observedAt": "2026-12-29T05:27:03Z", "status": "ok", "truncated": false}
 ```
 
 `dataPaths`, `configPaths`, `dependsOn`, `needsMounts` and `operatorDataPaths` are always arrays, never `null`, so nothing reading them has to check. Each discovered path carries the signal that found it, from the closed vocabulary in `docs/contracts/agent-server.json`, because "this is a data directory" is a guess and an operator confirming it has to see what the guess rests on: a `state-directory` is near certain, a container's `bind-mount` could be either, and a `database-data-directory` was read from how the process was started.
@@ -563,18 +563,25 @@ Nodes ride the body as `nodeIds`, the way a team carries `memberIds`, and a `PUT
 | `dataPaths` is null with `unreadable` set | `unknown` | `properties` or `mounts`, the agent's own reason |
 | `dataPaths` is null with no reason, in a report that carries discovery | not listed | — |
 | the report carries no discovery at all | `unknown` | `agent-update` |
-| a confirmed service this report does not carry | `unknown` | `missing`, with `missing: true` |
+| a confirmed service this report does not carry at all | `unknown` | `missing`, with `missing: true` |
+| a confirmed service this report lists and no longer describes | `unknown` | `truncated` or `not-described`, with `missing: false` |
 
 `state` is `active`, `failed`, `inactive`, `absent`, or `unknown` for a container a runtime listed without saying whether it runs. A container is never `inactive` for want of being spoken for.
 
 `kind` is `unit` or `container`, and is empty on a service no report ever carried: a service confirmed on a node whose agent cannot say what runs there has nothing to read a kind from, and a guess would be the one field saying what it is.
 
-The four flags beside `items` answer four different questions, and a reader needs all of them to tell "this node holds nothing stateful" from "nobody can say":
+`status` is what this report can say, in one word, because the question "does an empty list mean nothing runs here" has one answer and the server is the one that knows it. Only `ok` lets an empty list mean the node runs nothing stateful:
 
-- `stale` — the report is more than 10 minutes old, twice the collection cadence, so it says nothing about now whatever it carries. `items` is then empty and `listed` false.
-- `reported` — this agent reports service discovery at all. **An agent older than service discovery sends the four columns `systemctl list-units` prints and nothing else.** Its node is not a node holding nothing: `reported` is `false`, every service it listed is returned with `statefulCandidate: "unknown"` and `statefulReason: "agent-update"`, and the console says "not reported by this agent" of the section rather than "this node runs nothing stateful". It is true when the agent advertises the `services` capability or any row carries a `dataPaths` key, so a discovery agent on a node that runs nothing still reads as reporting.
-- `listed` — this report carried a `services` list. False from an agent that does discovery is `systemctl` unread, which is unknown too.
-- `truncated` — the agent's list stopped at its cap. What was dropped is unknown, not absent, so a cut-short list is never read as a node holding nothing. A single service's own lists hitting their caps sets `truncated` on that row.
+| `status` | What it means |
+|---|---|
+| `ok` | a live report from an agent that reports service discovery |
+| `stale` | the report is more than 10 minutes old, twice the collection cadence, so it says nothing about now whatever it carries. `items` is empty |
+| `not-reported` | **an agent older than service discovery**, which sends the four columns `systemctl list-units` prints and nothing else. Its node is not a node holding nothing: every service it listed is returned with `statefulCandidate: "unknown"` and `statefulReason: "agent-update"`, and the console says "not reported by this agent" of the section rather than "this node runs nothing stateful" |
+| `unreadable` | an agent that reports discovery and sent no `services` list at all: `systemctl` was not read, which is unknown too |
+
+An agent counts as reporting discovery when it advertises the `services` capability or any row carries a `dataPaths` key, so a discovery agent on a node that runs nothing still reads `ok` rather than `not-reported`.
+
+`truncated` is separate because it is orthogonal: `ok` with `truncated` is a real combination and the other three are not. The agent's list stopped at its cap, so what was dropped is unknown rather than absent and a cut-short list is never read as a node holding nothing. A single service's own lists hitting their caps sets `truncated` on that row.
 
 **The list the agent sends is much longer than the list this returns** — 167 rows against 41 on one measured host — and that is deliberate, not a bug. The agent keeps reporting every unit exactly as before, because a unit it stopped listing would read as absent to a service alert rule watching it and fire forever. Its DR filter decides only which units carry discovery detail. A unit with a null `dataPaths` and no `unreadable` reason is one outside that filter, a oneshot, a transient unit or a unit file that is gone, and is left out here: nothing is unknown about it, it is simply not a service this model is about.
 
@@ -594,7 +601,7 @@ A container rides the same `services` list with `kind: "container"` and an empty
 | `limit` | 200 | up to 1000 |
 | `offset` | 0 | starting position; `nextOffset` is returned while a next page exists |
 
-`unknownNodes` counts the caller's nodes that could not answer in full: no discovery, no list, a report too old to speak for now, or a list cut short. An operator reading an empty list can then tell "nothing here" from "nobody said", and any count above zero means the list is partial.
+`unknownNodes` counts the caller's nodes whose `status` is not `ok`, plus those whose list was cut short. An operator reading an empty list can then tell "nothing here" from "nobody said", and any count above zero means the list is partial.
 
 ### Confirming a service
 
@@ -611,7 +618,9 @@ The write replaces the whole decision, so a field left out is cleared. Sending a
 
 `healthCheck.type` is `none`, `unit-active`, `listen-port` or `http`, and the last two need a `port` of 1 to 65535 while the first two take none. **Nothing probes any of them yet**; each is a declaration recorded now for a later phase to act on.
 
-A service may be confirmed whether or not the current report carries it, because the node may be running an agent that cannot say. One the report does carry stamps `firstSeenAt` and `lastSeenAt` from that report, and every later report that still carries it moves `lastSeenAt`. **A confirmed service a later report does not carry reads `missing: true` with `state: "absent"` and keeps the moment it was last there, rather than being deleted**: the decision outlives the service, and its absence is the news. An unconfirmed service that stops being reported simply stops being listed. Nothing is missing while the list is unknown, because nothing is known.
+A service may be confirmed whether or not the current report carries it, because the node may be running an agent that cannot say. One the report does carry stamps `firstSeenAt` and `lastSeenAt` from that report, and every later report that still lists it moves `lastSeenAt`. **A confirmed service a later report does not carry at all reads `missing: true` with `state: "absent"` and keeps the moment it was last there, rather than being deleted**: the decision outlives the service, and its absence is the news. An unconfirmed service that stops being reported simply stops being listed. Nothing is missing while `status` is anything but `ok`, because nothing is known.
+
+A confirmed service the report still **lists** but no longer **describes** has not disappeared: it has left the agent's DR filter, usually because a grown host hit the describe cap. It reads `missing: false` with `statefulCandidate: "unknown"`, and `statefulReason` of `truncated` when the list was cut short or `not-described` otherwise. Its state and `lastSeenAt` still come from the report, because it is still running.
 
 | Refusal | Why |
 |---|---|
