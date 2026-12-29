@@ -312,7 +312,7 @@ func (s *Server) getServiceRecovery(w http.ResponseWriter, r *http.Request) {
 		// same function the request itself calls, so the screen and the
 		// refusal can never disagree.
 		if s.runs != nil {
-			response["refusals"] = s.checkRunPrerequisites(r.Context(), runbook, []string{resource.ID}, now)
+			response["refusals"] = s.checkRunPrerequisites(r.Context(), runbook, runRequest{TargetIDs: []string{resource.ID}}, now)
 		}
 	}
 	writeJSON(w, http.StatusOK, response)

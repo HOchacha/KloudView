@@ -110,6 +110,11 @@ func serveMain(args []string, stderr io.Writer) int {
 	for _, record := range HeldFences(*state) {
 		slog.Warn("this host is holding a unit stopped", "unit", record.Unit, "since", record.At, "hold", record.HoldSummary())
 	}
+	// A drill this host was left running belongs to a process that is gone,
+	// so what it restored is on the disk with nothing watching it. This is the
+	// clean-up a host restart needs, and it runs before the first request is
+	// answered.
+	act.SweepDrills(context.Background())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -136,6 +141,13 @@ func withIdleExit(parent context.Context, act *Actuator, idle time.Duration) (co
 			case <-ctx.Done():
 				return
 			case <-time.After(idle):
+				// A drill runs for as long as its declaration allows and asks
+				// for nothing while it does, so the last request is no measure
+				// of whether this process is busy. Stopping here would kill a
+				// restore in the middle and leave the data behind.
+				if act.DrillRunning() {
+					continue
+				}
 				if time.Since(act.LastRequest()) >= idle {
 					slog.Info("actuator idle; stopping until the next request", "idle", idle)
 					cancel()
@@ -212,6 +224,7 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	// read that off the check rather than infer it from a fence's answer.
 	host := checkHost(*state)
 	cannotHold := []string{}
+	cannotDrill := []string{}
 	for _, service := range declared.Services {
 		fmt.Fprintf(stdout, "service: %s %v", service.Unit, service.Verbs())
 		if service.Fence {
@@ -233,11 +246,29 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	for _, vip := range declared.VIPs {
 		fmt.Fprintf(stdout, "vip: %s %s on %s\n", vip.Name, vip.Address, vip.Interface)
 	}
+	// Every declared drill, with the directory it would restore into and
+	// whether that directory is one the host would accept today. The free
+	// space and the emptiness are read here rather than discovered during a
+	// drill, because an operator who has just written the file is the one who
+	// can still move the directory.
+	for _, drill := range declared.Drills {
+		fmt.Fprintf(stdout, "drill: %s %s into %s as %s, at most %s in %ds",
+			drill.Name, drill.Tool, drill.Directory, drill.Account, bytesText(drill.MaxBytes), drill.MaxSeconds)
+		if reason := drillDirectoryReady(drill); reason != "" {
+			fmt.Fprintf(stdout, " CANNOT RESTORE (%s)", reason)
+			cannotDrill = append(cannotDrill, drill.Name+": "+reason)
+		}
+		fmt.Fprintln(stdout)
+	}
+	if record, running := HeldDrill(*state); running {
+		fmt.Fprintf(stdout, "drill under way: %s since %s, stage %s, status %s\n",
+			record.Name, record.StartedAt.Format(time.RFC3339), orNone(record.Stage), orNone(record.Status))
+	}
 	held := HeldFences(*state)
 	for _, record := range held {
 		fmt.Fprintf(stdout, "held: %s since %s, hold=%s\n", record.Unit, record.At, record.HoldSummary())
 	}
-	if len(declared.Services) == 0 && len(declared.Postgres) == 0 && len(declared.VIPs) == 0 {
+	if len(declared.Services) == 0 && len(declared.Postgres) == 0 && len(declared.VIPs) == 0 && len(declared.Drills) == 0 {
 		fmt.Fprintln(stdout, "this host allows nothing; every action will be refused")
 	}
 	if len(cannotHold) > 0 {
@@ -247,8 +278,18 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stdout, "Until then a fence of these units is refused and the host is left as it was.")
 	}
+	if len(cannotDrill) > 0 {
+		fmt.Fprintf(stdout, "\nThese drills are declared and their directories are not ready:\n")
+		for _, line := range cannotDrill {
+			fmt.Fprintf(stdout, "  %s\n", line)
+		}
+		fmt.Fprintln(stdout, "Until then a drill is refused and nothing is restored.")
+	}
 	switch declared.State {
 	case DeclarationRead, DeclarationMissing:
+		if len(cannotDrill) > 0 {
+			return 1
+		}
 		return 0
 	default:
 		return 1

@@ -35,6 +35,17 @@ const (
 	ActionPostgresPromote = "postgres.promote"
 	ActionVIPAdd          = "vip.add"
 	ActionVIPRemove       = "vip.remove"
+	// A restore drill is three actions and not one, because a restore of a
+	// real database takes minutes to hours. An action that held the host's one
+	// lock for that long would refuse every other action on the host, an
+	// unfence included, and a request that waited that long would outlive
+	// every deadline between here and the server. So drill.start refuses
+	// everything it can, starts the drill and answers; drill.status is read
+	// from the record and touches nothing; and drill.release ends a drill and
+	// removes what it restored.
+	ActionDrillStart   = "drill.start"
+	ActionDrillStatus  = "drill.status"
+	ActionDrillRelease = "drill.release"
 )
 
 // How a request ended.
@@ -104,6 +115,8 @@ type PromoteParameters struct {
 	MinReceiveLSN    string `json:"minReceiveLsn"`
 }
 
+// Drill parameters live in drill_run.go beside the action itself.
+
 // VIPParameters names a declared address. The address and the interface are in
 // the declaration and never in the request.
 type VIPParameters struct {
@@ -121,6 +134,9 @@ var ActionParameters = map[string][]string{
 	ActionPostgresPromote: {"cluster", "systemIdentifier", "minReceiveLsn"},
 	ActionVIPAdd:          {"vip"},
 	ActionVIPRemove:       {"vip"},
+	ActionDrillStart:      {"drill", "systemIdentifier"},
+	ActionDrillStatus:     {"drill"},
+	ActionDrillRelease:    {"drill"},
 }
 
 // actionUndo pairs each action with the one that undoes it. A promote has no
@@ -128,7 +144,12 @@ var ActionParameters = map[string][]string{
 // second decision with its own data loss, and a procedure that offered one
 // would be offering something this product cannot do safely. A restart and a
 // start have none either: there is no state to put back.
+//
+// A drill has one: starting it is undone by releasing it, which stops what it
+// started and removes what it restored. That is a real undo and not a second
+// decision, because a drill restores into a directory nothing else uses.
 var actionUndo = map[string]string{
+	ActionDrillStart:     ActionDrillRelease,
 	ActionServiceFence:   ActionServiceUnfence,
 	ActionServiceUnfence: ActionServiceFence,
 	ActionVIPAdd:         ActionVIPRemove,

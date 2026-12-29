@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
@@ -100,6 +101,16 @@ func main() {
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser).WithActuator(helper)
 	collector := metrics.NewCollector()
 	agentID, nodeID := establishIdentity(ctx, api, host, cfg)
+	// A restore drill record goes to the server by its own route. The agent
+	// forwards it exactly as the privileged helper wrote it: what a drill
+	// proved is the helper's to record and the server's to judge, and this
+	// process neither parses it nor adds to it.
+	runner.WithDrillReporting(func(drillNodeID, groupID string, record json.RawMessage) error {
+		if drillNodeID == "" {
+			drillNodeID = nodeID
+		}
+		return api.Drill(agentID, drillNodeID, groupID, record)
+	})
 	if cfg.TerminalEnabled {
 		go maintainTerminalStream(ctx, api, runner, agentID)
 	}

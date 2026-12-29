@@ -463,6 +463,55 @@
         ]
       }
     },
+    "/api/v1/agents/{id}/drills": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "postApiV1AgentsIdDrills",
+        "summary": "POST /api/v1/agents/{id}/drills",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "agentBearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/agents/{id}/heartbeat": {
       "post": {
         "tags": [
@@ -2146,6 +2195,35 @@
           },
           "404": {
             "description": "not_found: no such profile, or no such version of it"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/dr-drills": {
+      "get": {
+        "tags": [
+          "dr-drills"
+        ],
+        "operationId": "getApiV1DrDrills",
+        "summary": "GET /api/v1/dr-drills",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {

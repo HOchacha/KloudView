@@ -651,6 +651,14 @@ var RunbookActionParameters = map[string][]string{
 	"vip.add":           {"vip"},
 	"vip.remove":        {"vip"},
 	"logs.capture":      {"source", "since", "until", "priority", "lines"},
+	// group is the protection group this drill is evidence about. It never
+	// reaches the host: the actuator takes a drill name and an expected
+	// system identifier and nothing else. The agent reads it off the step to
+	// know which group to file the record under, and the server refuses a
+	// group the node is not part of.
+	"drill.start":   {"drill", "systemIdentifier", "group"},
+	"drill.status":  {"drill", "group"},
+	"drill.release": {"drill", "group"},
 }
 
 // ActuatorActions are the actions a node carries out through its privileged
@@ -673,6 +681,9 @@ var actuatorActions = map[string]bool{
 	"postgres.promote": true,
 	"vip.add":          true,
 	"vip.remove":       true,
+	"drill.start":      true,
+	"drill.status":     true,
+	"drill.release":    true,
 }
 
 // ActuatorActions lists them in a stable order.
@@ -714,7 +725,12 @@ func ServiceUnitAction(action string) bool { return serviceUnitActions[action] }
 // demoting a cluster that has accepted writes is a second decision with its
 // own data loss, not an undo. A restart and a start have none either, because
 // there is no earlier state to put back.
+//
+// A drill has one. Starting a drill is undone by releasing it, which stops
+// the restored cluster and removes what it restored; that is a real undo,
+// because a drill restores into a directory nothing else uses.
 var actuatorUndo = map[string]string{
+	"drill.start":     "drill.release",
 	"service.fence":   "service.unfence",
 	"service.unfence": "service.fence",
 	"vip.add":         "vip.remove",
@@ -733,6 +749,24 @@ func ActuatorUndo(action string) (string, bool) {
 // database must not be stored as a low-risk one, because risk is what the
 // console shows an approver before they read a step.
 func HighRiskActions() []string { return ActuatorActions() }
+
+// drillActions are the actions that run a restore drill. A procedure that
+// names drill.start is held to carrying an approval step before it, because a
+// drill writes a copy of real customer data onto a host and nothing else in
+// this product does. High risk alone does not do it: the engine never reads
+// risk, so a high-risk procedure with no approval step runs with no approval.
+var drillActions = map[string]bool{
+	"drill.start":   true,
+	"drill.status":  true,
+	"drill.release": true,
+}
+
+// DrillAction reports whether an action is part of running a restore drill.
+func DrillAction(action string) bool { return drillActions[action] }
+
+// DrillStartAction is the action that begins a drill, which is the one an
+// approval has to come before.
+const DrillStartAction = "drill.start"
 
 // RunbookActions lists the actions a procedure may name, in a stable order.
 func RunbookActions() []string {
@@ -897,6 +931,13 @@ type RunbookRun struct {
 	Subject     *RunSubject `json:"subject,omitempty"`
 	RequestedBy string      `json:"requestedBy"`
 	Reason      string      `json:"reason"`
+	// CustomerDataBasis is what the person asking recorded about why this
+	// procedure may restore a copy of real customer data onto a host, where
+	// the group it is about follows a profile that speaks about customer
+	// information in a test. It is kept verbatim and never read: see
+	// dr_drill_customer_data.go for why this product does not decide the
+	// question it asks.
+	CustomerDataBasis string `json:"customerDataBasis,omitempty"`
 	// StoppedBy and StopReason record who pressed stop, and what was left
 	// behind, which is what the screen shows afterwards.
 	StoppedBy  string     `json:"stoppedBy,omitempty"`

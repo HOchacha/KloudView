@@ -3,7 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
+import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, procedureStartsADrill, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -4088,7 +4088,23 @@ const READINESS_REASONS = {
   "location.same-site":
     "Every copy that says where it is kept names this service's own site",
   "restore-test.not-recorded":
-    "Nothing records a recovery drill for this group, so whether a recovery works, and how long it takes, is not known",
+    "Nothing has read a copy of this group back, so whether a restore works, and how long it takes, is not known",
+  "restore-test.failed":
+    "A copy of this group was read back and did not come back: the restore drill failed",
+  "restore-test.unreadable":
+    "This group's restore drill records did not read back, so what the last drill came to is not known here",
+  "restore-test.left-data-behind":
+    "A restore drill left the data it restored on the host, and that data is a copy of real customer data",
+  "restore-test.stale":
+    "The last restore drill that worked is older than a month, so what it proved is about a setup that may have moved on",
+  "restore-test.setup-changed":
+    "The last restore drill that worked no longer describes what this group holds now",
+  "restore-test.primary-site-only":
+    "Every restore drill that worked ran beside the primary, so nothing says the recovery site can read these copies",
+  "restore-test.slower-than-the-target":
+    "Restoring this group took longer than its own recovery time target, and that is the restore alone",
+  "restore-test.point-not-measured":
+    "The restore reached a write-ahead log position the restored database could put no time against",
 };
 
 // What to do about it, one per rule. Written here for the same reason the
@@ -4207,7 +4223,23 @@ const READINESS_NEXT_STEPS = {
   "location.same-site":
     "Keep a copy at a site the same disaster would not reach, and record where it is kept.",
   "restore-test.not-recorded":
-    "Run the recovery drill this group's standard asks for, and record what happened.",
+    "Run a restore drill of this group and record it. A copy nobody has read back is not a copy anybody has.",
+  "restore-test.failed":
+    "Read the drill's own reason and fix what it found before anything else. Every other check here reads what a backup tool said about its own files; this one read a copy back.",
+  "restore-test.unreadable":
+    "Check this server's own logs for what failed to read. A record that cannot be read is neither a drill that failed nor one that passed.",
+  "restore-test.left-data-behind":
+    "Remove what the drill restored from that host, and check the drill directory by hand.",
+  "restore-test.stale":
+    "Run a restore drill of this group again.",
+  "restore-test.setup-changed":
+    "Run a restore drill against the setup as it is now. A drill is evidence about the version, the tool and the amount of data it ran against.",
+  "restore-test.primary-site-only":
+    "Run a restore drill on a host at the recovery site.",
+  "restore-test.slower-than-the-target":
+    "Either shorten the restore, or raise the target to one this restore can meet. Deciding, approving, switching over and checking the service all still come after it.",
+  "restore-test.point-not-measured":
+    "Nothing is wrong on the host. Read this beside the freshness check: the drill proves the copy restores, and the recovery point comes from the backup's own records.",
 };
 
 // What this product cannot answer yet. Listed on every group and never counted
@@ -4265,6 +4297,25 @@ const READINESS_FIGURE_UNITS = {
   setting: String,
 };
 // What one piece of evidence was read from.
+// The stages a drill times, in the order they happen. A total that is not the
+// sum of the others is not an error: the host measures each stage itself.
+const DRILL_STAGES = ["prepare", "restore", "recover", "start", "checks", "cleanup", "total"];
+const DRILL_STAGE_TEXT = {
+  prepare: "Preparing the directory",
+  restore: "Restoring",
+  recover: "Finishing recovery",
+  start: "Starting",
+  checks: "Checking",
+  cleanup: "Removing it again",
+  total: "In all",
+};
+// What a drill left behind, in the words an operator acts on.
+const DRILL_CLEANUP_TEXT = {
+  removed: "Removed",
+  failed: "Still on the host",
+  unknown: "Not known",
+};
+
 const READINESS_EVIDENCE_KINDS = {
   "protection-report": "Protection report",
   "backup-copy": "Backup copy",
@@ -4274,6 +4325,7 @@ const READINESS_EVIDENCE_KINDS = {
   service: "Service",
   group: "Protection group",
   agent: "Agent",
+  drill: "Restore drill",
   none: "Nothing was read",
 };
 
@@ -4422,9 +4474,106 @@ function readinessDetail(group) {
         )}</div>`,
     )
     .join("");
-  return `<div class="card-body"><div class="field-hint"><span>Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed</span></div>${hidden}${READINESS_EVENTS.map(
+  return `<div class="card-body"><div class="field-hint"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>${hidden}${readinessDrillTable(group.groupId)}${READINESS_EVENTS.map(
     (name) => readinessEventBlock(group, name),
-  ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div>${notChecked}</div>`;
+  ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div><div class="field-hint"><span>Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.</span></div>${notChecked}</div>`;
+}
+
+// One group's restore drills. A read that fails is remembered as a failure,
+// because "none recorded" and "could not be read" are different answers and an
+// operator must not read the second as the first.
+async function loadGroupDrills(groupID) {
+  try {
+    const answer = await api(`/api/v1/dr-drills?groupId=${encodeURIComponent(groupID)}`);
+    state.liveDrills = { ...(state.liveDrills || {}), [groupID]: { items: answer.items || [] } };
+  } catch {
+    state.liveDrills = { ...(state.liveDrills || {}), [groupID]: { error: true, items: [] } };
+  }
+  render();
+}
+
+// What the restore drills of one group measured, newest first. This is the
+// only place the product says how long a restore of this group actually took
+// and what was checked about it, so every stage it timed and every check it
+// ran is here rather than summarised: an operator deciding whether a target is
+// met reads the numbers, not a pill. A group whose drills have not been read
+// yet says so rather than reading as a group with none.
+function readinessDrillTable(groupID) {
+  const loaded = state.liveDrills?.[groupID];
+  if (!loaded) {
+    return `<div class="section-label"><span>Restore drills</span></div><div class="empty"><span>Reading this group's restore drills</span></div>`;
+  }
+  if (loaded.error) {
+    return `<div class="section-label"><span>Restore drills</span></div><div class="empty"><span>This group's restore drills could not be read</span></div>`;
+  }
+  if (!loaded.items.length) {
+    return `<div class="section-label"><span>Restore drills</span></div><div class="empty"><span>No restore drill has been recorded for this group</span></div>`;
+  }
+  const rows = loaded.items
+    .map(({ drill, passed }) => {
+      const stages = DRILL_STAGES.filter((stage) => Number.isFinite(Number(drill.seconds?.[stage])))
+        .map(
+          (stage) =>
+            `<div class="muted"><span>${DRILL_STAGE_TEXT[stage]}</span> <span class="mono">${escapeHTML(
+              formatSpan(Number(drill.seconds[stage])),
+            )}</span></div>`,
+        )
+        .join("");
+      const checks = (drill.checks || [])
+        .map(
+          (check) =>
+            `<div class="finding ${check.passed ? "" : "bad"}"><div><span class="mono" data-i18n-skip>${escapeHTML(
+              check.check,
+            )}</span> ${check.passed ? "<span>Passed</span>" : "<span>Failed</span>"}</div><div class="muted wrap-any" data-i18n-skip>${escapeHTML(
+              check.detail || "",
+            )}</div></div>`,
+        )
+        .join("");
+      // What the drill left behind is its own column, never folded into the
+      // verdict: a drill that restored a bank's ledger and left it on the host
+      // is the one outcome an operator has to act on today.
+      const cleanup =
+        drill.cleanup === "removed"
+          ? `<span class="status-pill ok">Removed</span>`
+          : `<span class="status-pill bad">${escapeHTML(DRILL_CLEANUP_TEXT[drill.cleanup] || drill.cleanup || "")}</span>`;
+      const point = drill.pointAt
+        ? `<div class="muted"><span>Restored up to</span> <span class="mono">${formatDateTime(drill.pointAt)}</span></div>`
+        : `<div class="muted"><span>The restored database put no time against the point it reached</span></div>`;
+      // Whether a copy of real customer data could be restored at all is a
+      // question this product asks and does not answer: see the server's
+      // dr_drill_customer_data.go. What it shows here is the answer the person
+      // who asked for the drill gave, in their words -- and, where the group's
+      // profile asks for one and the record carries none, that it is missing.
+      // A record with neither line is a group the rule does not speak to.
+      const basis = drill.customerDataBasis
+        ? `<div class="muted wrap-any"><span>Basis for restoring customer data (제13조제1항제8호)</span> <span data-i18n-skip>${escapeHTML(
+            drill.customerDataBasis,
+          )}</span></div>`
+        : drill.customerDataBasisRequired
+          ? `<div class="critical wrap-any"><span>No basis for restoring customer data was recorded (제13조제1항제8호)</span></div>`
+          : "";
+      return `<tr><td class="row-head"><span class="mono" data-i18n-skip>${escapeHTML(
+        drill.drill || "",
+      )}</span><div class="muted"><span class="mono" data-i18n-skip>${escapeHTML(drill.tool || "")}</span> <span class="mono" data-i18n-skip>${escapeHTML(
+        drill.copy || "",
+      )}</span></div>${basis}</td><td>${
+        passed ? `<span class="status-pill ok">Passed</span>` : `<span class="status-pill bad">Failed</span>`
+      }${
+        drill.reason ? `<div class="muted wrap-any" data-i18n-skip>${escapeHTML(drill.reason)}</div>` : ""
+      }</td><td class="mono">${formatDateTime(drill.startedAt)}</td><td><span class="mono" data-i18n-skip>${escapeHTML(
+        drill.nodeName || drill.nodeID || "",
+      )}</span>${
+        drill.onRecoverySite
+          ? `<div class="muted"><span>At the recovery site</span></div>`
+          : `<div class="muted"><span>Not at the recovery site</span></div>`
+      }</td><td>${stages}${point}</td><td>${cleanup}${
+        drill.cleanupProof
+          ? `<div class="muted wrap-any" data-i18n-skip>${escapeHTML(drill.cleanupProof)}</div>`
+          : ""
+      }</td><td>${checks}</td></tr>`;
+    })
+    .join("");
+  return `<div class="section-label"><span>Restore drills</span></div><div class="table-wrap"><table class="table"><thead><tr><th>Drill</th><th>Result</th><th>Started</th><th>Host</th><th>Measured</th><th>What it left behind</th><th>Checks</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
 // Worst first, because a manager reads the list top down and stops at the first
@@ -4483,11 +4632,11 @@ function drReadinessPage() {
       "DR readiness",
       "For each protection group: if it fails now, can we recover it, and within the target",
     ) +
-    `<div class="warning-box"><span>Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed</span> <span>A recovery nobody has rehearsed is not a recovery anybody has.</span></div>` +
+    `<div class="warning-box"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>` +
     `<div style="height:12px"></div>` +
     card(
       "Protection groups, worst first",
-      `${readinessGroupsTable(slice)}${bar}<div class="muted" style="margin-top:8px"><span>These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.</span></div>`,
+      `${readinessGroupsTable(slice)}${bar}<div class="muted" style="margin-top:8px"><span>These five readiness labels and their order are KloudView's own, not an official standard.</span></div>`,
       `<span class="muted">Click a group to read what its verdict was based on</span>`,
     ) +
     `<div style="height:12px"></div>` +
@@ -4620,7 +4769,7 @@ function drSheetPage() {
     `<div style="height:12px"></div>` +
     card(
       "Groups judged on this day",
-      `${readinessGroupsTable(groups)}<div class="muted" style="margin-top:8px"><span>These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.</span> <span>Taken</span> <span class="mono">${formatDateTime(sheet.generatedAt)}</span></div>`,
+      `${readinessGroupsTable(groups)}<div class="muted" style="margin-top:8px"><span>These five readiness labels and their order are KloudView's own, not an official standard.</span> <span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span> <span>Taken</span> <span class="mono">${formatDateTime(sheet.generatedAt)}</span></div>`,
       `<span class="muted">Click a group to read what its verdict was based on</span>`,
     )
   );
@@ -6883,6 +7032,16 @@ const RUNBOOK_PARAMETER_FIELDS = {
     placeholder: "db-primary",
     hint: "Names an entry in the host's /etc/kloudview/actions.json. The address and the interface live there.",
   },
+  drill: {
+    label: "RESTORE DRILL",
+    placeholder: "ledger-restore",
+    hint: "Names an entry in the host's /etc/kloudview/actions.json. Which backup is read, where it is restored to, under which account and within which limits all live there, and nothing a procedure carries can change them.",
+  },
+  group: {
+    label: "PROTECTION GROUP",
+    placeholder: "core-banking",
+    hint: "Which group this drill is evidence about. It never reaches the host. A host may only file a drill against a group it is part of.",
+  },
 };
 // What this console does with a step whose action it does not write.
 const UNWRITTEN_OPERATION_TEXT =
@@ -8461,10 +8620,15 @@ async function action(a, el) {
       false,
       async () => {
         const chosen = [...$("#run-targets").selectedOptions].map((option) => option.value);
+        const basis = $("#run-customer-data-basis")?.value || "";
         const body = JSON.stringify({
           runbookId: $("#run-runbook").value,
           targetIds: chosen,
           ...(dry ? {} : { reason: $("#run-reason").value }),
+          // Sent on the dry run too: the dry run is where the rule is read and
+          // the answer tried, and a plan that refused a basis the operator had
+          // already given would be answering a question nobody asked.
+          ...(basis ? { customerDataBasis: basis } : {}),
         });
         if (dry) {
           const plan = await api("/api/v1/runbook-runs/plan", { method: "POST", body });
@@ -8480,6 +8644,16 @@ async function action(a, el) {
         if (run?.id) openRunbookRun(run.id);
       },
     );
+    // The customer-data question belongs to the procedure, not to the dialog:
+    // a drill asks it and a service restart does not, so it follows the choice
+    // rather than sitting there for everything.
+    const runbookSelect = $("#run-runbook");
+    if (runbookSelect) {
+      runbookSelect.onchange = () => {
+        const chosen = state.liveRunbooks.find((item) => item.id === runbookSelect.value);
+        $("#run-customer-data").hidden = !procedureStartsADrill(chosen);
+      };
+    }
   } else if (a === "stop-runbook-run") {
     const id = el.dataset.runId;
     modal("Stop this run", stopRunConfirm(runbookRunOf(id)), "Stop this run", true, async () => {
@@ -9875,9 +10049,15 @@ function bind() {
       (b.onclick = (event) => {
         event.stopPropagation();
         const key = b.dataset.drReadinessRow;
-        state.drReadinessExpanded.has(key)
-          ? state.drReadinessExpanded.delete(key)
-          : state.drReadinessExpanded.add(key);
+        if (state.drReadinessExpanded.has(key)) state.drReadinessExpanded.delete(key);
+        else {
+          state.drReadinessExpanded.add(key);
+          // Read on opening rather than with the page: a drill record is a
+          // document per drill and a fleet of groups would be a large read
+          // nobody asked for. It is read again on each opening so an operator
+          // watching a drill run sees it finish.
+          loadGroupDrills(key);
+        }
         render();
       }),
   );
@@ -11158,6 +11338,7 @@ function openDrSheet(date) {
     state.drSheetDate = date;
     state.drSheet = null;
     state.drReadinessExpanded = new Set();
+    state.liveDrills = {};
     state.selectedResourceId = null;
     state.selectedResource = null;
     state.selectedAgentId = null;

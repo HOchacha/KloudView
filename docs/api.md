@@ -986,7 +986,7 @@ An agent counts as reading protection when it advertises the `protection` capabi
 
 The [recovery evidence](#recovery-evidence) above is facts. This is the judgement made from them: for each protection group, **if this fails now, can we recover it, and within the target?** Every verdict carries the evidence it was read from, the document that obliges it — or the statement that nothing does — and the next step. The server judges; these routes report what it judged and why.
 
-**These five verdicts, their order and the fencing rule are KloudView's own rules, not an official standard.** The citations say what a published document obliges; the verdict beside them is this product's judgement about the evidence. [DR readiness](dr-readiness.md) is the whole rule table, read next to the Go table that decides it, with the constants and what is not checked yet.
+**These five verdicts and their order are KloudView's own rules, not an official standard.** The citations say what a published document obliges; the verdict beside them is this product's judgement about the evidence. [DR readiness](dr-readiness.md) is the whole rule table, read next to the Go table that decides it, with the constants and what is not checked yet.
 
 | Endpoint | Permission | What it does |
 | --- | --- | --- |
@@ -996,6 +996,8 @@ The [recovery evidence](#recovery-evidence) above is facts. This is the judgemen
 | `GET /api/v1/dr-sheets/{date}` | `protection-groups:read` | One day, frozen. `format=csv` downloads the spreadsheet. |
 | `POST /api/v1/dr-sheets` | `dr-sheets:create` | Takes today's snapshot. Body `{"date": "2026-12-29"}`; without a date, today. |
 | `POST /api/v1/dr-sheets/{date}/confirm` | `dr-sheets:confirm` | The person on duty signs the day off. Body `{"generatedAt": "...", "note": "..."}`; the note is at most 1000 characters and `generatedAt` is required. |
+| `GET /api/v1/dr-drills` | `protection-groups:read` | One group's restore drills, newest first. `groupId` is required. |
+| `POST /api/v1/agents/{id}/drills` | agent credential | A host files the record of one restore drill. |
 
 `dr-sheets` is its own permission resource, as `judgement-sheets` is, so taking and signing a day off can be granted to the person on duty alone. Reading a verdict or a day needs only `protection-groups:read`; holding everything on `resources`, or on `sites`, grants none of these.
 
@@ -1023,14 +1025,15 @@ A finding is hidden on the node ids in its `evidence` and never on its prose. Ev
       {"item": "freshness", "verdict": "ready", "findings": []},
       {"item": "integrity", "verdict": "ready", "findings": []},
       {"item": "location", "verdict": "ready", "findings": []},
-      {"item": "restore-test", "verdict": "needs-work", "findings": [
+      {"item": "restore-test", "verdict": "unknown", "findings": [
         {"code": "restore-test.not-recorded", "event": "server-failure", "item": "restore-test",
-         "verdict": "needs-work", "subject": "Core banking",
-         "reason": "nothing records a recovery drill of Core banking, so this product cannot confirm that a recovery works or how long it takes",
-         "nextStep": "Rehearse a recovery of this group and record it. 제23조제10항 asks of this group: ...",
-         "basis": [{"productRule": true}, {"document": "NIST SP 800-53 Rev. 5", "article": "CP-4"}],
+         "verdict": "unknown", "subject": "Core banking",
+         "reason": "nothing records a restore drill of Core banking, so no copy of it has been read back",
+         "nextStep": "Run a restore drill of this group and record it. ...",
+         "basis": [{"productRule": true}, {"document": "NIST SP 800-53 Rev. 5", "article": "CP-9(1)"},
+                   {"document": "NIST SP 800-209", "article": "RA-SS-R5"}],
          "evidence": [{"kind": "none", "name": "Core banking",
-                       "detail": "no drill record exists for any group: recording them is not built yet"}],
+                       "detail": "no restore drill of this group has been recorded"}],
          "since": "2026-12-27T21:00:00Z"}]}]},
     {"event": "data-damage", "verdict": "not-recoverable", "items": ["..."]},
     {"event": "site-disaster", "verdict": "unknown", "items": ["..."]}],
@@ -1045,13 +1048,112 @@ A finding is hidden on the node ids in its `evidence` and never on its prose. Ev
 
 The three events are always all three, in the order `server-failure`, `data-damage`, `site-disaster`, and each carries its own items in the order the console shows them. `data-damage` has no `location` item: a copy on the same server still undoes a deletion. An item with no findings is `ready`, because the questions are asked of the evidence and nothing to report is the evidence answering; an item whose question could not be asked at all is `unknown`.
 
-`figures` on a finding are the numbers its sentence names, by name (`rpoMinutes`, `ageMinutes`, `sizeBytes`, `earlierSizeBytes`, `limitMinutes`), because a sentence with a number in it cannot be translated whole: `reason` is the API's own sentence and a console builds its own from `code` and `figures`. `evidence[].kind` is one of `protection-report`, `backup-copy`, `replica`, `archive`, `declaration`, `service`, `group`, `agent` and `none`; `none` is a finding read from the absence of something, so a reader is never shown an empty evidence list and left wondering whether it was dropped.
+`figures` on a finding are the numbers its sentence names, by name (`rpoMinutes`, `ageMinutes`, `sizeBytes`, `earlierSizeBytes`, `limitMinutes`), because a sentence with a number in it cannot be translated whole: `reason` is the API's own sentence and a console builds its own from `code` and `figures`. `evidence[].kind` is one of `protection-report`, `backup-copy`, `replica`, `archive`, `declaration`, `service`, `group`, `agent`, `drill` and `none`; `none` is a finding read from the absence of something, so a reader is never shown an empty evidence list and left wondering whether it was dropped.
 
 `since` on the group is when its current signature was first seen, as a node's `since` is on the protection routes: the signature is a digest of the group verdict, each event's verdict and each finding's code and subject, and leaves out every timestamp, figure and piece of evidence. A group that has been `needs-work` for a week reads `since` a week ago rather than `since` the last pass. Each finding carries its own `since` on the same basis. At most 100 verdict changes are kept per group.
 
 **A basis with no document is this product's own rule and says so: `{"productRule": true}`.** It is not an empty object and it is not a document named `product-rule`. A client reading `{}` cannot tell a product rule from a field that failed to encode, and `document` is left out rather than filled with a word of this product's own because every client that shows a document shows it verbatim as the standard's own name. A product rule is `{"productRule": true}` with no other field; a cited one is `{"document": "...", "article": "..."}` with no `productRule`. The Korean articles are filtered by profile: 전자금융감독규정 is cited only to a group on the `finance` profile and 행정안전부고시 only to one on `general`, because each binds its own readers and nobody else. NIST citations and product rules are shown to every group.
 
 `notChecked` is the five questions this product cannot answer yet. Every group carries all of them and **none is ever counted as passed**: a check nobody runs that reads as a pass is the one thing this product must never do.
+
+### Restore drills
+
+A restore drill is one backup of one group read back on a host: restored into a
+dedicated directory, started, checked, measured and removed, with the record
+kept. It is the evidence the `restore-test` item reads, and the only evidence
+in this product that is about the data coming back rather than about what a
+backup tool said of its own files.
+
+**A restore drill is not a recovery switchover drill.** Nothing is failed over,
+no address moves, no service is served from the recovery site and nobody is
+rehearsed, so it does not satisfy 전자금융감독규정 제23조제10항 or 제24조제1항,
+nor 행정안전부고시 제20조. Every answer from both routes carries that sentence
+in `note` and `noteKorean`, because a client that shows a passed
+drill without it would be telling a bank an obligation is met when it is not.
+
+```
+POST /api/v1/agents/{id}/drills
+{"nodeId": "r1n10", "groupId": "group-core-banking", "record": { ... }}
+```
+
+An agent route, carrying the agent's own credential, audited as telemetry. The
+record is the actuator's own, forwarded unchanged. The server refuses it unless
+the node is one this agent manages, the group is registered, and **the node is
+a member or a source of that group** — without that last check an agent could
+file a passing drill against any group on the server, which is the one lie that
+would turn a group green.
+
+Four things the server decides rather than the host:
+
+- `nodeName`, `siteId` and `siteName`, from the fleet.
+- `onRecoverySite`, by comparing the node's site with the group's recovery
+  site. A host does not know what it is a recovery site for, and one that
+  decided this for itself could claim a drill proved something it did not.
+- `receivedAt` and the record's `id`.
+- `passed`, which is **computed every time it is read**: the drill's status is
+  `passed`, the clean-up proved the data was removed, and every check passed. A
+  host that set `status` to `passed` while a check said otherwise, or that left
+  what it restored on the disk, is not believed.
+
+It answers `202` with `{"accepted": true, "id": "...", "passed": false, "note": "..."}`.
+It answers `400` for a record that is not one: an unknown `status` or `cleanup`,
+a finish before the start, negative seconds or bytes, a check with no name, **a
+check with no `detail` saying what it proves**, or a record dated more than five
+minutes in the future.
+
+```
+GET /api/v1/dr-drills?groupId=group-core-banking
+```
+
+```json
+{"items": [{"passed": true, "drill": {
+   "id": "...", "groupId": "group-core-banking",
+   "nodeId": "r1n10", "nodeName": "r1n10", "siteId": "busan", "siteName": "Busan",
+   "onRecoverySite": true,
+   "drill": "ledger-restore", "tool": "pgbackrest", "source": "ledger",
+   "copy": "20261229-120000F",
+   "requestedBy": "sujin", "approvedBy": "minho",
+   "runId": "...", "stepId": "...",
+   "startedAt": "2026-12-29T01:00:00Z", "finishedAt": "2026-12-29T01:12:16Z",
+   "status": "passed", "stage": "done", "reason": "",
+   "seconds": {"prepare": 0.4, "restore": 600, "recover": 120, "checks": 10,
+               "cleanup": 5, "total": 736},
+   "dataBytes": 26879201,
+   "systemIdentifier": "7312345678901234567", "serverVersion": "17.2",
+   "pointLsn": "0/3000158", "pointAt": "2026-12-29T00:58:00Z",
+   "checks": [{"check": "answers-a-query", "target": "postgres", "passed": true,
+               "detail": "the restored cluster answered a query against postgres; that the catalogue and the write-ahead log agree, not that every table in it is sound"}],
+   "disabled": ["archive_mode=off", "listen_addresses=(empty)"],
+   "cleanup": "removed",
+   "cleanupProof": "the drill directory was read back and holds nothing",
+   "receivedAt": "2026-12-29T01:12:20Z"}}],
+ "note": "A restore drill reads one backup back on a host and measures it ... It is not a recovery switchover drill ...",
+ "noteKorean": "복구 시험은 ... 재해복구전환훈련이 아닙니다 ..."}
+```
+
+`groupId` is required; the route is per group because that is the only question
+anybody asks of it. Drills on nodes outside the reader's scope are left out, as
+every other node-scoped answer here is filtered. At most 50 drills are kept per
+group.
+
+`seconds` is per stage and the host measures each itself, so `total` is not
+necessarily the sum. The readiness engine compares **`restore` plus `recover`**
+with the group's `rtoMinutes` and says so in the finding's own words: a drill
+measures a restore, not a whole recovery.
+
+`pointLsn` and `pointAt` are read out of the restored database while it was
+still in recovery, not computed from the backup's metadata. `pointAt` is absent
+where the write-ahead log the copy carries held no commit to take a time from,
+which is a real and common case on a quiet database and fires
+`restore-test.point-not-measured` rather than being guessed at.
+
+`disabled` is what was switched off for this drill: the settings the restored
+cluster read back as, so a reader can see what was turned off rather than trust
+that it was, and whether the host took a core limit — a drill forbids core
+dumps for itself and its children, because a crash handler would write a report
+of a restored database's memory outside the drill directory. `cleanupProof` is how the host
+knows the data is gone: the units it stopped and read back, the directory it
+read, and `/proc` for anything still running out of it.
 
 ### Daily DR sheets
 
@@ -1348,6 +1450,24 @@ the route that cannot keep them.
 | `GET /api/v1/runbook-runs/{id}/timeline` | `runbook-runs:read` | The record, as JSON or CSV |
 | `GET /api/v1/runbook-runs/{id}/record` | `runbook-runs:read` | One recovery as a manager or auditor reads it, as JSON or CSV |
 | `GET /api/v1/resources/{id}/service-recovery?service=` | `services:read` | What is wrong with one service and which procedure fits. Starts nothing |
+
+`POST /api/v1/runbook-runs` takes `{"runbookId", "targetIds", "reason"}`, and
+`"customerDataBasis"` where the procedure starts a restore drill on a protection group
+that pinned the **finance** profile. A drill restores real customer data onto a host;
+전자금융감독규정 제13조제1항제8호 forbids using customer information in a test and
+제13조제1항제7호 obliges the institution to verify its backups. Which of the two a drill
+is, is that institution's reading of the rule and its regulator's, and this product does
+not decide it: the run is refused with `409 run_refused` and a `drill_customer_data`
+refusal **carrying the rule itself** until the person asking records, in their own words,
+on what basis the drill is allowed. `POST /api/v1/runbook-runs/plan` runs the same check,
+so the rule is readable before anything is asked for, and takes the same field so a plan
+can be read with the answer in place. What is recorded is kept word for word on the run
+(`customerDataBasis`), in its timeline, in the audit entry for the request, and on the
+drill record the host reports afterwards — where the server also records whether one was
+asked for at all (`customerDataBasisRequired`), so a record with no basis on a group the
+rule does not speak to reads differently from one on a group it does. At most
+1000 characters. **Nothing in this product reads it:** a product that graded the answer
+would be deciding the question it has just said is not its to decide.
 
 Four permissions, because editing a procedure, asking for it to run, approving it and
 stopping it are four decisions about one person's authority. Recording what was found on a

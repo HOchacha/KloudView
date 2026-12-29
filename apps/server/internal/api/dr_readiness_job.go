@@ -48,11 +48,16 @@ func (s *Server) evaluateReadinessOnce(ctx context.Context, now time.Time) {
 		// recovery point is withdrawn when the point has come back inside the
 		// objective by more than a margin, and nothing else here looks back.
 		previous := s.storedReadiness(ctx, groups)
+		// Every group's restore drills, read once for the whole fleet, as the
+		// previous answers are. A read per group would be a read per group on
+		// every tick.
+		drills, unreadable := s.groupDrills(ctx, groups)
 		for _, group := range groups {
 			if ctx.Err() != nil {
 				return
 			}
-			s.evaluateGroupReadiness(ctx, group, fleet, previous[group.ID], now)
+			s.evaluateGroupReadiness(ctx, group, fleet, previous[group.ID],
+				drills[group.ID], unreadable, now)
 		}
 	}
 	s.takeDRSheetIfDue(ctx, now)
@@ -61,9 +66,12 @@ func (s *Server) evaluateReadinessOnce(ctx context.Context, now time.Time) {
 // evaluateGroupReadiness judges one group, stores the verdict, and tells
 // whoever is on call if it moved.
 func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.ProtectionGroup,
-	fleet readinessFleet, previous *domain.GroupReadiness, now time.Time) {
+	fleet readinessFleet, previous *domain.GroupReadiness,
+	drills []domain.DrillRecord, drillsUnreadable bool, now time.Time) {
 	members := s.store.ProtectionMembers(group.ID)
-	judged := domain.EvaluateReadiness(s.readinessInput(group, members, fleet, previous, now))
+	input := s.readinessInput(group, members, fleet, previous, now)
+	input.Drills, input.DrillsUnreadable = drills, drillsUnreadable
+	judged := domain.EvaluateReadiness(input)
 	saved, err := s.readiness.SaveGroupReadiness(ctx, judged)
 	if err != nil {
 		if ctx.Err() == nil {

@@ -62,6 +62,8 @@ type Server struct {
 	// Never nil, for the same reason as protection: the verdict is read again
 	// from the evidence a minute from now.
 	readiness readinessStore
+	// drills is where restore drill records are kept.
+	drills drillStore
 	// drSheets is where the daily DR sheets are kept. Nil on a server with no
 	// database: a sheet is the signed record of a day and must outlive a
 	// restart.
@@ -231,7 +233,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness(), drills: store.NewMemoryDrills()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
@@ -790,6 +792,9 @@ var supportedOperationTypes = map[string]bool{
 	"vip.add":           true,
 	"vip.remove":        true,
 	"logs.capture":      true,
+	"drill.start":       true,
+	"drill.status":      true,
+	"drill.release":     true,
 }
 
 // attentionLimit caps the unhealthy resources the overview names outright. The
@@ -2739,6 +2744,18 @@ func (s *Server) executeRunbook(w http.ResponseWriter, r *http.Request) {
 	if step, ok := typedStep(runbook); ok {
 		writeError(w, http.StatusConflict, "engine_runbook",
 			"this procedure has a "+step+" step and is carried out by POST /api/v1/runbook-runs, which records what it did and can be stopped")
+		return
+	}
+	// A restore drill never runs from here. This route has no dry run, no
+	// timeline, no idempotency key and no way to stop a step, and a drill
+	// writes a copy of real customer data onto a host. A procedure that
+	// starts one cannot be stored without an approval step, which is a typed
+	// step and so already refused above; this says the same thing in the
+	// drill's own words rather than leaving it to that.
+	if domain.ProcedureStartsADrill(runbook.Steps) {
+		writeError(w, http.StatusConflict, "drill_runbook",
+			"this procedure starts a restore drill, which writes a copy of real customer data onto the host. "+
+				"It is carried out by POST /api/v1/runbook-runs, which has a dry run, records what it did and can be stopped")
 		return
 	}
 	var input struct {

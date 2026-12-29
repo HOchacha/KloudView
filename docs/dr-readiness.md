@@ -48,21 +48,75 @@ It is not a cross product. A copy on the same server still undoes a deletion, so
 
 One fact reached from two directions is reported once: a finding is keyed by event, rule code and subject.
 
-## The fence: in this phase no group can be `ready`
+## The restore test: when a group can be `ready`
 
-`restore-test.not-recorded` fires on **every group, every time**, because nothing in this product records a recovery drill yet. The restore-test item is therefore `needs-work` on all three events of every group, so no event and no group ever reaches `ready`, and **no recovery time is confirmed** anywhere.
+A group reaches `ready` when every check this product makes passes, and one of those checks is now a **restore drill**: a backup of the group read back on a host, started, checked, measured and removed, with the record kept. Until a drill of this group has passed and is still current, the restore-test item is not `ready`, so neither is the group.
 
-The reason is this product's own rule and is stated as one: a recovery nobody has rehearsed is not a recovery anybody has. Evidence that copies exist, are sound, are recent and are kept elsewhere is evidence about the copies. It is not evidence that a recovery from them completes, and it says nothing at all about how long one takes. So this engine prints no recovery-time verdict and compares a group's `rtoMinutes` with nothing. (The group's *target itself* is still judged against its criteria profile, which is a different question and is answered on the [protection group](api.md#what-a-group-does-not-meet) routes.)
+The reason is this product's own rule and is stated as one: a copy nobody has read back is not a copy anybody has. Evidence that copies exist, are sound, are recent and are kept elsewhere is evidence about the copies — about what a backup tool said of its own files. It is not evidence that the data comes back. Only a drill is.
 
-**Where the drill records will go.** The `restore-test` item exists on all three events now and carries only this one finding, so the place a recorded drill will be read is already on the page and in the API: a drill record would be attached to the protection group, and the `restore-test` item of each event would read it in place of the fence. Nothing stores one today, no route accepts one, and the finding's own evidence says so in words (`kind: "none"`, "no drill record exists for any group: recording them is not built yet"). Until then the fence is not an incomplete check but a stated limit on what this product can claim.
+**What a drill is, and what it is not.** A restore drill restores one declared backup into one declared, dedicated directory on a host, starts the database from it on a private socket, reads the point it reached out of the database itself, asks the declared questions of it, measures each stage, removes it and records all of that. It is **not** the yearly recovery switchover drill 전자금융감독규정 제23조제10항 and 제24조제1항 require, nor the 훈련 of 행정안전부고시 제20조: nothing is failed over, no address moves, no service is served from the recovery site and nobody is rehearsed. Those obligations stay open whatever a drill says, and `unchecked.failover-path` stays on every group for exactly that reason. The console says this on every screen that shows a drill, and the server says it in the `note` of every drill route.
 
-Each group's next step for this rule names the drill its own criteria profile asks for, where its profile asks for one: 제23조제10항 or 제24조제1항 for a finance group, 제20조 for a general one.
+**What the measured time is, and is not.** The drill measures a restore: the restore stage plus the recovery stage, which is what `restore-test.slower-than-the-target` compares with the group's `rtoMinutes`. A real recovery also needs somebody to notice, decide, approve, switch traffic over and check the service, and none of that is in the number. So the rule's sentence says "the restore alone", and a drill meeting the target does not mean the recovery will.
 
-### What the fence means for alerts
+**How current is current.** `ReadinessDrillCurrentDays` is **31 days**, and it is quoted rather than chosen: NIST SP 800-209 DP-SS-R3(b) is the only one of the documents behind this engine that names a frequency — "periodically test backups (at least monthly for critical data) ... an end-to-end test restore ... a complete recovery of the dataset to a sandbox recovery environment". NIST SP 800-53 names none anywhere (CP-9(1) and CP-9(2) are organization-defined), and RA-SS-R5 says only "periodic".
+
+**What makes a drill stop describing the group.** `restore-test.setup-changed` fires when what the group holds now is no longer what the drill restored, in one of the three ways this engine can actually read: a different database major version, a different backup tool, or a newest copy more than four times the size of the one the drill restored. Anything else a change could be — a different repository, a re-keyed one, a schema nobody drilled — is not readable from here and is not claimed to be.
+
+**The group's own site matters.** A drill that only ever ran beside the primary proves the copies can be read *there*. `restore-test.primary-site-only` fires on the site-disaster event alone, because that is the event where reading them at the other site is the question.
+
+**Customer information in a test, and the question this product does not answer.**
+A restore drill restores real customer data onto a host. 전자금융감독규정
+제13조제1항제8호 forbids using 이용자 정보 in a test, allowing it only for a
+corporate customer who has consented as the 금융감독원장 prescribes, or where the
+use is unavoidable and the information is **converted** before use and deleted
+the moment the test ends. A drill converts nothing — a converted copy would not
+prove the backup restores — and it deletes what it restored when it finishes,
+and proves it did. 제13조제1항제7호 of the same article obliges the institution to
+verify its important backup data periodically, which is exactly what a drill
+does, and is why `restore-test.not-recorded` cites it.
+
+Whether a restore drill is a test under 제8호, or the verification 제7호 obliges,
+or both, is a reading of the rule that binds the customer. **KloudView does not
+decide it, and nothing in this product grades the answer.** What it does is make
+sure the question reaches the right person before the data reaches the host:
+
+- A run that would start a drill on a group that pinned the **finance** profile
+  is **refused** until the person asking records, in their own words, on what
+  basis the drill is allowed. The refusal carries the rule itself — both
+  articles, both exceptions, and the sentence saying this product does not
+  decide between them — because an operator told only that a field is required
+  goes looking for the rule, and the point of asking is that they read it first.
+- The **dry run** calls the same check, so the rule and the question are on the
+  screen before anybody asks for the drill at all. The console shows the rule in
+  English and in Korean, written out rather than linked.
+- What was recorded is kept **verbatim** on the run, in the run's timeline, in
+  the audit entry for the request, and on the drill record the host reports
+  afterwards. The server takes it off the run and never off the host's report: a
+  host that could set it would be writing its own permission.
+- A group on any other profile is **not asked**. 전자금융감독규정 binds the
+  institutions it names and nobody else, which is the rule every other citation
+  in this product follows. The drill record says which case it was
+  (`customerDataBasisRequired`), so a record with no basis on a group that was
+  never asked reads differently from one on a group that was — the console says
+  the second in words, in red.
+- A drill about a group this server does not hold is **refused**. If nothing
+  here can say which rules a group is held to, the answer is not to assume the
+  lenient ones.
+
+What this does **not** do: it does not make a drill lawful, it does not record a
+consent, and it does not check that whoever typed the basis was entitled to
+decide it. It records who asked, when, and what they said the basis was. The
+one limit worth naming: a drill started on the host itself rather than through
+a procedure carries no basis, because there is no run to take one from, and the
+console says so rather than leaving the field looking answered.
+
+**Less evidence never improves the answer.** `restore-test.not-recorded` is `unknown`, not `needs-work`, and that is a consequence of the monotonicity law rather than a judgement about how bad it is: `setup-changed` and `point-not-measured` are `unknown`, so if "no drill at all" were worse than them, deleting a drill record would improve a group's verdict. The property test asserts exactly this.
+
+### What this means for alerts
 
 A group's alert is raised when its verdict first becomes anything but `ready`, and a notification is sent on **every later change of that verdict, improvements included** — the same alert, carrying the new severity and a summary that names the new verdict. Nothing is sent while the verdict stays where it is, however much the findings underneath it move.
 
-**An improvement is not announced as a resolution.** The notification layer renders a resolved event into the title of every channel, so a group that merely became less bad than it was would arrive as `[CRITICAL] DR readiness: Core banking resolved` above a sentence saying its recoverability cannot be told. That is a false "ready" reached through the alert instead of the page, and it is worse than one on the page, because a title is read in passing and a page has to be opened. So `resolved` is kept for a group reaching `ready` — which the fence makes unreachable in this phase, and that is the honest consequence of the fence rather than a gap in the alerting. An operator learns a group got better by being told its verdict moved, not by being told the trouble is over.
+**An improvement is not announced as a resolution.** The notification layer renders a resolved event into the title of every channel, so a group that merely became less bad than it was would arrive as `[CRITICAL] DR readiness: Core banking resolved` above a sentence saying its recoverability cannot be told. That is a false "ready" reached through the alert instead of the page, and it is worse than one on the page, because a title is read in passing and a page has to be opened. So `resolved` is kept for a group reaching `ready`, which a group with no passed and current drill cannot do. An operator learns a group got better by being told its verdict moved, not by being told the trouble is over.
 
 An alert is also closed, silently and with no notification, when the group itself is deleted: a group that no longer exists is not news of a recovery that now works.
 
@@ -70,7 +124,7 @@ An alert is also closed, silently and with no notification, when the group itsel
 
 One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
 
-There are **59 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
+There are **74 rules**, in three families. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left.
 
 The tables below are in the Go table's own order. The **event(s)** column is the rule's `Events` field, and `all` means the field is empty and the rule fires for every event. **What it means** is the rule's own `Summary`, which is the one line the docs and the console both read, quoted as the code writes it.
 
@@ -121,12 +175,12 @@ The **basis** column is short for the documents below. Each citation was checked
 | Code | Event(s) | Item | Verdict | What it means | Basis |
 |---|---|---|---|---|---|
 | `freshness.no-rpo` | all | freshness | unknown | the group has no recovery point objective, so nothing says whether its newest recovery point is recent enough | N209 RA-SS-R6, G 제19조제2항제4호, G 별표 10 |
-| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable that this event leaves behind covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
+| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
 | `freshness.point-in-future` | all | freshness | unknown | the newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is | P |
-| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member that this event leaves behind is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
-| `freshness.survival-unknown` | server-failure, site-disaster | freshness | unknown | a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known; the recovery point shown is the older one that certainly survives | N209 RA-SS-R6, N53 CP-9(5) |
-| `freshness.rpo-zero-asynchronous` | server-failure, site-disaster | freshness | misses-target | the group allows no data loss at all and its standby is asynchronous, which can never promise that however small the delay is now | N209 RA-SS-R6, P |
-| `freshness.point-approximate` | all | freshness | unknown | the copy this recovery point was read from records only when it finished, and its tool does not promise consistency at that moment, so the real point is earlier by however long the copy ran | N209 RA-SS-R6, P |
+| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
+| `freshness.survival-unknown` | server-failure, site-disaster | freshness | unknown | a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known and the recovery point shown is the older one that certainly survives | N209 RA-SS-R6, N53 CP-9(5) |
+| `freshness.rpo-zero-asynchronous` | server-failure, site-disaster | freshness | misses-target | the group allows no data loss at all and its standby replicates asynchronously, which can never promise that however small the delay happens to be now | P, N209 RA-SS-R6 |
+| `freshness.point-approximate` | all | freshness | unknown | the copy this recovery point was read from records only when it finished, and its tool does not promise the data is consistent at that moment, so the real point is earlier by however long the copy ran | P, N209 RA-SS-R6 |
 | `freshness.result-file-stale` | all | freshness | needs-work | a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running | P, N209 RA-SS-R6 |
 | `freshness.archive-stalled` | data-damage | freshness | unknown | WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike | P, N53 CP-9 |
 | `freshness.archive-off` | data-damage | freshness | needs-work | WAL archiving is off on a primary this group protects, so there is no point in time to go back to between copies | P, N209 RA-SS-R6 |
@@ -166,6 +220,7 @@ Copies:
 | `copy.size-zero` | all | integrity | needs-work | a copy of zero bytes is not a copy, whatever the tool called it | P |
 | `copy.future-dated` | all | freshness | unknown | a copy is dated after the reading that found it, so a clock is wrong and no time on it can be trusted | P |
 | `copy.base-missing` | all | integrity | needs-work | an incremental or differential copy whose full base is not in the repository restores nothing | P |
+| `copy.chain-broken` | all | integrity | needs-work | an incremental copy that starts at a log sequence number no copy beside it ends at continues a chain that is not all there | P |
 
 Replicas, which here means a standby of a `postgresql-replication` source:
 
@@ -175,7 +230,7 @@ Replicas, which here means a standby of a `postgresql-replication` source:
 | `replica.catching-up` | server-failure, site-disaster | freshness | needs-work | the primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say | P |
 | `replica.identity-mismatch` | server-failure, site-disaster | freshness | not-recoverable | a standby's system identifier is not its primary's, so it is a copy of a different cluster | P |
 | `replica.absent` | server-failure, site-disaster | freshness | needs-work | a replica this group declares is in nobody's evidence: no standby reports for it and no primary sees it | P |
-| `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | N209 RA-SS-R6, P |
+| `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | P, N209 RA-SS-R6 |
 | `replica.semisync-fallen-back` | server-failure, site-disaster | freshness | needs-work | semi-synchronous replication is switched on and the source is not waiting for any replica, so a guarantee somebody configured is not being kept and nothing said so | P, N209 RA-SS-R6 |
 | `replica.membership-unread` | server-failure, site-disaster | freshness | unknown | this server is in a Group Replication group or a Galera cluster and its membership could not be read, so what replicates it is not known | P |
 | `replica.membership-degraded` | server-failure, site-disaster | freshness | needs-work | this server is a member of a group or cluster and is not in the state that group calls fully joined, so it is neither replicating normally nor absent from the group | P |
@@ -360,11 +415,19 @@ Where a copy records only a finish time, the safer reading is taken (the finish 
 
 **This product never says a copy is in the wrong place.** It says nobody has told it where the copy is. A pgBackRest repository on an NFS mount and one on the node's own disk read identically from the node, so `not-recoverable` would be a guess, and a guess in this column is exactly the false confidence the product exists to prevent. Every rule here is `unknown` with a next step naming what to record.
 
-### The fence
+### The restore test
 
 | Code | Event(s) | Item | Verdict | What it means | Basis |
 |---|---|---|---|---|---|
-| `restore-test.not-recorded` | all | restore-test | needs-work | nothing records a recovery drill yet, so no group reaches ready and no recovery time is confirmed | P, N53 CP-4, N53 CP-9(2), N209 RA-SS-R5, G 제20조, F 제23조제10항, F 제24조제1항 |
+| `restore-test.not-recorded` | all | restore-test | unknown | nothing records a restore drill of this group, so no copy of it has been read back | P, N53 CP-9(1), N209 RA-SS-R5, N209 DP-SS-R3, G 제19조제4항, F 제13조제1항제7호 |
+| `restore-test.failed` | all | restore-test | not-recoverable | a restore drill of this group was run and the copy did not come back | P, N53 CP-9(1), N53 CP-9(2), N209 RA-SS-R5, F 제13조제1항제7호 |
+| `restore-test.unreadable` | all | restore-test | unknown | this group's restore drill records did not read back, so what the last drill came to is not known | P, G 제19조제4항 |
+| `restore-test.left-data-behind` | all | restore-test | needs-work | a restore drill left what it restored on the host | P, F 제13조제1항제8호, N209 DP-SS-R3 |
+| `restore-test.stale` | all | restore-test | needs-work | the last restore drill of this group that worked is older than a copy of it has to be read back | N209 DP-SS-R3, N209 RA-SS-R5, N53 CP-9(1), F 제13조제1항제7호 |
+| `restore-test.setup-changed` | all | restore-test | unknown | the last restore drill that worked no longer describes what this group holds now | P, N209 RA-SS-R5, N209 RA-SS-R12 |
+| `restore-test.primary-site-only` | site-disaster | restore-test | needs-work | no restore drill of this group has run at its recovery site, so nothing proves the copies can be read there | P, N209 RA-SS-R5, N53 CP-9(1), F 제23조제8항 |
+| `restore-test.slower-than-the-target` | data-damage | restore-test | misses-target | restoring this group took longer than its recovery time target, before anything else a recovery needs | N209 RA-SS-R5, N53 CP-10(4), F 제23조제9항 |
+| `restore-test.point-not-measured` | all | restore-test | unknown | the restore drill reached a write-ahead log position the restored database could put no time against | P, N209 RA-SS-R5 |
 
 ## What a basis is, and what it is not
 
@@ -441,7 +504,7 @@ A group that no longer declares a standby has no unanswered question about that 
 
 ### How it is tested, and what that test can and cannot show
 
-The engine's property test builds 45 inputs — a healthy site and 44 single changes to it, each a real way evidence goes missing, a copy moves closer to the event, or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture because that fixture raises nothing but the fence, so "improved" is unrepresentable at the maximum and the non-monotonicity this engine actually had lived in the interior.
+The engine's property test builds 45 inputs — a healthy site and 44 single changes to it, each a real way evidence goes missing, a copy moves closer to the event, or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture, because the non-monotonicity this engine actually had lived in the interior rather than at either end. The restore-test rules were held to the same property separately, by a test that takes each part of a passed drill away in turn -- the record, the clean-up proof, a check, the point, the site, the measurement -- and insists the verdict never improves. That test is what found the one real inversion these rules had: "no drill recorded" ranked worse than "the drill no longer describes this group", so deleting the record improved the answer.
 
 Of the 44 changes, 8 change the group's own declaration rather than the evidence and are never used as the second half of a pair, and 19 record a bad fact rather than taking a good one away and are exempt from the comparison, since new information is allowed to resolve an open question into a definite one. That leaves 17 held to it in both directions, in every pairing with every other change: 15 removals of evidence, plus the two that move a copy closer to the event — moving the copy to the member's own site, and moving the node that holds it to the member's own site. Those two are compared rather than exempted, because the property runs in that direction too: **moving a copy closer to the event never improves a verdict.** They found a real hole on their first run, where a site disaster that left no copy behind made the integrity item read `ready` by having nothing to check. Removing a surviving copy is covered by the `drop a copy` mutation, and by a separate two-copy test that drops the copy at the other site and holds every event and item to the same rule. The absolute rule — no pair ever reads `ready` — binds all 45 whether they are comparable or not.
 
@@ -454,6 +517,8 @@ Two kinds of thing belong here, and neither is ever counted as a pass.
 ### The questions listed on every group
 
 Every group carries all five of these, in the API as `notChecked` and on the console under *Not checked yet*. They are the questions this product cannot answer at all yet. None carries a verdict.
+
+**May a group be `ready` while these are unchecked? Yes, and this is the honest answer rather than the comfortable one.** Holding every group below `ready` until all five are answered would make `ready` mean "this product has finished being built", which tells an operator nothing about their backups and makes the whole verdict useless until some future release. So `ready` means, everywhere it appears and in these words: **every check this product makes passes.** It does not mean "this group will recover". The five below are listed beside it on every screen, in every API answer and in the daily sheet, they are never counted as passing, and two of them — `unchecked.failover-path` and `unchecked.capacity` — are the ones that would still have to be true for a real recovery to work. A passed restore drill does not close either: a domain test asserts that `unchecked.failover-path` survives one, because a drill proves a copy comes back and proves nothing at all about a switchover.
 
 | Code | Text | Basis |
 |---|---|---|
