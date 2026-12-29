@@ -331,6 +331,20 @@ type Operation struct {
 	// an operation starts "queued", which agents do not claim, and the batch
 	// releases it when its wave comes.
 	BatchID string `json:"batchId,omitempty"`
+	// RunID and IdempotencyKey mark an operation the procedure engine sent.
+	// The key names one step of one run for all time, and the agent refuses to
+	// run a key it has already finished, answering with the result it
+	// recorded. An operation created any other way carries neither, and
+	// behaves exactly as it did before the engine existed.
+	RunID          string `json:"runId,omitempty"`
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	// OutcomeUnknown says the agent answered that it cannot tell whether this
+	// operation touched the host: it holds a start for the step and no finish.
+	// The status is "failed", because it certainly did not succeed, and this
+	// says the failure is a failure to know rather than a step that did not
+	// run. The engine reads it as a step nobody can account for and asks a
+	// person.
+	OutcomeUnknown bool `json:"outcomeUnknown,omitempty"`
 }
 
 // OperationBatch is one operation asked for once, approved once, and carried
@@ -578,20 +592,65 @@ type NotificationDelivery struct {
 	DeliveredAt *time.Time `json:"deliveredAt,omitempty"`
 }
 
+// RunbookBranch says where a branch step goes. A target names a later step, so
+// a procedure always ends; an empty target carries on to the next step, and an
+// empty OnUnknown hands the run to a person rather than guessing a way.
+type RunbookBranch struct {
+	OnTrue    string `json:"onTrue,omitempty"`
+	OnFalse   string `json:"onFalse,omitempty"`
+	OnUnknown string `json:"onUnknown,omitempty"`
+}
+
+// RunbookStep is one step of a written procedure. Every field below Parameters
+// was added for the execution engine and is optional: a step with no Kind is an
+// action, and a runbook stored before the engine keeps both its meaning and its
+// stored JSON.
 type RunbookStep struct {
 	Name       string            `json:"name"`
 	Operation  string            `json:"operation"`
 	Parameters map[string]string `json:"parameters,omitempty"`
+
+	// Kind is one of the engine's step kinds. Empty means action.
+	Kind string `json:"kind,omitempty"`
+	// OnFailure is stop, handover or undo. Empty means handover: stop and hand
+	// over to a person. No policy carries on to the next step.
+	OnFailure string `json:"onFailure,omitempty"`
+	// Condition is what a wait, verify or branch step reads.
+	Condition *RunCondition `json:"condition,omitempty"`
+	// TimeoutSeconds is this step's own time limit. Zero takes the engine's.
+	TimeoutSeconds int `json:"timeoutSeconds,omitempty"`
+	// UndoOperation is the typed action an OnFailureUndo step runs.
+	UndoOperation  string            `json:"undoOperation,omitempty"`
+	UndoParameters map[string]string `json:"undoParameters,omitempty"`
+	// Branch says where a branch step goes.
+	Branch *RunbookBranch `json:"branch,omitempty"`
+	// NotifyRouteIDs and NotifyMessage are what a notify step sends.
+	NotifyRouteIDs []string `json:"notifyRouteIds,omitempty"`
+	NotifyMessage  string   `json:"notifyMessage,omitempty"`
 }
 
 type Runbook struct {
-	ID          string        `json:"id"`
-	Name        string        `json:"name"`
-	Description string        `json:"description,omitempty"`
-	Risk        string        `json:"risk"`
-	Steps       []RunbookStep `json:"steps"`
-	CreatedAt   time.Time     `json:"createdAt"`
-	UpdatedAt   time.Time     `json:"updatedAt"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Risk        string `json:"risk"`
+	// Version counts the writes to this runbook. An approval binds to it, so a
+	// procedure edited after it was shown is approved again rather than run.
+	// A runbook stored before the engine has no version; RunbookVersion reads
+	// that as one.
+	Version   int           `json:"version,omitempty"`
+	Steps     []RunbookStep `json:"steps"`
+	CreatedAt time.Time     `json:"createdAt"`
+	UpdatedAt time.Time     `json:"updatedAt"`
+}
+
+// RunbookVersion is the version a runbook carries, reading the zero a record
+// written before the engine holds as the first version.
+func RunbookVersion(runbook Runbook) int {
+	if runbook.Version < 1 {
+		return 1
+	}
+	return runbook.Version
 }
 
 type RunbookExecution struct {
@@ -683,6 +742,15 @@ const AuditAlertRule = "alert-rule"
 // the request's own event, which says only that a PUT succeeded, because which
 // fields the operator corrected is what the recovery model rests on.
 const AuditServiceDecision = "service-decision"
+
+// AuditRunbookRun is the action of an event that records somebody asking for a
+// procedure to be carried out, approving one, or stopping one. The event names
+// the run, so the audit log and the run's own timeline lead to each other: the
+// log says who reached for the fleet, the timeline says what the fleet did.
+const AuditRunbookRun = "runbook-run"
+
+// AuditRunID is the metadata key naming the run an audit event is about.
+const AuditRunID = "runId"
 
 // AuditJudgementSheet is the action of an event that records a judgement sheet
 // being generated or signed off. The date it is about is in the metadata.

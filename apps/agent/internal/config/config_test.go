@@ -22,6 +22,29 @@ func TestFlagDefaultsMatchTheirIntendedPosture(t *testing.T) {
 	}
 }
 
+// The bound is how many finished procedure steps the agent remembers. A step
+// it has forgotten is a step a redelivery runs twice, so the default is
+// generous; zero turns the ledger off, and with it the agent's claim that it
+// can run a procedure at all.
+func TestTheRunbookLedgerBoundDefaultsAndIsTurnedOffByZero(t *testing.T) {
+	for _, testCase := range []struct {
+		value string
+		want  int
+	}{
+		{"", 2000},
+		{"0", 0},
+		{"1", 1},
+		{"50000", 50000},
+		{"-1", 2000},
+		{"many", 2000},
+	} {
+		t.Setenv("KLOUDVIEW_RUNBOOK_LEDGER_MAX", testCase.value)
+		if got := Load().RunbookLedgerMax; got != testCase.want {
+			t.Errorf("KLOUDVIEW_RUNBOOK_LEDGER_MAX=%q gave %d, want %d", testCase.value, got, testCase.want)
+		}
+	}
+}
+
 func TestLogStreamIsRefusedOnlyByAnExplicitFalse(t *testing.T) {
 	for _, testCase := range []struct {
 		value string

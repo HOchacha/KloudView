@@ -2,10 +2,17 @@ package client
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
+	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 )
 
 // The agent half of docs/contracts/agent-server.json. The server half is in
@@ -14,7 +21,9 @@ import (
 type agentContract struct {
 	ProtocolVersion  string   `json:"protocolVersion"`
 	Capabilities     []string `json:"capabilities"`
+	CompletionFields []string `json:"operationCompletionFields"`
 	TerminalMessages []string `json:"terminalMessageTypes"`
+	FactsTokenHeader string   `json:"factsTokenHeader"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
@@ -57,20 +66,38 @@ func loadContract(t *testing.T) agentContract {
 	return contract
 }
 
+// configuration is one setting of every flag capabilities() reads.
+type configuration struct {
+	terminal, logs, runbook bool
+}
+
+func (f configuration) client() *Client {
+	return New("http://localhost", "token", "0.0.0", f.terminal, f.logs).WithRunbookLedger(f.runbook)
+}
+
+// everyConfiguration is every combination of those flags, so a capability no
+// configuration can emit fails the build.
+func everyConfiguration() []configuration {
+	var all []configuration
+	for _, terminal := range []bool{false, true} {
+		for _, logs := range []bool{false, true} {
+			for _, runbook := range []bool{false, true} {
+				all = append(all, configuration{terminal: terminal, logs: logs, runbook: runbook})
+			}
+		}
+	}
+	return all
+}
+
 // Whatever this agent can put on the wire has to be something the contract
 // declares -- and therefore something the server was tested to accept. A
 // capability added here and nowhere else fails every heartbeat.
 func TestEveryAdvertisedCapabilityIsInTheContract(t *testing.T) {
 	contract := loadContract(t)
-	// All four combinations capabilities() can produce.
-	for _, flags := range []struct{ terminal, logs bool }{
-		{false, false}, {true, false}, {false, true}, {true, true},
-	} {
-		client := New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs)
-		for _, capability := range client.capabilities() {
+	for _, flags := range everyConfiguration() {
+		for _, capability := range flags.client().capabilities() {
 			if !slices.Contains(contract.Capabilities, capability) {
-				t.Errorf("terminal=%v logs=%v advertises %q, which the contract does not list",
-					flags.terminal, flags.logs, capability)
+				t.Errorf("%+v advertises %q, which the contract does not list", flags, capability)
 			}
 		}
 	}
@@ -81,10 +108,8 @@ func TestEveryAdvertisedCapabilityIsInTheContract(t *testing.T) {
 func TestEveryContractCapabilityIsReachable(t *testing.T) {
 	contract := loadContract(t)
 	reachable := map[string]bool{}
-	for _, flags := range []struct{ terminal, logs bool }{
-		{false, false}, {true, false}, {false, true}, {true, true},
-	} {
-		for _, capability := range New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs).capabilities() {
+	for _, flags := range everyConfiguration() {
+		for _, capability := range flags.client().capabilities() {
 			reachable[capability] = true
 		}
 	}
@@ -113,5 +138,89 @@ func TestTerminalMessageTypesAreInTheContract(t *testing.T) {
 		if !slices.Contains(contract.TerminalMessages, name) {
 			t.Errorf("terminal message %q is not in docs/contracts/agent-server.json", name)
 		}
+	}
+}
+
+// The other half of the completion-body contract. The server refuses a field
+// it does not know, so the agent must send exactly the fields the contract
+// names: one extra makes every completion a 400 and no procedure gets past its
+// first step.
+func TestTheAgentReportsAnOutcomeWithExactlyTheContractsFields(t *testing.T) {
+	contract := loadContract(t)
+	if len(contract.CompletionFields) == 0 {
+		t.Fatal("the contract does not say what an agent sends when it reports an outcome")
+	}
+
+	var sent map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/operations/") {
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "test-token", "0.1.0", false, false)
+	if err := client.CompleteOperation("agent-01", "operation-1", "succeeded", "it is active", "", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if sent == nil {
+		t.Fatal("the agent sent no body")
+	}
+	for _, field := range contract.CompletionFields {
+		if _, ok := sent[field]; !ok {
+			t.Errorf("the agent does not send %q, which the contract names", field)
+		}
+	}
+	for field := range sent {
+		if !slices.Contains(contract.CompletionFields, field) {
+			t.Errorf("the agent sends %q, which is not in the contract, so the server refuses the whole completion", field)
+		}
+	}
+}
+
+// The token that says when a reading was collected travels in a header both
+// sides name and neither can import from the other. A header the agent sets
+// and the server does not read leaves every reading unproven, which reads as a
+// node that never reports after an action: the procedure waits out its limit
+// and hands over, on a fleet that is working.
+func TestTheAgentTagsItsReportsWithTheContractsHeader(t *testing.T) {
+	contract := loadContract(t)
+	if contract.FactsTokenHeader == "" {
+		t.Fatal("the contract does not name the header a report carries its token in")
+	}
+	if FactsTokenHeader != contract.FactsTokenHeader {
+		t.Fatalf("the agent sends %q, the contract names %q", FactsTokenHeader, contract.FactsTokenHeader)
+	}
+
+	seen := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path] = r.Header.Get(contract.FactsTokenHeader)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := New(server.URL, "test-token", "0.1.0", false, false)
+
+	if err := client.Inventory("agent-01", inventory.Host{Hostname: "node-01"}, "2026-12-20T09:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen["/api/v1/agents/agent-01/inventory"]; got != "2026-12-20T09:00:00Z" {
+		t.Errorf("the inventory carried %q", got)
+	}
+	// And a metric report carries the token it was collected under rather than
+	// whatever the agent holds when the spool gets round to sending it.
+	held := MetricRequest("node-01", time.Now(), metrics.Sample{CPU: 5}, "2026-12-20T08:59:50Z")
+	if err := client.Send("agent-01", held); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen["/api/v1/agents/agent-01/metrics"]; got != "2026-12-20T08:59:50Z" {
+		t.Errorf("the metric report carried %q", got)
+	}
+	// A report with no token says nothing rather than claiming the present.
+	if err := client.Send("agent-01", MetricRequest("node-01", time.Now(), metrics.Sample{}, "")); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen["/api/v1/agents/agent-01/metrics"]; got != "" {
+		t.Errorf("an untagged report carried %q", got)
 	}
 }

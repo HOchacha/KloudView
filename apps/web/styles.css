@@ -759,6 +759,101 @@ button {
   margin-top: 9px;
   max-height: 260px;
 }
+/* A runbook run in progress: the step list read during an incident. The bar
+   stays on screen as the list scrolls, because the stop button must never be
+   somewhere the operator has to go looking for. */
+.run-live-bar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 13px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.run-live-bar .btn-danger {
+  margin-left: auto;
+  flex: none;
+}
+.run-live-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.run-live-step > span {
+  flex: none;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+.run-live-step > b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.run-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.run-step-no {
+  flex: none;
+  width: 18px;
+  text-align: right;
+  color: var(--dim);
+}
+.run-step-mark {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 8px;
+  background: #16263b;
+  color: #8db9f6;
+  font-size: 11px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
+/* The step happening now, marked by shape as well as by the badge: an edge
+   down its left side, so it is found without reading a word. */
+.run-step.current {
+  border-color: var(--blue);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+/* The three ways out of a handover. Each button carries the line that says
+   what it does to the host, so neither is ever read without the other. */
+.run-choices {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.run-choice {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+}
+.run-choice .field-hint {
+  margin-top: 0;
+}
+.run-fact {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  font-size: 12px;
+  margin-top: 4px;
+}
+.run-fact > span:first-child {
+  flex: none;
+  min-width: 108px;
+  color: var(--dim);
+  font-size: 11px;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+}
 /* Secondary line in a name cell: single line. */
 .line-clip {
   max-width: 420px;
@@ -2090,6 +2185,10 @@ td.num,
 }
 .unknown > .dot::before {
   content: "?";
+}
+/* In progress: a step being worked on is not a warning and not a result. */
+.info > .dot::before {
+  content: "▸";
 }
 .bar {
   width: 70px;

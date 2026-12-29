@@ -2104,6 +2104,115 @@ export const ko = {
   crit: "심각",
   "API connected": "API 연결됨",
   "API offline": "API 오프라인",
+
+  // Runbook runs: a written procedure being carried out step by step. The
+  // words an operator reads during an incident, so they are plain in both
+  // languages and say what happened rather than naming a token.
+  Runs: "절차 실행",
+  "Procedures carried out step by step, with a stop button on every live run":
+    "작성된 절차를 단계별로 수행합니다. 진행 중인 실행에는 항상 중단 버튼이 있습니다",
+  Procedure: "절차",
+  PROCEDURE: "절차",
+  "Procedure version": "절차 버전",
+  Targets: "대상",
+  Started: "시작",
+  Finished: "종료",
+  Deadline: "기한",
+  Step: "단계",
+  Decision: "판단",
+  Open: "열기",
+  "No runs": "실행이 없습니다",
+  "This procedure has no steps": "이 절차에는 단계가 없습니다",
+  "Reading this run…": "이 실행을 읽는 중…",
+  "Where this run stands": "지금 어디까지 진행됐는지",
+  "Why this run is needed": "이 실행이 필요한 이유",
+  // Run states.
+  "Waiting for approval": "승인 대기 중",
+  Waiting: "대기 중",
+  "Needs a person": "사람이 처리해야 함",
+  Stopped: "중단됨",
+  // Step states.
+  "Not started": "시작 전",
+  "Sent to the agent": "에이전트로 전달됨",
+  Skipped: "건너뜀",
+  "No answer": "응답 없음",
+  Undone: "되돌림",
+  // Step kinds.
+  Wait: "대기",
+  Check: "확인",
+  Approval: "승인",
+  Branch: "분기",
+  Notify: "알림",
+  // What happens if the step that is running goes wrong.
+  "If this step fails": "이 단계가 실패하면",
+  "Stop and hand over to a person": "중단하고 사람에게 넘김",
+  "Stop the run and do nothing else": "실행을 중단하고 그 밖의 조치는 하지 않음",
+  "Undo the steps already done": "이미 끝난 단계를 되돌림",
+  // What the step is to the reader right now.
+  "Happening now": "지금 진행 중",
+  "Needs you": "조치 필요",
+  // Stopping.
+  "Stop the run": "실행 중단",
+  "Stop this run": "이 실행을 중단",
+  "This stops the run where it is. Steps already done are not undone, and the run cannot be restarted.":
+    "실행을 지금 상태에서 중단합니다. 이미 끝난 단계는 되돌리지 않으며, 중단한 실행은 다시 시작할 수 없습니다.",
+  "Say why this run is being stopped": "이 실행을 중단하는 사유를 입력하세요",
+  "Stopped by": "중단한 사람",
+  "Steps already done were not undone. Each step below says where it was left.":
+    "이미 끝난 단계는 되돌리지 않았습니다. 아래 각 단계에 어디까지 진행됐는지 적혀 있습니다.",
+  // A check resting until a reading taken after the action before it lands.
+  // Not "running": no request is out to the host and nobody need act.
+  "Waiting for a new reading": "새 점검 결과를 기다리는 중",
+  "Waiting for": "기다리는 대상",
+  "What this check waits for": "이 확인이 기다리는 것",
+  "A reading taken after the step before it": "앞 단계 이후에 수집된 점검 결과",
+  // A run the engine handed over: it could not tell whether the host was
+  // touched, so a person records what they found and chooses.
+  "A person has to decide": "사람이 판단해야 합니다",
+  "The engine recorded nothing about how this step ended.":
+    "이 단계가 어떻게 끝났는지 엔진에 기록된 내용이 없습니다.",
+  "Carry on from the next step": "다음 단계부터 계속 진행",
+  "Run this step on the host again": "이 단계를 호스트에서 다시 실행",
+  "Record this and stop the run": "확인한 내용을 기록하고 실행 중단",
+  "The step did take effect. Nothing more is sent to the host for it, and the run carries on from the next step.":
+    "이 단계는 실제로 적용됐습니다. 이 단계로 호스트에 더 보내는 것은 없으며, 실행은 다음 단계부터 계속됩니다.",
+  "The step did not take effect. The action is sent to the host a second time, under a new key, so it really does run again.":
+    "이 단계는 적용되지 않았습니다. 새 키로 호스트에 작업을 한 번 더 보내므로, 실제로 다시 실행됩니다.",
+  "Record what you found": "확인한 내용 기록",
+  "WHAT YOU FOUND": "확인한 내용",
+  "Say what you found on the host": "호스트에서 확인한 내용을 입력하세요",
+  "Say what you found before this is recorded": "기록하기 전에 확인한 내용을 입력하세요",
+  "EXTEND BY (SECONDS)": "연장 시간(초)",
+  "This run has passed its time limit, so it needs more time before it can go on. No run may go past four hours from when it started.":
+    "이 실행은 제한 시간을 넘겼으므로, 계속하려면 시간을 더 주어야 합니다. 어떤 실행도 시작 후 4시간을 넘길 수 없습니다.",
+  // Approving.
+  "Approve this run": "이 실행을 승인",
+  "Approval expires": "승인 만료",
+  "Say why this run is approved": "이 실행을 승인하는 사유를 입력하세요",
+  // Asking for a run, and the dry run that shows what one would do.
+  "+ Request a run": "+ 실행 요청",
+  "Request a run": "실행 요청",
+  "Dry run": "모의 실행",
+  "Show the plan": "계획 보기",
+  "What this run would do": "이 실행이 하게 될 일",
+  "Nothing has been started. Request the run to carry it out.":
+    "아직 아무것도 시작하지 않았습니다. 실제로 수행하려면 실행을 요청하세요.",
+  "What would be checked": "확인할 내용",
+  "Would be refused": "거부될 항목",
+  "Nothing would be refused.": "거부될 항목은 없습니다.",
+  // What a reader scoped to part of the fleet is not shown.
+  "Parts hidden": "일부 숨김",
+  "Targets outside your scope": "권한 밖의 대상",
+  "Parts of this record are hidden from you, so what is below is not the whole run.":
+    "이 기록의 일부는 권한 밖이라 보이지 않습니다. 아래 내용이 실행 전체는 아닙니다.",
+  // Toasts this view raises.
+  "Nothing to run": "실행할 것이 없습니다",
+  "No agent is connected to carry a procedure out on.":
+    "절차를 수행할 수 있는 연결된 에이전트가 없습니다.",
+  "No procedure has been written for this console to carry out.":
+    "이 콘솔이 수행할 절차가 아직 작성되지 않았습니다.",
+  "Run not found": "실행을 찾을 수 없음",
+  "Run lookup failed": "실행 조회 실패",
 };
 
 // Patterns for text nodes that embed dynamic values (numbers, timestamps) and

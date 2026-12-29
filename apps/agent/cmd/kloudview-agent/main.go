@@ -17,6 +17,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/executor"
 	"github.com/kloudview/kloudview/apps/agent/internal/identity"
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
+	"github.com/kloudview/kloudview/apps/agent/internal/ledger"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 	"github.com/kloudview/kloudview/apps/agent/internal/probe"
@@ -38,14 +39,20 @@ func main() {
 	pings := probe.NewRunner()
 	go pings.Run(ctx)
 	host := collectInventory(applied, pings)
-	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
+	// The ledger opens before the first report: whether it is open decides a
+	// capability, and the capability travels with the enrollment.
+	book := openLedger(cfg)
+	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled).WithRunbookLedger(book != nil)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
 	agentID, nodeID := establishIdentity(ctx, api, host, cfg)
 	if cfg.TerminalEnabled {
 		go maintainTerminalStream(ctx, api, runner, agentID)
 	}
-	if err := api.Inventory(agentID, host); err != nil {
+	// The first inventory goes out before any heartbeat, so it carries no
+	// token and claims nothing about when it was collected. No procedure is
+	// under way at that point either.
+	if err := api.Inventory(agentID, host, ""); err != nil {
 		slog.Warn("inventory failed", "error", err)
 	}
 	logs := logstream.NewCollector(logstream.DefaultLimits, nil)
@@ -57,11 +64,27 @@ func main() {
 	lastInventory := time.Now()
 	lastLogReport := time.Now()
 	metricReady := false
+	// factsToken is the server's clock as of this agent's last heartbeat. What
+	// the agent collects while holding it was collected after the server
+	// minted it, which is the whole of the proof: the agent could not have
+	// been given it earlier.
+	factsToken := ""
+	// windowToken is the token held when the interval the next sample covers
+	// opened. A tick's readings are rates over that interval, so only a token
+	// from before it opened says the whole interval came after that instant.
+	windowToken := ""
 	ticker := time.NewTicker(cfg.Interval)
 	defer ticker.Stop()
 	for {
 		beat, err := api.Heartbeat(agentID, nodeID, host)
 		if err == nil {
+			factsToken = beat.FactsToken
+			// An action has just touched this host and the server is waiting
+			// to hear what it did. Collecting on the five minute cadence
+			// would have it wait minutes for an answer that takes a second.
+			if beat.CollectInventory {
+				lastInventory = time.Time{}
+			}
 			adoptCredential(cfg.StatePath, api, agentID, nodeID, beat)
 			applyUpdate(cfg, api, beat)
 			// A changed config, or a refusal, is reported on this tick so
@@ -89,19 +112,18 @@ func main() {
 		if metricReady {
 			sample := collector.Collect()
 			sample.Add(pings.Readings())
-			live = append(live, client.MetricRequest(nodeID, time.Now(), sample))
+			live = append(live, client.MetricRequest(nodeID, time.Now(), sample, windowToken))
 		} else {
 			metricReady = true
 		}
+		// From here the next interval is open, and what it will report was
+		// collected after the token the agent holds now.
+		windowToken = factsToken
 		if operation, err := api.ClaimOperation(agentID); err != nil {
 			slog.Warn("operation claim failed", "error", err)
 		} else if operation != nil {
-			result, runErr := runner.Run(*operation)
-			status, operationError := "succeeded", ""
-			if runErr != nil {
-				status, operationError = "failed", runErr.Error()
-			}
-			if err := api.CompleteOperation(agentID, operation.ID, status, result, operationError); err != nil {
+			done := settleOperation(book, runner.Run, *operation)
+			if err := api.CompleteOperation(agentID, operation.ID, done.status, done.result, done.failure, done.repeat, done.unknown); err != nil {
 				slog.Warn("operation completion failed", "error", err)
 			}
 		}
@@ -154,8 +176,11 @@ func main() {
 			lastLogReport = time.Now()
 		}
 		if pings.Changed() || time.Since(lastInventory) >= 5*time.Minute {
+			// The token is read before the host is, so what is collected was
+			// collected after the server minted it.
+			collected := factsToken
 			host = collectInventory(applied, pings)
-			if err := api.Inventory(agentID, host); err != nil {
+			if err := api.Inventory(agentID, host, collected); err != nil {
 				slog.Warn("inventory failed", "error", err)
 			} else {
 				lastInventory = time.Now()
@@ -229,6 +254,28 @@ func openSpool(cfg config.Config) *spool.Spool {
 		slog.Info("metric spool holds requests from before the restart", "requests", kept.Len(), "bytes", kept.Bytes())
 	}
 	return kept
+}
+
+// openLedger opens the record of finished procedure steps beside the agent
+// identity, in the state directory the unit leaves writable. A ledger that
+// cannot be opened is a warning, not a stop: the agent goes on collecting and
+// simply does not advertise "runbook", so the server sends it no procedure
+// step rather than sending one to a host that could run it twice.
+func openLedger(cfg config.Config) *ledger.Ledger {
+	if cfg.RunbookLedgerMax <= 0 || cfg.StatePath == "" {
+		slog.Info("runbook ledger disabled; this agent will not be sent procedure steps")
+		return nil
+	}
+	dir := filepath.Join(filepath.Dir(cfg.StatePath), "runbook-ledger")
+	book, err := ledger.Open(dir, cfg.RunbookLedgerMax)
+	if err != nil {
+		slog.Warn("runbook ledger unavailable; this agent will not be sent procedure steps", "dir", dir, "error", err)
+		return nil
+	}
+	if book.Len() > 0 {
+		slog.Info("runbook ledger holds steps finished before the restart", "steps", book.Len(), "drops", book.Drops())
+	}
+	return book
 }
 
 // containerIDs are the runtime IDs from the last inventory; cgroup readings are

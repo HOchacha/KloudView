@@ -23,6 +23,7 @@ import (
 type Client struct {
 	baseURL, enrollmentToken, credential, version string
 	terminalEnabled, logStreamEnabled             bool
+	runbookLedger                                 bool
 	http                                          *http.Client
 }
 
@@ -66,6 +67,11 @@ type Operation struct {
 	Type       string            `json:"type"`
 	TargetIDs  []string          `json:"targetIds"`
 	Parameters map[string]string `json:"parameters"`
+	// IdempotencyKey names the recovery procedure's step this operation is,
+	// so a second delivery of the same step is answerable without running it
+	// again. Empty for everything created outside the engine, which is every
+	// operation an operator starts from the console.
+	IdempotencyKey string `json:"idempotencyKey"`
 }
 
 type TerminalCommand struct {
@@ -85,6 +91,14 @@ func New(baseURL, token, version string, terminalEnabled, logStreamEnabled bool)
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), enrollmentToken: token, version: version, terminalEnabled: terminalEnabled, logStreamEnabled: logStreamEnabled, http: &http.Client{Timeout: 10 * time.Second}}
 }
 
+// WithRunbookLedger says the agent has a ledger of the procedure steps it has
+// already finished. Only then does it advertise "runbook": a host that cannot
+// record what it ran is one the server must not send procedure steps to.
+func (c *Client) WithRunbookLedger(open bool) *Client {
+	c.runbookLedger = open
+	return c
+}
+
 func (c *Client) SetCredential(credential string) {
 	c.credential = credential
 }
@@ -102,6 +116,12 @@ func (c *Client) capabilities() []string {
 	}
 	if c.logStreamEnabled {
 		capabilities = append(capabilities, "logs")
+	}
+	if c.runbookLedger {
+		// Both names, because this build both refuses a repeated step and
+		// records one before it runs it. The second name is what tells the
+		// server this is not an agent from before that contract.
+		capabilities = append(capabilities, "runbook", "runbook_safe")
 	}
 	return capabilities
 }
@@ -124,6 +144,16 @@ type HeartbeatResponse struct {
 	Releases      []selfupdate.Release `json:"releases"`
 	Credential    string               `json:"credential"`
 	Config        json.RawMessage      `json:"config"`
+	// FactsToken is the server's own clock, which the agent echoes on every
+	// report it collects from here on. The agent treats it as opaque: all it
+	// has to do is tag what it collects with the token it was holding at the
+	// time, which is what proves to the server that a reading was taken after
+	// an action without either side trusting the other's clock.
+	FactsToken string `json:"factsToken"`
+	// CollectInventory asks for an inventory now rather than on the five
+	// minute cadence, because an action has just touched this host and a
+	// recovery cannot wait out the cadence to find out what it did.
+	CollectInventory bool `json:"collectInventory"`
 }
 
 func (c *Client) Heartbeat(agentID, nodeID string, host inventory.Host) (HeartbeatResponse, error) {
@@ -151,9 +181,10 @@ func (c *Client) DownloadRelease(release selfupdate.Release) (io.ReadCloser, err
 	return response.Body, nil
 }
 
-// Send posts one metrics request as the agent it is now.
+// Send posts one metrics request as the agent it is now, saying what the agent
+// held when it took the readings.
 func (c *Client) Send(agentID string, request spool.Request) error {
-	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/"+request.Stream, request.Body, nil)
+	return c.doTagged(http.MethodPost, "/api/v1/agents/"+agentID+"/"+request.Stream, request.Body, nil, request.FactsToken)
 }
 
 // Retryable reports whether a failed request could pass if sent again: the
@@ -179,12 +210,18 @@ func request(stream string, at time.Time, payload map[string]any) spool.Request 
 	return spool.Request{Stream: stream, At: at.UTC(), Body: body}
 }
 
-func MetricRequest(nodeID string, at time.Time, sample metrics.Sample) spool.Request {
+// MetricRequest carries one tick of readings. factsToken is the token the agent
+// held at the start of the interval these readings cover, not the end: cpu and
+// the network counters are rates over that interval, so only a token from
+// before it opened says the whole of it came after that instant.
+func MetricRequest(nodeID string, at time.Time, sample metrics.Sample, factsToken string) spool.Request {
 	payload := map[string]any{"resourceId": nodeID, "cpu": sample.CPU, "memory": sample.Memory, "disk": sample.Disk, "networkRx": sample.NetworkRx, "networkTx": sample.NetworkTx}
 	if len(sample.Values) > 0 {
 		payload["values"] = sample.Values
 	}
-	return request("metrics", at, payload)
+	tagged := request("metrics", at, payload)
+	tagged.FactsToken = factsToken
+	return tagged
 }
 
 // ContainerMetricsRequest carries per-container cgroup readings. The server
@@ -240,8 +277,11 @@ func (c *Client) Logs(agentID, nodeID string, batch logstream.Batch) error {
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/logs", payload, nil)
 }
 
-func (c *Client) Inventory(agentID string, host inventory.Host) error {
-	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/inventory", host, nil)
+// Inventory posts what the host looks like now. factsToken is the token the
+// agent held when it collected it, which is what tells the server the reading
+// is from after an action rather than before one.
+func (c *Client) Inventory(agentID string, host inventory.Host, factsToken string) error {
+	return c.doTagged(http.MethodPost, "/api/v1/agents/"+agentID+"/inventory", host, nil, factsToken)
 }
 
 func (c *Client) ClaimOperation(agentID string) (*Operation, error) {
@@ -268,8 +308,22 @@ func (c *Client) ClaimOperation(agentID string) (*Operation, error) {
 	return &operation, nil
 }
 
-func (c *Client) CompleteOperation(agentID, operationID, status, result, operationError string) error {
-	payload := map[string]string{"status": status, "result": result, "error": operationError}
+// CompleteOperation reports one operation's outcome. repeat says the agent
+// answered from its ledger without running anything, so the engine can tell a
+// step that just ran from one that had already run. unknown says the agent
+// cannot tell whether the host was touched: the step has a start in its ledger
+// and no finish. The two travel together on a redelivered unfinished step,
+// because answering it is exactly what the agent did instead of running it.
+//
+// Both fields are sent on every completion, including the ones the engine
+// never sees. The server refuses a body with a field it does not know and is
+// deployed before agents, so what the agent sends is fixed by
+// docs/contracts/agent-server.json rather than by what each call needs.
+func (c *Client) CompleteOperation(agentID, operationID, status, result, operationError string, repeat, unknown bool) error {
+	payload := map[string]any{
+		"status": status, "result": result, "error": operationError,
+		"repeat": repeat, "outcomeUnknown": unknown,
+	}
 	return c.do(http.MethodPut, "/api/v1/agents/"+agentID+"/operations/"+operationID, payload, nil)
 }
 
@@ -322,7 +376,29 @@ func (c *Client) do(method, path string, payload, target any) error {
 	return c.doWithToken(method, path, payload, target, c.credential)
 }
 
+// doTagged is a report that says when its readings were collected. The token
+// rides in a header so the body stays the node's own account of itself.
+func (c *Client) doTagged(method, path string, payload, target any, factsToken string) error {
+	return c.doWithHeaders(method, path, payload, target, c.credential, factsHeader(factsToken))
+}
+
+// factsHeader is the one header a report adds, or none.
+func factsHeader(factsToken string) map[string]string {
+	if factsToken == "" {
+		return nil
+	}
+	return map[string]string{FactsTokenHeader: factsToken}
+}
+
+// FactsTokenHeader carries the token a report was collected under. The server
+// names the same header; the contract holds both to it.
+const FactsTokenHeader = "X-KloudView-Facts-Token"
+
 func (c *Client) doWithToken(method, path string, payload, target any, token string) error {
+	return c.doWithHeaders(method, path, payload, target, token, nil)
+}
+
+func (c *Client) doWithHeaders(method, path string, payload, target any, token string, headers map[string]string) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -334,6 +410,9 @@ func (c *Client) doWithToken(method, path string, payload, target any, token str
 	request.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	for name, value := range headers {
+		request.Header.Set(name, value)
 	}
 	response, err := c.http.Do(request)
 	if err != nil {

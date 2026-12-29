@@ -1,0 +1,866 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/store"
+)
+
+// The engine carries out a written procedure. It is the only place a run
+// moves, and it moves one step of the state machine per call, so every move is
+// recorded before the next begins and a crash between two of them leaves the
+// run exactly where its record says it is.
+//
+// Nothing here starts a run. A run begins when a person asks for one.
+
+// runbookRuns is where executions are kept. Nil on a server with no database:
+// a run is the record of what was done to a fleet and must outlive a restart,
+// and the engine refuses to begin one it could not account for afterwards.
+type runbookRuns interface {
+	CreateRun(ctx context.Context, run domain.RunbookRun, approval *domain.RunbookApproval, events []domain.RunbookTimelineEvent) error
+	// SaveRun commits a move of a run, the lines it wrote to the record and,
+	// when the move decided one, the approval, all in one transaction. It
+	// refuses with ErrRunChanged when expected is no longer the stored stamp.
+	SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error
+	Run(ctx context.Context, id string) (domain.RunbookRun, bool, error)
+	ListRuns(ctx context.Context, limit int) ([]domain.RunbookRun, error)
+	LiveRuns(ctx context.Context) ([]domain.RunbookRun, error)
+	RunsHoldingTarget(ctx context.Context, targetID string) ([]domain.RunbookRun, error)
+	CountUnfinishedRuns(ctx context.Context) (int, error)
+	StepByOperation(ctx context.Context, operationID string) (string, int, string, bool, error)
+	StepByKey(ctx context.Context, key string) (string, int, string, bool, error)
+	Approval(ctx context.Context, id string) (domain.RunbookApproval, bool, error)
+	ApprovalForRun(ctx context.Context, runID string, stepIndex int) (domain.RunbookApproval, bool, error)
+	SaveApproval(ctx context.Context, approval domain.RunbookApproval) error
+	Timeline(ctx context.Context, runID string) ([]domain.RunbookTimelineEvent, error)
+	RecordAction(ctx context.Context, targetID, action string, at time.Time) error
+	CountActionsSince(ctx context.Context, targetID, action string, since time.Time) (int, error)
+	PruneActions(ctx context.Context, before time.Time) (int64, error)
+}
+
+// WithRunbookRuns names where executions are kept.
+func (s *Server) WithRunbookRuns(runs runbookRuns) *Server {
+	s.runs = runs
+	return s
+}
+
+// WithRunLimits replaces the engine's bounds.
+func (s *Server) WithRunLimits(limits domain.RunLimits) *Server {
+	s.runLimits = limits
+	return s
+}
+
+// ParseRunLimits reads the engine's bounds from their settings, falling back to
+// the defaults for anything unset or unreadable. One execution per node is not
+// among them: two procedures on one node write over each other's work whatever
+// an operator would prefer.
+func ParseRunLimits(actionsPerHour, parallel, stepSeconds, runSeconds, approvalSeconds string) (domain.RunLimits, error) {
+	limits := domain.DefaultRunLimits()
+	type field struct {
+		name  string
+		raw   string
+		apply func(int)
+	}
+	fields := []field{
+		{"KLOUDVIEW_RUN_ACTIONS_PER_HOUR", actionsPerHour, func(v int) { limits.ActionsPerTargetPerHour = v }},
+		{"KLOUDVIEW_RUN_PARALLEL", parallel, func(v int) { limits.ParallelRuns = v }},
+		{"KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS", stepSeconds, func(v int) { limits.StepTimeout = time.Duration(v) * time.Second }},
+		{"KLOUDVIEW_RUN_TIMEOUT_SECONDS", runSeconds, func(v int) { limits.RunTimeout = time.Duration(v) * time.Second }},
+		{"KLOUDVIEW_RUN_APPROVAL_SECONDS", approvalSeconds, func(v int) { limits.ApprovalValidity = time.Duration(v) * time.Second }},
+	}
+	for _, f := range fields {
+		if strings.TrimSpace(f.raw) == "" {
+			continue
+		}
+		value, err := parsePositive(f.raw)
+		if err != nil {
+			return domain.DefaultRunLimits(), fmt.Errorf("%s must be a whole number above zero", f.name)
+		}
+		f.apply(value)
+	}
+	if limits.StepTimeout > limits.RunTimeout {
+		return domain.DefaultRunLimits(), errors.New("KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS is longer than the whole run is allowed to take")
+	}
+	return limits, nil
+}
+
+// runLimitsOf is the engine's bounds, defaulted for a server built without any.
+func (s *Server) runLimitsOf() domain.RunLimits {
+	if s.runLimits.RunTimeout == 0 {
+		return domain.DefaultRunLimits()
+	}
+	return s.runLimits
+}
+
+// runRefusal names the limit or check that refused a run, so the message an
+// operator reads and the word the screen shows are the same.
+type runRefusal struct {
+	Limit  string `json:"limit"`
+	Reason string `json:"reason"`
+}
+
+func (r runRefusal) Error() string { return r.Reason }
+
+// checkRunPrerequisites is every reason a run would be refused before a step
+// runs, in the order an operator would want to hear them. It reads and writes
+// nothing, so the dry run calls exactly the same function as the start.
+func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbook, targetIDs []string, now time.Time) []runRefusal {
+	refusals := []runRefusal{}
+	limits := s.runLimitsOf()
+
+	for _, target := range targetIDs {
+		// A host whose agent cannot honour an idempotency key could be given a
+		// step it has already run, so the procedure is refused here rather
+		// than part way through, and the host is named.
+		resource, ok := s.store.Resource(target)
+		if !ok || resource.AgentID == "" {
+			refusals = append(refusals, runRefusal{Limit: "target", Reason: fmt.Sprintf("%s is not managed by an agent", s.resourceName(target))})
+			continue
+		}
+		agent, ok := s.store.Agent(resource.AgentID)
+		if !ok || !slices.Contains(agent.Capabilities, domain.RunbookCapability) ||
+			!slices.Contains(agent.Capabilities, domain.RunbookSafeCapability) {
+			refusals = append(refusals, runRefusal{
+				Limit: "agent_capability",
+				Reason: fmt.Sprintf("the agent on %s does not report that it records a step before it runs it, refuses a repeated one, "+
+					"and says when it collected what it reports, so this procedure cannot be run there until it is upgraded", s.resourceName(target)),
+			})
+		}
+		if held, err := s.runs.RunsHoldingTarget(ctx, target); err == nil && len(held) > 0 {
+			refusals = append(refusals, runRefusal{
+				Limit:  domain.LimitRunsPerTarget,
+				Reason: fmt.Sprintf("%s is already running a procedure, %s; one node carries out one procedure at a time", s.resourceName(target), held[0].RunbookName),
+			})
+		}
+		for _, action := range procedureActions(runbook.Steps) {
+			count, err := s.runs.CountActionsSince(ctx, target, action, now.Add(-time.Hour))
+			if err != nil {
+				continue
+			}
+			if count >= limits.ActionsPerTargetPerHour {
+				refusals = append(refusals, runRefusal{
+					Limit:  domain.LimitActionsPerHour,
+					Reason: fmt.Sprintf("%s has already been sent %s %d times in the last hour, the most this node takes; more than that is a crash loop rather than a recovery", s.resourceName(target), action, count),
+				})
+			}
+		}
+	}
+
+	if running, err := s.runs.CountUnfinishedRuns(ctx); err == nil && running >= limits.ParallelRuns {
+		refusals = append(refusals, runRefusal{
+			Limit:  domain.LimitParallelRuns,
+			Reason: fmt.Sprintf("%d procedures are already under way, the most this server carries at once", running),
+		})
+	}
+	return refusals
+}
+
+// procedureActions is every typed action a procedure would send, counted once.
+func procedureActions(steps []domain.RunbookStep) []string {
+	actions := []string{}
+	for _, step := range steps {
+		if domain.RunStepKind(step) == domain.RunStepAction && step.Operation != "" {
+			actions = append(actions, step.Operation)
+		}
+		if step.UndoOperation != "" {
+			actions = append(actions, step.UndoOperation)
+		}
+	}
+	slices.Sort(actions)
+	return slices.Compact(actions)
+}
+
+// ---- starting ----
+
+// buildRun is the run a procedure and its targets would make, with every step
+// pending and its key already settled. Nothing is written.
+func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedBy, reason string, now time.Time) domain.RunbookRun {
+	version := domain.RunbookVersion(runbook)
+	run := domain.RunbookRun{
+		ID:                 fmt.Sprintf("run-%d", now.UnixNano()),
+		RunbookID:          runbook.ID,
+		RunbookName:        runbook.Name,
+		RunbookVersion:     version,
+		StepsFingerprint:   domain.StepsFingerprint(runbook.Steps),
+		Procedure:          runbook.Steps,
+		TargetIDs:          targetIDs,
+		TargetsFingerprint: domain.TargetsFingerprint(targetIDs),
+		Status:             domain.RunRunning,
+		RequestedBy:        requestedBy,
+		Reason:             reason,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	deadline := now.Add(s.runLimitsOf().RunTimeout)
+	run.DeadlineAt = &deadline
+	for index, step := range runbook.Steps {
+		run.Steps = append(run.Steps, domain.RunbookRunStep{
+			Index:          index,
+			Name:           step.Name,
+			Kind:           domain.RunStepKind(step),
+			Operation:      step.Operation,
+			OnFailure:      domain.RunStepFailurePolicy(step),
+			Status:         domain.RunStepPending,
+			IdempotencyKey: domain.StepIdempotencyKey(run.ID, index, version, 0),
+		})
+	}
+	return run
+}
+
+// ---- the engine loop ----
+
+// advanceRun does as much of a run as can be done without waiting. It is
+// serialized across the server: two advances racing, an agent's completion and
+// the sweep, must not both send the same step.
+func (s *Server) advanceRun(ctx context.Context, runID string) {
+	if s.runs == nil {
+		return
+	}
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	// A procedure has at most twenty steps, each of which can move a bounded
+	// number of times, so this bound is a guard against a logic error rather
+	// than a real ceiling.
+	for turn := 0; turn < 200; turn++ {
+		run, ok, err := s.runs.Run(ctx, runID)
+		if err != nil || !ok {
+			return
+		}
+		if !domain.RunLive(run.Status) {
+			return
+		}
+		expected := run.UpdatedAt
+		now := time.Now().UTC()
+		advance := s.stepRun(ctx, &run, now)
+		if !advance.moved {
+			return
+		}
+		// The save is a compare-and-set on this stamp, so a move has to carry
+		// one strictly later than the move it read. Two advances inside one
+		// tick of the clock would otherwise both land.
+		if !now.After(expected) {
+			now = expected.Add(time.Microsecond)
+		}
+		run.UpdatedAt = now
+		if err := s.runs.SaveRun(ctx, run, expected, advance.events, advance.approval); err != nil {
+			// ErrRunChanged means somebody else moved it; their advance is as
+			// good as this one and the next trigger picks it up.
+			return
+		}
+	}
+}
+
+// runAdvance is one move of a run: the lines it wrote to the record, and the
+// approval decision that has to land in the same transaction as the move, or
+// not at all. An approval committed on its own can leave the record saying one
+// person approved while the approval itself names another, or says it expired
+// while the run says it was granted. In an incident that record is the only
+// account of who authorised what, so the two move together or neither moves.
+type runAdvance struct {
+	events   []domain.RunbookTimelineEvent
+	approval *domain.RunbookApproval
+	moved    bool
+}
+
+// advanced lifts a move that touches no approval into a runAdvance.
+func advanced(events []domain.RunbookTimelineEvent, moved bool) runAdvance {
+	return runAdvance{events: events, moved: moved}
+}
+
+// stepRun moves a run by one move of the state machine and returns what it
+// wrote to the record. It returns false when there is nothing to do yet,
+// which is how a wait, an approval and a dispatched step all come to rest.
+func (s *Server) stepRun(ctx context.Context, run *domain.RunbookRun, now time.Time) runAdvance {
+	if run.DeadlineAt != nil && !now.Before(*run.DeadlineAt) {
+		return advanced(s.moveRun(run, domain.RunEventRunTimeout, now, -1, "", fmt.Sprintf("the procedure passed its %s limit", s.runLimitsOf().RunTimeout)), true)
+	}
+	if run.Status == domain.RunAwaitingApproval {
+		return s.pollApproval(ctx, run, now)
+	}
+	if run.Cursor < 0 || run.Cursor >= len(run.Steps) {
+		return advanced(s.moveRun(run, domain.RunEventFinished, now, -1, "", "every step is done"), true)
+	}
+	step := &run.Steps[run.Cursor]
+	// An undo in flight outranks the step's own status: the step has already
+	// failed, and what is still open is whether its rollback worked.
+	if step.Undo != nil && step.Undo.Status == domain.RunStepDispatched {
+		return advanced(s.pollUndo(run, step, now))
+	}
+	switch step.Status {
+	case domain.RunStepPending:
+		return s.beginStep(ctx, run, step, now)
+	case domain.RunStepDispatched:
+		return advanced(s.pollDispatchedStep(ctx, run, step, now))
+	case domain.RunStepRunning:
+		// A condition step is the only kind that rests in running: a wait, or a
+		// check with nothing wrong but the node not having reported since the
+		// action. An approval also rests here, and is reached by the status of
+		// the run rather than of the step.
+		switch step.Kind {
+		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
+			return advanced(s.pollCondition(ctx, run, step, now))
+		}
+		return runAdvance{}
+	default:
+		return runAdvance{}
+	}
+}
+
+// beginStep starts the step the cursor is on, by its kind.
+func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) runAdvance {
+	declared := run.Procedure[step.Index]
+	deadline := domain.StepDeadline(declared, now, s.runLimitsOf(), run.DeadlineAt)
+	step.StartedAt = &now
+	step.DeadlineAt = &deadline
+
+	switch step.Kind {
+	case domain.RunStepAction:
+		return advanced(s.dispatchAction(ctx, run, step, declared, now))
+	case domain.RunStepVerify, domain.RunStepWait, domain.RunStepBranch:
+		return advanced(s.pollCondition(ctx, run, step, now))
+	case domain.RunStepApproval:
+		return s.openApproval(ctx, run, step, now)
+	case domain.RunStepNotify:
+		return advanced(s.sendNotify(run, step, declared, now))
+	default:
+		step.Error = step.Kind + " is not a step kind the engine carries out"
+		return advanced(s.failStep(ctx, run, step, declared, now, step.Error), true)
+	}
+}
+
+func derefCondition(condition *domain.RunCondition) domain.RunCondition {
+	if condition == nil {
+		return domain.RunCondition{}
+	}
+	return *condition
+}
+
+// dispatchAction sends one typed action to the node's agent. The operation
+// carries the step's idempotency key, which is what lets the agent refuse a
+// repeat and answer with the result it recorded.
+func (s *Server) dispatchAction(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	// A step that already carries an operation was sent before a restart. It is
+	// never sent again: the record says it went out, and what it did is
+	// something only the agent can answer. stepRun reaches a dispatched step
+	// through pollDispatchedStep rather than here, so in the engine as it
+	// stands this is the second line and not the first. It is kept because a
+	// node restarted twice is the thing this whole item exists to prevent, and
+	// the cost of a guard that is usually redundant is one branch.
+	if step.OperationID != "" {
+		step.Status = domain.RunStepDispatched
+		return nil, false
+	}
+	operation := domain.Operation{
+		ID:             fmt.Sprintf("operation-%s-%d", run.ID, step.Index),
+		Type:           declared.Operation,
+		Status:         "pending",
+		TargetIDs:      run.TargetIDs,
+		Parameters:     declared.Parameters,
+		RequestedBy:    run.RequestedBy,
+		Reason:         run.Reason,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		RunID:          run.ID,
+		IdempotencyKey: step.IdempotencyKey,
+		StepIndex:      step.Index,
+	}
+	s.store.PutOperation(operation)
+	_ = s.runs.RecordAction(ctx, run.TargetIDs[0], declared.Operation, now)
+	step.OperationID = operation.ID
+	step.Status = domain.RunStepDispatched
+	step.Attempts++
+	return s.moveRun(run, domain.RunEventStepDispatched, now, step.Index, "",
+		fmt.Sprintf("%s sent to %s", declared.Operation, s.resourceName(run.TargetIDs[0]))), true
+}
+
+// factsTouched records that an action has just finished on this run's nodes.
+// From here a condition about one of them is read only from a reading the node
+// collected afterwards, because what it said before describes the state the
+// action was meant to change. The node is asked for that reading now rather
+// than on its five-minute cadence, which no recovery can wait out.
+//
+// The instant is the server's own clock as it records the outcome, which is at
+// or after the moment the host was touched, so the line is never drawn early.
+// It is the engine's only answer for a step the agent answered from its ledger,
+// where the host was touched before this server was even running.
+func (s *Server) factsTouched(run *domain.RunbookRun, now time.Time) {
+	if run.FactsAfter == nil {
+		run.FactsAfter = map[string]time.Time{}
+	}
+	for _, target := range run.TargetIDs {
+		if held, ok := run.FactsAfter[target]; !ok || held.Before(now) {
+			run.FactsAfter[target] = now
+		}
+		if resource, ok := s.store.Resource(target); ok {
+			s.facts.askForInventory(resource.AgentID, now)
+		}
+	}
+}
+
+// askForReading asks this run's nodes to collect now, because a check is
+// resting on a reading taken after the action and the five-minute cadence is
+// no use to a recovery. The instant asked from is the same line the check is
+// waiting on, so a reading already in flight does not answer it.
+func (s *Server) askForReading(run *domain.RunbookRun) {
+	for _, target := range run.TargetIDs {
+		if resource, ok := s.store.Resource(target); ok {
+			s.facts.askForInventory(resource.AgentID, run.FactsAfter[target])
+		}
+	}
+}
+
+// pollDispatchedStep reads what became of a step the agent holds.
+func (s *Server) pollDispatchedStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	declared := run.Procedure[step.Index]
+	operation, ok := s.store.Operation(step.OperationID)
+	if !ok {
+		// The operation is gone and the step went out. Whether it ran is
+		// something nobody can answer, so nobody guesses.
+		step.Status = domain.RunStepUnknown
+		step.Error = "the record of this step is gone and whether it ran cannot be established"
+		step.FinishedAt = &now
+		s.factsTouched(run, now)
+		return s.moveRun(run, domain.RunEventStepUnknown, now, step.Index, "", step.Error), true
+	}
+	switch operation.Status {
+	case "succeeded":
+		step.Evidence = operation.Result
+		s.factsTouched(run, now)
+		return s.finishStep(run, step, now, domain.ConditionTrue, "the node reported it done"), true
+	case "failed":
+		step.Evidence = operation.Result
+		step.Error = operation.Error
+		s.factsTouched(run, now)
+		if operation.OutcomeUnknown {
+			// The agent holds a start for this step and no finish: it was
+			// carried out, or part of it was, and nobody can say which. It is
+			// not run again and it is not read as a failure the procedure can
+			// recover from. A person is asked.
+			step.Status = domain.RunStepUnknown
+			step.FinishedAt = &now
+			return s.moveRun(run, domain.RunEventStepUnknown, now, step.Index, "", step.Error), true
+		}
+		return s.failStep(ctx, run, step, declared, now, operation.Error), true
+	}
+	if step.DeadlineAt != nil && !now.Before(*step.DeadlineAt) {
+		// Out of time while the node holds it. The operation is closed so no
+		// agent can pick it up later, and a person is asked, because what the
+		// node did with it is unknown and repeating it is not safe.
+		operation.Status = "failed"
+		operation.Error = "the procedure stopped waiting for this step; whether it ran is unknown"
+		finished := now
+		operation.FinishedAt = &finished
+		operation.LeaseUntil = nil
+		s.store.PutOperation(operation)
+		step.Status = domain.RunStepUnknown
+		step.Error = operation.Error
+		step.FinishedAt = &now
+		s.factsTouched(run, now)
+		return s.moveRun(run, domain.RunEventStepUnknown, now, step.Index, "", step.Error), true
+	}
+	return nil, false
+}
+
+// conditionReading is what the engine reads a condition against: the run's
+// node, the server's clock, and the instant an action last finished on each
+// node, which is the line a reading has to have been collected after.
+func (s *Server) conditionReading(run *domain.RunbookRun, now time.Time) domain.ConditionReading {
+	return domain.ConditionReading{
+		Target: run.TargetIDs[0], Now: now, FreshAfter: run.FactsAfter, Facts: runFacts{server: s},
+	}
+}
+
+// readCondition is what a step's condition says now, or what the step before it
+// said when a branch names no condition of its own.
+func (s *Server) readCondition(run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) domain.ConditionResult {
+	if declared.Condition == nil && step.Kind == domain.RunStepBranch {
+		if step.Index == 0 {
+			return domain.ConditionResult{Outcome: domain.ConditionUnknown,
+				Evidence: "the branch is the first step, so there is no result before it to read"}
+		}
+		previous := run.Steps[step.Index-1]
+		outcome := domain.ConditionFalse
+		if previous.Status == domain.RunStepSucceeded {
+			outcome = domain.ConditionTrue
+		}
+		return domain.ConditionResult{Outcome: outcome,
+			Evidence: fmt.Sprintf("the step before it, %s, is %s", previous.Name, previous.Status)}
+	}
+	return domain.EvaluateCondition(derefCondition(declared.Condition), s.conditionReading(run, now))
+}
+
+// pollCondition reads the condition of a wait, a verify or a branch, and acts
+// on what each of the three does with it. The three differ only in what a
+// reading that is not true means:
+//
+//   - wait: keep waiting, whatever the reading says, until the step's time runs
+//     out. That is what a wait step is.
+//   - verify: fail now, and let the step's failure policy decide.
+//   - branch: take the way the reading points, or hand over when it points
+//     nowhere.
+//
+// All three rest while the only thing missing is the first reading the node
+// takes after the action: that reading is on its way, and answering without it
+// is how an engine comes to report a recovery that did not happen. It is also
+// not a failure, so a check does not fail at once either.
+func (s *Server) pollCondition(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	declared := run.Procedure[step.Index]
+	result := s.readCondition(run, step, declared, now)
+	step.Evidence = result.Evidence
+	expired := step.DeadlineAt != nil && !now.Before(*step.DeadlineAt)
+
+	if !expired && result.Outcome != domain.ConditionTrue && (result.Pending || step.Kind == domain.RunStepWait) {
+		step.WaitingForNewReading = result.Pending
+		if result.Pending {
+			// Asked again on every turn of the sweep, for as long as the wait
+			// lasts. The ask costs a flag on a heartbeat answer, and asking
+			// once only would leave a run waiting out its whole limit when the
+			// one ask was lost: a server restarted since, or a node that sent
+			// a reading it had already collected and so answered nothing.
+			s.askForReading(run)
+		}
+		if step.Status == domain.RunStepRunning {
+			return nil, false
+		}
+		step.Status = domain.RunStepRunning
+		return s.moveRun(run, domain.RunEventWaitStarted, now, step.Index, "", waitWords(declared, result)), true
+	}
+	step.WaitingForNewReading = false
+
+	if step.Kind == domain.RunStepBranch {
+		// A branch with nowhere to send a reading it could not make hands over
+		// rather than picking a way through a procedure on somebody's behalf.
+		if result.Outcome == domain.ConditionUnknown && (declared.Branch == nil || declared.Branch.OnUnknown == "") {
+			step.Error = "the branch could not be read and names no way for that: " + step.Evidence
+			return s.failStep(ctx, run, step, declared, now, step.Error), true
+		}
+		return s.finishStep(run, step, now, result.Outcome, "branched on "+result.Outcome), true
+	}
+	if result.Outcome == domain.ConditionTrue {
+		if run.Status == domain.RunWaiting {
+			events := s.moveRun(run, domain.RunEventConditionMet, now, step.Index, "", result.Evidence)
+			return append(events, s.finishStep(run, step, now, result.Outcome, "the condition holds")...), true
+		}
+		return s.finishStep(run, step, now, result.Outcome, "the check holds"), true
+	}
+	if step.Status == domain.RunStepRunning {
+		step.Error = "the condition did not hold within the time this step allows: " + result.Evidence
+	} else {
+		step.Error = "the check does not hold: " + result.Evidence
+	}
+	return s.failStep(ctx, run, step, declared, now, step.Error), true
+}
+
+// waitWords says what a resting step is resting on, in the words the record and
+// the console both show.
+func waitWords(declared domain.RunbookStep, result domain.ConditionResult) string {
+	if result.Pending {
+		return fmt.Sprintf("waiting for the first reading the node takes after the step before it, then %s",
+			conditionWords(declared.Condition))
+	}
+	return fmt.Sprintf("waiting until %s", conditionWords(declared.Condition))
+}
+
+// openApproval stops the run and asks a person, binding the request to the
+// version of the procedure and the targets in front of them.
+func (s *Server) openApproval(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) runAdvance {
+	approval := domain.RunbookApproval{
+		// A fresh id each time it is asked. An approval that went stale stays
+		// on the record and a new one is asked for; reusing an id would hand
+		// the new request the old request's expiry and fingerprints, so it
+		// would speak for the fleet that had already changed.
+		ID:                 fmt.Sprintf("approval-%s-%d-%d", run.ID, step.Index, now.UnixNano()),
+		RunID:              run.ID,
+		StepIndex:          step.Index,
+		RunbookVersion:     run.RunbookVersion,
+		StepsFingerprint:   run.StepsFingerprint,
+		TargetsFingerprint: run.TargetsFingerprint,
+		RequestedBy:        run.RequestedBy,
+		Status:             domain.ApprovalPending,
+		CreatedAt:          now,
+		ExpiresAt:          now.Add(s.runLimitsOf().ApprovalValidity),
+	}
+	step.Status = domain.RunStepRunning
+	step.ApprovalID = approval.ID
+	return runAdvance{
+		events: s.moveRun(run, domain.RunEventApprovalGate, now, step.Index, "",
+			fmt.Sprintf("waiting for a person; the approval expires at %s", approval.ExpiresAt.Format(time.RFC3339))),
+		approval: &approval,
+		moved:    true,
+	}
+}
+
+// pollApproval ends a run whose approval ran out. An approval that expired
+// spoke for a fleet that is no longer the fleet in front of anyone.
+func (s *Server) pollApproval(ctx context.Context, run *domain.RunbookRun, now time.Time) runAdvance {
+	approval, ok, err := s.runs.ApprovalForRun(ctx, run.ID, run.Cursor)
+	if err != nil || !ok {
+		return runAdvance{}
+	}
+	if approval.Status != domain.ApprovalPending || now.Before(approval.ExpiresAt) {
+		return runAdvance{}
+	}
+	approval.Status = domain.ApprovalExpired
+	decided := now
+	approval.DecidedAt = &decided
+	if run.Cursor >= 0 && run.Cursor < len(run.Steps) {
+		step := &run.Steps[run.Cursor]
+		step.Status = domain.RunStepFailed
+		step.Error = "nobody approved this step before the approval expired"
+		step.FinishedAt = &now
+	}
+	return runAdvance{
+		events: s.moveRun(run, domain.RunEventApprovalExpired, now, run.Cursor, "",
+			fmt.Sprintf("the approval expired at %s without a decision", approval.ExpiresAt.Format(time.RFC3339))),
+		approval: &approval,
+		moved:    true,
+	}
+}
+
+// pollUndo settles a step's rollback. An undo that worked leaves the run
+// failed: the step still failed, and the undo only put the node back. An undo
+// that failed, or one nobody can account for, asks a person, because a node
+// left half undone is the one case somebody has to look at.
+func (s *Server) pollUndo(run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	undo := step.Undo
+	operation, ok := s.store.Operation(undo.OperationID)
+	if !ok {
+		undo.Status = domain.RunStepUnknown
+		undo.Error = "the record of this undo is gone and whether it ran cannot be established"
+		return append(
+			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-unknown", step.Index, "", undo.Operation, undo.Error)},
+			s.moveRun(run, domain.RunEventUndoFailed, now, step.Index, "", undo.Error)...), true
+	}
+	switch operation.Status {
+	case "succeeded":
+		undo.Status = domain.RunStepSucceeded
+		undo.Evidence = operation.Result
+		s.factsTouched(run, now)
+		return append(
+			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-done", step.Index, "", undo.Operation, operation.Result)},
+			s.moveRun(run, domain.RunEventUndoSucceeded, now, step.Index, "", "the step was undone")...), true
+	case "failed":
+		undo.Status = domain.RunStepFailed
+		undo.Evidence = operation.Result
+		undo.Error = operation.Error
+		s.factsTouched(run, now)
+		return append(
+			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-failed", step.Index, "", undo.Operation, operation.Error)},
+			s.moveRun(run, domain.RunEventUndoFailed, now, step.Index, "",
+				"the undo failed, so this node was left part way through "+step.Name)...), true
+	}
+	if step.DeadlineAt != nil && !now.Before(*step.DeadlineAt) {
+		operation.Status = "failed"
+		operation.Error = "the procedure stopped waiting for this undo; whether it ran is unknown"
+		finished := now
+		operation.FinishedAt = &finished
+		operation.LeaseUntil = nil
+		s.store.PutOperation(operation)
+		undo.Status = domain.RunStepUnknown
+		undo.Error = operation.Error
+		s.factsTouched(run, now)
+		return append(
+			[]domain.RunbookTimelineEvent{s.event(run, now, "undo-unknown", step.Index, "", undo.Operation, undo.Error)},
+			s.moveRun(run, domain.RunEventUndoFailed, now, step.Index, "", undo.Error)...), true
+	}
+	return nil, false
+}
+
+// sendNotify tells the declared routes. A notify step never fails the run: a
+// webhook that is down must not stop a recovery. What happened to it is in the
+// record, so it is not silent either.
+func (s *Server) sendNotify(run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	sent, missing := 0, []string{}
+	for _, id := range declared.NotifyRouteIDs {
+		if _, ok := s.store.NotificationRoute(id); ok {
+			sent++
+			continue
+		}
+		missing = append(missing, id)
+	}
+	step.Evidence = fmt.Sprintf("told %d of %d routes", sent, len(declared.NotifyRouteIDs))
+	if len(missing) > 0 {
+		step.Evidence += fmt.Sprintf("; %d no longer exist", len(missing))
+	}
+	return s.finishStep(run, step, now, domain.ConditionTrue, "notified"), true
+}
+
+// finishStep records a step as done and moves the run to whatever comes next.
+func (s *Server) finishStep(run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time, outcome, decision string) []domain.RunbookTimelineEvent {
+	step.Status = domain.RunStepSucceeded
+	step.FinishedAt = &now
+	step.Decision = decision
+	events := []domain.RunbookTimelineEvent{s.event(run, now, "step-done", step.Index, "", decision, step.Evidence)}
+
+	next, done := domain.NextStep(run.Procedure, step.Index, outcome)
+	if done {
+		run.Cursor = len(run.Steps)
+		return append(events, s.moveRun(run, domain.RunEventFinished, now, -1, "", "every step is done")...)
+	}
+	for _, skipped := range domain.SkippedBetween(step.Index, next) {
+		run.Steps[skipped].Status = domain.RunStepSkipped
+		run.Steps[skipped].Decision = "the branch went another way"
+		events = append(events, s.event(run, now, "step-skipped", skipped, "", "the branch went another way", ""))
+	}
+	run.Cursor = next
+	return append(events, s.moveRun(run, domain.RunEventStepSucceeded, now, next, "", "moving on to "+run.Steps[next].Name)...)
+}
+
+// failStep applies the step's failure policy. No policy carries on to the next
+// step, so a procedure never continues past something that went wrong.
+func (s *Server) failStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time, reason string) []domain.RunbookTimelineEvent {
+	policy := domain.RunStepFailurePolicy(declared)
+	step.Status = domain.RunStepFailed
+	step.FinishedAt = &now
+	step.Decision = policy
+	events := []domain.RunbookTimelineEvent{s.event(run, now, "step-failed", step.Index, "", policy, reason)}
+
+	if policy == domain.OnFailureUndo && declared.UndoOperation != "" && ctx != nil {
+		step.Undo = &domain.RunbookStepUndo{
+			Operation:      declared.UndoOperation,
+			IdempotencyKey: domain.UndoIdempotencyKey(run.ID, step.Index, run.RunbookVersion),
+			Status:         domain.RunStepDispatched,
+		}
+		operation := domain.Operation{
+			ID:             fmt.Sprintf("operation-%s-%d-undo", run.ID, step.Index),
+			Type:           declared.UndoOperation,
+			Status:         "pending",
+			TargetIDs:      run.TargetIDs,
+			Parameters:     declared.UndoParameters,
+			RequestedBy:    run.RequestedBy,
+			Reason:         "undoing " + step.Name,
+			CreatedAt:      now,
+			UpdatedAt:      now,
+			RunID:          run.ID,
+			IdempotencyKey: step.Undo.IdempotencyKey,
+			StepIndex:      step.Index,
+		}
+		s.store.PutOperation(operation)
+		_ = s.runs.RecordAction(ctx, run.TargetIDs[0], declared.UndoOperation, now)
+		step.Undo.OperationID = operation.ID
+		return append(events, s.moveRun(run, domain.RunEventFailedUndo, now, step.Index, "", "undoing "+step.Name)...)
+	}
+	return append(events, s.moveRun(run, domain.FailureEvent(policy), now, step.Index, "", reason)...)
+}
+
+// moveRun applies one move of the state machine and records it. A move the
+// table does not hold leaves the run exactly as it was.
+func (s *Server) moveRun(run *domain.RunbookRun, event domain.RunEvent, now time.Time, stepIndex int, actor, detail string) []domain.RunbookTimelineEvent {
+	to, ok := domain.NextRunStatus(run.Status, event)
+	if !ok {
+		return nil
+	}
+	run.Status = to
+	if run.StartedAt == nil && to == domain.RunRunning {
+		run.StartedAt = &now
+	}
+	if domain.RunFinished(to) {
+		run.FinishedAt = &now
+	}
+	return []domain.RunbookTimelineEvent{s.event(run, now, string(event), stepIndex, actor, detail, "")}
+}
+
+// event is one line of a run's record.
+func (s *Server) event(run *domain.RunbookRun, now time.Time, name string, stepIndex int, actor, detail, evidence string) domain.RunbookTimelineEvent {
+	return domain.RunbookTimelineEvent{
+		RunID: run.ID, At: now, Event: name, StepIndex: stepIndex,
+		Actor: actor, Detail: auditCut(detail, runDetailLimit), Evidence: auditCut(evidence, runEvidenceLimit),
+	}
+}
+
+const (
+	// A detail is one sentence the screen shows; evidence is the node's own
+	// answer, kept long enough to be the proof and short enough that a record
+	// of a run stays a record rather than a log.
+	runDetailLimit   = 1000
+	runEvidenceLimit = 4 << 10
+)
+
+// ---- what an agent's completion reaches ----
+
+// runStepCompleted is called when an operation the engine sent has finished.
+// A result for a step the record already closed changes nothing: the first
+// answer stands and the repeat is recorded as one.
+func (s *Server) runStepCompleted(ctx context.Context, operation domain.Operation) {
+	if s.runs == nil || operation.RunID == "" {
+		return
+	}
+	runID, _, _, ok, err := s.runs.StepByOperation(ctx, operation.ID)
+	if err != nil || !ok {
+		return
+	}
+	s.advanceRun(ctx, runID)
+}
+
+// ---- the sweep ----
+
+// SweepRunbookRuns moves every live run on a timer, so a wait, an approval
+// that ran out and a step whose node went quiet are all noticed without
+// anybody pressing anything.
+func (s *Server) SweepRunbookRuns(ctx context.Context, every time.Duration) {
+	if s.runs == nil {
+		return
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runs, err := s.runs.LiveRuns(ctx)
+			if err != nil {
+				continue
+			}
+			for _, run := range runs {
+				s.advanceRun(ctx, run.ID)
+			}
+			// Action notes are only read over the last hour; a day of them is
+			// generous and keeps the table from growing without end.
+			_, _ = s.runs.PruneActions(ctx, time.Now().UTC().Add(-24*time.Hour))
+		}
+	}
+}
+
+// ResumeRunbookRuns picks up where a restart left off. A step the record says
+// was dispatched is asked about, never sent again.
+func (s *Server) ResumeRunbookRuns(ctx context.Context) {
+	if s.runs == nil {
+		return
+	}
+	runs, err := s.runs.LiveRuns(ctx)
+	if err != nil {
+		return
+	}
+	for _, run := range runs {
+		s.advanceRun(ctx, run.ID)
+	}
+}
+
+// parsePositive reads a whole number above zero, for the engine's settings.
+func parsePositive(raw string) (int, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || value <= 0 {
+		return 0, errors.New("not a whole number above zero")
+	}
+	return value, nil
+}
+
+// runStoreError turns a store refusal into the words an operator reads.
+func runStoreError(err error) (int, string, string) {
+	switch {
+	case errors.Is(err, store.ErrRunInFlight):
+		return 409, "run_in_flight", err.Error()
+	case errors.Is(err, store.ErrRunChanged):
+		return 409, "run_changed", err.Error()
+	default:
+		return 502, "runs_unwritable", "the execution could not be written"
+	}
+}
