@@ -607,6 +607,13 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{productRule(), generalRule("제19조제1항")},
 	},
 	{
+		Code: "coverage.replica-delayed-only", Events: []RecoveryEvent{EventDataDamage},
+		Item: ItemCoverage, Verdict: ReadinessNotRecoverable,
+		Summary:  "the only cover for this member is a deliberately delayed replica, which holds a deletion off for the length of its delay and is not a point anybody can restore to",
+		NextStep: "Add a backup source. The delay buys time to notice a deletion and stop the replica before it applies one; it does not let anyone choose a moment to go back to, and once the delay elapses the deletion is applied like anything else.",
+		Basis:    []ReadinessBasis{productRule(), generalRule("제19조제1항")},
+	},
+	{
 		Code: "coverage.source-other", Item: ItemCoverage, Verdict: ReadinessNeedsWork,
 		Summary:  "the only cover for this member is a source outside this product, which it cannot read",
 		NextStep: "Nothing here can confirm this cover. Check it where it is kept, or move it to a source this product reads.",
@@ -690,6 +697,41 @@ var ReadinessRules = []ReadinessRule{
 		Summary:  "WAL archiving is on and failing, which is worse than off because somebody believes it works",
 		NextStep: "Read the archiver's own error on the node and fix the archive command's destination.",
 		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
+		Code: "freshness.binary-log-off", Events: []RecoveryEvent{EventDataDamage},
+		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
+		Summary:  "the binary log is off on a MySQL or MariaDB server this group protects, so there is no point in time to go back to between copies",
+		NextStep: "Turn log_bin on and keep a copy of the log where the backups are kept. Without it a deletion costs everything written since the last copy, and replication cannot be set up from this server either.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
+		Code: "freshness.commit-not-durable", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
+		Summary:  "this server acknowledges commits it has not yet written to disk, so losing the host loses transactions the application was told had succeeded",
+		NextStep: "Set sync_binlog=1 and innodb_flush_log_at_trx_commit=1. MariaDB ships sync_binlog=0, so this is the default rather than a choice somebody made, and it means an acknowledged commit can go with the machine.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
+		Code: "replica.semisync-fallen-back", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
+		Summary:  "semi-synchronous replication is switched on and the source is not waiting for any replica, so a guarantee somebody configured is not being kept and nothing said so",
+		NextStep: "Read the source's error log for the line where it fell back. A source whose replicas stop answering inside the timeout reverts to asynchronous replication by itself, goes on accepting commits, and keeps reporting semi-synchronous replication as enabled for as long as it runs.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
+		Code: "replica.membership-unread", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessUnknown,
+		Summary:  "this server is in a Group Replication group or a Galera cluster and its membership could not be read, so what replicates it is not known",
+		NextStep: "Grant the monitoring account the reading its membership needs. A member of either is replicated whether or not it has a replica thread, and a reading that found no replica thread must not be taken for a server nobody replicates.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
+		Code: "replica.membership-degraded", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
+		Summary:  "this server is a member of a group or cluster and is not in the state that group calls fully joined, so it is neither replicating normally nor absent from the group",
+		NextStep: "Read the member's own state on the node. A member that is recovering, donating or partitioned holds some of the data and serves none of it, and rejoining it is a different operation from failing over to it.",
+		Basis:    []ReadinessBasis{productRule()},
 	},
 	{
 		Code: "freshness.no-point-in-time", Events: []RecoveryEvent{EventDataDamage},
@@ -1347,11 +1389,29 @@ type readinessReplica struct {
 	// and never converted: nothing here knows how fast the primary writes.
 	behindBytes int64
 	bytesKnown  bool
+	// behindTransactions is the worst distance in transactions any reading
+	// gives, which is the unit MySQL and MariaDB measure in: nothing in
+	// either engine says how many bytes lie between two global transaction
+	// identifiers, and nothing here knows how large a transaction is.
+	//
+	// It is a field of its own rather than behindBytes with a unit beside it,
+	// because a distance read in the wrong unit is exactly the mistake this
+	// product cannot afford, and two fields make it unwritable.
+	behindTransactions int64
+	transactionsKnown  bool
 	// syncState is what the primary calls this standby, which is the only thing
 	// that can promise a recovery point of zero. It is empty where no primary
 	// view was read, because a standby does not know.
 	syncState string
+	// delaySeconds is how far behind its source a replica was deliberately
+	// told to stay. It is nought on every ordinary replica, and on a delayed
+	// one it is the whole reason the replica exists: for that long, and no
+	// longer, it stands between a deletion and the data.
+	delaySeconds int64
 }
+
+// behind is whether any reading gave a distance at all, in either unit.
+func (r *readinessReplica) behind() bool { return r.bytesKnown || r.transactionsKnown }
 
 // positionUnknown is a standby that is a candidate for a recovery and that
 // nothing places in time. It is what blocks the questions a replica answers, and
@@ -1408,20 +1468,57 @@ func (e *readinessEval) readSources(nodes map[string]readinessNodeState) []readi
 	return read
 }
 
-// primaryIdentifier is the system identifier of a primary this group protects,
-// which is what a standby's own identifier is compared against.
-func (e *readinessEval) primaryIdentifier(nodes map[string]readinessNodeState) string {
+// primaryIdentifier is the identity of a primary this group protects, per
+// engine, which is what a standby's own reading is compared against.
+//
+// It is keyed by engine because a group may hold a PostgreSQL cluster and a
+// MySQL one at once, and the two identifiers are not comparable: comparing a
+// MySQL replica against a PostgreSQL primary's system identifier would report
+// every replica in such a group as a copy of a different cluster.
+func (e *readinessEval) primaryIdentifier(nodes map[string]readinessNodeState) map[string]string {
+	byEngine := map[string]string{}
 	for _, id := range e.nodeIDs() {
 		report := nodes[id].report()
 		if report == nil {
 			continue
 		}
-		for _, database := range report.Databases {
-			if database.State == ProtectionRead && database.Cluster != nil &&
-				database.Cluster.Role == ProtectionRolePrimary {
-				return database.Cluster.SystemIdentifier
+		for index := range report.Databases {
+			database := &report.Databases[index]
+			if database.State != ProtectionRead || database.Cluster == nil ||
+				database.Cluster.Role != ProtectionRolePrimary {
+				continue
+			}
+			if _, seen := byEngine[database.engine()]; !seen {
+				byEngine[database.engine()] = database.Cluster.SystemIdentifier
 			}
 		}
+	}
+	return byEngine
+}
+
+// clusterFollows is the identity of the cluster a readable database holds a
+// copy of, in the terms the server holding the original reports for itself.
+//
+// The two engines answer this from opposite ends, and reading one the other's
+// way is the difference between a working product and one that calls every
+// replica a copy of the wrong cluster:
+//
+//   - A PostgreSQL standby is a physical copy of its primary and carries the
+//     same system identifier. The standby's own identifier is the answer.
+//   - A MySQL or MariaDB replica is its own server with its own UUID, which
+//     differs from its source's by design. Its own identifier answers a
+//     different question, and the answer here is the identity it reports for
+//     the server it believes it is following.
+func clusterFollows(database *ProtectionDatabase) string {
+	cluster := database.Cluster
+	if cluster == nil {
+		return ""
+	}
+	if database.engine() == ProtectionEnginePostgreSQL {
+		return cluster.SystemIdentifier
+	}
+	if cluster.Standby != nil && cluster.Standby.Applier != nil {
+		return cluster.Standby.Applier.SourceIdentifier
 	}
 	return ""
 }
@@ -1433,7 +1530,7 @@ func (e *readinessEval) primaryIdentifier(nodes map[string]readinessNodeState) s
 func (e *readinessEval) standbySourceNames(nodes map[string]readinessNodeState) []string {
 	names := []string{}
 	for _, source := range e.in.Group.Sources {
-		if source.Kind != SourcePostgreSQLReplication {
+		if !source.Kind.IsReplication() {
 			continue
 		}
 		report := nodes[source.NodeID].report()
@@ -1451,7 +1548,7 @@ func (e *readinessEval) standbySourceNames(nodes map[string]readinessNodeState) 
 }
 
 func (e *readinessEval) readSource(source ProtectionSource, nodes map[string]readinessNodeState,
-	primaryID string, standbySeen []string) readinessSource {
+	primaryID map[string]string, standbySeen []string) readinessSource {
 	state := nodes[source.NodeID]
 	read := readinessSource{source: source, nodeID: source.NodeID, nodeName: state.subject()}
 	if !source.Kind.ReportsEvidence() {
@@ -1466,7 +1563,7 @@ func (e *readinessEval) readSource(source ProtectionSource, nodes map[string]rea
 		// blocked the items that would read this source.
 		return read
 	}
-	if source.Kind == SourcePostgreSQLReplication {
+	if source.Kind.IsReplication() {
 		return e.readReplicationSource(read, state, report, primaryID, standbySeen)
 	}
 	return e.readBackupSource(read, state, report)
@@ -1788,7 +1885,7 @@ func (e *readinessEval) copySubject(read readinessSource, copied ProtectionCopy)
 }
 
 func (e *readinessEval) readReplicationSource(read readinessSource, state readinessNodeState,
-	report *ProtectionReport, primaryID string, standbySeen []string) readinessSource {
+	report *ProtectionReport, primaryID map[string]string, standbySeen []string) readinessSource {
 	var found *ProtectionDatabase
 	for index := range report.Databases {
 		if report.Databases[index].Name == read.source.Name {
@@ -1833,6 +1930,7 @@ func (e *readinessEval) readReplicationSource(read readinessSource, state readin
 		return read
 	}
 	read.read = true
+	e.judgeMembership(read, state, found, evidence)
 	switch found.Cluster.Role {
 	case ProtectionRoleStandby:
 		read.replica = e.judgeStandby(read, state, found, primaryID, evidence)
@@ -1853,55 +1951,97 @@ type readinessPrimaryView struct {
 	nodeName   string
 	currentLSN string
 	replica    ProtectionReplica
+	// primaryGTID is the source's own transaction set, which is what a MySQL
+	// or MariaDB replica's received set is measured against. It is the
+	// counterpart of currentLSN and is counted in transactions, because
+	// nothing in either engine says how many bytes lie between two
+	// identifiers.
+	primaryGTID *ProtectionGTID
+	// semiSync is the source's promise about a commit it has acknowledged.
+	// Unlike PostgreSQL, where each standby carries its own sync_state, these
+	// engines make the promise source-wide, so it is read from the source and
+	// not from the standby's row.
+	semiSync *ProtectionSemiSync
 }
 
 // primaryViewOf is the primary's own view of one standby, found among the nodes
 // this group touches.
 //
-// A primary is matched to the standby by system identifier where both report
-// one, because a group can hold more than one cluster. The standby inside it is
-// matched by the name the group gave the source, and failing that by being the
-// only standby the primary has: application_name is set in primary_conninfo and
-// is under no obligation to match the declaration, so a primary with exactly one
-// standby is talking about this one whatever it calls it.
-func (e *readinessEval) primaryViewOf(sourceName, systemIdentifier string) readinessPrimaryView {
+// A primary is matched to the standby by the identity of the cluster the
+// standby holds a copy of, because a group can hold more than one cluster and
+// more than one engine. The standby inside it is matched three ways in turn:
+//
+//   - By the identity it reports for itself, where the primary named one.
+//     This is the only match that holds for MySQL and MariaDB with more than
+//     one replica, because neither engine has anything an operator can set to
+//     the name this product knows a replica by.
+//   - By the name the group gave the source, which is how PostgreSQL matches:
+//     application_name is set in primary_conninfo.
+//   - Failing both, by being the only standby the primary has. A primary with
+//     exactly one standby is talking about this one whatever it calls it, and
+//     a name is under no obligation to match the declaration.
+func (e *readinessEval) primaryViewOf(sourceName string, database *ProtectionDatabase) readinessPrimaryView {
+	engine, follows := database.engine(), clusterFollows(database)
+	own := ""
+	if database.Cluster != nil {
+		own = database.Cluster.SystemIdentifier
+	}
 	for _, id := range e.nodeIDs() {
 		state := e.nodeStateFor(id)
 		report := state.report()
 		if report == nil {
 			continue
 		}
-		for _, database := range report.Databases {
-			cluster := database.Cluster
-			if database.State != ProtectionRead || cluster == nil ||
+		for index := range report.Databases {
+			candidate := &report.Databases[index]
+			cluster := candidate.Cluster
+			if candidate.State != ProtectionRead || cluster == nil ||
 				cluster.Role != ProtectionRolePrimary || cluster.Primary == nil {
 				continue
 			}
-			if systemIdentifier != "" && cluster.SystemIdentifier != "" &&
-				cluster.SystemIdentifier != systemIdentifier {
+			// A primary of another engine is not this standby's source
+			// however its identifiers happen to read.
+			if candidate.engine() != engine {
 				continue
 			}
-			standbys := cluster.Primary.Standbys
-			for index := range standbys {
-				if standbys[index].ApplicationName != sourceName {
-					continue
-				}
-				return readinessPrimaryView{
-					found: true, observedAt: database.ObservedAt, nodeID: id,
-					nodeName: state.subject(), currentLSN: cluster.Primary.CurrentLSN,
-					replica: standbys[index],
-				}
+			if follows != "" && cluster.SystemIdentifier != "" &&
+				cluster.SystemIdentifier != follows {
+				continue
 			}
-			if len(standbys) == 1 {
-				return readinessPrimaryView{
-					found: true, observedAt: database.ObservedAt, nodeID: id,
-					nodeName: state.subject(), currentLSN: cluster.Primary.CurrentLSN,
-					replica: standbys[0],
-				}
+			view := readinessPrimaryView{
+				found: true, observedAt: candidate.ObservedAt, nodeID: id,
+				nodeName: state.subject(), currentLSN: cluster.Primary.CurrentLSN,
+				primaryGTID: cluster.Primary.GTID, semiSync: cluster.Primary.SemiSync,
+			}
+			standbys := cluster.Primary.Standbys
+			if at, ok := matchStandby(standbys, own, sourceName); ok {
+				view.replica = standbys[at]
+				return view
 			}
 		}
 	}
 	return readinessPrimaryView{}
+}
+
+// matchStandby is which of a primary's standbys is the one being judged, by
+// the three matches primaryViewOf describes, in that order.
+func matchStandby(standbys []ProtectionReplica, identity, sourceName string) (int, bool) {
+	if identity != "" {
+		for index := range standbys {
+			if standbys[index].Identifier == identity {
+				return index, true
+			}
+		}
+	}
+	for index := range standbys {
+		if standbys[index].ApplicationName == sourceName {
+			return index, true
+		}
+	}
+	if len(standbys) == 1 {
+		return 0, true
+	}
+	return 0, false
 }
 
 // judgeStandby works out where in time a standby's recovery point is, from every
@@ -1925,17 +2065,18 @@ func (e *readinessEval) primaryViewOf(sourceName, systemIdentifier string) readi
 // caught-up standby current, and places a standby whose link has gone quiet back
 // where it really is.
 func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeState,
-	database *ProtectionDatabase, primaryID string, evidence []ReadinessEvidence) *readinessReplica {
+	database *ProtectionDatabase, primaryID map[string]string, evidence []ReadinessEvidence) *readinessReplica {
 	cluster := database.Cluster
 	replica := &readinessReplica{nodeID: read.nodeID, siteID: state.node.SiteID}
 	standby := cluster.Standby
 	if standby == nil {
 		return replica
 	}
-	if primaryID != "" && cluster.SystemIdentifier != "" && cluster.SystemIdentifier != primaryID {
+	expected := primaryID[database.engine()]
+	if follows := clusterFollows(database); expected != "" && follows != "" && follows != expected {
 		e.add("replica.identity-mismatch", read.subject(),
-			fmt.Sprintf("the standby %s on %s reports system identifier %s and the primary this group protects reports %s, so it is a copy of a different cluster",
-				read.source.Name, state.subject(), cluster.SystemIdentifier, primaryID),
+			fmt.Sprintf("the standby %s on %s is a copy of the cluster %s and the primary this group protects reports %s, so it is a copy of a different cluster",
+				read.source.Name, state.subject(), follows, expected),
 			nil, evidence)
 		return replica
 	}
@@ -1947,6 +2088,9 @@ func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeSt
 		return replica
 	}
 	replica.usable = true
+	if standby.Applier != nil {
+		replica.delaySeconds = standby.Applier.DelaySeconds
+	}
 	// What the standby says about itself first, because it is what the primary's
 	// figures have to be read against. The figure can be negative for a moment
 	// after a standby starts, which is still nothing waiting.
@@ -1954,8 +2098,17 @@ func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeSt
 	if waiting {
 		replica.behindBytes, replica.bytesKnown = *standby.PendingReplayBytes, true
 	}
-	view := e.primaryViewOf(read.source.Name, cluster.SystemIdentifier)
-	pinned, behindUnplaced := e.readPrimarysDistance(replica, view, standby, database.ObservedAt, waiting)
+	// The same statement in the unit MySQL and MariaDB can make it in. It is
+	// read beside the byte figure and not instead, because a replica whose
+	// read and applied positions are in different files of its source's
+	// binary log has no byte figure at all and this is then the only reading
+	// that says it is not caught up.
+	if pending := applierPending(standby.Applier); pending > 0 {
+		replica.behindTransactions, replica.transactionsKnown = pending, true
+		waiting = true
+	}
+	view := e.primaryViewOf(read.source.Name, database)
+	pinned, behindUnplaced := e.readPrimarysDistance(replica, view, standby, database.engine(), database.ObservedAt, waiting)
 	switch {
 	case standby.ReplayPaused:
 		// A standby with replay paused is deliberately not applying what it
@@ -2014,11 +2167,14 @@ func (e *readinessEval) replicaPointEvidence(evidence []ReadinessEvidence,
 // and reports whether it placed the recovery point and whether it said the
 // standby is behind without placing it.
 func (e *readinessEval) readPrimarysDistance(replica *readinessReplica, view readinessPrimaryView,
-	standby *ProtectionStandby, standbyObservedAt time.Time, waiting bool) (pinned, behindUnplaced bool) {
+	standby *ProtectionStandby, engine string, standbyObservedAt time.Time, waiting bool) (pinned, behindUnplaced bool) {
 	if !view.found {
 		return false, false
 	}
 	replica.syncState = view.replica.SyncState
+	if replica.syncState == "" {
+		replica.syncState = semiSyncState(view.semiSync, standby.Applier, engine)
+	}
 	// The delay in time, measured by the node that can measure it, placed at the
 	// moment it was measured. It measures the same thing the standby's own
 	// pending count does, so a small amount in flight beside a delay of
@@ -2054,16 +2210,126 @@ func (e *readinessEval) readPrimarysDistance(replica *readinessReplica, view rea
 			replica.behindBytes, replica.bytesKnown = max(replica.behindBytes, gap), true
 			behindUnplaced = behindUnplaced || !pinned
 		}
+		// Read exactly as the byte distance above is read, because it is the
+		// same statement in the other engine's unit. A gap of nought is not
+		// "nothing was said": the source's own transaction set and what this
+		// replica says it received are the same set, which is positive
+		// evidence that the replica held everything the source had at the
+		// moment the source was read. Leaving that unplaced would report
+		// every healthy MySQL pair in the field as a replica nobody can place
+		// in time.
+		if gap, ok := transactionsBehind(view.primaryGTID, standby.Applier); ok {
+			switch {
+			case gap > 0:
+				replica.behindTransactions = max(replica.behindTransactions, gap)
+				replica.transactionsKnown = true
+				behindUnplaced = behindUnplaced || !pinned
+			case pinned:
+			case waiting:
+				// The source says the replica has everything and the replica
+				// says it has transactions still to apply. One reading is
+				// stale and nothing says which, so the worse stands.
+				behindUnplaced = true
+			default:
+				replica.place(view.observedAt)
+				pinned = true
+			}
+		}
 	}
 	return pinned, behindUnplaced
 }
 
-// pointFigures are the numbers replica.point-unknown's sentence names.
+// applierPending is how many transactions a replica has received and not yet
+// applied, by its own two readings of its own position. Nought where nothing
+// said, which is the same as nothing waiting for the one question asked of
+// it: whether this replica is holding anything it has not applied.
+func applierPending(applier *ProtectionApplier) int64 {
+	if applier == nil || applier.PendingTransactions == nil {
+		return 0
+	}
+	return max(*applier.PendingTransactions, 0)
+}
+
+// semiSyncState renders MySQL and MariaDB semi-synchronous replication into
+// the three answers judgeZeroRecoveryPoint already reads: a standby the
+// commit waits for, one it does not, and nothing said either way.
+//
+// It takes both ends, because neither alone settles it. A source that is
+// waiting for acknowledgements is not waiting for every replica: with
+// rpl_semi_sync_source_wait_for_replica_count below the number of replicas,
+// one replica is acknowledged before the commit and another is not, and
+// nothing on the source says which. The replica's own
+// Rpl_semi_sync_replica_status is what says this replica is one of them.
+//
+// So "sync" is returned only where both ends say so, "async" where either end
+// denies it, and nothing where nobody said -- which leaves the ordinary
+// comparison to answer, and the ordinary comparison misses an objective of
+// zero rather than meeting it.
+func semiSyncState(source *ProtectionSemiSync, applier *ProtectionApplier, engine string) string {
+	if source == nil {
+		return ""
+	}
+	if !source.promisesZeroLoss(engine) {
+		return "async"
+	}
+	if applier == nil || applier.SemiSync == nil {
+		return ""
+	}
+	if !*applier.SemiSync {
+		return "async"
+	}
+	return "sync"
+}
+
+// transactionsBehind is how many transactions a source has that a replica has
+// not received, and whether anything said.
+//
+// This is the only reading on MySQL or MariaDB that measures a replica against
+// its source. Neither engine has a counterpart of pg_stat_replication's
+// replay_lag: a source can say which replicas are connected and nothing at all
+// about where any of them has got to. So the comparison is made from the two
+// ends' own counts of their own transaction sets, which the agent counts
+// before it clips either set for reporting.
+//
+// Subtracting two counts is sound only while the replica's received set is
+// contained in the source's executed set, and three things hold that up:
+//
+//   - Received is what came from this connection, not the replica's own
+//     gtid_executed, so transactions the replica ran itself are not in it.
+//   - A replica following a different server is refused earlier, by the
+//     identity gate in judgeStandby, so the two sets name the same history.
+//   - Where the arithmetic comes out negative the sets are not comparable --
+//     the source was reset, or purged below what the replica holds -- and the
+//     answer is that nothing is known, never that nothing is behind.
+//
+// A clipped set is not a reason to refuse: Transactions counts the whole set
+// and the clipping only shortens the text reported beside it.
+func transactionsBehind(source *ProtectionGTID, applier *ProtectionApplier) (int64, bool) {
+	if source == nil || source.Transactions == nil ||
+		applier == nil || applier.Received == nil || applier.Received.Transactions == nil {
+		return 0, false
+	}
+	gap := *source.Transactions - *applier.Received.Transactions
+	if gap < 0 {
+		return 0, false
+	}
+	return gap, true
+}
+
+// pointFigures are the numbers replica.point-unknown's sentence names, each
+// under the name of the unit it is in.
 func (r *readinessReplica) pointFigures() map[string]int64 {
-	if !r.bytesKnown {
+	figures := map[string]int64{}
+	if r.bytesKnown {
+		figures["behindBytes"] = r.behindBytes
+	}
+	if r.transactionsKnown {
+		figures["behindTransactions"] = r.behindTransactions
+	}
+	if len(figures) == 0 {
 		return nil
 	}
-	return map[string]int64{"behindBytes": r.behindBytes}
+	return figures
 }
 
 // replicaPointWords says which of the two ways a standby goes unplaced this one
@@ -2078,6 +2344,10 @@ func (e *readinessEval) replicaPointWords(read readinessSource, state readinessN
 	if replica.bytesKnown {
 		return fmt.Sprintf("the standby %s on %s is %d bytes behind its primary and nothing reports that distance in time, so nothing here says how much a failover would lose",
 			read.source.Name, state.subject(), replica.behindBytes)
+	}
+	if replica.transactionsKnown {
+		return fmt.Sprintf("the replica %s on %s is %d transactions behind its source and nothing reports that distance in time, so nothing here says how much a failover would lose",
+			read.source.Name, state.subject(), replica.behindTransactions)
 	}
 	if !view.found {
 		return fmt.Sprintf("the standby %s on %s reports no position this product can place in time, and no primary of this cluster could be read to ask",
@@ -2141,6 +2411,18 @@ func (e *readinessEval) judgePrimarysView(read readinessSource, state readinessN
 		if slices.Contains(standbySeen, read.source.Name) {
 			// The standby reports for itself, so it is demonstrably there and
 			// the primary simply calls it something else.
+			return replica
+		}
+		if healthy, read := cluster.Membership.healthy(); read && healthy {
+			// A Group Replication or Galera member has no replica threads and
+			// no standby list, and is replicated all the same. Reporting such
+			// a node as a server nobody replicates would be the worst reading
+			// this product could give of it: every member of a healthy
+			// three-node group would read as unprotected. What the membership
+			// does not say is where any member stands relative to this one, so
+			// nothing places a recovery point here and the point-unknown rule
+			// below says so.
+			replica.usable = true
 			return replica
 		}
 		e.add("replica.absent", read.subject(),
@@ -2422,12 +2704,36 @@ func sourceCoversDatabase(source ProtectionSource, service NodeService) bool {
 	if source.Database == "" || service.Database == "" {
 		return false
 	}
-	switch source.Kind {
-	case SourcePgBackRest, SourcePostgreSQLReplication:
-		return service.Database == "postgres" || service.Database == "postmaster"
-	default:
+	programs, engineKnown := sourceDatabasePrograms[source.Kind]
+	if !engineKnown {
 		return true
 	}
+	for _, program := range programs {
+		if service.Database == program {
+			return true
+		}
+	}
+	return false
+}
+
+// sourceDatabasePrograms is which database programs each engine-specific kind
+// can be protecting, by the name the agent's inventory reports for a running
+// service.
+//
+// A kind absent from this table protects anything, which is what restic, a
+// result file and "other" do. A kind present protects only these, so declaring
+// pgBackRest over a MySQL service is read as not covering it rather than as
+// covering it by default -- a cover that does not exist reading as one is the
+// failure this product is built to prevent, and it costs nothing to be exact
+// where the engine is known.
+//
+// The names are the ones the agent's databaseProcesses map reports, so a new
+// engine is a row here and a row there.
+var sourceDatabasePrograms = map[ProtectionSourceKind][]string{
+	SourcePgBackRest:            {"postgres", "postmaster"},
+	SourcePostgreSQLReplication: {"postgres", "postmaster"},
+	SourceXtraBackup:            {"mysqld", "mariadbd"},
+	SourceMySQLReplication:      {"mysqld", "mariadbd"},
 }
 
 // ---------------------------------------------------------------------------
@@ -2517,7 +2823,7 @@ func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []re
 	}
 	replicationOnly, otherOnly := true, true
 	for _, source := range covering {
-		if source.source.Kind != SourcePostgreSQLReplication {
+		if !source.source.Kind.IsReplication() {
 			replicationOnly = false
 		}
 		if source.source.Kind != SourceOther {
@@ -2525,10 +2831,27 @@ func (e *readinessEval) judgeMemberCoverage(member readinessMember, sources []re
 		}
 	}
 	if replicationOnly {
-		e.add("coverage.replica-only", member.subject(),
-			fmt.Sprintf("every source of %s covering %s is replication, and a replica copies a deletion as faithfully as it copies everything else",
-				e.groupSubject(), member.subject()),
-			nil, member.evidence())
+		// A deliberately delayed replica is the one replica that is not simply
+		// a faster copy of a deletion, so it gets its own sentence. The
+		// verdict is the same, and deliberately: the delay buys time to notice
+		// a deletion and stop the replica, and nothing in the evidence proves
+		// anybody would notice inside it. Saying "recoverable with work"
+		// because a delay exists would be a verdict better than the truth,
+		// which is the one thing this product must never give. What changes is
+		// what an operator is told, because an operator who built a delayed
+		// replica for exactly this reason deserves to hear what it does and
+		// does not buy them.
+		if delay := longestDelay(covering); delay > 0 {
+			e.add("coverage.replica-delayed-only", member.subject(),
+				fmt.Sprintf("the only cover of %s for %s is a replica deliberately held %s behind its source, which holds a deletion off for that long and is not a point anybody can restore to",
+					e.groupSubject(), member.subject(), Duration(int(delay/60))),
+				map[string]int64{"delaySeconds": delay}, member.evidence())
+		} else {
+			e.add("coverage.replica-only", member.subject(),
+				fmt.Sprintf("every source of %s covering %s is replication, and a replica copies a deletion as faithfully as it copies everything else",
+					e.groupSubject(), member.subject()),
+				nil, member.evidence())
+		}
 	}
 	if otherOnly {
 		e.add("coverage.source-other", member.subject(),
@@ -2982,7 +3305,7 @@ func (e *readinessEval) coverIncomplete(covering []readinessSource, event Recove
 		// a replica is only ever parsed from a source of this kind. Scoping the
 		// position check by event as well read as if it were doing work of its
 		// own, and it was not.
-		if event == EventDataDamage && source.source.Kind == SourcePostgreSQLReplication {
+		if event == EventDataDamage && source.source.Kind.IsReplication() {
 			continue
 		}
 		if !source.read {
@@ -3022,8 +3345,13 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 	if member.service.Database == "" {
 		return
 	}
-	archive, nodeID, nodeName, known := e.archiveOf(member, covering)
+	primary, nodeID, nodeName, known := e.archiveOf(member, covering)
+	if known && primary.engine() != ProtectionEnginePostgreSQL {
+		e.judgeBinaryLog(member, primary, nodeID, nodeName)
+		return
+	}
 	if known {
+		archive := primary.Cluster.Primary.Archive
 		evidence := []ReadinessEvidence{{
 			Kind: EvidenceArchive, NodeID: nodeID, Name: nodeName,
 			ObservedAt: archive.LastArchivedAt,
@@ -3070,6 +3398,85 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 		}})
 }
 
+// judgeBinaryLog is judgeArchiving for MySQL and MariaDB: whether there is any
+// point between copies to go back to, and whether a commit this server has
+// already acknowledged would survive the host.
+//
+// The questions are the same as PostgreSQL's and the readings are not. There
+// is no archiver to ask, because neither engine ships one: the binary log is
+// written to the server's own disk and whether a copy of it is kept anywhere
+// else is a question nothing the agent reads can answer. So what is said here
+// is what the evidence shows -- how far back this server alone could replay to
+// -- and the question of whether that log survives the disaster is left to the
+// location rules and the backup evidence, where it belongs.
+func (e *readinessEval) judgeBinaryLog(member readinessMember, primary *ProtectionDatabase,
+	nodeID, nodeName string) {
+	log := primary.Cluster.Primary.BinaryLog
+	if log == nil {
+		// The engine was read and this reading was not, which is a gap in the
+		// evidence rather than a log that is off. Saying "off" here would be
+		// the one mistake that matters: it would report a server with a
+		// working log as one with none.
+		e.add("freshness.no-point-in-time", member.subject(),
+			fmt.Sprintf("the server protecting %s is %s and nothing read says whether its binary log is on, so the newest copy is the only point this product can prove",
+				member.subject(), primary.engine()),
+			nil, []ReadinessEvidence{{
+				Kind: EvidenceNone, NodeID: nodeID, Name: nodeName,
+				Detail: "the binary log was not among the readings this report carries",
+			}})
+		return
+	}
+	evidence := []ReadinessEvidence{{
+		Kind: EvidenceArchive, NodeID: nodeID, Name: nodeName,
+		ObservedAt: timePointer(primary.ObservedAt),
+		Detail: fmt.Sprintf("log_bin %s, %d files, format %s",
+			onOffWords(log.Enabled), log.Files, strings.ToLower(log.Format)),
+	}}
+	switch {
+	case !log.Enabled:
+		e.add("freshness.binary-log-off", member.subject(),
+			fmt.Sprintf("the binary log is off on the %s server protecting %s, so there is no point in time to go back to between copies",
+				primary.engine(), member.subject()),
+			nil, evidence)
+	case log.Files == 0:
+		e.add("freshness.no-point-in-time", member.subject(),
+			fmt.Sprintf("the binary log is on for %s and the server holds no files of it, so the newest copy is the only point to go back to",
+				member.subject()),
+			nil, evidence)
+	}
+	// What the server promises about a commit it has already acknowledged.
+	// This is read whatever the log says, because it is a different question
+	// from whether a point between copies is reachable, and because MariaDB
+	// ships sync_binlog=0: on that engine it is the default rather than a
+	// choice anybody made.
+	if durable, read := log.durable(); read && !durable {
+		e.add("freshness.commit-not-durable", member.subject(),
+			fmt.Sprintf("the %s server protecting %s runs with sync_binlog=%d and innodb_flush_log_at_trx_commit=%d, so losing the host loses commits the application was told had succeeded",
+				primary.engine(), member.subject(), *log.SyncBinlog, *log.InnodbFlushLogAtTrxCommit),
+			map[string]int64{
+				"syncBinlog":                *log.SyncBinlog,
+				"innodbFlushLogAtTrxCommit": *log.InnodbFlushLogAtTrxCommit,
+			}, evidence)
+	}
+	// A no-loss guarantee that has stopped being kept, which the server says
+	// nothing about on its own.
+	semi := primary.Cluster.Primary.SemiSync
+	if semi != nil && semi.Enabled && !semi.Status {
+		e.add("replica.semisync-fallen-back", member.subject(),
+			fmt.Sprintf("semi-synchronous replication is switched on for the %s server protecting %s and it is not waiting for any replica, so commits are being acknowledged before any copy holds them",
+				primary.engine(), member.subject()),
+			nil, evidence)
+	}
+}
+
+// onOffWords is a setting in the words the server itself uses for it.
+func onOffWords(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
 // archiveOf is the archiver of the primary holding this member's data.
 //
 // The member's own node comes first, then the nodes of the sources covering it,
@@ -3081,46 +3488,53 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 // member's data, and taking whichever came first in node order let a healthy
 // archiver on one node silence a finding about the other.
 func (e *readinessEval) archiveOf(member readinessMember,
-	covering []readinessSource) (ProtectionArchive, string, string, bool) {
-	if archive, name, found := e.primaryArchiveOn(member.member.NodeID); found {
-		return archive, member.member.NodeID, name, true
+	covering []readinessSource) (*ProtectionDatabase, string, string, bool) {
+	if database, name, found := e.primaryArchiveOn(member.member.NodeID); found {
+		return database, member.member.NodeID, name, true
 	}
 	for _, source := range covering {
 		if source.nodeID == "" {
 			continue
 		}
-		if archive, name, found := e.primaryArchiveOn(source.nodeID); found {
-			return archive, source.nodeID, name, true
+		if database, name, found := e.primaryArchiveOn(source.nodeID); found {
+			return database, source.nodeID, name, true
 		}
 	}
-	archive, nodeID, nodeName, count := ProtectionArchive{}, "", "", 0
+	var primary *ProtectionDatabase
+	nodeID, nodeName, count := "", "", 0
 	for _, id := range e.nodeIDs() {
 		if found, name, ok := e.primaryArchiveOn(id); ok {
-			archive, nodeID, nodeName, count = found, id, name, count+1
+			primary, nodeID, nodeName, count = found, id, name, count+1
 		}
 	}
 	if count != 1 {
-		return ProtectionArchive{}, "", "", false
+		return nil, "", "", false
 	}
-	return archive, nodeID, nodeName, true
+	return primary, nodeID, nodeName, true
 }
 
-func (e *readinessEval) primaryArchiveOn(nodeID string) (ProtectionArchive, string, bool) {
+// primaryArchiveOn is the primary reading on one node, whole rather than only
+// its archiver, because which reading says whether a point between copies is
+// reachable depends on the engine: pg_stat_archiver for PostgreSQL, the
+// binary log for MySQL and MariaDB. The search that finds the primary is the
+// same either way and is not worth writing twice.
+func (e *readinessEval) primaryArchiveOn(nodeID string) (*ProtectionDatabase, string, bool) {
 	if nodeID == "" {
-		return ProtectionArchive{}, "", false
+		return nil, "", false
 	}
 	state := e.nodeStateFor(nodeID)
 	report := state.report()
 	if report == nil {
-		return ProtectionArchive{}, "", false
+		return nil, "", false
 	}
-	for _, database := range report.Databases {
+	for index := range report.Databases {
+		database := &report.Databases[index]
 		if database.State == ProtectionRead && database.Cluster != nil &&
 			database.Cluster.Role == ProtectionRolePrimary && database.Cluster.Primary != nil {
-			return database.Cluster.Primary.Archive, state.subject(), true
+			return database, state.subject(), true
 		}
 	}
-	return ProtectionArchive{}, "", false
+	return nil, "", false
 }
 
 func (e *readinessEval) anyUsableCopy(member readinessMember, covering []readinessSource) bool {
@@ -3238,7 +3652,7 @@ func (e *readinessEval) judgeIntegrity(members []readinessMember, sources []read
 		}
 		// Replication produces no copies by nature, so it is a freshness
 		// question and never an integrity one.
-		if source.backup == nil || source.source.Kind == SourcePostgreSQLReplication {
+		if source.backup == nil || source.source.Kind.IsReplication() {
 			continue
 		}
 		// A repository that was read and holds nothing is a different thing
@@ -3744,5 +4158,75 @@ func replicaPlacedWords(replica *readinessReplica) string {
 		return fmt.Sprintf("a streaming standby, %d bytes behind its primary at the moment this was measured",
 			replica.behindBytes)
 	}
+	if replica.transactionsKnown {
+		return fmt.Sprintf("a connected replica, %d transactions behind its source at the moment this was measured",
+			replica.behindTransactions)
+	}
 	return "a streaming standby with a running receiver and nothing waiting to be replayed"
+}
+
+// longestDelay is the longest deliberate delay among a member's replicas, and
+// nought where none of them is delayed.
+//
+// The longest rather than the shortest, because the question it answers is how
+// long the group has to notice a deletion before every copy of the data has
+// applied it, and that is decided by the replica that applies last.
+func longestDelay(covering []readinessSource) int64 {
+	longest := int64(0)
+	for _, source := range covering {
+		if source.replica == nil || !source.replica.usable {
+			continue
+		}
+		if source.replica.delaySeconds <= 0 {
+			// An ordinary replica among delayed ones applies a deletion at
+			// once, so the group has no time at all and the plain sentence is
+			// the true one.
+			return 0
+		}
+		longest = max(longest, source.replica.delaySeconds)
+	}
+	return longest
+}
+
+// judgeMembership reads Group Replication and Galera membership, which is the
+// one reading that can say a server is replicated when nothing else does.
+//
+// A member of either has no replica thread and no standby list: it is
+// replicated by the group, and every reading this product makes of a replica
+// comes back empty on it. So the readings are reported for what they are, and
+// where the membership itself could not be read that is said rather than taken
+// for a server nobody replicates.
+func (e *readinessEval) judgeMembership(read readinessSource, state readinessNodeState,
+	database *ProtectionDatabase, evidence []ReadinessEvidence) {
+	membership := database.Cluster.Membership
+	if membership == nil {
+		return
+	}
+	if !membership.Readable {
+		e.add("replica.membership-unread", read.subject(),
+			fmt.Sprintf("the server %s on %s is in %s and its membership could not be read: %s",
+				read.source.Name, state.subject(),
+				membershipWords(membership.Technology), membership.Reason),
+			nil, evidence)
+		return
+	}
+	if healthy, known := membership.healthy(); known && !healthy {
+		e.add("replica.membership-degraded", read.subject(),
+			fmt.Sprintf("the server %s on %s is in %s and reports its own state as %s, which is neither fully joined nor out of the group",
+				read.source.Name, state.subject(),
+				membershipWords(membership.Technology), membership.State),
+			nil, evidence)
+	}
+}
+
+// membershipWords names a replication technology as an operator would.
+func membershipWords(technology string) string {
+	switch technology {
+	case ProtectionGroupReplication:
+		return "a Group Replication group"
+	case ProtectionGalera:
+		return "a Galera cluster"
+	default:
+		return "a replication group"
+	}
 }
