@@ -14,7 +14,7 @@ const drillDeclaration = `{"version":1,"drills":[
     "name":"ledger-restore","tool":"pgbackrest","stanza":"ledger",
     "configPath":"/etc/pgbackrest/pgbackrest.conf",
     "directory":"/var/lib/kloudview-drill/ledger","account":"kloudview_drill",
-    "binDir":"/usr/lib/postgresql/17/bin","port":55432,
+    "binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres",
     "systemIdentifier":"7312345678901234567",
     "maxBytes":214748364800,"maxSeconds":7200,
     "limits":{"cpuPercent":25,"ioWeight":10,"memoryMaxBytes":2147483648},
@@ -118,13 +118,15 @@ func TestEveryDrillRefusal(t *testing.T) {
 			"what it may take from this host"},
 		{"a cpu share of nothing", `{"version":1,"drills":[{"name":"d","tool":"restic","directory":"/var/lib/d/x","account":"a","repositoryFile":"/e/r","passwordFile":"/e/p","sample":["/s/f"],"maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":0,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"cpuPercent"},
-		{"pgbackrest with no stanza", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
+		{"pgbackrest with no stanza", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"names no stanza"},
-		{"pgbackrest with no bin directory", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
+		{"pgbackrest with no bin directory", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","port":55432,"role":"postgres","systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"binDir"},
-		{"pgbackrest with no system identifier", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
+		{"pgbackrest with no role", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
+			"names no role"},
+		{"pgbackrest with no system identifier", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"system identifier"},
-		{"restic fields on a pgbackrest drill", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","repositoryFile":"/e/r","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
+		{"restic fields on a pgbackrest drill", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1","repositoryFile":"/e/r","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"belongs to restic"},
 		{"pgbackrest fields on a restic drill", `{"version":1,"drills":[{"name":"d","tool":"restic","directory":"/var/lib/d/x","account":"a","repositoryFile":"/e/r","passwordFile":"/e/p","sample":["/s/f"],"stanza":"s","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"belongs to pgbackrest"},
@@ -132,13 +134,13 @@ func TestEveryDrillRefusal(t *testing.T) {
 			"repositoryFile"},
 		{"restic with no sample", `{"version":1,"drills":[{"name":"d","tool":"restic","directory":"/var/lib/d/x","account":"a","repositoryFile":"/e/r","passwordFile":"/e/p","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`,
 			"sample"},
-		{"a check with no table", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","notEmpty":true}]}]}`,
+		{"a check with no table", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","notEmpty":true}]}]}`,
 			"names no table"},
-		{"a check that asks nothing", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t"}]}]}`,
+		{"a check that asks nothing", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t"}]}]}`,
 			"asks nothing of it"},
-		{"a freshness check with no column", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t","newestWithinSeconds":60}]}]}`,
+		{"a freshness check with no column", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t","newestWithinSeconds":60}]}]}`,
 			"newestColumn"},
-		{"a table name this build will not quote", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t\";drop table t;--","notEmpty":true}]}]}`,
+		{"a table name this build will not quote", `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"/var/lib/d/x","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1","maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t\";drop table t;--","notEmpty":true}]}]}`,
 			"will not quote"},
 		{"checks on a file restore", `{"version":1,"drills":[{"name":"d","tool":"restic","directory":"/var/lib/d/x","account":"a","repositoryFile":"/e/r","passwordFile":"/e/p","sample":["/s/f"],"maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1},"checks":[{"schema":"public","table":"t","notEmpty":true}]}]}`,
 			"belongs to pgbackrest"},
@@ -172,7 +174,7 @@ func TestEveryDrillRefusal(t *testing.T) {
 func TestADrillDirectoryTooDeepForASocketIsRefused(t *testing.T) {
 	deep := "/var/lib/kloudview-drill/" + strings.Repeat("abcdefgh/", 12) + "ledger"
 	body := `{"version":1,"drills":[{"name":"d","tool":"pgbackrest","stanza":"s","directory":"` + deep +
-		`","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"systemIdentifier":"1",` +
+		`","account":"a","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres","systemIdentifier":"1",` +
 		`"maxBytes":1,"maxSeconds":60,"limits":{"cpuPercent":1,"ioWeight":1,"memoryMaxBytes":1}}]}`
 	declared := rootOwned().Load(writeDeclaration(t, body))
 	if declared.State != DeclarationMalformed {

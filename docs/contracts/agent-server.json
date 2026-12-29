@@ -510,7 +510,10 @@
     "postgres.promote",
     "vip.add",
     "vip.remove",
-    "logs.capture"
+    "logs.capture",
+    "drill.start",
+    "drill.status",
+    "drill.release"
   ],
   "_actuatorComment": [
     "The agent runs as the unprivileged kloudview account with",
@@ -521,6 +524,16 @@
     "/run/kloudview-actuator.sock. The agent advertises 'actuator' only while",
     "that socket is there; the server refuses a procedure naming one of these",
     "actions on a node that does not, before the run starts.",
+    "",
+    "A restore drill is three of these actions and not one. A restore of a",
+    "real database takes minutes to hours, which outlives the actuator's own",
+    "request deadline, the agent's client timeout and the engine's step",
+    "timeout alike, and an action that held the host's one lock for that long",
+    "would refuse every other action on the host, an unfence included. So",
+    "drill.start refuses everything it can, starts the drill on a worker of",
+    "its own and answers at once; drill.status is read from the drill's record",
+    "and touches nothing; drill.release ends a drill and removes what it",
+    "restored. One host runs one drill at a time.",
     "",
     "service.restart is the one with a fall-back: a host installed before the",
     "actuator existed, where the agent was given root, goes on calling",
@@ -534,6 +547,9 @@
   "actuatorSocketPath": "/run/kloudview-actuator.sock",
   "actuatorDeclarationPath": "/etc/kloudview/actions.json",
   "actuatorActions": [
+    "drill.release",
+    "drill.start",
+    "drill.status",
     "postgres.promote",
     "service.fence",
     "service.restart",

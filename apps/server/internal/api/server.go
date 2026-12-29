@@ -790,6 +790,9 @@ var supportedOperationTypes = map[string]bool{
 	"vip.add":           true,
 	"vip.remove":        true,
 	"logs.capture":      true,
+	"drill.start":       true,
+	"drill.status":      true,
+	"drill.release":     true,
 }
 
 // attentionLimit caps the unhealthy resources the overview names outright. The

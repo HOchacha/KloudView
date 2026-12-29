@@ -130,10 +130,20 @@ type DeclaredDrill struct {
 	// restores under one of them, so there is no fixed path this could be.
 	// Port is what the restored cluster is told to listen on, which is a Unix
 	// socket in the drill directory and never a network address.
+	//
+	// Role is the role the drill connects to the restored cluster as. It needs
+	// to read the declared tables, so on most clusters it is the one the
+	// backup's own cluster was bootstrapped with. Nothing is stored and
+	// nothing is sent: the drill writes the restored cluster its own
+	// pg_hba.conf, holding one line that trusts this role over the private
+	// socket in the drill directory and nothing else, which is narrower than
+	// the file the restore brought with it.
 	Stanza           string `json:"stanza"`
 	ConfigPath       string `json:"configPath"`
 	BinDir           string `json:"binDir"`
 	Port             int    `json:"port"`
+	Database         string `json:"database"`
+	Role             string `json:"role"`
 	SystemIdentifier string `json:"systemIdentifier"`
 
 	// restic. The agent never reads either file; it passes the paths to
@@ -159,6 +169,12 @@ func (d DeclaredDrill) DataDir() string { return filepath.Join(d.Directory, "dat
 // drill directory and is removed with it, because a restored cluster logs
 // statements about customer data.
 func (d DeclaredDrill) LogDir() string { return filepath.Join(d.Directory, "log") }
+
+// PostgresBinary is the server this drill starts what it restored with. It
+// comes from the declaration's binDir because a backup restores under the
+// major version it was taken from and a host may hold several, so there is no
+// fixed path this could be.
+func (d DeclaredDrill) PostgresBinary() string { return filepath.Join(d.BinDir, "postgres") }
 
 // Restores reports whether this drill restores a database, which is what
 // decides whether there is a cluster to start and checks to ask.
@@ -340,6 +356,18 @@ func checkPgBackRestDrill(drill *DeclaredDrill) error {
 		return fmt.Errorf("the drill %s names port %d; the restored cluster listens on a Unix socket named after this number and never on a network, and a number under 1024 is one a live service is more likely to hold",
 			drill.Name, drill.Port)
 	}
+	if drill.Database == "" {
+		drill.Database = "postgres"
+	}
+	if !identifier.MatchString(drill.Database) {
+		return fmt.Errorf("the drill %s names %q, which is a database this build will not quote", drill.Name, clip(drill.Database))
+	}
+	if drill.Role == "" {
+		return fmt.Errorf("the drill %s names no role to read the restored cluster as, so nothing could ask it whether the data came back", drill.Name)
+	}
+	if !identifier.MatchString(drill.Role) {
+		return fmt.Errorf("the drill %s names %q, which is a role this build will not quote", drill.Name, clip(drill.Role))
+	}
 	if !systemID.MatchString(drill.SystemIdentifier) {
 		return fmt.Errorf("the drill %s has no system identifier; without one a restore that came up as a different database would be counted as a passed drill", drill.Name)
 	}
@@ -378,7 +406,7 @@ func checkPgBackRestDrill(drill *DeclaredDrill) error {
 func checkResticDrill(drill DeclaredDrill) error {
 	if field := firstNonEmpty(map[string]string{
 		"stanza": drill.Stanza, "configPath": drill.ConfigPath, "binDir": drill.BinDir,
-		"systemIdentifier": drill.SystemIdentifier,
+		"role": drill.Role, "database": drill.Database, "systemIdentifier": drill.SystemIdentifier,
 	}); field != "" {
 		return fmt.Errorf("the drill %s is a restic drill and names %s, which belongs to pgbackrest", drill.Name, field)
 	}

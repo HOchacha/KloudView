@@ -380,7 +380,7 @@ func drillDirectoryReady(drill DeclaredDrill) string {
 // versions and a backup restores under exactly one of them, so there is no
 // fixed path this could be -- which is why the directory is held to the same
 // ownership rule as everything else the declaration names.
-var drillPostgresBinaries = []string{"postgres", "pg_ctl"}
+var drillPostgresBinaries = []string{"postgres"}
 
 // directoryEmpty reports whether a directory holds nothing at all. A drill
 // restores into an empty directory and nothing else: a directory with

@@ -1133,6 +1133,24 @@ func validateOperationParameters(operationType string, parameters map[string]str
 			return fmt.Errorf("vip must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
 		}
 		return nil
+	case "drill.start":
+		if !declaredEntryName.MatchString(strings.TrimSpace(parameters["drill"])) {
+			return fmt.Errorf("drill must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
+		}
+		// A drill of a database names the cluster it believes the backup is
+		// of, as a promote does. The host reads the restored cluster's own
+		// and fails the drill on a mismatch, which is what keeps a copy of
+		// another database from being counted as this group's passed drill.
+		// A file drill has no cluster, so it names none.
+		if value := strings.TrimSpace(parameters["systemIdentifier"]); value != "" && !postgresSystemIdentifier.MatchString(value) {
+			return fmt.Errorf("systemIdentifier is the cluster's own system identifier, as SELECT system_identifier FROM pg_control_system() reports it")
+		}
+		return nil
+	case "drill.status", "drill.release":
+		if !declaredEntryName.MatchString(strings.TrimSpace(parameters["drill"])) {
+			return fmt.Errorf("drill must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
+		}
+		return nil
 	}
 	if !domain.ServiceUnitAction(operationType) && operationType != "service.status" {
 		return nil

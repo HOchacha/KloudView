@@ -69,6 +69,9 @@ var actuatorActions = map[string]string{
 	"postgres.promote": actuator.ActionPostgresPromote,
 	"vip.add":          actuator.ActionVIPAdd,
 	"vip.remove":       actuator.ActionVIPRemove,
+	"drill.start":      actuator.ActionDrillStart,
+	"drill.status":     actuator.ActionDrillStatus,
+	"drill.release":    actuator.ActionDrillRelease,
 }
 
 // actuatorRequest turns one operation into the actuator's own request. The
@@ -88,6 +91,11 @@ func actuatorRequest(action string, operation client.Operation) actuator.Request
 		}
 	case actuator.ActionVIPAdd, actuator.ActionVIPRemove:
 		parameters["vip"] = operation.Parameters["vip"]
+	case actuator.ActionDrillStart:
+		parameters["drill"] = operation.Parameters["drill"]
+		parameters["systemIdentifier"] = operation.Parameters["systemIdentifier"]
+	case actuator.ActionDrillStatus, actuator.ActionDrillRelease:
+		parameters["drill"] = operation.Parameters["drill"]
 	}
 	body, _ := json.Marshal(parameters)
 	return actuator.Request{

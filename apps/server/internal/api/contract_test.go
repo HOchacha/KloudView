@@ -160,6 +160,9 @@ func TestContractOperationTypesPassParameterValidation(t *testing.T) {
 		"vip.add":          {"vip": "core-banking"},
 		"vip.remove":       {"vip": "core-banking"},
 		"logs.capture":     {"source": contract.LogCaptureSources[0]},
+		"drill.start":      {"drill": "ledger-restore", "systemIdentifier": "7312345678901234567"},
+		"drill.status":     {"drill": "ledger-restore"},
+		"drill.release":    {"drill": "ledger-restore"},
 	}
 	for _, operationType := range contract.OperationTypes {
 		// Accepted for creation, or the console offers a button that 400s.

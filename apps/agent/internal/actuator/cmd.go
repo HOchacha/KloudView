@@ -110,6 +110,11 @@ func serveMain(args []string, stderr io.Writer) int {
 	for _, record := range HeldFences(*state) {
 		slog.Warn("this host is holding a unit stopped", "unit", record.Unit, "since", record.At, "hold", record.HoldSummary())
 	}
+	// A drill this host was left running belongs to a process that is gone,
+	// so what it restored is on the disk with nothing watching it. This is the
+	// clean-up a host restart needs, and it runs before the first request is
+	// answered.
+	act.SweepDrills(context.Background())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -136,6 +141,13 @@ func withIdleExit(parent context.Context, act *Actuator, idle time.Duration) (co
 			case <-ctx.Done():
 				return
 			case <-time.After(idle):
+				// A drill runs for as long as its declaration allows and asks
+				// for nothing while it does, so the last request is no measure
+				// of whether this process is busy. Stopping here would kill a
+				// restore in the middle and leave the data behind.
+				if act.DrillRunning() {
+					continue
+				}
 				if time.Since(act.LastRequest()) >= idle {
 					slog.Info("actuator idle; stopping until the next request", "idle", idle)
 					cancel()
@@ -247,6 +259,10 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 			cannotDrill = append(cannotDrill, drill.Name+": "+reason)
 		}
 		fmt.Fprintln(stdout)
+	}
+	if record, running := HeldDrill(*state); running {
+		fmt.Fprintf(stdout, "drill under way: %s since %s, stage %s, status %s\n",
+			record.Name, record.StartedAt.Format(time.RFC3339), orNone(record.Stage), orNone(record.Status))
 	}
 	held := HeldFences(*state)
 	for _, record := range held {
