@@ -1,0 +1,1929 @@
+package domain
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+// These tests are the product's own standard of honesty. A false "ready" is
+// the worst thing a disaster recovery product can do, so every one of them
+// asks the same question from a different angle: does the engine ever say
+// something is recoverable when the evidence does not say so?
+//
+// They assert what a reader of the answer would check -- the verdict, the
+// codes, the subject each finding is about, and the evidence it was read from
+// -- and never how the engine arrived at it.
+
+func readinessNow() time.Time { return time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC) }
+
+func bytesOf(value int64) *int64  { return &value }
+func millisOf(value int64) *int64 { return &value }
+func timeOf(value time.Time) *time.Time {
+	return &value
+}
+
+// The fixture's own names, so a test that asserts a subject or hunts for a
+// node in a finding is reading the same string the fixture wrote.
+const (
+	readyGroupID    = "pg-1"
+	readyPrimary    = "node-r1n10"
+	readyBackup     = "node-r1n20"
+	readyService    = "postgresql.service"
+	readyDataPath   = "/var/lib/postgresql/16/main"
+	readyConfigPath = "/etc/postgresql/16/main"
+	readySystemID   = "7180000000000000001"
+	readySeoul      = "site-seoul"
+	readyBusan      = "site-busan"
+)
+
+// healthyReadiness is a group a bank would be glad to see: a primary whose
+// data path is covered by a pgBackRest repository on another node in another
+// site, a caught-up standby there too, a restic copy of the configuration,
+// archiving on and working, and every copy verified and located. Nothing is
+// wrong with it except that nobody has rehearsed a recovery, which is the one
+// finding it is meant to raise.
+//
+// Every other test in this file is this input with one thing taken away, so
+// each asserts the consequence of exactly that one thing.
+func healthyReadiness() ReadinessInput {
+	now := readinessNow()
+	profile, _ := Profile(ProfileFinance, 1)
+	return ReadinessInput{
+		Group: ProtectionGroup{
+			ID: readyGroupID, Name: "Core banking",
+			PrimarySiteID: readySeoul, RecoverySiteID: readyBusan,
+			ProfileID: ProfileFinance, ProfileVersion: 1, Tier: "core",
+			CoreBusinessFunction: true,
+			RTOMinutes:           minutes(180), RPOMinutes: minutes(60),
+			Sources: []ProtectionSource{
+				{ID: "src-main", Kind: SourcePgBackRest, NodeID: readyBackup, Name: "main",
+					Paths: []string{readyDataPath}, Database: "ledger", RetentionDays: 28},
+				{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+					Paths: []string{"/etc/postgresql"}},
+				{ID: "src-standby", Kind: SourcePostgreSQLReplication, NodeID: readyBackup, Name: "ledger",
+					Paths: []string{readyDataPath}},
+			},
+		},
+		Members: []ProtectionMember{
+			{GroupID: readyGroupID, NodeID: readyPrimary, Service: readyService, StartOrder: 1},
+		},
+		Profile: profile, ProfileKnown: true,
+		Services: map[string]NodeService{
+			ProtectionMemberKey(readyPrimary, readyService): {
+				Name: readyService, Kind: ServiceUnit,
+				StatefulCandidate: StatefulYes, StatefulReason: "postgres-data",
+				Database:    "postgres",
+				DataPaths:   []ServicePath{{Path: readyDataPath, Signal: "postgres-data"}},
+				ConfigPaths: []ServicePath{{Path: readyConfigPath, Signal: "unit-config"}},
+			},
+		},
+		Nodes: map[string]ReadinessNode{
+			readyPrimary: {ID: readyPrimary, Name: "r1n10", SiteID: readySeoul, SiteName: "Seoul", ServicesReadable: true},
+			readyBackup:  {ID: readyBackup, Name: "r1n20", SiteID: readyBusan, SiteName: "Busan", ServicesReadable: true},
+		},
+		Evidence: map[string]ReadinessNodeEvidence{
+			readyPrimary: {Status: "ok", Online: true, Report: readyPrimaryReport(now)},
+			readyBackup:  {Status: "ok", Online: true, Report: readyBackupReport(now)},
+		},
+		Now: now,
+	}
+}
+
+// readyPrimaryReport is the primary's own evidence: a cluster that is a
+// primary, archiving that works, a standby it can see, and the restic copy of
+// the configuration directory.
+func readyPrimaryReport(now time.Time) *StoredProtectionReport {
+	observed := now.Add(-1 * time.Minute)
+	return &StoredProtectionReport{
+		NodeID: readyPrimary, AgentID: "agent-r1n10",
+		ObservedAt: observed, ReceivedAt: observed.Add(2 * time.Second),
+		Report: ProtectionReport{
+			Schema: 1, ObservedAt: observed,
+			Declaration: ProtectionDeclaration{
+				Path: "/etc/kloudview/protection.json", State: "read",
+				Digest: "0123456789abcdef", Sources: 2,
+			},
+			Databases: []ProtectionDatabase{{
+				ProtectionObservation: ProtectionObservation{
+					Name: "ledger", Source: "/var/run/postgresql:5432",
+					ObservedAt: observed, State: ProtectionRead,
+				},
+				Cluster: &ProtectionCluster{
+					Role: ProtectionRolePrimary, SystemIdentifier: readySystemID,
+					TimelineID: 1, Version: "17.2", DatabaseName: "ledger",
+					Primary: &ProtectionPrimary{
+						CurrentLSN: "0/42000000",
+						Standbys: []ProtectionReplica{{
+							ApplicationName: "ledger", State: "streaming", SyncState: "async",
+							ReplayBehindBytes: bytesOf(0), ReplyAt: timeOf(observed),
+						}},
+						Archive: ProtectionArchive{
+							Mode: "on", ArchivedCount: 1024,
+							LastArchivedWAL: "000000010000000000000042",
+							LastArchivedAt:  timeOf(now.Add(-2 * time.Minute)),
+						},
+					},
+				},
+			}},
+			Backups: []ProtectionBackup{{
+				ProtectionObservation: ProtectionObservation{
+					Name: "files", Source: "/etc/restic/repo",
+					ObservedAt: observed, State: ProtectionRead,
+				},
+				Tool: "restic", Repository: "the declared repository",
+				Copies: []ProtectionCopy{{
+					ID: "snap-7f3a1c", Type: "full",
+					StartedAt:  timeOf(now.Add(-35 * time.Minute)),
+					FinishedAt: timeOf(now.Add(-20 * time.Minute)),
+					SizeBytes:  bytesOf(2 << 30), Result: "succeeded",
+					Covers:       ProtectionCovers{Paths: []string{"/etc/postgresql"}},
+					Location:     ProtectionLocation{Site: readyBusan, Medium: "object-store"},
+					Verification: &ProtectionVerification{Result: "passed", At: timeOf(now.Add(-15 * time.Minute))},
+				}},
+			}},
+		},
+	}
+}
+
+// readyBackupReport is the other node's evidence: the standby, caught up and
+// connected, and the pgBackRest repository that holds the data copies.
+func readyBackupReport(now time.Time) *StoredProtectionReport {
+	observed := now.Add(-1 * time.Minute)
+	return &StoredProtectionReport{
+		NodeID: readyBackup, AgentID: "agent-r1n20",
+		ObservedAt: observed, ReceivedAt: observed.Add(2 * time.Second),
+		Report: ProtectionReport{
+			Schema: 1, ObservedAt: observed,
+			Declaration: ProtectionDeclaration{
+				Path: "/etc/kloudview/protection.json", State: "read",
+				Digest: "fedcba9876543210", Sources: 2,
+			},
+			Databases: []ProtectionDatabase{{
+				ProtectionObservation: ProtectionObservation{
+					Name: "ledger", Source: "/var/run/postgresql:5432",
+					ObservedAt: observed, State: ProtectionRead,
+				},
+				Cluster: &ProtectionCluster{
+					Role: ProtectionRoleStandby, SystemIdentifier: readySystemID,
+					TimelineID: 1, Version: "17.2", DatabaseName: "ledger",
+					Standby: &ProtectionStandby{
+						ReceiveLSN: "0/42000000", ReplayLSN: "0/42000000",
+						PendingReplayBytes: bytesOf(0),
+						// Deliberately old: an idle primary writes no
+						// transactions, so this figure climbs on a standby
+						// that is byte-for-byte current.
+						LastTransactionReplayAt:    timeOf(now.Add(-40 * time.Minute)),
+						LastTransactionReplayAgeMS: millisOf(40 * 60 * 1000),
+						Upstream: ProtectionUpstream{
+							Configured: true, Connected: true, Status: "streaming",
+							SenderHost: "192.0.2.10", SenderPort: 5432, SlotName: "ledger",
+							LatestEndAt: timeOf(observed),
+						},
+					},
+				},
+			}},
+			Backups: []ProtectionBackup{{
+				ProtectionObservation: ProtectionObservation{
+					Name: "main", Source: "pgbackrest info --output=json --stanza=ledger",
+					ObservedAt: observed, State: ProtectionRead,
+				},
+				Tool: "pgbackrest", Repository: "repo1",
+				Copies: []ProtectionCopy{{
+					ID: "20261229-110000F", Type: "full",
+					StartedAt:  timeOf(now.Add(-70 * time.Minute)),
+					FinishedAt: timeOf(now.Add(-30 * time.Minute)),
+					SizeBytes:  bytesOf(800 << 30), Result: "succeeded",
+					Covers:       ProtectionCovers{Paths: []string{readyDataPath}, Database: "ledger"},
+					Location:     ProtectionLocation{Site: readyBusan, Medium: "nfs"},
+					Verification: &ProtectionVerification{Result: "passed", At: timeOf(now.Add(-25 * time.Minute))},
+				}},
+			}},
+		},
+	}
+}
+
+// lonelyReadiness is the same member with nothing but one restic repository on
+// its own node, and a copy that does not say where it is kept. It is the
+// fixture for the location questions, which are about what the evidence does
+// not say rather than about anything being broken.
+func lonelyReadiness() ReadinessInput {
+	in := healthyReadiness()
+	now := in.Now
+	observed := now.Add(-1 * time.Minute)
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{readyDataPath, "/etc/postgresql"}},
+	}
+	delete(in.Nodes, readyBackup)
+	delete(in.Evidence, readyBackup)
+	report := readyPrimaryReport(now)
+	report.Report.Backups[0].Copies[0].Covers = ProtectionCovers{Paths: []string{readyDataPath, "/etc/postgresql"}}
+	report.Report.Backups[0].Copies[0].Location = ProtectionLocation{}
+	report.Report.ObservedAt = observed
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	return in
+}
+
+// The helpers below read an answer the way the console and the API will.
+
+func readinessEventOf(t *testing.T, result GroupReadiness, event RecoveryEvent) EventReadiness {
+	t.Helper()
+	found, ok := result.Event(event)
+	if !ok {
+		t.Fatalf("the answer carries no %s event, only %v", event, readinessEventNames(result))
+	}
+	return found
+}
+
+func readinessEventNames(result GroupReadiness) []string {
+	names := make([]string, 0, len(result.Events))
+	for _, event := range result.Events {
+		names = append(names, string(event.Event))
+	}
+	return names
+}
+
+func readinessItemOf(t *testing.T, result GroupReadiness, event RecoveryEvent, item ReadinessItem) ItemReadiness {
+	t.Helper()
+	found, ok := readinessEventOf(t, result, event).Item(item)
+	if !ok {
+		t.Fatalf("%s carries no %s item", event, item)
+	}
+	return found
+}
+
+// readinessFindingOf is the one finding of a code under an event, or a failure
+// naming every code the answer does carry.
+func readinessFindingOf(t *testing.T, result GroupReadiness, event RecoveryEvent, code string) ReadinessFinding {
+	t.Helper()
+	for _, item := range readinessEventOf(t, result, event).Items {
+		for _, finding := range item.Findings {
+			if finding.Code == code {
+				return finding
+			}
+		}
+	}
+	t.Fatalf("no %s finding under %s, only:\n%s", code, event, strings.Join(readinessCodes(result), "\n"))
+	return ReadinessFinding{}
+}
+
+func readinessHas(result GroupReadiness, event RecoveryEvent, code string) bool {
+	for _, found := range result.Events {
+		if found.Event != event {
+			continue
+		}
+		for _, item := range found.Items {
+			for _, finding := range item.Findings {
+				if finding.Code == code {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// readinessCodes is every finding in the answer as "event item code subject",
+// sorted, for a failure message that says what the engine actually found.
+func readinessCodes(result GroupReadiness) []string {
+	lines := []string{}
+	for _, event := range result.Events {
+		for _, item := range event.Items {
+			for _, finding := range item.Findings {
+				lines = append(lines, fmt.Sprintf("  %s %s %s %q (%s)",
+					event.Event, item.Item, finding.Code, finding.Subject, finding.Verdict))
+			}
+		}
+	}
+	sort.Strings(lines)
+	return lines
+}
+
+// readinessFindings is every finding in the answer, whatever event it is under.
+func readinessFindings(result GroupReadiness) []ReadinessFinding {
+	findings := []ReadinessFinding{}
+	for _, event := range result.Events {
+		for _, item := range event.Items {
+			findings = append(findings, item.Findings...)
+		}
+	}
+	return findings
+}
+
+// ---------------------------------------------------------------------------
+// The fixture itself, and the fence that keeps every group off "ready".
+// ---------------------------------------------------------------------------
+
+// The healthy input has to raise exactly one thing, or every test below that
+// takes one thing away from it is proving nothing.
+func TestReadinessAHealthyGroupRaisesOnlyTheFencingRule(t *testing.T) {
+	result := EvaluateReadiness(healthyReadiness())
+	for _, finding := range readinessFindings(result) {
+		if finding.Code != "restore-test.not-recorded" {
+			t.Fatalf("the healthy fixture raised more than the fence:\n%s", strings.Join(readinessCodes(result), "\n"))
+		}
+	}
+	if len(readinessFindings(result)) != len(RecoveryEvents) {
+		t.Fatalf("the fence fired %d times, want once per event", len(readinessFindings(result)))
+	}
+}
+
+// The fencing rule. Nothing records a drill yet, so a recovery nobody has
+// rehearsed is not a recovery anybody has, and no group reaches ready.
+func TestReadinessNothingIsReadyWithoutARestoreTest(t *testing.T) {
+	result := EvaluateReadiness(healthyReadiness())
+	if result.Verdict == ReadinessReady {
+		t.Fatal("a group with no recorded restore test was called ready")
+	}
+	if result.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a group whose only gap is the drill is %q, want needs-work", result.Verdict)
+	}
+	for _, event := range RecoveryEvents {
+		finding := readinessFindingOf(t, result, event, "restore-test.not-recorded")
+		if finding.Item != ItemRestoreTest || finding.Verdict != ReadinessNeedsWork {
+			t.Fatalf("%s: the fence is %s/%s, want restore-test/needs-work", event, finding.Item, finding.Verdict)
+		}
+		if readinessItemOf(t, result, event, ItemRestoreTest).Verdict == ReadinessReady {
+			t.Fatalf("%s: the restore test item reads ready with no drill recorded", event)
+		}
+		if readinessEventOf(t, result, event).Verdict == ReadinessReady {
+			t.Fatalf("%s reads ready with no drill recorded", event)
+		}
+	}
+	// The next step names the drill this group's own profile asks for.
+	finding := readinessFindingOf(t, result, EventServerFailure, "restore-test.not-recorded")
+	if !strings.Contains(finding.NextStep, "제23조제10항") {
+		t.Fatalf("the fence's next step does not name the finance profile's drill: %q", finding.NextStep)
+	}
+}
+
+// The worst item decides the event and the worst event decides the group, and
+// nothing that fired stops being visible because something worse fired too.
+func TestReadinessTheWorstItemWinsAndTheRestStayVisible(t *testing.T) {
+	in := healthyReadiness()
+	// One thing that cannot be told, one that misses the target, and the
+	// fence, all under data damage at once.
+	in.Group.Sources[0].Paths = []string{"/srv/elsewhere"}
+	report := readyBackupReport(in.Now)
+	report.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(-5 * time.Hour))
+	report.Report.Backups[0].Copies[0].Verification = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	event := readinessEventOf(t, result, EventDataDamage)
+	if event.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("data damage is %q, want the worst item's not-recoverable:\n%s",
+			event.Verdict, strings.Join(readinessCodes(result), "\n"))
+	}
+	if result.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("the group is %q, want the worst event's not-recoverable", result.Verdict)
+	}
+	// Everything that fired is still there, under its own item, with its own
+	// verdict. A reader fixing this needs all of it, not just the worst.
+	want := map[ReadinessItem]ReadinessVerdict{
+		ItemCoverage:    ReadinessNotRecoverable,
+		ItemIntegrity:   ReadinessNeedsWork,
+		ItemRestoreTest: ReadinessNeedsWork,
+	}
+	for item, verdict := range want {
+		if found := readinessItemOf(t, result, EventDataDamage, item); found.Verdict != verdict {
+			t.Fatalf("%s is %q, want %q:\n%s", item, found.Verdict, verdict, strings.Join(readinessCodes(result), "\n"))
+		}
+	}
+	if !readinessHas(result, EventDataDamage, "coverage.data-path-uncovered") ||
+		!readinessHas(result, EventDataDamage, "integrity.none-verified") ||
+		!readinessHas(result, EventDataDamage, "restore-test.not-recorded") {
+		t.Fatalf("a finding disappeared behind a worse one:\n%s", strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Honest evidence: a reading that could not be taken never reads as a pass.
+// ---------------------------------------------------------------------------
+
+// A node whose agent does not read protection at all is not a node with
+// nothing to protect. It is a node nobody asked.
+func TestReadinessAnAgentThatDoesNotReadProtectionIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "not-reported", Online: true}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "evidence.agent-not-reporting")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an agent that reads no protection is %q, want unknown", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, "r1n10") {
+		t.Fatalf("the finding does not name the node it is about: %q", finding.Subject)
+	}
+	if result.Verdict != ReadinessUnknown {
+		t.Fatalf("the group is %q, want unknown", result.Verdict)
+	}
+}
+
+// An agent that reads protection and has sent nothing yet is a question, not
+// an answer.
+func TestReadinessAnAgentThatHasSentNothingYetIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "awaiting-report", Online: true}
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "evidence.no-report"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a node that has reported nothing is %q, want unknown", finding.Verdict)
+	}
+}
+
+// A report older than five of the agent's rounds is not judged from. Yesterday
+// is not evidence about now.
+func TestReadinessAStaleReportIsNotJudgedFrom(t *testing.T) {
+	in := healthyReadiness()
+	report := readyPrimaryReport(in.Now)
+	report.ObservedAt = in.Now.Add(-ReadinessEvidenceMaxAge - time.Minute)
+	report.Report.ObservedAt = report.ObservedAt
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "evidence.report-stale")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a stale report is %q, want unknown", finding.Verdict)
+	}
+	if len(finding.Evidence) == 0 || finding.Evidence[0].ObservedAt == nil {
+		t.Fatal("the finding does not carry the time of the reading it is about")
+	}
+	limit := int64(ReadinessEvidenceMaxAge / time.Minute)
+	if got := finding.Figures["ageMinutes"]; got <= limit {
+		t.Fatalf("the finding says the report is %d minutes old, want more than the %d minute limit", got, limit)
+	}
+	if finding.Figures["limitMinutes"] != limit {
+		t.Fatalf("the finding says the limit is %d minutes, want %d", finding.Figures["limitMinutes"], limit)
+	}
+}
+
+// readinessContractPath finds docs/contracts/agent-server.json by walking up
+// from the working directory, as the api package's contract test does.
+func readinessContractPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("working directory: %v", err)
+	}
+	for range 8 {
+		candidate := filepath.Join(dir, "docs", "contracts", "agent-server.json")
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	// Never skip: an unfindable contract means the two sides are unchecked.
+	t.Fatal("docs/contracts/agent-server.json not found; the agent and server round timing is unverified")
+	return ""
+}
+
+// The server half of protectionTiming in docs/contracts/agent-server.json. The
+// agent half is apps/agent/internal/protection/contract_test.go. Neither module
+// can import the other, so the file is the only thing holding the two sides
+// together -- and this engine's staleness limit is derived from these two
+// figures rather than chosen, so a change to either has to reach here.
+func TestReadinessTheRoundTimingMatchesTheContract(t *testing.T) {
+	raw, err := os.ReadFile(readinessContractPath(t))
+	if err != nil {
+		t.Fatalf("reading the contract: %v", err)
+	}
+	var contract struct {
+		ProtectionTiming struct {
+			RoundIntervalSeconds     int64 `json:"roundIntervalSeconds"`
+			SourceReadTimeoutSeconds int64 `json:"sourceReadTimeoutSeconds"`
+		} `json:"protectionTiming"`
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatalf("parsing the contract: %v", err)
+	}
+	timing := contract.ProtectionTiming
+	if timing.RoundIntervalSeconds == 0 || timing.SourceReadTimeoutSeconds == 0 {
+		t.Fatal("the contract carries no protectionTiming; the two sides are unchecked")
+	}
+	if want := time.Duration(timing.RoundIntervalSeconds) * time.Second; ProtectionRoundInterval != want {
+		t.Fatalf("a round runs every %s here and every %s in the contract", ProtectionRoundInterval, want)
+	}
+	if want := time.Duration(timing.SourceReadTimeoutSeconds) * time.Second; ProtectionSourceReadTimeout != want {
+		t.Fatalf("a source is cut off after %s here and after %s in the contract", ProtectionSourceReadTimeout, want)
+	}
+}
+
+// The staleness limit is derived from the caps and the round timing, never
+// chosen. The agent reads its declared sources one after another and stamps
+// observedAt when the round starts, so a node whose every source times out
+// publishes a report that is already a whole round old, and the report after
+// it does not arrive for another round plus the interval between them.
+//
+// A limit shorter than that reports such a node as a node nobody read, which
+// is the wrong reason on the screen in the one place this product has to be
+// exact. An agent that has actually stopped is caught by its heartbeat
+// instead, and much sooner, which is what lets this limit be generous.
+func TestReadinessTheStalenessLimitOutlastsTheWorstRound(t *testing.T) {
+	worstRound := time.Duration(MaxProtectionDatabases+MaxProtectionBackups) * ProtectionSourceReadTimeout
+	// Round one stamps its start and publishes a whole round later. Round two
+	// starts an interval after that and publishes a round later again, and
+	// until it does, the newest report the server holds is round one's.
+	oldest := 2*worstRound + ProtectionRoundInterval
+	if ReadinessEvidenceMaxAge < oldest {
+		t.Fatalf("a healthy node's newest report reaches %s and the limit is %s, so a node whose sources all time out reads as a node nobody read",
+			oldest, ReadinessEvidenceMaxAge)
+	}
+
+	// And the behaviour, not just the arithmetic: that node is judged from.
+	in := healthyReadiness()
+	report := readyPrimaryReport(in.Now)
+	report.ObservedAt = in.Now.Add(-oldest)
+	report.Report.ObservedAt = report.ObservedAt
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	if readinessHas(EvaluateReadiness(in), EventServerFailure, "evidence.report-stale") {
+		t.Fatalf("a report %s old was refused, and a node whose every source times out can be that old", oldest)
+	}
+}
+
+// An offline agent says nothing about now, whatever its last report said.
+func TestReadinessAnOfflineNodeIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	evidence := in.Evidence[readyPrimary]
+	evidence.Online = false
+	in.Evidence[readyPrimary] = evidence
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "evidence.node-offline"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an offline node is %q, want unknown", finding.Verdict)
+	}
+}
+
+// A clock ahead of the server's makes every time in the report worthless, and
+// a copy that finished after the reading that found it is not a copy anybody
+// can date. Neither is a failure of the backup; both are a failure to know.
+func TestReadinessClockSkewAndAFutureDatedCopy(t *testing.T) {
+	skewed := healthyReadiness()
+	report := readyPrimaryReport(skewed.Now)
+	report.ObservedAt = skewed.Now.Add(ReadinessClockSkewLimit + time.Minute)
+	report.Report.ObservedAt = report.ObservedAt
+	skewed.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(skewed)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "evidence.clock-skew"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a node whose clock is ahead of the server's is %q, want unknown", finding.Verdict)
+	}
+	if result.Verdict != ReadinessUnknown {
+		t.Fatalf("the group is %q, want unknown", result.Verdict)
+	}
+
+	// Ordinary scheduling jitter is not a wrong clock.
+	jitter := healthyReadiness()
+	report = readyPrimaryReport(jitter.Now)
+	report.ObservedAt = jitter.Now.Add(ReadinessClockSkewLimit - time.Second)
+	report.Report.ObservedAt = report.ObservedAt
+	jitter.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	if readinessHas(EvaluateReadiness(jitter), EventServerFailure, "evidence.clock-skew") {
+		t.Fatal("a reading inside the skew limit was reported as a wrong clock")
+	}
+
+	// A copy dated after the reading that found it.
+	future := healthyReadiness()
+	backup := readyBackupReport(future.Now)
+	backup.Report.Backups[0].Copies[0].FinishedAt = timeOf(future.Now.Add(time.Hour))
+	future.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result = EvaluateReadiness(future)
+	finding := readinessFindingOf(t, result, EventServerFailure, "copy.future-dated")
+	if finding.Verdict != ReadinessUnknown || finding.Item != ItemFreshness {
+		t.Fatalf("a future-dated copy is %s/%s, want freshness/unknown", finding.Item, finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, "20261229-110000F") {
+		t.Fatalf("the finding does not name the copy it is about: %q", finding.Subject)
+	}
+	// And it is no longer a recovery point: the only usable copy is gone.
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatalf("a future-dated copy was still counted as a recovery point:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// A declaration that is missing, that others may write, or that cannot be
+// parsed is refused rather than read. A node whose declaration was tampered
+// with must not look like a node with nothing to protect.
+func TestReadinessADeclarationThatCannotBeTrustedIsNotReadAsNothingToProtect(t *testing.T) {
+	for state, code := range map[string]string{
+		"missing":            "evidence.declaration-missing",
+		"unsafe-permissions": "evidence.declaration-unsafe",
+		"malformed":          "evidence.declaration-malformed",
+		"too-large":          "evidence.declaration-malformed",
+	} {
+		in := healthyReadiness()
+		report := readyPrimaryReport(in.Now)
+		report.Report.Declaration.State = state
+		report.Report.Declaration.Reason = "for the test"
+		in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+		result := EvaluateReadiness(in)
+		finding := readinessFindingOf(t, result, EventServerFailure, code)
+		if finding.Verdict != ReadinessUnknown {
+			t.Fatalf("a %s declaration is %q, want unknown", state, finding.Verdict)
+		}
+		if result.Verdict != ReadinessUnknown {
+			t.Fatalf("a %s declaration leaves the group %q, want unknown", state, result.Verdict)
+		}
+	}
+}
+
+// A source an operator declared and no report mentions is a gap in the
+// evidence, not a gap in the cover: something claims to protect this and
+// nobody can see it.
+func TestReadinessADeclaredSourceWithNoObservationIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	report := readyBackupReport(in.Now)
+	report.Report.Backups = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "evidence.source-not-reported")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a source nothing reported is %q, want unknown", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, "main") {
+		t.Fatalf("the finding does not name the source: %q", finding.Subject)
+	}
+}
+
+// An unreadable source carries the reason it could not be read, because that
+// is what whoever has to fix it needs.
+func TestReadinessAnUnreadableSourceCarriesItsReason(t *testing.T) {
+	in := healthyReadiness()
+	report := readyBackupReport(in.Now)
+	report.Report.Backups[0].State = ProtectionUnreadable
+	report.Report.Backups[0].Reason = "tool-absent"
+	report.Report.Backups[0].Detail = "pgbackrest is not installed"
+	report.Report.Backups[0].Copies = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "evidence.source-unreadable")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an unreadable source is %q, want unknown", finding.Verdict)
+	}
+	if len(finding.Evidence) == 0 || !strings.Contains(finding.Evidence[0].Detail, "tool-absent") {
+		t.Fatalf("the finding does not carry why the source could not be read: %+v", finding.Evidence)
+	}
+	// And the engine does not then call the data uncovered: a source that
+	// could not be read still covers what it was declared to cover.
+	if readinessHas(result, EventServerFailure, "coverage.data-path-uncovered") {
+		t.Fatal("an unreadable source was read as no cover at all")
+	}
+}
+
+// A node whose service list is stale or absent says nothing about what runs on
+// it, so nothing is concluded about its members either.
+func TestReadinessAStaleServiceListIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	node := in.Nodes[readyPrimary]
+	node.ServicesReadable = false
+	in.Nodes[readyPrimary] = node
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "evidence.services-unreadable"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an unreadable service list is %q, want unknown", finding.Verdict)
+	}
+	// It must not also guess that the member is gone.
+	if readinessHas(result, EventServerFailure, "coverage.member-missing") {
+		t.Fatal("a node with no readable service list was read as a node whose service is gone")
+	}
+}
+
+// A group pinned to a profile version this server no longer defines is
+// readable and unjudgeable. Nothing is judged against figures nobody has.
+func TestReadinessAProfileVersionNobodyDefinesIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	in.ProfileKnown = false
+	in.Profile = CriteriaProfile{}
+	in.Group.ProfileVersion = 99
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "evidence.profile-unknown"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("an unknown profile version is %q, want unknown", finding.Verdict)
+	}
+	if result.Verdict != ReadinessUnknown {
+		t.Fatalf("the group is %q, want unknown", result.Verdict)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// coverage: is anything declared to protect this at all?
+// ---------------------------------------------------------------------------
+
+// A group that holds data and declares nothing that protects it is the
+// plainest case there is.
+func TestReadinessAGroupWithNoSourceAndDataIsNotRecoverable(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = nil
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "coverage.no-sources")
+	if finding.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("a group with no source is %q, want not-recoverable", finding.Verdict)
+	}
+	if finding.Subject != "Core banking" {
+		t.Fatalf("the finding is about %q, want the group", finding.Subject)
+	}
+	if result.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("the group is %q, want not-recoverable", result.Verdict)
+	}
+	// One finding about the group, not one per path: it is the same news.
+	if readinessHas(result, EventServerFailure, "coverage.data-path-uncovered") {
+		t.Fatal("a group with no source at all also reported each path uncovered")
+	}
+}
+
+// A stateful member whose data path no source covers cannot be recovered, and
+// the finding names the path so somebody can declare a source for it.
+func TestReadinessADataPathNoSourceCoversIsNotRecoverable(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources[0].Paths = []string{"/srv/elsewhere"}
+	in.Group.Sources[0].Database = ""
+	in.Group.Sources[2].Paths = []string{"/srv/elsewhere"}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "coverage.data-path-uncovered")
+	if finding.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("an uncovered data path is %q, want not-recoverable", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, readyDataPath) {
+		t.Fatalf("the finding does not name the path: %q", finding.Subject)
+	}
+	// A path under a declared path is covered: a source that covers a
+	// directory covers what is in it.
+	under := healthyReadiness()
+	under.Group.Sources[0].Paths = []string{"/var/lib/postgresql"}
+	if readinessHas(EvaluateReadiness(under), EventServerFailure, "coverage.data-path-uncovered") {
+		t.Fatal("a path under a declared directory was read as uncovered")
+	}
+}
+
+// Configuration is not the data, so losing it is not "not recoverable". It is
+// still work somebody has to do.
+func TestReadinessAConfigPathNoSourceCoversNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources[1].Paths = []string{"/srv/elsewhere"}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "coverage.config-path-uncovered")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("an uncovered config path is %q, want needs-work", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, readyConfigPath) {
+		t.Fatalf("the finding does not name the path: %q", finding.Subject)
+	}
+}
+
+// A database whose data directory nothing found holds its data somewhere, and
+// only the operator can say where. That is a question, never a pass.
+func TestReadinessADatabaseWhoseDataDirectoryNothingFoundIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	service := in.Services[ProtectionMemberKey(readyPrimary, readyService)]
+	service.Database = "mysqld"
+	service.DatabaseDataUnknown = true
+	service.DataPaths = nil
+	in.Services[ProtectionMemberKey(readyPrimary, readyService)] = service
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "coverage.data-directory-unknown"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a database whose data directory nothing found is %q, want unknown", finding.Verdict)
+	}
+
+	// A service nothing could be read of is the same question.
+	open := healthyReadiness()
+	service = open.Services[ProtectionMemberKey(readyPrimary, readyService)]
+	service.StatefulCandidate = StatefulUnknown
+	service.Database = ""
+	open.Services[ProtectionMemberKey(readyPrimary, readyService)] = service
+	if !readinessHas(EvaluateReadiness(open), EventServerFailure, "coverage.data-directory-unknown") {
+		t.Fatal("a service whose stateful verdict is unknown was answered rather than asked about")
+	}
+}
+
+// A member the node's service list does not name may have been renamed, moved
+// or stopped being installed. Nobody can say it is protected.
+func TestReadinessAMemberTheServiceListDoesNotNameIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	delete(in.Services, ProtectionMemberKey(readyPrimary, readyService))
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "coverage.member-missing")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a member nothing lists is %q, want unknown", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, readyService) || !strings.Contains(finding.Subject, "r1n10") {
+		t.Fatalf("the finding does not name the service and its node: %q", finding.Subject)
+	}
+
+	// A confirmed service the current inventory does not list is the same news.
+	gone := healthyReadiness()
+	service := gone.Services[ProtectionMemberKey(readyPrimary, readyService)]
+	service.Missing = true
+	gone.Services[ProtectionMemberKey(readyPrimary, readyService)] = service
+	if !readinessHas(EvaluateReadiness(gone), EventServerFailure, "coverage.member-missing") {
+		t.Fatal("a service the inventory stopped listing was read as present")
+	}
+}
+
+// The heart of it. A replica copies a deletion as faithfully as it copies
+// everything else, so a group whose only cover is replication cannot be
+// recovered from data damage -- however healthy the replication is.
+func TestReadinessAReplicaAloneIsNotRecoverableFromDeletion(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{{
+		ID: "src-standby", Kind: SourcePostgreSQLReplication, NodeID: readyBackup,
+		Name: "ledger", Paths: []string{readyDataPath, "/etc/postgresql"},
+	}}
+	report := readyPrimaryReport(in.Now)
+	report.Report.Backups = nil
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventDataDamage, "coverage.replica-only")
+	if finding.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("a replica-only group is %q against deletion, want not-recoverable", finding.Verdict)
+	}
+	if readinessEventOf(t, result, EventDataDamage).Verdict != ReadinessNotRecoverable {
+		t.Fatal("data damage is survivable with nothing but a replica")
+	}
+	if result.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("the group is %q, want not-recoverable", result.Verdict)
+	}
+	// The same replica does answer the other two questions, and the answer
+	// there is not not-recoverable. A replica is a real protection against
+	// losing the server; it is no protection against losing the data.
+	for _, event := range []RecoveryEvent{EventServerFailure, EventSiteDisaster} {
+		if readinessHas(result, event, "coverage.replica-only") {
+			t.Fatalf("%s: a replica was discounted where it is real cover", event)
+		}
+		if readinessEventOf(t, result, event).Verdict == ReadinessNotRecoverable {
+			t.Fatalf("%s is not-recoverable with a healthy standby:\n%s",
+				event, strings.Join(readinessCodes(result), "\n"))
+		}
+	}
+	// And there is no recovery point for data damage at all, which is a
+	// different question from what covers it.
+	if !readinessHas(result, EventDataDamage, "freshness.no-usable-copy") {
+		t.Fatalf("a replica was counted as a recovery point for data damage:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if readinessItemOf(t, result, EventDataDamage, ItemFreshness).Verdict == ReadinessReady {
+		t.Fatal("freshness reads ready for data damage with nothing but a replica")
+	}
+}
+
+// Something an operator keeps outside this product is recorded so the cover is
+// written down in full. It is cover this product cannot read, and it says so.
+func TestReadinessASourceThisProductCannotReadNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{{
+		ID: "src-tape", Kind: SourceOther, NodeID: readyPrimary, Name: "the tape robot",
+		Paths: []string{readyDataPath, "/etc/postgresql"}, Note: "Commvault, run by the storage team",
+	}}
+	report := readyPrimaryReport(in.Now)
+	report.Report.Backups = nil
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "coverage.source-other")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a source outside this product is %q, want needs-work", finding.Verdict)
+	}
+	// It satisfies coverage: the data is not undeclared, it is unreadable.
+	if readinessHas(result, EventServerFailure, "coverage.data-path-uncovered") {
+		t.Fatal("a declared outside source was read as no cover at all")
+	}
+	// And no report is ever expected for it.
+	if readinessHas(result, EventServerFailure, "evidence.source-not-reported") {
+		t.Fatal("an outside source was expected to report evidence")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// freshness: how far back would a recovery have to go?
+// ---------------------------------------------------------------------------
+
+// Nobody has said how much data this group may lose, so nothing can say
+// whether the newest copy is recent enough.
+func TestReadinessAGroupWithNoRecoveryPointObjectiveIsUnknown(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.RPOMinutes = nil
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "freshness.no-rpo"); finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a group with no recovery point objective is %q, want unknown", finding.Verdict)
+	}
+	if readinessHas(result, EventServerFailure, "freshness.over-rpo") {
+		t.Fatal("a copy was compared against a recovery point nobody set")
+	}
+}
+
+// No usable copy and no caught-up standby is nothing to recover from.
+func TestReadinessNoUsableCopyIsNotRecoverable(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies = nil
+	backup.Report.Databases = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "freshness.no-usable-copy")
+	if finding.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("nothing to recover from is %q, want not-recoverable", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, readyService) {
+		t.Fatalf("the finding does not name the member: %q", finding.Subject)
+	}
+}
+
+// A recovery point older than the objective is the one verdict that is about
+// the target rather than about the evidence, and it carries both figures.
+func TestReadinessARecoveryPointOlderThanTheObjectiveMissesTheTarget(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(-100 * time.Minute))
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "freshness.over-rpo")
+	if finding.Verdict != ReadinessMissesTarget {
+		t.Fatalf("a recovery point past the objective is %q, want misses-target", finding.Verdict)
+	}
+	if finding.Figures["ageMinutes"] != 100 || finding.Figures["rpoMinutes"] != 60 {
+		t.Fatalf("the finding carries %v, want ageMinutes 100 and rpoMinutes 60", finding.Figures)
+	}
+	if len(finding.Evidence) == 0 || finding.Evidence[0].Kind != "backup-copy" {
+		t.Fatalf("the finding does not carry the copy it read the recovery point from: %+v", finding.Evidence)
+	}
+}
+
+// Without WAL archiving the only point to go back to is the last copy, so a
+// deletion ten minutes after it takes ten minutes of work with it.
+func TestReadinessArchivingOffLeavesNoPointInTimeToGoBackTo(t *testing.T) {
+	in := healthyReadiness()
+	report := readyPrimaryReport(in.Now)
+	report.Report.Databases[0].Cluster.Primary.Archive = ProtectionArchive{Mode: "off"}
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventDataDamage, "freshness.archive-off")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("archiving off is %q, want needs-work", finding.Verdict)
+	}
+	// It is a question about going back to a point in time, which only data
+	// damage asks. Losing the server loses nothing the copy does not hold.
+	for _, event := range []RecoveryEvent{EventServerFailure, EventSiteDisaster} {
+		if readinessHas(result, event, "freshness.archive-off") {
+			t.Fatalf("%s was judged on point-in-time recovery", event)
+		}
+	}
+}
+
+// Archiving that is on and failing is worse than archiving that is off,
+// because somebody believes it works.
+func TestReadinessFailingArchivingNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	report := readyPrimaryReport(in.Now)
+	archive := &report.Report.Databases[0].Cluster.Primary.Archive
+	archive.FailedCount = 12
+	archive.LastFailedWAL = "000000010000000000000043"
+	archive.LastFailedAt = timeOf(in.Now.Add(-1 * time.Minute))
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventDataDamage, "freshness.archive-failing"); finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("failing archiving is %q, want needs-work", finding.Verdict)
+	}
+
+	// A failure older than the last success is a failure that was fixed.
+	fixed := healthyReadiness()
+	report = readyPrimaryReport(fixed.Now)
+	archive = &report.Report.Databases[0].Cluster.Primary.Archive
+	archive.FailedCount = 12
+	archive.LastFailedAt = timeOf(fixed.Now.Add(-3 * time.Hour))
+	fixed.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	if readinessHas(EvaluateReadiness(fixed), EventDataDamage, "freshness.archive-failing") {
+		t.Fatal("archiving that has succeeded since its last failure was reported as failing")
+	}
+}
+
+// A copy with nothing to prove WAL archiving works is a copy that is the only
+// point to go back to, whether or not anybody meant it that way.
+func TestReadinessACopyWithNothingProvingArchivingWorksNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	report := readyPrimaryReport(in.Now)
+	report.Report.Databases = nil
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventDataDamage, "freshness.no-point-in-time")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a copy with no proof of archiving is %q, want needs-work", finding.Verdict)
+	}
+	// Archiving that demonstrably works is not this finding.
+	if readinessHas(EvaluateReadiness(healthyReadiness()), EventDataDamage, "freshness.no-point-in-time") {
+		t.Fatal("a primary archiving successfully was reported as having no point in time")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// integrity: is the copy sound, and does anybody know?
+// ---------------------------------------------------------------------------
+
+// A backup nobody has read back is not known to restore.
+func TestReadinessACopyNobodyHasReadBackNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies[0].Verification = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "integrity.none-verified")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("an unverified source is %q, want needs-work", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, "main") {
+		t.Fatalf("the finding does not name the source: %q", finding.Subject)
+	}
+	// Replication produces no copies, so it is never asked this question.
+	for _, found := range readinessFindings(result) {
+		if found.Code == "integrity.none-verified" && strings.Contains(found.Subject, "ledger") {
+			t.Fatalf("a replication source was asked for a verified copy: %q", found.Subject)
+		}
+	}
+}
+
+// The newest copy failing is the one that matters, whatever the older ones
+// did: it is the one somebody would reach for.
+func TestReadinessTheNewestCopyFailingNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	first := backup.Report.Backups[0].Copies[0]
+	failed := first
+	failed.ID = "20261229-113000F"
+	failed.FinishedAt = timeOf(in.Now.Add(-10 * time.Minute))
+	failed.Result = "failed"
+	failed.Error = "repository is full"
+	backup.Report.Backups[0].Copies = []ProtectionCopy{first, failed}
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "integrity.latest-failed"); finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a failed newest copy is %q, want needs-work", finding.Verdict)
+	}
+	// The failed copy is no evidence, so the recovery point is the older one.
+	if !readinessHas(result, EventServerFailure, "copy.failed") {
+		t.Fatal("a failed copy was not excluded from the evidence")
+	}
+	if readinessHas(result, EventServerFailure, "freshness.over-rpo") {
+		t.Fatal("the older copy stopped being a recovery point")
+	}
+}
+
+// A copy under half the median of the earlier ones of its source is evidence
+// that something stopped being copied. Compression and a quiet day move a
+// backup by tens of percent; a halving does not.
+func TestReadinessACopyUnderHalfTheMedianNeedsWork(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	template := backup.Report.Backups[0].Copies[0]
+	copies := []ProtectionCopy{}
+	for index, size := range []int64{800, 780, 820} {
+		earlier := template
+		earlier.ID = fmt.Sprintf("2026122%d-110000F", index+5)
+		earlier.FinishedAt = timeOf(in.Now.Add(-time.Duration(index+2) * 24 * time.Hour))
+		earlier.SizeBytes = bytesOf(size << 30)
+		copies = append(copies, earlier)
+	}
+	newest := template
+	newest.SizeBytes = bytesOf(100 << 30)
+	backup.Report.Backups[0].Copies = append(copies, newest)
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "integrity.size-drop")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a copy at an eighth of the usual size is %q, want needs-work", finding.Verdict)
+	}
+	if finding.Figures["sizeBytes"] != 100<<30 || finding.Figures["earlierSizeBytes"] != 800<<30 {
+		t.Fatalf("the finding carries %v, want the copy's size and the median of the earlier ones", finding.Figures)
+	}
+
+	// Two earlier copies are not a trend, so nothing is concluded from them.
+	short := healthyReadiness()
+	backup = readyBackupReport(short.Now)
+	backup.Report.Backups[0].Copies = append(copies[:2:2], newest)
+	short.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	if readinessHas(EvaluateReadiness(short), EventServerFailure, "integrity.size-drop") {
+		t.Fatalf("a drop was called against fewer than %d earlier copies", ReadinessSizeDropMinCopies)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The usability filter: every exclusion names itself.
+// ---------------------------------------------------------------------------
+
+// A copy with no finish time cannot be placed in time, so it cannot be a
+// recovery point.
+func TestReadinessAnUndatedCopyIsNotEvidence(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Copies[0].FinishedAt = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "copy.undated"); finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("an undated copy is %q, want needs-work", finding.Verdict)
+	}
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("an undated copy was still counted as a recovery point")
+	}
+}
+
+// A copy the tool says failed is not a copy.
+func TestReadinessAFailedCopyIsNotEvidence(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Copies[0].Result = "failed"
+	backup.Report.Backups[0].Copies[0].Error = "connection reset by peer"
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "copy.failed")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a failed copy is %q, want needs-work", finding.Verdict)
+	}
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("a failed copy was still counted as a recovery point")
+	}
+}
+
+// A copy of nothing is not a copy, whatever the tool called it.
+func TestReadinessAnEmptyCopyIsNotEvidence(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Copies[0].SizeBytes = bytesOf(0)
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "copy.size-zero"); finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a copy of zero bytes is %q, want needs-work", finding.Verdict)
+	}
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("an empty copy was still counted as a recovery point")
+	}
+}
+
+// An incremental restores nothing without the full backup it was taken
+// against, so a repository that has expired the base has expired the
+// increments with it.
+func TestReadinessAPgBackRestIncrementalWhoseBaseIsGone(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	incremental := backup.Report.Backups[0].Copies[0]
+	incremental.ID = "20261220-110000F_20261229-110000I"
+	incremental.Type = "incr"
+	backup.Report.Backups[0].Copies = []ProtectionCopy{incremental}
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "copy.base-missing")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("an incremental with no base is %q, want needs-work", finding.Verdict)
+	}
+	if !strings.Contains(finding.Subject, "20261220-110000F_20261229-110000I") {
+		t.Fatalf("the finding does not name the copy: %q", finding.Subject)
+	}
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("an incremental whose base is gone was counted as a recovery point")
+	}
+
+	// With the base in the repository it is a copy like any other.
+	whole := healthyReadiness()
+	whole.Group.Sources = whole.Group.Sources[:2]
+	backup = readyBackupReport(whole.Now)
+	backup.Report.Databases = nil
+	base := backup.Report.Backups[0].Copies[0]
+	base.ID = "20261220-110000F"
+	base.FinishedAt = timeOf(whole.Now.Add(-9 * 24 * time.Hour))
+	backup.Report.Backups[0].Copies = []ProtectionCopy{base, incremental}
+	whole.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	if readinessHas(EvaluateReadiness(whole), EventServerFailure, "copy.base-missing") {
+		t.Fatal("an incremental whose base is in the repository was excluded")
+	}
+}
+
+// The measurement the docs prove: an idle primary writes no transactions, so a
+// standby that is byte-for-byte current reports an age that climbs without
+// bound. And a standby cut off from its primary reports nothing waiting
+// either, which is the same reading as a perfectly current one until you look
+// at whether a receiver is running.
+func TestReadinessAnIdleCaughtUpStandbyIsCurrentAndADisconnectedOneIsNot(t *testing.T) {
+	// The fixture's standby has replayed nothing for forty minutes and is
+	// caught up. It is current, and the group's recovery point is now.
+	in := healthyReadiness()
+	in.Group.RPOMinutes = minutes(5)
+	in.Group.Sources = []ProtectionSource{{
+		ID: "src-standby", Kind: SourcePostgreSQLReplication, NodeID: readyBackup,
+		Name: "ledger", Paths: []string{readyDataPath, "/etc/postgresql"},
+	}}
+	report := readyPrimaryReport(in.Now)
+	report.Report.Backups = nil
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+
+	result := EvaluateReadiness(in)
+	if readinessHas(result, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("an idle, caught-up standby was read as forty minutes behind:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("a caught-up standby was not counted as a recovery point for losing the server")
+	}
+	if readinessHas(result, EventServerFailure, "replica.disconnected") {
+		t.Fatal("a connected standby was reported disconnected")
+	}
+
+	// Now cut it off, and change nothing else. Its byte counts still say
+	// caught up, which is exactly the trap.
+	cut := in
+	standby := readyBackupReport(cut.Now)
+	standby.Report.Databases[0].Cluster.Standby.Upstream.Connected = false
+	standby.Report.Databases[0].Cluster.Standby.Upstream.Status = ""
+	cut.Evidence = map[string]ReadinessNodeEvidence{
+		readyPrimary: cut.Evidence[readyPrimary],
+		readyBackup:  {Status: "ok", Online: true, Report: standby},
+	}
+
+	result = EvaluateReadiness(cut)
+	finding := readinessFindingOf(t, result, EventServerFailure, "replica.disconnected")
+	if finding.Verdict != ReadinessNeedsWork || finding.Item != ItemFreshness {
+		t.Fatalf("a disconnected standby is %s/%s, want freshness/needs-work", finding.Item, finding.Verdict)
+	}
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatalf("a disconnected standby was counted as a recovery point:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if readinessItemOf(t, result, EventServerFailure, ItemFreshness).Verdict == ReadinessReady {
+		t.Fatal("freshness reads ready with a standby that is cut off")
+	}
+
+	// A standby that is connected and behind is behind, and says by how much.
+	behind := in
+	standby = readyBackupReport(behind.Now)
+	standby.Report.Databases[0].Cluster.Standby.PendingReplayBytes = bytesOf(4 << 30)
+	behind.Evidence = map[string]ReadinessNodeEvidence{
+		readyPrimary: behind.Evidence[readyPrimary],
+		readyBackup:  {Status: "ok", Online: true, Report: standby},
+	}
+	if !readinessHas(EvaluateReadiness(behind), EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("a standby with four gigabytes waiting to be replayed was called current")
+	}
+}
+
+// Positive evidence that what an operator believes protects them is a copy of
+// something else. It is not "we could not tell"; it is "we told you, and it is
+// not yours".
+func TestReadinessAReplicaWhoseSystemIdentifierDiffersFromItsPrimarys(t *testing.T) {
+	in := healthyReadiness()
+	standby := readyBackupReport(in.Now)
+	standby.Report.Databases[0].Cluster.SystemIdentifier = "7180000000000000999"
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: standby}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "replica.identity-mismatch")
+	if finding.Verdict != ReadinessNotRecoverable {
+		t.Fatalf("a standby of another cluster is %q, want not-recoverable", finding.Verdict)
+	}
+	if !strings.Contains(finding.Reason, "7180000000000000999") || !strings.Contains(finding.Reason, readySystemID) {
+		t.Fatalf("the reason does not carry both identifiers: %q", finding.Reason)
+	}
+	if readinessEventOf(t, result, EventServerFailure).Verdict != ReadinessNotRecoverable {
+		t.Fatal("losing the server is survivable with a standby of a different cluster")
+	}
+	// Data damage is not judged on a replica at all, so a broken replica does
+	// not make a sound backup unrecoverable.
+	if readinessHas(result, EventDataDamage, "replica.identity-mismatch") {
+		t.Fatal("data damage was judged on a replica, which is no part of recovering it")
+	}
+	if readinessEventOf(t, result, EventDataDamage).Verdict == ReadinessNotRecoverable {
+		t.Fatalf("a sound backup stopped covering data damage because a replica is broken:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// A replica an operator declared and nobody can see is reported, because they
+// believe it is there.
+func TestReadinessAReplicaNobodyCanSeeIsReportedMissing(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources[2].NodeID = readyPrimary
+	in.Group.Sources[2].Name = "ledger"
+	report := readyPrimaryReport(in.Now)
+	report.Report.Databases[0].Cluster.Primary.Standbys = nil
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	standby := readyBackupReport(in.Now)
+	standby.Report.Databases = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: standby}
+
+	result := EvaluateReadiness(in)
+	if finding := readinessFindingOf(t, result, EventServerFailure, "replica.absent"); finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a replica nobody can see is %q, want needs-work", finding.Verdict)
+	}
+	// A standby the primary can see is not absent, whatever it is called.
+	if readinessHas(EvaluateReadiness(healthyReadiness()), EventServerFailure, "replica.absent") {
+		t.Fatal("a standby reporting for itself was called absent")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// location: this product never says a copy is in the wrong place.
+// ---------------------------------------------------------------------------
+
+// A pgBackRest repository on an NFS mount and one on the node's own disk read
+// identically from the node, so "not recoverable" would be a guess. The answer
+// is that nobody has said where the copy is kept.
+func TestReadinessACoverOnlyOnTheMembersOwnNodeIsUnknownForServerFailure(t *testing.T) {
+	result := EvaluateReadiness(lonelyReadiness())
+	finding := readinessFindingOf(t, result, EventServerFailure, "location.off-server-unknown")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a cover nobody has placed is %q, want unknown", finding.Verdict)
+	}
+	if !strings.Contains(finding.NextStep, "location") {
+		t.Fatalf("the next step does not say what to record: %q", finding.NextStep)
+	}
+	// A copy that names the member's own site says nothing about which server
+	// it is on, so it does not answer this question either.
+	named := lonelyReadiness()
+	report := named.Evidence[readyPrimary].Report
+	report.Report.Backups[0].Copies[0].Location = ProtectionLocation{Site: readySeoul, Medium: "disk"}
+	if !readinessHas(EvaluateReadiness(named), EventServerFailure, "location.off-server-unknown") {
+		t.Fatal("a site name was read as proof the copy is off the server")
+	}
+	// A source on another node is: the repository this product can see is at
+	// least not the member's own disk.
+	if readinessHas(EvaluateReadiness(healthyReadiness()), EventServerFailure, "location.off-server-unknown") {
+		t.Fatal("a repository on another node was not counted as off the server")
+	}
+}
+
+// Nothing in the evidence says any copy is anywhere but here.
+func TestReadinessNoCopyNamingWhereItIsKeptIsUnknownForSiteDisaster(t *testing.T) {
+	result := EvaluateReadiness(lonelyReadiness())
+	finding := readinessFindingOf(t, result, EventSiteDisaster, "location.off-site-unknown")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a copy nobody has placed is %q, want unknown for a site disaster", finding.Verdict)
+	}
+	if readinessItemOf(t, result, EventSiteDisaster, ItemLocation).Verdict == ReadinessReady {
+		t.Fatal("the location of a copy nobody has placed reads ready")
+	}
+	// Data damage does not ask: a copy on the same server still undoes a
+	// deletion.
+	if _, ok := readinessEventOf(t, result, EventDataDamage).Item(ItemLocation); ok {
+		t.Fatal("data damage was judged on where the copy is")
+	}
+}
+
+// Every copy that names a site names this one. That is not "we cannot tell
+// where it is"; it is "it is here", and here is what the disaster takes.
+func TestReadinessEveryCopyNamingTheMembersOwnSiteIsUnknown(t *testing.T) {
+	in := lonelyReadiness()
+	report := in.Evidence[readyPrimary].Report
+	report.Report.Backups[0].Copies[0].Location = ProtectionLocation{Site: readySeoul, Medium: "disk"}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventSiteDisaster, "location.same-site")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a copy at the member's own site is %q, want unknown", finding.Verdict)
+	}
+	if readinessHas(result, EventSiteDisaster, "location.off-site-unknown") {
+		t.Fatal("a copy that names its site was also reported as unplaced")
+	}
+	// A standby in another site answers the question outright.
+	if readinessHas(EvaluateReadiness(healthyReadiness()), EventSiteDisaster, "location.same-site") {
+		t.Fatal("a standby in another site was not counted as off site")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Composition, and the invariants everything above rests on.
+// ---------------------------------------------------------------------------
+
+// A group is judged over every source it has, and one sound source does not
+// answer for a broken one.
+func TestReadinessTwoSourcesWhereOneIsGoodAndOneIsNot(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies[0].Verification = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	subjects := []string{}
+	for _, finding := range readinessFindings(result) {
+		if finding.Code == "integrity.none-verified" {
+			subjects = append(subjects, finding.Subject)
+		}
+	}
+	if len(subjects) == 0 {
+		t.Fatalf("the unverified source was not reported:\n%s", strings.Join(readinessCodes(result), "\n"))
+	}
+	for _, subject := range subjects {
+		if strings.Contains(subject, "files") {
+			t.Fatalf("the verified source was reported too: %q", subject)
+		}
+		if !strings.Contains(subject, "main") {
+			t.Fatalf("the finding names %q, want the pgBackRest source", subject)
+		}
+	}
+	// The sound source still carries the group's recovery point, so freshness
+	// is not dragged down with integrity.
+	if readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatal("an unverified copy stopped being a recovery point")
+	}
+}
+
+// A finding whose code is not in the table is a bug: the table is what the
+// docs page and the console render from, and a code nothing defines carries no
+// verdict, no basis and no next step.
+func TestReadinessEveryCodeAFindingCarriesResolvesInTheRules(t *testing.T) {
+	for _, in := range readinessMutations(healthyReadiness()) {
+		result := EvaluateReadiness(in.input)
+		for _, finding := range readinessFindings(result) {
+			rule, ok := ReadinessRuleFor(finding.Code)
+			if !ok {
+				t.Fatalf("%s: finding %q is in no rule of the table", in.name, finding.Code)
+			}
+			if rule.Item != finding.Item || rule.Verdict != finding.Verdict {
+				t.Fatalf("%s: finding %q is %s/%s and its rule is %s/%s",
+					in.name, finding.Code, finding.Item, finding.Verdict, rule.Item, rule.Verdict)
+			}
+			if finding.Reason == "" || finding.NextStep == "" {
+				t.Fatalf("%s: finding %q has no reason or no next step", in.name, finding.Code)
+			}
+			if len(finding.Basis) == 0 {
+				t.Fatalf("%s: finding %q carries no basis at all", in.name, finding.Code)
+			}
+			if len(finding.Evidence) == 0 {
+				t.Fatalf("%s: finding %q carries nothing it was read from", in.name, finding.Code)
+			}
+		}
+	}
+}
+
+// The API shows a reader the group's real verdict and removes the findings
+// about nodes they may not see, so every finding has to say which nodes it is
+// about in a field rather than in its prose.
+func TestReadinessEveryFindingNamesTheNodeItIsAbout(t *testing.T) {
+	names := map[string]string{"r1n10": readyPrimary, "r1n20": readyBackup}
+	for _, in := range readinessMutations(healthyReadiness()) {
+		for _, finding := range readinessFindings(EvaluateReadiness(in.input)) {
+			for name, id := range names {
+				if !strings.Contains(finding.Subject, name) && !strings.Contains(finding.Reason, name) {
+					continue
+				}
+				carried := false
+				for _, evidence := range finding.Evidence {
+					if evidence.NodeID == id {
+						carried = true
+					}
+				}
+				if !carried {
+					t.Fatalf("%s: finding %q names %s and carries no evidence from it: %+v",
+						in.name, finding.Code, name, finding.Evidence)
+				}
+			}
+		}
+	}
+}
+
+// Every rule fires on an event that asks its item. A location rule under data
+// damage would be a row nothing can ever read.
+func TestReadinessEveryRuleFiresOnAnEventThatJudgesItsItem(t *testing.T) {
+	for _, rule := range ReadinessRules {
+		events := rule.Events
+		if len(events) == 0 {
+			events = RecoveryEvents
+		}
+		for _, event := range events {
+			items, ok := EventItems[event]
+			if !ok {
+				t.Fatalf("rule %s fires on %q, which is no recovery event", rule.Code, event)
+			}
+			found := false
+			for _, item := range items {
+				if item == rule.Item {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("rule %s is a %s rule and fires on %s, which does not judge %s",
+					rule.Code, rule.Item, event, rule.Item)
+			}
+		}
+		if !rule.Verdict.Valid() || rule.Verdict == ReadinessReady {
+			t.Fatalf("rule %s carries verdict %q: a rule that fires is never ready", rule.Code, rule.Verdict)
+		}
+		if rule.Summary == "" || rule.NextStep == "" {
+			t.Fatalf("rule %s has no summary or no next step", rule.Code)
+		}
+	}
+}
+
+// A rule has to say what it rests on whichever profile the group chose, or a
+// customer on one profile reads a verdict with nothing behind it. Where that
+// is this product's own rule it says so, and is never dressed as a standard.
+func TestReadinessEveryRuleKeepsABasisForEveryProfile(t *testing.T) {
+	for _, rule := range ReadinessRules {
+		if len(rule.Basis) == 0 {
+			t.Fatalf("rule %s rests on nothing at all", rule.Code)
+		}
+		for _, id := range ProfileIDs() {
+			kept := 0
+			for _, basis := range rule.Basis {
+				if len(basis.Profiles) == 0 {
+					kept++
+					continue
+				}
+				for _, allowed := range basis.Profiles {
+					if allowed == id {
+						kept++
+					}
+				}
+			}
+			if kept == 0 {
+				t.Fatalf("rule %s rests on nothing a %s group may be shown", rule.Code, id)
+			}
+		}
+		for _, basis := range rule.Basis {
+			if basis.ProductRule() != (basis.Document == "") {
+				t.Fatalf("rule %s has a basis that is unclear about whether it is this product's own", rule.Code)
+			}
+			if basis.Document == "" && basis.Article != "" {
+				t.Fatalf("rule %s cites an article of no document: %q", rule.Code, basis.Article)
+			}
+		}
+	}
+}
+
+// The Korean finance articles bind banks and nobody else, so a group on
+// another profile is never shown one.
+func TestReadinessAFinanceArticleIsNeverShownToAnotherProfilesGroup(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.ProfileID = ProfileGeneral
+	in.Group.ProfileVersion = 1
+	in.Group.Tier = "a2"
+	in.Group.CoreBusinessFunction = false
+	in.Profile, _ = Profile(ProfileGeneral, 1)
+	in.Group.Sources = nil
+
+	for _, finding := range readinessFindings(EvaluateReadiness(in)) {
+		for _, basis := range finding.Basis {
+			if strings.Contains(basis.Document, "전자금융감독규정") {
+				t.Fatalf("finding %q cites %s to a public-sector group", finding.Code, basis.Article)
+			}
+		}
+	}
+
+	// And the finance profile's own group is shown them.
+	cited := false
+	for _, finding := range readinessFindings(EvaluateReadiness(healthyReadiness())) {
+		for _, basis := range finding.Basis {
+			if strings.Contains(basis.Document, "전자금융감독규정") {
+				cited = true
+			}
+		}
+	}
+	if !cited {
+		t.Fatal("a finance group was shown no article of its own regulation")
+	}
+}
+
+// No freshness rule may cite the finance regulation: it names no recovery
+// point anywhere, and quoting an obligation that does not exist is the same
+// kind of lie as a false ready.
+func TestReadinessNoFreshnessRuleCitesTheFinanceRegulationForARecoveryPoint(t *testing.T) {
+	for _, rule := range ReadinessRules {
+		if rule.Item != ItemFreshness {
+			continue
+		}
+		for _, basis := range rule.Basis {
+			if strings.Contains(basis.Document, "전자금융감독규정") {
+				t.Fatalf("freshness rule %s cites %s of a regulation that names no recovery point",
+					rule.Code, basis.Article)
+			}
+		}
+	}
+}
+
+// A question nobody runs is listed on every group and never counted as
+// passed. A check that reads as a pass is the one thing this product must
+// never do.
+func TestReadinessTheNotCheckedListIsNeverCountedAsPassed(t *testing.T) {
+	result := EvaluateReadiness(healthyReadiness())
+	want := []string{
+		"unchecked.capacity", "unchecked.config-drift", "unchecked.deletion-protection",
+		"unchecked.encryption-keys", "unchecked.failover-path",
+	}
+	codes := []string{}
+	for _, unchecked := range result.NotChecked {
+		if unchecked.Text == "" {
+			t.Fatalf("%s says nothing about what is not checked", unchecked.Code)
+		}
+		codes = append(codes, unchecked.Code)
+	}
+	sort.Strings(codes)
+	if strings.Join(codes, ",") != strings.Join(want, ",") {
+		t.Fatalf("the not-checked list is %v, want %v", codes, want)
+	}
+	for _, finding := range readinessFindings(result) {
+		if strings.HasPrefix(finding.Code, "unchecked.") {
+			t.Fatalf("%s was reported as a finding, which would read as a check that ran", finding.Code)
+		}
+	}
+	if result.Verdict == ReadinessReady {
+		t.Fatal("a group with five unanswered questions reads ready")
+	}
+}
+
+// The order of the verdicts is this product's own, and everything above rests
+// on it.
+func TestReadinessTheWorseOfTwoVerdictsIsTheWorseOne(t *testing.T) {
+	for index, verdict := range ReadinessVerdicts {
+		if verdict.Rank() != index {
+			t.Fatalf("%s ranks %d, want %d", verdict, verdict.Rank(), index)
+		}
+		if !verdict.Valid() {
+			t.Fatalf("%s is not a verdict", verdict)
+		}
+	}
+	if ReadinessVerdicts[0] != ReadinessNotRecoverable || ReadinessVerdicts[len(ReadinessVerdicts)-1] != ReadinessReady {
+		t.Fatalf("the verdicts run %v, want the worst first and ready last", ReadinessVerdicts)
+	}
+	if WorseOf(ReadinessReady, ReadinessUnknown) != ReadinessUnknown {
+		t.Fatal("ready beat unknown")
+	}
+	if WorseOf(ReadinessUnknown, ReadinessNeedsWork) != ReadinessUnknown {
+		t.Fatal("a question this product cannot answer read better than work somebody has to do")
+	}
+	if WorseOf(ReadinessNotRecoverable, ReadinessUnknown) != ReadinessNotRecoverable {
+		t.Fatal("unknown beat not-recoverable")
+	}
+	if ReadinessVerdict("invented").Valid() {
+		t.Fatal("a verdict nothing defines is valid")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// The property this whole engine exists to have.
+// ---------------------------------------------------------------------------
+
+type readinessMutation struct {
+	name  string
+	input ReadinessInput
+}
+
+// readinessMutations is the healthy input with one thing taken away or aged,
+// once for each thing. Each is a real way evidence goes missing at a site.
+func readinessMutations(healthy ReadinessInput) []readinessMutation {
+	mutations := []readinessMutation{{name: "nothing changed", input: healthy}}
+	add := func(name string, change func(in *ReadinessInput)) {
+		in := healthyReadiness()
+		change(&in)
+		mutations = append(mutations, readinessMutation{name: name, input: in})
+	}
+	withBackup := func(in *ReadinessInput, change func(report *StoredProtectionReport)) {
+		report := readyBackupReport(in.Now)
+		change(report)
+		in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	}
+	withPrimary := func(in *ReadinessInput, change func(report *StoredProtectionReport)) {
+		report := readyPrimaryReport(in.Now)
+		change(report)
+		in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	}
+
+	add("drop a copy", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) { report.Report.Backups[0].Copies = nil })
+	})
+	add("drop a source", func(in *ReadinessInput) {
+		in.Group.Sources = in.Group.Sources[:1]
+	})
+	add("drop every source", func(in *ReadinessInput) { in.Group.Sources = nil })
+	add("drop a replica", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) { report.Report.Databases = nil })
+	})
+	add("age the report past the limit", func(in *ReadinessInput) {
+		withPrimary(in, func(report *StoredProtectionReport) {
+			report.ObservedAt = in.Now.Add(-ReadinessEvidenceMaxAge - time.Minute)
+			report.Report.ObservedAt = report.ObservedAt
+		})
+	})
+	add("take the node offline", func(in *ReadinessInput) {
+		evidence := in.Evidence[readyPrimary]
+		evidence.Online = false
+		in.Evidence[readyPrimary] = evidence
+	})
+	add("blank a location", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Location = ProtectionLocation{}
+		})
+	})
+	add("blank a verification", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Verification = nil
+		})
+	})
+	add("zero a size", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].SizeBytes = bytesOf(0)
+		})
+	})
+	add("disconnect the upstream", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Databases[0].Cluster.Standby.Upstream.Connected = false
+		})
+	})
+	add("turn archiving off", func(in *ReadinessInput) {
+		withPrimary(in, func(report *StoredProtectionReport) {
+			report.Report.Databases[0].Cluster.Primary.Archive = ProtectionArchive{Mode: "off"}
+		})
+	})
+	add("unset the recovery point objective", func(in *ReadinessInput) { in.Group.RPOMinutes = nil })
+	add("forget the profile version", func(in *ReadinessInput) {
+		in.ProfileKnown = false
+		in.Profile = CriteriaProfile{}
+	})
+	add("lose the service list", func(in *ReadinessInput) {
+		node := in.Nodes[readyPrimary]
+		node.ServicesReadable = false
+		in.Nodes[readyPrimary] = node
+	})
+	add("lose the declaration", func(in *ReadinessInput) {
+		withPrimary(in, func(report *StoredProtectionReport) { report.Report.Declaration.State = "missing" })
+	})
+	add("fail the copy", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Result = "failed"
+		})
+	})
+	add("undate the copy", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].FinishedAt = nil
+		})
+	})
+	add("age the copy past the objective", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].FinishedAt = timeOf(in.Now.Add(-10 * time.Hour))
+		})
+	})
+	add("change the standby's identity", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Databases[0].Cluster.SystemIdentifier = "7180000000000000999"
+		})
+	})
+	add("make the source unreadable", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].State = ProtectionUnreadable
+			report.Report.Backups[0].Reason = "no-permission"
+			report.Report.Backups[0].Copies = nil
+		})
+	})
+	add("forget the member", func(in *ReadinessInput) {
+		delete(in.Services, ProtectionMemberKey(readyPrimary, readyService))
+	})
+	return mutations
+}
+
+// Taking evidence away never improves an answer. This is the property the
+// whole engine exists to have: if it can be broken, some arrangement of
+// missing evidence reads better than the truth, and a false "ready" is the
+// worst thing this product can do.
+func TestReadinessTakingEvidenceAwayNeverImprovesAVerdict(t *testing.T) {
+	healthy := EvaluateReadiness(healthyReadiness())
+	for _, mutation := range readinessMutations(healthyReadiness()) {
+		if mutation.name == "nothing changed" {
+			continue
+		}
+		after := EvaluateReadiness(mutation.input)
+		if after.Verdict.Rank() > healthy.Verdict.Rank() {
+			t.Fatalf("%s improved the group from %s to %s",
+				mutation.name, healthy.Verdict, after.Verdict)
+		}
+		if WorseOf(healthy.Verdict, after.Verdict) != after.Verdict {
+			t.Fatalf("%s left the group at %s, which is better than %s",
+				mutation.name, after.Verdict, healthy.Verdict)
+		}
+		for _, event := range RecoveryEvents {
+			before := readinessEventOf(t, healthy, event)
+			now := readinessEventOf(t, after, event)
+			if now.Verdict.Rank() > before.Verdict.Rank() {
+				t.Fatalf("%s improved %s from %s to %s",
+					mutation.name, event, before.Verdict, now.Verdict)
+			}
+			for _, item := range before.Items {
+				found, ok := now.Item(item.Item)
+				if !ok {
+					t.Fatalf("%s: %s lost its %s item altogether", mutation.name, event, item.Item)
+				}
+				if found.Verdict.Rank() > item.Verdict.Rank() {
+					t.Fatalf("%s improved %s/%s from %s to %s",
+						mutation.name, event, item.Item, item.Verdict, found.Verdict)
+				}
+			}
+		}
+		if after.Verdict == ReadinessReady {
+			t.Fatalf("%s reads ready", mutation.name)
+		}
+	}
+}
+
+// The answer is the same every time it is asked of the same evidence. The
+// store writes a change row when the signature moves, so an answer that
+// shuffled would read as a group whose readiness changed every minute.
+func TestReadinessTheSameEvidenceIsJudgedTheSameWayTwice(t *testing.T) {
+	for _, mutation := range readinessMutations(healthyReadiness()) {
+		first := readinessCodes(EvaluateReadiness(mutation.input))
+		for attempt := 0; attempt < 3; attempt++ {
+			if again := readinessCodes(EvaluateReadiness(mutation.input)); strings.Join(again, "\n") != strings.Join(first, "\n") {
+				t.Fatalf("%s was judged differently on attempt %d:\n%s\n---\n%s",
+					mutation.name, attempt+2, strings.Join(first, "\n"), strings.Join(again, "\n"))
+			}
+		}
+	}
+}
+
+// Every event is judged, over its own items, in the order the console shows
+// them. A group whose answer is missing an event would read as an event
+// nothing is wrong with.
+func TestReadinessEveryEventIsJudgedOverItsOwnItems(t *testing.T) {
+	result := EvaluateReadiness(healthyReadiness())
+	if len(result.Events) != len(RecoveryEvents) {
+		t.Fatalf("the answer carries %v, want every recovery event", readinessEventNames(result))
+	}
+	for index, event := range RecoveryEvents {
+		if result.Events[index].Event != event {
+			t.Fatalf("event %d is %s, want %s", index, result.Events[index].Event, event)
+		}
+		items := EventItems[event]
+		if len(result.Events[index].Items) != len(items) {
+			t.Fatalf("%s is judged on %d items, want %d", event, len(result.Events[index].Items), len(items))
+		}
+		for position, item := range items {
+			if result.Events[index].Items[position].Item != item {
+				t.Fatalf("%s item %d is %s, want %s", event, position,
+					result.Events[index].Items[position].Item, item)
+			}
+		}
+	}
+	if result.GroupID != readyGroupID || result.GroupName != "Core banking" {
+		t.Fatalf("the answer is about %q/%q, want the group it judged", result.GroupID, result.GroupName)
+	}
+	if !result.EvaluatedAt.Equal(readinessNow()) {
+		t.Fatalf("the answer is dated %s, want the clock it was given", result.EvaluatedAt)
+	}
+	// The evaluator leaves since and the signature to the store.
+	if !result.Since.IsZero() || result.Signature != "" {
+		t.Fatal("the evaluator filled in a field the store owns")
+	}
+}
+
+// A group with no members at all is not a group with nothing wrong with it.
+func TestReadinessAGroupWithNoMembersIsStillFenced(t *testing.T) {
+	in := healthyReadiness()
+	in.Members = nil
+
+	result := EvaluateReadiness(in)
+	if result.Verdict == ReadinessReady {
+		t.Fatal("a group with no members reads ready")
+	}
+	if !readinessHas(result, EventServerFailure, "restore-test.not-recorded") {
+		t.Fatal("the fence does not apply to a group with no members")
+	}
+}
