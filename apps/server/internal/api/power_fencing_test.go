@@ -185,7 +185,7 @@ func TestAControllerThatAcceptsAndDoesNothingIsNotAFence(t *testing.T) {
 	if attempt.Outcome != domain.FenceUnknown {
 		t.Fatalf("outcome = %s, want %s; proven %v", attempt.Outcome, domain.FenceUnknown, attempt.Proven)
 	}
-	if !mentionsAny(attempt.Unproven, "still on") {
+	if !mentionsAny(attempt.Unproven, "reports the server is On") {
 		t.Fatalf("unproven = %v", attempt.Unproven)
 	}
 }
@@ -834,7 +834,13 @@ func TestAControllerThatCutsThePowerAndThenMisreportsItIsNotAFence(t *testing.T)
 	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
 		t.Fatalf("the controller was asked for %v, want one ForceOff", resets)
 	}
-	if !mentionsAny(attempt.Unproven, "still on") {
+	if !mentionsAny(attempt.Unproven, "reports the server is On") {
 		t.Fatalf("unproven = %v; it does not say what the readings said", attempt.Unproven)
+	}
+	// And it does not say the machine is running. In this very shape the cut
+	// was carried out and the host really is off: only the controller's report
+	// is wrong, and a fence reads nothing but the controller.
+	if mentionsAny(attempt.Unproven, "the server is running") {
+		t.Fatalf("unproven = %v; it states a condition of the machine", attempt.Unproven)
 	}
 }

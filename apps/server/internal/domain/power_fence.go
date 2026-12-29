@@ -426,6 +426,12 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 		return verdict
 	}
 
+	// Every line below says what the controller reported, never what the
+	// machine is doing. Nothing in a fence reads the machine, so a line of this
+	// record that states the server's condition as a fact is a line this
+	// product cannot stand behind: one said "it is still on. It took the
+	// request and the server is running", which in a run where the cut was
+	// carried out and the controller misreported it was simply false.
 	off := 0
 	for index, read := range observation.Reads {
 		switch {
@@ -437,7 +443,7 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 				index+1, plainError(read.Error)))
 		default:
 			verdict.Unproven = append(verdict.Unproven, fmt.Sprintf(
-				"reading %d: the controller reports the server is %s, so it is still on. It took the request and the server is running",
+				"reading %d: the controller reports the server is %s. It took the request and is still not reporting the power off",
 				index+1, read.State))
 		}
 	}

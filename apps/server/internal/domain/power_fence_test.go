@@ -120,8 +120,15 @@ func TestAControllerThatSaysOnAfterTheOffIsUnknown(t *testing.T) {
 		}
 	}
 	verdict := FenceVerdict(fenceObservation(offReads(PowerOn, PowerOn)))
-	if !mentions(verdict.Unproven, "still on") {
-		t.Fatalf("unproven = %v; it does not say the controller reports the server still on", verdict.Unproven)
+	if !mentions(verdict.Unproven, "reports the server is On") {
+		t.Fatalf("unproven = %v; it does not say what the controller reported", verdict.Unproven)
+	}
+	// And it says it as the controller's report, not as the server's condition.
+	// Nothing in a fence reads the machine: this line used to end "it is still
+	// on. It took the request and the server is running", which in a run where
+	// the cut was carried out and the controller misreported it was false.
+	if mentions(verdict.Unproven, "the server is running") {
+		t.Fatalf("unproven = %v; it states the machine's condition, which no fence can read", verdict.Unproven)
 	}
 }
 
