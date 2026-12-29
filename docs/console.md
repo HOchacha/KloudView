@@ -175,9 +175,9 @@ somebody who may decide which server gets switched off — and says plainly that
 can add themselves, through a team or any other way, so that "add yourself and declare
 alone" has no first step.
 
-The row carries two more buttons, each opening the one group in front of the reader
-rather than loading every group's plan on every refresh: **Traffic switch** and
-**Service checks**.
+The row carries three more buttons, each opening the one group in front of the reader
+rather than loading every group's plan on every refresh: **Failover plan**, **Traffic
+switch** and **Service checks**.
 
 **Traffic switch** (트래픽 전환) — **Where this group's traffic goes**
 (`protection-groups:read`) is the one request and the one DNS update an operator wrote
@@ -305,6 +305,99 @@ credential with no password at all and let the database decide by its own host-b
 rules.
 
 See [the API reference](api.md) for both features' request shapes and refusal codes.
+
+**Failover plan** (페일오버 계획) — a page and not a dialog, at
+`/failover-plan/{groupId}`, because it is read in full, it is printed, and a dialog a
+stray Escape closes is the wrong place for the one procedure nobody may half-read. It
+is the screen somebody reads at three in the morning, under more pressure than they
+have ever been under at work, and every rule below follows from that. See [failing a
+protection group over](dr-failover.md) for the procedure itself, what each step does
+and why the order cannot change; this section is only what the console shows.
+
+**There is one next step.** At every moment the page's first card says the single
+thing to do now, with at most one button under it — never a list of options ranked by
+likelihood. The whole of that decision is one ordered table in `dr-failover.js`, so
+the page cannot grow a second opinion about what to do: the first rule that matches is
+the answer, and the last matches everything. In order, the step is to close the fence
+gap, to move the group another group depends on, to close the first blocking gap, to
+declare, to approve, to wait for the second person, to start, to read the run, or to
+read why it cannot be started. The rest of the page is the full picture under it —
+every gap, every step, everything the loss figure does not cover — and is plainly not
+the instruction.
+
+**A group that cannot be fenced is given no plan at all**, and says why in the
+server's own words: not an empty procedure, not a disabled button, nothing. A plan
+that fenced nothing would promote behind a server that is still writing, and the page
+says that too. Its gaps still carry what would close them, and the by-hand copy still
+downloads, because a group with no plan is exactly the group somebody needs the reason
+for on paper.
+
+**The step there is no way back from is marked before anybody could run it, never
+after.** The marker is drawn on the procedure as it is read, with its own border shape
+in mono, and the warning sits ahead of that step in the page rather than beside or
+after it: a reader who has met the warning has not yet read the step it is about. It
+is on the start confirmation as well, which is the last screen before anything runs.
+Past the promote the word is **failback**, never undo and never roll back: there is no
+demote in this product, and demoting a cluster that has accepted writes is a second
+decision with its own data loss rather than an undo of the first.
+
+**Proven, attested and not known are three answers and they stay three.** Each carries
+its own word, its own bracketed marker, its own border shape and its own glyph, the
+colour last and never alone, exactly as the fencing screens draw them. *Not known*
+never reads as fine and never reads as down: a step that was sent and never answered
+looks exactly like one that was never sent. The legend is on the page rather than in
+this document, because the person reading it is reading it during an outage and a page
+that can be printed has to carry the key to its own markers.
+
+**Declaring** (`protection-groups:declare`) asks what has happened from a closed list,
+what you saw, why you are declaring it, and whether this is a drill. Both free-text
+fields are required: a declaration with no words is a button press. **Approving**
+(`protection-groups:approve-declaration`) is a second grant because the whole of this
+step is that one account cannot be both people. It shows how much would be lost as a
+figure and makes the approver name it — two radios, neither pre-selected, one for the
+figure and one for "it cannot be known" — and the console fills in neither behind
+them. The server checks the figure that comes back against what the page showed and
+refuses an approval that no longer matches, so an approval is only an approval of a
+loss the approver actually read. **Withdrawing** (`protection-groups:declare`, the
+declarer's own grant) is offered while the server says it may be, which is until the
+first change is made to a host; after that there is nothing to withdraw.
+
+**Starting is gated on the plan's own `mayStart`, which is not the same as holding one
+grant.** The start needs `runbook-runs:create` on the group and on every node the plan
+touches, plus the grant for every server step the procedure carries — the power fence,
+the traffic switch — and no reader can work that set out from the outside. So the
+server answers it on the plan, having asked every question the start itself asks, and
+where the answer is no the card shows the server's one sentence in place of the button.
+A reader who cannot start it is told what is in the way and therefore who to go and
+find, rather than being shown nothing or a button that fails when it is pressed. The
+start also sends back the `planFingerprint` the plan route gave it, so a procedure that
+has moved since it was read is refused rather than run; that refusal reaches the person
+in full, because the page can go stale between the read and the press.
+
+**A drill says DRILL and a real one says REAL**, on every screen, in every message and
+on every record, in the server's own word and never one the console spells. The word
+is in the banner above every screen that has a declaration behind it, on the approval,
+on the withdrawal, on the start confirmation, on the running failover, in the by-hand
+download and in its filename. The two never share a word, a border shape, a tone or a
+sentence, and a declaration whose word did not arrive is drawn as neither rather than
+guessed at. The word itself is the same in both languages: translating it would put a
+second answer under the one thing nobody may have two answers about.
+
+**Download the by-hand steps** (`protection-groups:read`) is the plan as numbered
+instructions somebody can follow with no KloudView at all, because KloudView may be on
+the site that was lost. Every line is the server's, unchanged — the console adds
+nothing and rewrites nothing, since a paper copy that disagreed with the screen, in
+either direction, would be worse than no paper copy. It is written from what is already
+on screen rather than asked of the server, so it is a download somebody still gets on
+the night they need it. The drill word in the filename and the word on the first line
+come from one field and cannot drift apart.
+
+**While it runs**, the same page shows the step in front of the person, what it has
+established in those three words, where the group is if it stops there, and what is
+safe and unsafe from that state — the ordinary case being that a recovery stops half
+way through, not that it runs to the end. The no-undo marking is the one the plan
+carried, because it is the same fact and a reader who learnt it there has learnt it
+here.
 
 **Power fencing** (전원 차단 제어) — the last page under *Infrastructure*: each server's
 management controller, what reading or cutting its power proved, and what two people's

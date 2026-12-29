@@ -47,6 +47,7 @@ const FILES = [
   "power-fencing.js",
   "traffic-switch.js",
   "service-checks.js",
+  "dr-failover.js",
 ];
 
 export const readSources = () =>
