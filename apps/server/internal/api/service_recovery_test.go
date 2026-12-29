@@ -775,3 +775,54 @@ func TestACapturedLogIsMaskedForAReaderWithoutTheRawGrant(t *testing.T) {
 		t.Errorf("a reader with the raw grant lost the value: %s", raw)
 	}
 }
+
+// Scope asked that each built-in be "an ordinary engine runbook an operator can
+// read in full before approving, copy and adapt". Copying means storing it as a
+// runbook of their own, and every built-in captures the service's logs before it
+// touches anything, so this is what decides whether the copy is possible at all.
+//
+// The three operations a stored action step allowed are the ones a runbook has
+// had since before the engine existed, when logs.capture was not a step
+// anybody could write. It is a read, not a change: it alters nothing on the
+// node, every parameter it takes is a closed vocabulary or a bounded number,
+// the agent reads only the fixed sources in its own allow list, and its output
+// is masked on the way out for a reader without the raw grant. A stored
+// runbook may already hold service.restart, which is strictly more than this.
+// Allowing a restart while refusing a read was backwards.
+func TestEveryBuiltinCanBeStoredAsARunbookOfYourOwn(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	for _, id := range domain.BuiltinRunbooks() {
+		runbook, err := domain.BuiltinRunbook(id, domain.BuiltinInput{Service: "nginx.service", Now: now})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		// Stored as a copy is stored at the risk the built-in declares, which
+		// is what a restart step needs to be allowed at all.
+		for index, step := range runbook.Steps {
+			if err := validateRunbookStep(runbook, step); err != nil {
+				t.Errorf("%s step %d (%s) cannot be stored: %v", id, index, step.Name, err)
+			}
+		}
+	}
+}
+
+// The copy goes through the route, not only the validator, because that is what
+// the console's button posts to.
+func TestARecoveryProcedureCopiedToARunbookIsAccepted(t *testing.T) {
+	f := newEngineFixture(t)
+	runbook, err := domain.BuiltinRunbook(domain.BuiltinServiceRestart,
+		domain.BuiltinInput{Service: "nginx.service", Now: time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"name": "Recover nginx, adapted", "risk": runbook.Risk, "steps": runbook.Steps,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "", string(body)))
+	if code != http.StatusCreated {
+		t.Fatalf("copying a recovery procedure -> %d: %s", code, raw)
+	}
+}

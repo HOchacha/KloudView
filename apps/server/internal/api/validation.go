@@ -893,7 +893,20 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 	}
 	switch kind {
 	case domain.RunStepAction:
-		if step.Operation != "inventory.refresh" && step.Operation != "service.status" && step.Operation != "service.restart" {
+		// logs.capture joins the three a runbook has always allowed. Those
+		// three date from before the engine, when a log capture was not a step
+		// anybody could write, and the omission stopped an operator copying
+		// any built-in recovery procedure as one of their own: every one of
+		// them captures the service's logs before it touches anything.
+		//
+		// It is a read. It changes nothing on the node, every parameter it
+		// takes is a closed vocabulary or a bounded number, the agent reads
+		// only the fixed sources in its own allow list, and the captured text
+		// is masked on the way out for a reader without the raw grant. A
+		// stored runbook may already hold service.restart, so allowing the
+		// restart while refusing the read was backwards.
+		if step.Operation != "inventory.refresh" && step.Operation != "service.status" &&
+			step.Operation != "service.restart" && step.Operation != "logs.capture" {
 			return fmt.Errorf("unsupported operation")
 		}
 		if step.Operation == "service.restart" && runbook.Risk != "high" {
