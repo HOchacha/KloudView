@@ -128,6 +128,9 @@ func main() {
 	outbox := spool.NewOutbox(openSpool(cfg), func(request spool.Request) error { return api.Send(agentID, request) }, client.Retryable)
 	lastInventory := time.Now()
 	lastLogReport := time.Now()
+	// Zero, so the first round asks: what a host allows is the one thing an
+	// operator wants to see as soon as the agent is up.
+	var lastDeclaration time.Time
 	metricReady := false
 	// factsToken is the server's clock as of this agent's last heartbeat. What
 	// the agent collects while holding it was collected after the server
@@ -255,6 +258,13 @@ func main() {
 				}
 			}
 		}
+		// What this host's privileged helper says it allows, so a failover plan
+		// can tell an operator before the night it matters that the promote it
+		// would send will be refused here.
+		if helper != nil && time.Since(lastDeclaration) >= declarationInterval {
+			lastDeclaration = time.Now()
+			reportDeclaration(ctx, api, helper, agentID, nodeID)
+		}
 		if pings.Changed() || time.Since(lastInventory) >= 5*time.Minute {
 			// The token is read before the host is, so what is collected was
 			// collected after the server minted it.
@@ -273,6 +283,50 @@ func main() {
 		case <-ticker.C:
 		}
 	}
+}
+
+// declarationInterval is how often the agent asks the actuator what its
+// declaration allows, and declarationTimeout how long it waits for the answer.
+//
+// The interval is longer than the actuator's own fifteen-minute idle exit on
+// purpose. The helper is socket-activated and stops when nothing has asked it
+// for anything, so a poll inside that window would keep a privileged process up
+// on every host for good; at this cadence it comes up, answers, and goes back
+// to sleep. What is being read changes when somebody edits a root-owned file,
+// so a plan is out of date by at most this long, and an operator who has just
+// written the file reads `actuator check` on the host for the answer now.
+//
+// The timeout is far shorter than the client's own, because this read happens
+// on the loop that sends the heartbeat: a helper that has wedged must cost a
+// round, not the minutes that decide whether this node still looks alive.
+const (
+	declarationInterval = 30 * time.Minute
+	declarationTimeout  = 30 * time.Second
+)
+
+// reportDeclaration asks this host's helper what its declaration allows and
+// tells the server.
+//
+// A helper that did not answer is reported as nothing at all. The server then
+// says nobody has said what this host allows, which is true, rather than that
+// this host allows nothing, which would send an operator to rewrite a file that
+// may be perfectly right. The two are not the same problem and do not have the
+// same fix: one is a helper to reinstall, the other a declaration to write.
+func reportDeclaration(ctx context.Context, api *client.Client, helper *actuator.Client, agentID, nodeID string) {
+	ctx, cancel := context.WithTimeout(ctx, declarationTimeout)
+	defer cancel()
+	declared, err := helper.Declaration(ctx)
+	if err != nil {
+		slog.Warn("this host's actuator did not say what it allows; the server is told nothing about this host rather than that it allows nothing",
+			"error", err)
+		return
+	}
+	if err := api.ActuatorDeclaration(agentID, nodeID, declared, time.Now().UTC()); err != nil {
+		slog.Warn("actuator declaration report failed", "error", err)
+		return
+	}
+	slog.Info("actuator declaration reported", "state", declared.State, "digest", declared.Digest,
+		"services", len(declared.Services), "clusters", len(declared.Clusters), "addresses", len(declared.Addresses))
 }
 
 // collectInventory is the host's inventory with what the server's config

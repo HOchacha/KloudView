@@ -1,0 +1,237 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+)
+
+// The record of one failover: one page, and one download.
+//
+// Both come from the same reading, so the page somebody signs and the document
+// they send an examiner cannot say different things. The download is plain
+// text rather than a PDF on purpose: it has to be readable on a laptop at a
+// recovery site with nothing installed on it, and a format this product
+// generates itself is a format nobody has to trust a library for.
+
+func (s *Server) getFailoverRecord(w http.ResponseWriter, r *http.Request) {
+	record, _, ok := s.loadFailoverRecord(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, record)
+}
+
+func (s *Server) downloadFailoverRecord(w http.ResponseWriter, r *http.Request) {
+	record, run, ok := s.loadFailoverRecord(w, r)
+	if !ok {
+		return
+	}
+	body := failoverRecordText(record)
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	// The run id and the drill marking are both in the file name, so a folder
+	// of these cannot have a drill filed as the real thing.
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q",
+		fmt.Sprintf("kloudview-failover-%s-%s.txt", strings.ToLower(record.DrillWords), run.ID)))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
+}
+
+// loadFailoverRecord reads one run's record, after the permission checks a run
+// and its group both need.
+func (s *Server) loadFailoverRecord(w http.ResponseWriter, r *http.Request) (domain.FailoverRecord, domain.RunbookRun, bool) {
+	if s.runsUnavailable(w) {
+		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+	}
+	run, found, err := s.runs.Run(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "store_error", "the run could not be read")
+		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "run not found")
+		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+	}
+	if !s.authorizeAllTargets(r, "runbook-runs", "read", run.TargetIDs) {
+		writeError(w, http.StatusForbidden, "access_denied", "target resource scope is not assigned")
+		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+	}
+	if run.GroupID == "" {
+		writeError(w, http.StatusBadRequest, "not_a_failover",
+			"this run is not a group's failover, so there is no failover record of it. Read the run itself")
+		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+	}
+	group, inStore := s.store.ProtectionGroup(run.GroupID)
+	if inStore && !s.authorizeConfiguredScope(r, protectionGroupResource, "read", "", group.Tags) {
+		writeError(w, http.StatusForbidden, "access_denied", "protection group scope is not assigned")
+		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+	}
+	input := domain.RecordInput{
+		Run: run, Group: group, Kind: failoverKindOf(run), NodeNames: map[string]string{},
+		Now: time.Now().UTC(),
+	}
+	for _, node := range run.TargetIDs {
+		if resource, ok := s.store.Resource(node); ok {
+			input.NodeNames[node] = resource.DisplayName()
+		}
+	}
+	input.Profile, input.ProfileKnown = domain.Profile(group.ProfileID, group.ProfileVersion)
+	if s.declarations != nil && run.DeclarationID != "" {
+		if declaration, ok, err := s.declarations.Declaration(r.Context(), run.DeclarationID); err == nil && ok {
+			input.Declaration = &declaration
+		}
+	}
+	return domain.BuildFailoverRecord(input), run, true
+}
+
+// failoverKindOf is which of the three a run was, read from its own procedure
+// name. The kind is not stored on the run: a run carries the procedure it
+// carried out, and the name of that procedure is what a person sees.
+func failoverKindOf(run domain.RunbookRun) string {
+	switch {
+	case strings.HasPrefix(run.RunbookName, "Planned switch"):
+		return domain.PlanPlannedSwitch
+	case strings.HasPrefix(run.RunbookName, "Failback"):
+		return domain.PlanFailback
+	default:
+		return domain.PlanFailover
+	}
+}
+
+// failoverRecordText is the download. Plain text, in the order somebody reads
+// it: what this was, who decided, how long it took, which servers were stopped
+// and how, what was lost, every step, and last -- deliberately last, because it
+// is what a reader should leave with -- everything this record cannot say.
+func failoverRecordText(record domain.FailoverRecord) string {
+	var out strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&out, format+"\n", args...) }
+	line("KLOUDVIEW FAILOVER RECORD -- %s", record.DrillWords)
+	line("=========================================================================")
+	line("Group:        %s (%s)", record.GroupName, record.GroupID)
+	line("Procedure:    %s", record.Kind)
+	line("Run:          %s", record.RunID)
+	line("Outcome:      %s", record.Status)
+	line("Generated:    %s", record.GeneratedAt.UTC().Format(time.RFC3339))
+	line("")
+	line("WHO DECIDED THIS")
+	line("-------------------------------------------------------------------------")
+	line("Declared by:  %s", orNobody(record.DeclaredBy))
+	line("  saw:        %s", orNobody(record.Observed))
+	line("  because:    %s", orNobody(record.Why))
+	line("Approved by:  %s", orNobody(record.ApprovedBy))
+	line("  because:    %s", orNobody(record.ApprovalWhy))
+	if record.TwoPeople {
+		line("Two people:   yes")
+	} else {
+		line("Two people:   NO -- read this before anything else on this page")
+	}
+	line("")
+	line("HOW LONG IT TOOK")
+	line("-------------------------------------------------------------------------")
+	line("%s", record.Article)
+	line("  %s", record.ArticleText)
+	line("  %s", record.ArticleEnglish)
+	if record.ArticleNote != "" {
+		line("  NOTE: %s", record.ArticleNote)
+	}
+	line("")
+	line("Declared:     %s", momentWords(record.Timing.DeclaredAt))
+	line("Approved:     %s", momentWords(record.Timing.ApprovedAt))
+	line("Started:      %s", momentWords(record.Timing.StartedAt))
+	line("First fence:  %s", momentWords(record.Timing.FirstFenceAt))
+	line("Promoted:     %s", momentWords(record.Timing.PromotedAt))
+	line("Proven:       %s", momentWords(record.Timing.ProvenAt))
+	line("Measured:     %s", record.Timing.Words)
+	if record.Ceiling != nil {
+		line("Rule:         %s", record.Ceiling.Words)
+	} else {
+		line("Rule:         this group's criteria profile names no limit on the recovery time, so the figure above")
+		line("              is held only against the objective its operator wrote down")
+	}
+	line("")
+	line("WHICH SERVERS COULD HAVE BEEN WRITING, AND HOW EACH WAS STOPPED")
+	line("-------------------------------------------------------------------------")
+	for _, fence := range record.Fences {
+		word := fence.How
+		if word == "" {
+			word = "NOTHING SETTLED IT"
+		}
+		line("%-28s %s", fence.Name, strings.ToUpper(word))
+		line("    %s", fence.Words)
+		if fence.Evidence != "" {
+			line("    evidence: %s", fence.Evidence)
+		}
+	}
+	line("Proven: %d.  Attested (a person's word, not a measurement): %d.", record.Proven, record.Attested)
+	line("")
+	line("WHAT WAS LOST")
+	line("-------------------------------------------------------------------------")
+	line("Shown to the approver: %s", orNobody(record.Loss.Summary))
+	line("Read at the promote:   %s", record.MeasuredLossWords)
+	if record.RPOMinutes != nil {
+		line("Objective:             %d minutes", *record.RPOMinutes)
+	} else {
+		line("Objective:             this group committed to none")
+	}
+	line("")
+	line("EVERY STEP")
+	line("-------------------------------------------------------------------------")
+	for _, step := range record.Steps {
+		took := "--"
+		if step.Seconds != nil {
+			took = fmt.Sprintf("%ds", *step.Seconds)
+		}
+		line("%3d. [%-9s] %-7s %s", step.Index+1, step.Status, took, step.Name)
+		if step.TargetID != "" {
+			line("       on %s", step.TargetID)
+		}
+		if step.Evidence != "" {
+			line("       %s", step.Evidence)
+		}
+		if step.Error != "" {
+			line("       problem: %s", step.Error)
+		}
+		if step.Decision != "" {
+			line("       a person decided: %s", step.Decision)
+		}
+	}
+	line("")
+	if len(record.Obligations) > 0 {
+		line("WHAT THIS COUNTS TOWARDS")
+		line("-------------------------------------------------------------------------")
+		for _, obligation := range record.Obligations {
+			word := "does not count"
+			if obligation.Counts {
+				word = "counts"
+			}
+			line("%s (%s %s): %s", obligation.Code, obligation.Document, obligation.Article, word)
+			line("    %s", obligation.Text)
+			line("    %s", obligation.Reason)
+		}
+		line("")
+	}
+	line("WHAT THIS RECORD CANNOT SAY")
+	line("-------------------------------------------------------------------------")
+	for _, unknown := range record.Unknowns {
+		line("  - %s", unknown)
+	}
+	return out.String()
+}
+
+func orNobody(value string) string {
+	if strings.TrimSpace(value) == "" {
+		return "(nothing recorded)"
+	}
+	return value
+}
+
+func momentWords(at *time.Time) string {
+	if at == nil {
+		return "(never)"
+	}
+	return at.UTC().Format(time.RFC3339)
+}

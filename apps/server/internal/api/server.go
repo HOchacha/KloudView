@@ -27,7 +27,14 @@ import (
 )
 
 type Server struct {
-	store         *store.Memory
+	store *store.Memory
+	// declarations is where disaster declarations are kept. Nil on a server
+	// with no database: a declaration authorises a failover against real hosts
+	// and must outlive a restart.
+	declarations declarationStore
+	// selfSiteID is the site this server itself runs at, where somebody has
+	// said so.
+	selfSiteID    string
 	audit         auditLog
 	access        *access.Engine
 	enrollmentKey string
@@ -58,6 +65,10 @@ type Server struct {
 	// server with no database keeps it in memory, because a report is
 	// telemetry an agent sends every cycle rather than a record someone signs.
 	protection protectionStore
+	// actuatorDeclarations is where what each host's privileged helper allows
+	// is kept. Never nil, for the same reason as protection: a host reports it
+	// on a cycle rather than signing it once.
+	actuatorDeclarations actuatorDeclarationStore
 	// readiness is where each protection group's recovery verdict is kept.
 	// Never nil, for the same reason as protection: the verdict is read again
 	// from the evidence a minute from now.
@@ -257,7 +268,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), actuatorDeclarations: store.NewMemoryActuatorDeclarations(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
@@ -275,6 +286,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerExecutionRoutes(mux)
 	s.registerRunbookRunRoutes(mux)
 	s.registerDRSwitchRoutes(mux)
+	s.registerActuatorRoutes(mux)
+	s.registerDRFailoverRoutes(mux)
 	s.registerAccessRoutes(mux)
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())

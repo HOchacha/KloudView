@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/kloudview/kloudview/apps/agent/internal/actuator"
 	"github.com/kloudview/kloudview/apps/agent/internal/identity"
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
@@ -355,6 +356,29 @@ func (c *Client) Protection(agentID, nodeID string, report protection.Report) er
 func (c *Client) Drill(agentID, nodeID, groupID string, record json.RawMessage) error {
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/drills",
 		map[string]any{"nodeId": nodeID, "groupId": groupID, "record": record}, nil)
+}
+
+// declaredAt is the actuator's answer with when the agent read it, which is the
+// shape the server's reader takes. The summary's own fields are inlined: what
+// the actuator redacted down to is posted unchanged, so there is no second
+// place where a field could be added to one side and not the other.
+type declaredAt struct {
+	actuator.Summary
+	ObservedAt time.Time `json:"observedAt"`
+}
+
+// ActuatorDeclaration ships what one host's privileged helper says its
+// declaration allows: which units it would act on with which verbs, which
+// clusters it would promote, which addresses it would move.
+//
+// It is its own route for the reasons protection is: it goes out on a cadence
+// of its own, and a server too old to know about it answers 404 here and keeps
+// taking everything else. It is sent only when the helper answered; a helper
+// that did not is a host nobody has heard from, and sending anything at all
+// would turn that into a host that allows nothing.
+func (c *Client) ActuatorDeclaration(agentID, nodeID string, declared actuator.Summary, observedAt time.Time) error {
+	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/actuator-declaration",
+		map[string]any{"nodeId": nodeID, "declaration": declaredAt{Summary: declared, ObservedAt: observedAt}}, nil)
 }
 
 func (c *Client) ClaimOperation(agentID string) (*Operation, error) {

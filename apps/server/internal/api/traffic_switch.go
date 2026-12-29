@@ -227,7 +227,7 @@ func (s *Server) switchTraffic(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "this protection group has no traffic switch written down")
 		return
 	}
-	attempt, err := s.carryOutTrafficSwitch(r.Context(), group, record, s.trafficExchange(record), s.subjectFromRequest(r))
+	attempt, err := s.carryOutTrafficSwitch(r.Context(), group, record, s.trafficExchange(record), s.subjectFromRequest(r), "")
 	var inFlight *trafficInFlightError
 	switch {
 	case errors.As(err, &inFlight):

@@ -111,6 +111,15 @@ func validateRole(role access.Role) error {
 		// outside to settle whether it moved. Separate from changing where the
 		// traffic is to go, which is declare-authority.
 		"switch-traffic": true,
+		// Declaring that a group's site or server is lost, and taking a
+		// declaration back. Separate from declare-authority, which decides who
+		// may declare: being able to say who the two people are is not being
+		// one of them.
+		"declare": true,
+		// Being the second of those two people. Separate from approve, which
+		// signs off a step of a procedure somebody has already authorised:
+		// agreeing that a step may run is not agreeing that a site is lost.
+		"approve-declaration": true,
 	}
 	seen := map[string]bool{}
 	for _, permission := range role.Permissions {
@@ -878,8 +887,8 @@ func validateRunbook(runbook domain.Runbook) error {
 	if runbook.Risk != "low" && runbook.Risk != "medium" && runbook.Risk != "high" {
 		return fmt.Errorf("risk must be low, medium, or high")
 	}
-	if len(runbook.Steps) > 20 {
-		return fmt.Errorf("runbook supports at most 20 steps")
+	if len(runbook.Steps) > RunbookStepLimit {
+		return fmt.Errorf("runbook supports at most %d steps", RunbookStepLimit)
 	}
 	named := map[string]bool{}
 	for _, step := range runbook.Steps {
@@ -899,12 +908,34 @@ func validateRunbook(runbook domain.Runbook) error {
 	if err := validateRunbookBranches(runbook.Steps); err != nil {
 		return err
 	}
+	return validateRunbookSafety(runbook.Steps)
+}
+
+// validateRunbookSafety is the first of the three places this product keeps its
+// one promise. A procedure that could let the recovery side write with nothing
+// fenced, or change something nobody approved, is not stored at all. The same
+// gate holds the restore drill's own rule, because that rule too is about the
+// paths through a procedure.
+//
+// It is checked over the whole procedure rather than step by step, because the
+// rules are about the paths through it and not about one step: a branch whose
+// one arm skips the fence is how an edited or copied procedure gets round a
+// rule read down the page. See domain/failover_safety.go.
+//
+// The branch check runs first, because a procedure whose branch points at a
+// step that does not exist has no paths to read.
+func validateRunbookSafety(steps []domain.RunbookStep) error {
+	if violations := domain.UnapprovedChanges(steps); len(violations) > 0 {
+		return fmt.Errorf("%q: %s", violations[0].Name, violations[0].Reason)
+	}
+	if violations := domain.UnfencedWrites(steps); len(violations) > 0 {
+		return fmt.Errorf("%q: %s", violations[0].Name, violations[0].Reason)
+	}
 	// A restore drill is the one action here that writes a copy of real
 	// customer data onto a host, so it is held to an approval step a run
-	// cannot reach it without. This is a check on the whole procedure and not
-	// on one step, because what it reads is the order of the steps and where
-	// the branches go.
-	if reason := domain.DrillApprovalRefusal(runbook.Steps); reason != "" {
+	// cannot reach it without. This too reads the order of the steps and where
+	// the branches go, so it belongs with the others and not on one step.
+	if reason := domain.DrillApprovalRefusal(steps); reason != "" {
 		return fmt.Errorf("%s", reason)
 	}
 	return nil
@@ -921,6 +952,19 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 	kind := domain.RunStepKind(step)
 	if step.TimeoutSeconds < 0 || step.TimeoutSeconds > runbookStepTimeoutLimit {
 		return fmt.Errorf("a step's time limit must be between 1 and %d seconds", runbookStepTimeoutLimit)
+	}
+	// Which node a step acts on. The id itself cannot be checked here -- a
+	// procedure is written long before it is run against anything -- so what is
+	// held is its shape, and the run is refused at the door when it names a node
+	// that run does not carry.
+	if step.TargetID != "" {
+		switch kind {
+		case domain.RunStepApproval, domain.RunStepNotify:
+			return fmt.Errorf("a %s step waits for people and acts on no node, so it does not name one", kind)
+		}
+		if strings.ContainsAny(step.TargetID, "/\\ \t\r\n") || len(step.TargetID) > 128 {
+			return fmt.Errorf("the node this step acts on is not a node id")
+		}
 	}
 	switch kind {
 	case domain.RunStepAction:
@@ -1214,6 +1258,50 @@ var (
 	// that could never name a real group is refused where it is written.
 	identifierParameter = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 )
+
+// RunbookStepLimit is how long one procedure may be.
+//
+// Twenty was the limit while every procedure here was one a person wrote by
+// hand, and twenty is about as much as a person writes. A failover plan is
+// generated from a group, and a group of eight services across two sites needs
+// more than twenty before anybody has written anything unusual: three fence
+// steps and two branches for each server being stopped, then the position
+// check, the promote, a start for each service, the address, the traffic and
+// the proof. Sixty is what that needs with room to spare, and it is still a
+// procedure somebody reads in one sitting, which is the point of having a
+// limit at all.
+const RunbookStepLimit = 60
+
+// RunTargetLimit bounds how many nodes one run may carry. A group's failover
+// is one procedure over its members' hosts, so a run is no longer about one
+// node -- but a procedure touching more hosts than this is a site-wide
+// operation nobody can follow on a screen at three in the morning, and this
+// product would rather refuse it than render it.
+const RunTargetLimit = 32
+
+// validateRunTargets holds the nodes a run was asked for. Each has to be
+// managed by an agent, because a step the engine sends has nowhere to go
+// otherwise, and a run with none would be a procedure about nothing.
+func (s *Server) validateRunTargets(targetIDs []string) error {
+	if len(targetIDs) == 0 {
+		return fmt.Errorf("a run names at least one node")
+	}
+	if len(targetIDs) > RunTargetLimit {
+		return fmt.Errorf("a run names at most %d nodes", RunTargetLimit)
+	}
+	seen := map[string]bool{}
+	for _, id := range targetIDs {
+		if seen[id] {
+			return fmt.Errorf("%s is named twice", id)
+		}
+		seen[id] = true
+		resource, ok := s.store.Resource(id)
+		if !ok || resource.AgentID == "" {
+			return fmt.Errorf("%s must be managed by an agent", id)
+		}
+	}
+	return nil
+}
 
 func (s *Server) validateExecutionTarget(targetIDs []string) error {
 	if len(targetIDs) != 1 {

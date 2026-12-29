@@ -448,7 +448,78 @@ func (s *Server) validateProtectionGroup(group *domain.ProtectionGroup, members 
 	if code, err := validateProtectionMembers(members); err != nil {
 		return code, err
 	}
+	if code, err := s.validateGroupDependencies(group); err != nil {
+		return code, err
+	}
 	return validateProtectionSources(group)
+}
+
+// protectionDependencyLimit is how many groups one may depend on. A shared base
+// is one or two things -- the directory, the name service -- and a group that
+// named eight would be describing its whole estate rather than its order.
+const protectionDependencyLimit = 8
+
+// validateGroupDependencies answers for the groups this one needs first.
+//
+// A cycle is refused here rather than at the moment somebody tries to fail over,
+// because there is no order that satisfies a cycle and the night of the
+// disaster is the worst time to discover it. The walk starts from the group as
+// it would be saved, so a cycle an edit would create is refused by the edit.
+func (s *Server) validateGroupDependencies(group *domain.ProtectionGroup) (string, error) {
+	if len(group.DependsOn) == 0 {
+		group.DependsOn = []string{}
+		return "", nil
+	}
+	if len(group.DependsOn) > protectionDependencyLimit {
+		return "invalid_dependency", fmt.Errorf("a group depends on at most %d others: a shared base is one or two "+
+			"things, and a longer list is an estate rather than an order", protectionDependencyLimit)
+	}
+	named := map[string]bool{}
+	for index, dependency := range group.DependsOn {
+		dependency = strings.TrimSpace(dependency)
+		group.DependsOn[index] = dependency
+		switch {
+		case dependency == "":
+			return "invalid_dependency", fmt.Errorf("a dependency with no group id")
+		case dependency == group.ID:
+			return "invalid_dependency", fmt.Errorf("a group cannot depend on itself")
+		case named[dependency]:
+			return "invalid_dependency", fmt.Errorf("%s is named twice", dependency)
+		}
+		named[dependency] = true
+		if _, ok := s.store.ProtectionGroup(dependency); !ok {
+			return "group_not_found", fmt.Errorf("protection group %s not found", dependency)
+		}
+	}
+	// Walk from each dependency and refuse a path that comes back here. The
+	// stored groups are read as they are, with this group's own new list
+	// standing in for whatever is stored for it.
+	edges := func(id string) []string {
+		if id == group.ID {
+			return group.DependsOn
+		}
+		stored, ok := s.store.ProtectionGroup(id)
+		if !ok {
+			return nil
+		}
+		return stored.DependsOn
+	}
+	seen := map[string]bool{group.ID: true}
+	queue := append([]string{}, group.DependsOn...)
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		if id == group.ID {
+			return "invalid_dependency", fmt.Errorf("this would make a circle of groups that each need the other " +
+				"first, and no order satisfies that. Decide which of them is the shared base")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		queue = append(queue, edges(id)...)
+	}
+	return "", nil
 }
 
 // validateProtectionSites answers for where a group runs and where it comes

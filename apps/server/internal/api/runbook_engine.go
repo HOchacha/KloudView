@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -114,7 +115,7 @@ func (r runRefusal) Error() string { return r.Reason }
 func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbook, input runRequest, now time.Time) []runRefusal {
 	refusals := []runRefusal{}
 	limits := s.runLimitsOf()
-	targetIDs := input.TargetIDs
+	targetIDs, groupID := input.TargetIDs, input.GroupID
 
 	// A procedure stored before a drill needed an approval step, or one
 	// written against a server that did not ask for it, is refused here
@@ -132,6 +133,10 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 	refusals = append(refusals, s.drillCustomerDataRefusals(runbook, input.CustomerDataBasis)...)
 
 	for _, target := range targetIDs {
+		// Only the steps that act on this node. A procedure whose promote names
+		// the standby asks nothing of the old primary, and refusing the run
+		// because the old primary cannot promote would refuse every failover.
+		steps := stepsForTarget(runbook.Steps, targetIDs, target)
 		// A host whose agent cannot honour an idempotency key could be given a
 		// step it has already run, so the procedure is refused here rather
 		// than part way through, and the host is named.
@@ -155,7 +160,7 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		// but a read. A procedure that stops a service, promotes a standby or
 		// moves an address is refused here rather than failing its first
 		// action on the host, and the refusal says what to install.
-		if needs := procedureNeedsActuator(runbook.Steps); len(needs) > 0 {
+		if needs := procedureNeedsActuator(steps); len(needs) > 0 {
 			if !ok || !slices.Contains(agent.Capabilities, domain.ActuatorCapability) {
 				refusals = append(refusals, runRefusal{
 					Limit: "actuator_missing",
@@ -176,7 +181,7 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		// line to change. A list the agent did not report does not refuse:
 		// unknown is not "no", and the restart would then fail on the agent's
 		// own check, which is the honest outcome.
-		for _, unit := range procedureServiceUnits(runbook.Steps) {
+		for _, unit := range procedureServiceUnits(steps) {
 			allowance := s.serviceAllowance(target, unit)
 			if allowance.Known && !allowance.Allowed {
 				refusals = append(refusals, runRefusal{
@@ -187,7 +192,7 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 				})
 			}
 		}
-		for _, action := range procedureActions(runbook.Steps) {
+		for _, action := range procedureActions(steps) {
 			count, err := s.runs.CountActionsSince(ctx, target, action, now.Add(-time.Hour))
 			if err != nil {
 				continue
@@ -201,6 +206,54 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		}
 	}
 
+	// Never two writers, checked a second time. The procedure was held to this
+	// when it was saved, and a procedure written by an older build or imported
+	// was not: this is where such a one is refused, before a host is touched.
+	for _, violation := range domain.UnapprovedChanges(runbook.Steps) {
+		refusals = append(refusals, runRefusal{
+			Limit:  domain.LimitUnapprovedChange,
+			Reason: fmt.Sprintf("%q: %s", violation.Name, violation.Reason),
+		})
+	}
+	for _, violation := range domain.UnfencedWrites(runbook.Steps) {
+		refusals = append(refusals, runRefusal{
+			Limit:  domain.LimitUnfencedWrite,
+			Reason: fmt.Sprintf("%q: %s", violation.Name, violation.Reason),
+		})
+	}
+	// A step may name which of the run's nodes it acts on, which is what makes
+	// a group's failover one procedure: the old primary is fenced and the
+	// standby is promoted. A step naming a node this run does not carry would
+	// act on nothing, and a procedure that silently does nothing on a disaster
+	// day is worse than one that is refused.
+	for _, step := range runbook.Steps {
+		if step.TargetID == "" {
+			continue
+		}
+		if !slices.Contains(targetIDs, step.TargetID) {
+			refusals = append(refusals, runRefusal{
+				Limit: domain.LimitStepTarget,
+				Reason: fmt.Sprintf("%q acts on %s, which is not one of the nodes this run was asked for (%s)",
+					step.Name, step.TargetID, strings.Join(targetIDs, ", ")),
+			})
+		}
+	}
+	// A step that reads a protection group -- the evidence recheck, the
+	// standby's position, the traffic switch, the service proof -- has nothing
+	// to read in a run that names no group.
+	if groupID == "" {
+		for _, step := range runbook.Steps {
+			if domain.RunStepKind(step) != domain.RunStepServer || !domain.GroupServerStep(step.Operation) {
+				continue
+			}
+			refusals = append(refusals, runRefusal{
+				Limit: domain.LimitGroupStep,
+				Reason: fmt.Sprintf("%q is %s, which reads a protection group, and this run names none. "+
+					"A failover, a failback and a planned switch are started from the group they are about",
+					step.Name, step.Operation),
+			})
+		}
+	}
 	if running, err := s.runs.CountUnfinishedRuns(ctx); err == nil && running >= limits.ParallelRuns {
 		refusals = append(refusals, runRefusal{
 			Limit:  domain.LimitParallelRuns,
@@ -208,6 +261,18 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		})
 	}
 	return refusals
+}
+
+// stepsForTarget is the steps of a procedure that act on one node: the ones
+// naming it, and the ones naming no node at all, which act on every target.
+func stepsForTarget(steps []domain.RunbookStep, runTargets []string, target string) []domain.RunbookStep {
+	acting := make([]domain.RunbookStep, 0, len(steps))
+	for _, step := range steps {
+		if slices.Contains(domain.StepTargets(step, runTargets), target) {
+			acting = append(acting, step)
+		}
+	}
+	return acting
 }
 
 // procedureServiceUnits is every unit a procedure would act on, counted once.
@@ -284,8 +349,12 @@ func (s *Server) buildRun(runbook domain.Runbook, input runRequest, requestedBy 
 		RequestedBy:        requestedBy,
 		Reason:             reason,
 		CustomerDataBasis:  input.CustomerDataBasis,
-		CreatedAt:          now,
-		UpdatedAt:          now,
+		// The group a failover, a failback or a planned switch is of. A
+		// hand-written run names none, and the prerequisite check reads the
+		// same field, so the run and the refusals cannot disagree about it.
+		GroupID:   input.GroupID,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	deadline := now.Add(s.runLimitsOf().RunTimeout)
 	run.DeadlineAt = &deadline
@@ -411,11 +480,55 @@ func (s *Server) stepRun(ctx context.Context, run *domain.RunbookRun, now time.T
 }
 
 // beginStep starts the step the cursor is on, by its kind.
+// noteFirstAction writes the moment a run first changed a host onto the
+// declaration that authorised it, once. A failure to write it is logged and
+// does not stop the run: the alternative is a failover that stops half way
+// because a record of when it started could not be kept, and the run is the
+// thing somebody is depending on.
+func (s *Server) noteFirstAction(ctx context.Context, run domain.RunbookRun, step domain.RunbookStep,
+	now time.Time) {
+	if s.declarations == nil || run.DeclarationID == "" || !domain.StepChangesAHost(step) {
+		return
+	}
+	declaration, found, err := s.declarations.Declaration(ctx, run.DeclarationID)
+	if err != nil || !found || declaration.FirstActionAt != nil {
+		return
+	}
+	expected := declaration.UpdatedAt
+	declaration.FirstActionAt = &now
+	declaration.UpdatedAt = now
+	if err := s.declarations.SaveDeclaration(ctx, declaration, expected); err != nil {
+		slog.Warn("first action not recorded on the declaration", "run", run.ID,
+			"declaration", run.DeclarationID, "error", err)
+	}
+}
+
 func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) runAdvance {
 	declared := run.Procedure[step.Index]
 	deadline := domain.StepDeadline(declared, now, s.runLimitsOf(), run.DeadlineAt)
 	step.StartedAt = &now
 	step.DeadlineAt = &deadline
+
+	// Never two writers, the third and last place. The procedure was held to
+	// carrying a fence on every path into this step when it was saved and again
+	// when the run was asked for; what is read here is the run's own record, so
+	// a fence that was asked for and proved nothing stops the run even though
+	// the procedure was right.
+	//
+	// It rests unknown rather than failing. A failure is something a procedure's
+	// policy acts on, and there is no policy for this: a person has to settle
+	// whether the old server can still write, and nothing else moves until they
+	// have.
+	if refusal := domain.WriteRefusedByRecord(*run, step.Index); refusal != "" {
+		step.Error = refusal
+		step.Evidence = refusal
+		return advanced(s.unknownStep(run, step, now, refusal), true)
+	}
+
+	// Once a host has been changed there is nothing to withdraw, and the
+	// declaration has to know. It is recorded before the step runs rather than
+	// after: a step that reached a host and then failed still reached it.
+	s.noteFirstAction(ctx, *run, declared, now)
 
 	switch step.Kind {
 	case domain.RunStepAction:
@@ -458,11 +571,19 @@ func (s *Server) dispatchAction(ctx context.Context, run *domain.RunbookRun, ste
 		step.Status = domain.RunStepDispatched
 		return nil, false
 	}
+	// The nodes this step acts on: the one it names, or every target of the
+	// run. A promote that went to both sides of a failover is the failure this
+	// whole product is against, so the step's own node is what is sent to.
+	targets := domain.StepTargets(declared, run.TargetIDs)
+	if len(targets) == 0 {
+		step.Error = fmt.Sprintf("%s acts on %s, which is not one of this run's nodes", declared.Operation, declared.TargetID)
+		return s.unknownStep(run, step, now, step.Error), true
+	}
 	operation := domain.Operation{
 		ID:             fmt.Sprintf("operation-%s-%d", run.ID, step.Index),
 		Type:           declared.Operation,
 		Status:         "pending",
-		TargetIDs:      run.TargetIDs,
+		TargetIDs:      targets,
 		Parameters:     declared.Parameters,
 		RequestedBy:    run.RequestedBy,
 		Reason:         run.Reason,
@@ -473,12 +594,14 @@ func (s *Server) dispatchAction(ctx context.Context, run *domain.RunbookRun, ste
 		StepIndex:      step.Index,
 	}
 	s.store.PutOperation(operation)
-	_ = s.runs.RecordAction(ctx, run.TargetIDs[0], declared.Operation, now)
+	for _, target := range targets {
+		_ = s.runs.RecordAction(ctx, target, declared.Operation, now)
+	}
 	step.OperationID = operation.ID
 	step.Status = domain.RunStepDispatched
 	step.Attempts++
 	return s.moveRun(run, domain.RunEventStepDispatched, now, step.Index, "",
-		fmt.Sprintf("%s sent to %s", declared.Operation, s.resourceName(run.TargetIDs[0]))), true
+		fmt.Sprintf("%s sent to %s", declared.Operation, s.resourceNames(targets))), true
 }
 
 // factsTouched records that an action has just finished on this run's nodes.
@@ -572,9 +695,17 @@ func (s *Server) pollDispatchedStep(ctx context.Context, run *domain.RunbookRun,
 // conditionReading is what the engine reads a condition against: the run's
 // node, the server's clock, and the instant an action last finished on each
 // node, which is the line a reading has to have been collected after.
-func (s *Server) conditionReading(run *domain.RunbookRun, now time.Time) domain.ConditionReading {
+func (s *Server) conditionReading(run *domain.RunbookRun, step domain.RunbookStep, now time.Time) domain.ConditionReading {
+	// The node the check is about, in order: the one the condition names, the
+	// one the step acts on, and the run's first target. A condition has named
+	// its node since the engine was written; a step that names one says which
+	// node the check beneath it is about without the condition repeating it.
+	target := run.TargetIDs[0]
+	if targets := domain.StepTargets(step, run.TargetIDs); len(targets) == 1 {
+		target = targets[0]
+	}
 	return domain.ConditionReading{
-		Target: run.TargetIDs[0], Now: now, FreshAfter: run.FactsAfter, Facts: runFacts{server: s},
+		Target: target, Now: now, FreshAfter: run.FactsAfter, Facts: runFacts{server: s},
 	}
 }
 
@@ -594,7 +725,7 @@ func (s *Server) readCondition(run *domain.RunbookRun, step *domain.RunbookRunSt
 		return domain.ConditionResult{Outcome: outcome,
 			Evidence: fmt.Sprintf("the step before it, %s, is %s", previous.Name, previous.Status)}
 	}
-	return domain.EvaluateCondition(derefCondition(declared.Condition), s.conditionReading(run, now))
+	return domain.EvaluateCondition(derefCondition(declared.Condition), s.conditionReading(run, declared, now))
 }
 
 // pollCondition reads the condition of a wait, a verify or a branch, and acts

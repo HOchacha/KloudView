@@ -25,6 +25,23 @@ type fakeHost struct {
 	hold    chan struct{} // when set, a call blocks until it is closed
 	running atomic.Int32
 	peak    atomic.Int32
+	// holds is what systemd says about holding each unit down, and holdsAsked
+	// the units that were asked about. A unit with no entry reads as one an
+	// ordinary mask would hold, which is the common case on a host.
+	holds      map[string]UnitHold
+	holdsAsked []string
+}
+
+// UnitHold is a read: it is recorded apart from calls, because a test that
+// insists the host was not asked to do anything is asking about actions.
+func (h *fakeHost) UnitHold(_ context.Context, unit string) UnitHold {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.holdsAsked = append(h.holdsAsked, unit)
+	if hold, ok := h.holds[unit]; ok {
+		return hold
+	}
+	return UnitHold{Asked: true, Plan: []string{HoldMask}, Id: unit}
 }
 
 func (h *fakeHost) record(name string) (map[string]string, error) {

@@ -129,3 +129,43 @@ Logs are a different shape: journald on a busy host is tens to hundreds of megab
 day, so the same retention is not affordable and short windows plus severity filtering
 are the realistic approach.
 
+
+## Failing a protection group over
+
+Built: the generated plan and its dry run, the declaration with its second person, the
+procedure as engine steps, the failback and the planned switch, and the
+[record](dr-failover.md#the-record). The two rules the feature exists for — never two
+writers, and say what is lost — are enforced in three places each and cannot be reached
+round by an edited or hand-written runbook.
+
+**Open:**
+
+- **Readiness does not report the failover path.** A group's recovery verdict is
+  recomputed for the whole fleet on a cycle; the plan's own check reads each node's
+  actuator declaration, each controller's proof, and a credential file per node, which
+  is too much to do per group per minute. The clean place is there — `Fenceable`,
+  `NotFenceable` and the blocking gaps on `FailoverPlan` — and a readiness rule can read
+  them whenever somebody opens a group. Whether readiness should recompute them on its
+  own cycle, and how often, is a call about load that nobody has made.
+- **Who may unfence after the old server comes back.** Unfencing is the actuator's
+  `service.unfence`, and the engine runs it only as the undo of a fence in the same run,
+  so nothing here can lift a hold placed by hand. There is no route that unfences a
+  group's services deliberately, which means bringing a repaired server back into
+  service is done on the host. Whether that should become a route, and behind which
+  grant, is open — it is the one remaining step of a failback that the product hands
+  over entirely.
+- **MySQL and MariaDB have no promotion and will not get a faked one.** A group
+  protected by either is refused with the reason and with what to do instead. Adding one
+  means an actuator action with the same proofs as `postgres.promote` — refuse a source,
+  check the server's identity, floor the position — measured on real servers.
+  Whether that is worth building, or whether those groups stay hand-promoted with the
+  rest of the plan doing the fence, the address, the traffic and the proof, is a product
+  call.
+- **A second KloudView at the recovery site.** The plan says when this server runs at
+  the site a failover would declare lost, and exports the procedure as instructions that
+  need no KloudView. Running a second server at the recovery site, with the credential
+  directory copied there, is the other half and is not built.
+- **Whether the recovery side can carry the load is never read.** Memory, disk and
+  connection capacity on the recovery side is reported as something this product does
+  not know, on every plan. Reading it would mean holding a group's real load somewhere,
+  which nothing does today.
