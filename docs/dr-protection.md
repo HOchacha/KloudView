@@ -185,6 +185,21 @@ Nothing here widens the agent's own privileges. The unit is unchanged, and every
 
 A round runs every two minutes, measured from the end of the last one, on a goroutine of its own. Each source is cut off after 15 seconds. The heartbeat, metrics and inventory never wait on a round: the agent's loop reads only rounds that have finished, so a wedged database or a repository behind a slow WAN link cannot make the node look down. Every finding carries the time it was taken, so a report that is three minutes old says so.
 
+## What has been proven against the real thing
+
+Worth knowing before this is trusted at a site, because the readings are not all equally well tested.
+
+| Reading | Proven against |
+|---|---|
+| Every PostgreSQL reading | A real primary and a real standby, 17.2, in the test suite. Caught up, behind, idle-and-caught-up, standby stopped, upstream gone, archiving failing, and permission denied are each a test that starts real clusters. |
+| The result file, and the example script | Real files and the real script, including an unreadable one, an oversized one, and every malformed shape. |
+| The declaration permission check | Real files and real directories, both refused and accepted. |
+| The command runner | Real processes, proving no shell expands an argument. |
+| **pgBackRest** | **Captured output only.** Neither pgBackRest nor restic was installed where this was built, so the parsing of their JSON comes from their documented output, not from a run. The argv is asserted, and the commands are read-only by inspection, but the first site to install this is the first to run them. |
+| **restic** | **Captured output only.** As above. `--repository-file` needs restic 0.9.6 or newer. |
+
+Before relying on either tool's readings, run the agent once on a host that has it and compare the report against the tool's own output.
+
 ## Where it goes
 
 The agent advertises the `protection` capability and posts to `POST /api/v1/agents/{id}/protection`. An agent too old to report is distinguishable from a node with nothing to protect by that capability alone, which is why it is advertised whether or not a declaration exists.
