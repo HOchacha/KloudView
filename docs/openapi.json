@@ -6122,7 +6122,7 @@
             "description": "fields_required, invalid_reason, invalid_target or invalid_request: no runbook, no targets, no reason, or a target no agent manages"
           },
           "403": {
-            "description": "access_denied: a node this execution would touch is outside the caller's scope"
+            "description": "access_denied: a node this execution would touch is outside the caller's scope, or the procedure carries a power.fence step and the caller does not hold power-fencing:fence on every target -- a procedure is not a way round a grant"
           },
           "404": {
             "description": "not_found: no such runbook"

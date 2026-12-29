@@ -290,7 +290,7 @@ var documentedResponses = map[string]map[string]any{
 	},
 	"post /api/v1/runbook-runs": {
 		"400": map[string]any{"description": "fields_required, invalid_reason, invalid_target or invalid_request: no runbook, no targets, no reason, or a target no agent manages"},
-		"403": map[string]any{"description": "access_denied: a node this execution would touch is outside the caller's scope"},
+		"403": map[string]any{"description": "access_denied: a node this execution would touch is outside the caller's scope, or the procedure carries a power.fence step and the caller does not hold power-fencing:fence on every target -- a procedure is not a way round a grant"},
 		"404": map[string]any{"description": "not_found: no such runbook"},
 		"409": map[string]any{"description": "run_refused or run_in_flight: a limit or a check refused it, and the body's refusals say which; the node may already be carrying out a procedure"},
 		"503": map[string]any{"description": "runs_unavailable: executions are kept in the database, and this server keeps none"},
