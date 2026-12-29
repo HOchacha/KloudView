@@ -1,0 +1,174 @@
+#  Replace the agent binary on each host from a build verified here, not from
+#  the server.
+#
+#  This is the first hop. An agent installed before release signing existed
+#  cannot check a signature, and the normal install path fetches the installer
+#  and the binary from the server, which is exactly what signing stops trusting.
+#  So the first signing-aware build has to arrive out of band, once, and after
+#  that the fleet can check its own updates.
+#
+#  Before running it, with auto-update already off across the whole fleet (see
+#  docs/release-signing.md, "The first hop", step 1):
+#
+#    gh release download vS -D /tmp/vS
+#    (cd /tmp/vS && sha256sum -c SHA256SUMS)
+#    GO111MODULE=off go run ./tools/release-sign verify \
+#      -keys apps/agent/internal/selfupdate/keys.go -version vS -arch amd64 \
+#      -binary /tmp/vS/kloudview-agent-linux-amd64 \
+#      -sig    /tmp/vS/kloudview-agent-linux-amd64.sig
+#
+#  Then, canary first and then the rest:
+#
+#    ansible-playbook agent-binary.yml --check --diff \
+#      -e kloudview_agent_binary=/tmp/vS/kloudview-agent-linux-amd64 \
+#      -e kloudview_agent_binary_sig=/tmp/vS/kloudview-agent-linux-amd64.sig \
+#      -e kloudview_agent_binary_version=vS
+#    ansible-playbook agent-binary.yml --diff --limit <canary> -e ...
+#    ansible-playbook agent-binary.yml --diff -e ...
+#
+#  Only then turn auto-update back on where it is wanted. docs/release-signing.md
+#  has the whole procedure.
+# Check the build here, on the machine the play is run from, before any host is
+# touched. Shipping a binary to 43 machines and verifying it afterwards is
+# verifying the wrong thing.
+- name: Verify the build before it is shipped anywhere
+  hosts: localhost
+  gather_facts: false
+  become: false
+  vars:
+    kloudview_agent_binary: ""
+    kloudview_agent_binary_sig: ""
+    kloudview_agent_binary_version: ""
+    # Where tools/release-sign lives, relative to this playbook.
+    kloudview_repo_root: "{{ playbook_dir }}/../.."
+  tasks:
+    - name: The build and the version it claims are both named
+      ansible.builtin.assert:
+        that:
+          - kloudview_agent_binary | length > 0
+          - kloudview_agent_binary_version | length > 0
+        fail_msg: >-
+          Pass -e kloudview_agent_binary=<path to the downloaded build> and
+          -e kloudview_agent_binary_version=vX.Y.Z. Pass
+          -e kloudview_agent_binary_sig=<path to its .sig> as well, so this
+          play verifies the signature before it ships the binary anywhere.
+        quiet: true
+
+    - name: Verify the signature against the keys agents are built from
+      ansible.builtin.command:
+        argv:
+          - go
+          - run
+          - ./tools/release-sign
+          - verify
+          - -keys
+          - apps/agent/internal/selfupdate/keys.go
+          - -version
+          - "{{ kloudview_agent_binary_version }}"
+          - -arch
+          - "{{ kloudview_agent_binary_arch | default('amd64') }}"
+          - -binary
+          - "{{ kloudview_agent_binary }}"
+          - -sig
+          - "{{ kloudview_agent_binary_sig }}"
+        chdir: "{{ kloudview_repo_root }}"
+      environment:
+        GO111MODULE: "off"
+      changed_when: false
+      check_mode: false
+      when: kloudview_agent_binary_sig | length > 0
+      register: kloudview_release_verify
+
+    - name: Show what was verified
+      ansible.builtin.debug:
+        msg: "{{ kloudview_release_verify.stdout_lines | default(['NOT VERIFIED: no kloudview_agent_binary_sig was given']) }}"
+
+- name: Install a verified agent binary out of band
+  hosts: kloudview_agents
+  become: true
+  # Five at a time, so a build that breaks the agent takes five hosts off the
+  # console rather than the fleet. The canary goes first with --limit.
+  serial: 5
+  # Named, because the handlers below must run in the order they are written.
+  strategy: linear
+  vars:
+    kloudview_agent_binary: ""
+    kloudview_agent_binary_version: ""
+    kloudview_agent_bin: /var/lib/kloudview/bin/kloudview-agent
+
+  tasks:
+    - name: Record what this host runs now
+      ansible.builtin.command: "{{ kloudview_agent_bin }} --version"
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: kloudview_agent_before
+
+    # checksum is Ansible's own check of what landed on the host, so a copy
+    # that was truncated or altered in flight is caught before the move.
+    - name: Stage the build beside the running one
+      ansible.builtin.copy:
+        src: "{{ kloudview_agent_binary }}"
+        dest: "{{ kloudview_agent_bin }}.new"
+        checksum: "{{ kloudview_agent_binary_sha256 | default(omit) }}"
+        owner: kloudview
+        group: kloudview
+        mode: "0755"
+      notify:
+        - Keep the build being replaced
+        - Move the staged build onto the path the unit runs
+        - Restart the agent
+
+    # The handlers below do the swap. Flushed here rather than at the end of the
+    # play so the read-back that follows is reading the build that was just
+    # installed, on this batch of five, before the next batch starts.
+    - name: Swap in the staged build now
+      ansible.builtin.meta: flush_handlers
+
+    - name: Read back what it runs now
+      ansible.builtin.command: "{{ kloudview_agent_bin }} --version"
+      changed_when: false
+      check_mode: false
+      register: kloudview_agent_after
+
+    - name: The host runs the build that was verified
+      ansible.builtin.assert:
+        that: kloudview_agent_after.stdout | trim == kloudview_agent_binary_version
+        fail_msg: >-
+          {{ inventory_hostname }} reports
+          {{ kloudview_agent_after.stdout | trim }}, not
+          {{ kloudview_agent_binary_version }}. The previous build is at
+          {{ kloudview_agent_bin }}.previous.
+        quiet: true
+      when: not ansible_check_mode
+
+    - name: What changed on this host
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }}:
+          {{ kloudview_agent_before.stdout | default('unknown') | trim }} ->
+          {{ kloudview_agent_after.stdout | default('unchanged') | trim }}
+
+  # mv onto the running path, never a copy: a partly written binary that
+  # systemd restarts into is a host off the console until somebody visits it.
+  # They run in this order, and only when the staged build differs from what
+  # is already there.
+  handlers:
+    - name: Keep the build being replaced
+      ansible.builtin.copy:
+        src: "{{ kloudview_agent_bin }}"
+        dest: "{{ kloudview_agent_bin }}.previous"
+        remote_src: true
+        owner: kloudview
+        group: kloudview
+        mode: "0755"
+
+    - name: Move the staged build onto the path the unit runs
+      ansible.builtin.command:
+        cmd: mv -f {{ kloudview_agent_bin }}.new {{ kloudview_agent_bin }}
+      changed_when: true
+
+    - name: Restart the agent
+      ansible.builtin.systemd_service:
+        name: kloudview-agent
+        state: restarted

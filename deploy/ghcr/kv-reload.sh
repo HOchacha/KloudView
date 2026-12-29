@@ -214,10 +214,25 @@ download_release() (
 	[[ $image =~ ^$IMAGE@sha256:[0-9a-f]{64}$ ]] || { warn "the release names no image digest"; exit 1; }
 	printf '%s\n' "$image" >"$tmp/image"
 
-	# The directory the server offers agents from: the builds and their stamp.
+	# The directory the server offers agents from: the builds, their stamp and
+	# the signatures it relays to agents. A release published before signing
+	# existed has none, which the server reports as a withheld rollout rather
+	# than offering a build every agent would refuse.
+	for arch in amd64 arm64; do
+		grep -qx "kloudview-agent-linux-$arch.sig" <<<"$names" ||
+			warn "$version publishes no signature for $arch; agents refuse an unsigned build"
+	done
 	cp "$tmp/files"/kloudview-agent-linux-* "$tmp/files/SHA256SUMS" "$tmp/files/VERSION" "$tmp/agent/"
 	rm -rf "$tmp/files" "$tmp/sums"
-	chmod 0755 "$tmp/agent" "$tmp/agent"/kloudview-agent-linux-*
+	chmod 0755 "$tmp/agent"
+	# Per architecture, not through the glob the copy used: that glob matches
+	# the .sig files too, and a signature is data the server reads and relays,
+	# not something to execute.
+	for arch in amd64 arm64; do
+		chmod 0755 "$tmp/agent/kloudview-agent-linux-$arch"
+		[[ -e $tmp/agent/kloudview-agent-linux-$arch.sig ]] &&
+			chmod 0644 "$tmp/agent/kloudview-agent-linux-$arch.sig"
+	done
 	chmod 0644 "$tmp/agent/SHA256SUMS" "$tmp/agent/VERSION"
 )
 

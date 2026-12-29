@@ -8,7 +8,25 @@ import (
 	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
 
+// releaseDir is a published release as the signing step leaves it: the builds,
+// the version they were stamped with, and a signature beside each build. The
+// signature is opaque to the server, which holds no key and checks nothing, so
+// any bytes will do.
 func releaseDir(t *testing.T, version string) string {
+	t.Helper()
+	dir := unsignedReleaseDir(t, version)
+	for _, arch := range []string{"amd64", "arm64"} {
+		path := filepath.Join(dir, releaseFilePrefix+arch+releaseSignatureSuffix)
+		if err := os.WriteFile(path, []byte("signature-of-"+arch+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// unsignedReleaseDir is the same release with no signatures, which is every
+// release published before signing existed.
+func unsignedReleaseDir(t *testing.T, version string) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, arch := range []string{"amd64", "arm64"} {

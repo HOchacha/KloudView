@@ -19,6 +19,21 @@ concurrency:
   group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
+# Signing key. The agent installs a build because an ed25519 signature over it
+# verifies against a key committed in apps/agent/internal/selfupdate/keys.go,
+# and the server never holds the private half. This workflow reads that half
+# from the AGENT_RELEASE_KEY secret.
+#
+# Scope that secret to a GitHub Environment named `release` whose deployment
+# rule allows only tags matching v*, so a workflow_dispatch run cannot read it
+# at all. That needs `environment: release` on a job, which GitHub refuses to
+# start for a ref the rule excludes -- it would stop the dry run outright. So
+# the publish job carries no environment yet: a dry run skips signing, and a
+# real tag with no key configured fails before anything is pushed. Once the
+# environment exists, move the three signing steps into a job of their own that
+# needs publish, runs only for a tag, and names `environment: release`.
+# docs/release-signing.md has the detail.
+
 jobs:
   verify:
     # Only the fork publishes: upstream has no package of this name to own.
@@ -51,6 +66,11 @@ jobs:
         run: |
           (cd apps/server && go vet ./... && go test ./...)
           (cd apps/agent && go vet ./... && go test ./...)
+      # The tool that signs this release, and its agreement with the vector the
+      # agent verifies against. A signature neither side can check is a release
+      # the fleet refuses, found here rather than on every host.
+      - name: Test release-sign
+        run: make test-tools
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -70,6 +90,10 @@ jobs:
       IMAGE: ghcr.io/hochacha/kloudview-server
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: apps/server/go.mod
       - name: Log in to GHCR
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -82,6 +106,40 @@ jobs:
           fi
       - name: Agent builds
         run: make verify-agent-binaries VERSION="$VERSION"
+      # Before the image is pushed and before the release exists: a tag is
+      # published once and this workflow refuses to replace a version, so a tag
+      # whose builds cannot be signed must stop here rather than leave assets
+      # behind that can never be signed and that every agent refuses.
+      - id: sign
+        name: Sign the agent builds
+        env:
+          AGENT_RELEASE_KEY: ${{ secrets.AGENT_RELEASE_KEY }}
+        run: |
+          if [ "$DRY_RUN" = true ]; then
+            # A dry run publishes nothing, and its version is not vX.Y.Z, which
+            # release-sign refuses: it could not produce a usable signature
+            # even holding the key.
+            echo "::notice::dry run: nothing is published, so nothing is signed"
+            exit 0
+          fi
+          if [ -z "$AGENT_RELEASE_KEY" ]; then
+            echo "::error::AGENT_RELEASE_KEY is not configured, so $VERSION cannot be signed."                  "Agents refuse an unsigned build and this workflow never republishes a version,"                  "so publishing it would burn the tag. See docs/release-signing.md."
+            exit 1
+          fi
+          for arch in amd64 arm64; do
+            GO111MODULE=off go run ./tools/release-sign sign               -key-env AGENT_RELEASE_KEY -version "$VERSION" -os linux -arch "$arch"               -binary "dist/kloudview-agent-linux-$arch"               -out "dist/kloudview-agent-linux-$arch.sig"
+          done
+          sha256sum dist/kloudview-agent-linux-amd64.sig dist/kloudview-agent-linux-arm64.sig >>dist/SHA256SUMS
+          echo "signed=true" >>"$GITHUB_OUTPUT"
+      # Against the key list this tag's agents are built from, not against the
+      # key that just signed. A secret rotated without committing its public
+      # half would otherwise publish a release the whole fleet refuses.
+      - name: The signatures verify against what agents trust
+        if: steps.sign.outputs.signed == 'true'
+        run: |
+          for arch in amd64 arm64; do
+            GO111MODULE=off go run ./tools/release-sign verify               -keys apps/agent/internal/selfupdate/keys.go               -version "$VERSION" -os linux -arch "$arch"               -binary "dist/kloudview-agent-linux-$arch"               -sig "dist/kloudview-agent-linux-$arch.sig"
+          done
       - name: Compose file, checksummed with the agents
         # The host verifies everything it fetches from a release against one
         # SHA256SUMS, so the compose file that starts the image is in it too.
@@ -108,4 +166,6 @@ jobs:
           sha256sum dist/IMAGE >> dist/SHA256SUMS
           gh release create "$VERSION" --verify-tag --title "$VERSION" \
             --notes "Server image: \`$digest\`" --generate-notes \
-            dist/kloudview-agent-linux-amd64 dist/kloudview-agent-linux-arm64 dist/compose.yml dist/IMAGE dist/SHA256SUMS dist/VERSION
+            dist/kloudview-agent-linux-amd64 dist/kloudview-agent-linux-arm64 \
+            dist/kloudview-agent-linux-amd64.sig dist/kloudview-agent-linux-arm64.sig \
+            dist/compose.yml dist/IMAGE dist/SHA256SUMS dist/VERSION

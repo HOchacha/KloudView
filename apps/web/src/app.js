@@ -1703,7 +1703,14 @@ function rolloutBanner() {
   // is given. Saying only that nobody has taken it sends the operator to look
   // at the hosts.
   if (rollout.withheld) {
-    return `<div class="card rollout-banner critical"><div class="rollout-head"><strong>No agent can take ${escapeHTML(rollout.target)}</strong><span class="mono muted">${escapeHTML(`the published build is ${rollout.built}, so nothing is being served; publish ${rollout.target} or change the target`)}</span></div></div>`;
+    // Two different faults hold a fleet, and an operator fixes them in
+    // different places: a build stamped with the wrong version is republished,
+    // while an unsigned one needs the release key the signing step was never
+    // given. Naming the wrong one sends them to the wrong place.
+    const why = rollout.unsigned
+      ? `the published build is not signed, so nothing is being served; publish a signed ${rollout.target} or change the target`
+      : `the published build is ${rollout.built}, so nothing is being served; publish ${rollout.target} or change the target`;
+    return `<div class="card rollout-banner critical"><div class="rollout-head"><strong>No agent can take ${escapeHTML(rollout.target)}</strong><span class="mono muted">${escapeHTML(why)}</span></div></div>`;
   }
   const tone = stalled.length ? "warn" : rollout.onTarget === rollout.total ? "ok" : "";
   const headline = stalled.length

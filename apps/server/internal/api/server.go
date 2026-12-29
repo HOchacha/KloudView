@@ -421,7 +421,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	state := s.rollout(now)
 	match := s.matchAgentCredential(updated, updated.ID, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	rotated, credential := s.rotateAgentCredential(updated, match)
-	target, releases := targetVersionFor(updated, state, now), manifest.Releases
+	target, releases := targetVersionFor(updated, state, now), manifest.offerable()
 	// Nothing is offered to an agent that reached this server in the clear.
 	//
 	// This is not a defence against someone on the network path: they hold the

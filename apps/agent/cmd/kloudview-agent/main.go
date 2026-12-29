@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -43,6 +44,19 @@ func main() {
 	for _, warning := range trust.Warnings() {
 		slog.Warn(warning)
 	}
+	// What this build will install a binary on the strength of. Stated at
+	// startup rather than at the first refusal, so an operator who turned
+	// self-update on learns straight away that this build cannot check a
+	// signature and will therefore install nothing.
+	keys, err := selfupdate.EmbeddedKeys()
+	if err != nil {
+		slog.Error("agent not started", "error", err)
+		os.Exit(1)
+	}
+	if cfg.AutoUpdate && keys.Empty() {
+		slog.Warn("self-update is on but this build embeds no release key; every update will be refused as no_release_key")
+	}
+	updater := selfupdate.NewUpdater(keys)
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	applied := &probe.Applied{}
@@ -74,7 +88,7 @@ func main() {
 		beat, err := api.Heartbeat(agentID, nodeID, host)
 		if err == nil {
 			adoptCredential(cfg.StatePath, api, agentID, nodeID, beat)
-			applyUpdate(cfg, api, beat)
+			applyUpdate(cfg, updater, api, beat)
 			// A changed config, or a refusal, is reported on this tick so
 			// the node shows it within a heartbeat, not in five minutes.
 			if len(beat.Config) > 0 && string(beat.Config) != "null" && applied.Apply(beat.Config) {
@@ -283,16 +297,28 @@ func adoptCredential(statePath string, api *client.Client, agentID, nodeID strin
 }
 
 // applyUpdate replaces this binary when the server advertises a different
-// build and KLOUDVIEW_AUTO_UPDATE is on. The process exits so the service
-// manager restarts it; the previous build is kept beside the new one.
-func applyUpdate(cfg config.Config, api *client.Client, beat client.HeartbeatResponse) {
+// build, an offline release key signed it, and KLOUDVIEW_AUTO_UPDATE is on.
+// The process exits so the service manager restarts it; the previous build is
+// kept beside the new one.
+//
+// Nothing the server says is taken on trust. The signature is checked before
+// the download, so a build this agent will not install costs a heartbeat
+// rather than a transfer, and the digest the download is then checked against
+// is one the key holder attested to rather than one the server chose.
+func applyUpdate(cfg config.Config, updater *selfupdate.Updater, api *client.Client, beat client.HeartbeatResponse) {
 	if !cfg.AutoUpdate {
 		return
 	}
-	release, ok := selfupdate.Plan(version, beat.TargetVersion, beat.Releases)
-	if !ok {
+	decision := updater.Next(version, beat.TargetVersion, beat.Releases)
+	if decision.Refusal != "" {
+		slog.Warn("agent update refused", "reason", decision.Refusal, "from", version,
+			"to", beat.TargetVersion, "arch", runtime.GOARCH, "sha256", decision.Release.SHA256)
 		return
 	}
+	if !decision.Install {
+		return
+	}
+	release := decision.Release
 	slog.Info("agent update available", "from", version, "to", beat.TargetVersion, "arch", release.Arch)
 	body, err := api.DownloadRelease(release)
 	if err != nil {
@@ -301,7 +327,15 @@ func applyUpdate(cfg config.Config, api *client.Client, beat client.HeartbeatRes
 	}
 	defer body.Close()
 	if err := selfupdate.Apply(release, body); err != nil {
-		slog.Warn("agent update rejected", "error", err)
+		// A refusal is about the build and will not pass next time, so the
+		// updater is told; anything else is about this host and is retried.
+		if reason := selfupdate.ReasonOf(err); reason != "" {
+			updater.Refuse(version, beat.TargetVersion, release, reason)
+			slog.Warn("agent update refused", "reason", reason, "from", version,
+				"to", beat.TargetVersion, "arch", release.Arch, "sha256", release.SHA256, "error", err)
+			return
+		}
+		slog.Warn("agent update failed", "error", err)
 		return
 	}
 	slog.Info("agent updated, restarting", "version", beat.TargetVersion)

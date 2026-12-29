@@ -120,7 +120,7 @@ jobs:
         run: |
           echo ci >"$RUNNER_TEMP/vault-pass"
           export ANSIBLE_VAULT_PASSWORD_FILE="$RUNNER_TEMP/vault-pass"
-          for playbook in site.yml server.yml agents.yml rollback.yml; do
+          for playbook in site.yml server.yml agents.yml rollback.yml agent-binary.yml; do
             ansible-playbook --syntax-check -i inventory/hosts.example.yml "$playbook"
           done
       - name: Lint
@@ -133,6 +133,21 @@ jobs:
         run: |
           shellcheck -S warning test/run-tests.sh test/github-fixture.sh
           test/run-tests.sh
+
+  tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache-dependency-path: apps/server/go.mod
+      # The repository tools are standard library only and sit outside both
+      # modules, so they run in GOPATH mode like tools/openapi does.
+      - name: Test release-sign
+        run: GO111MODULE=off go test ./tools/release-sign/
+      - name: Vet release-sign
+        run: GO111MODULE=off go vet ./tools/release-sign/
 
   static-agent:
     runs-on: ubuntu-latest

@@ -1,8 +1,6 @@
 package api
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,15 +10,7 @@ import (
 // A target no build matches is served to nobody, so the rollout reports the
 // cause rather than only the symptom.
 func TestARolloutSaysWhenNoBuildIsBeingServed(t *testing.T) {
-	dir := t.TempDir()
-	for _, name := range []string{"kloudview-agent-linux-amd64", "kloudview-agent-linux-arm64"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte("binary"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(dir, "VERSION"), []byte("0.1.8\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	dir := releaseDir(t, "0.1.8")
 
 	// Target and built version disagree.
 	server := New(store.NewMemory(), "test-token", "").WithAgentReleases(dir, "9.9.9")
