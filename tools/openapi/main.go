@@ -165,6 +165,7 @@ var documentedResponses = map[string]map[string]any{
 	},
 	"post /api/v1/protection-groups": {
 		"400": map[string]any{"description": "fields_required, invalid_description, invalid_tags, site_not_found, invalid_recovery_site, invalid_profile, invalid_tier, invalid_owner, invalid_declarer, invalid_target, invalid_members, too_many_members, invalid_source, too_many_sources or node_not_found: a group with no name, owner, site or profile, a tier the profile does not have, a target outside 0 to 525600 minutes, a profile version this server does not define, a source that covers nothing, or a node id the fleet does not have. A target looser than the profile allows is not refused: it is saved and reported in findings"},
+		"403": map[string]any{"description": "access_denied: the group's tags, or a node this group names, is outside the caller's scope"},
 		"409": map[string]any{"description": "service_in_other_group: another group holds a service this one names, and is named in the message; nothing was written"},
 	},
 	"put /api/v1/protection-groups/{id}": {
