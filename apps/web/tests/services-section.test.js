@@ -355,8 +355,21 @@ test("a unit the report does not describe is still listed, with nothing to confi
   assert.match(html, />All 2</);
   assert.match(html, />Failed 1</);
   assert.match(html, /data-i18n-skip>backup\.service</);
-  assert.doesNotMatch(html, /data-service-name="backup\.service"/);
-  assert.match(html, /data-service-name="mysqld\.service"/);
+  // There is no verdict to confirm on a row no service report supplied. A
+  // recovery is still offered: the unit is failed, and that is read off the
+  // node's own inventory rather than off a verdict.
+  assert.doesNotMatch(
+    html,
+    /data-action="confirm-service" data-resource-id="node-1" data-service-name="backup\.service"/,
+  );
+  assert.match(
+    html,
+    /data-action="recover-service" data-resource-id="node-1" data-service-name="backup\.service"/,
+  );
+  assert.match(
+    html,
+    /data-action="confirm-service" data-resource-id="node-1" data-service-name="mysqld\.service"/,
+  );
 });
 
 test("an empty list the agent cut does not say the node runs nothing", async () => {

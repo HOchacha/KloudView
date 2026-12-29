@@ -365,8 +365,11 @@ function stoppedCard(run) {
 }
 
 // One run on its own page. `run` is null until the record arrives, which is
-// what a pasted link looks like before its fetch lands.
-export function runbookRunPage(run, id = "") {
+// what a pasted link looks like before its fetch lands. `record` is the
+// recovery record, which only a run that says what it was about has; it is
+// drawn only when it belongs to this run, so a record left over from the run
+// read a moment ago is never shown against this one.
+export function runbookRunPage(run, id = "", record = null) {
   const crumb = `<div class="breadcrumb"><button class="link" data-page="runbook-runs">Runs</button> / <span data-i18n-skip>${escapeHTML(
     run?.id || id,
   )}</span></div>`;
@@ -413,6 +416,10 @@ export function runbookRunPage(run, id = "") {
     needsPersonCard(run) +
     approvalCard(run) +
     stoppedCard(run) +
+    recoverySubjectCard(run) +
+    (record && record.run?.id === run.id
+      ? recoveryRecordCard(record, run.id) + `<div style="height:12px"></div>`
+      : "") +
     card(
       "Steps",
       list.length
@@ -554,5 +561,533 @@ export function requestRunFields(runbooks = [], targets = []) {
       targets,
     )}</select></div>` +
     `<div class="form-row"><label>REASON</label><textarea id="run-reason" maxlength="500" placeholder="Why this run is needed"></textarea></div>`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Service recovery: the proposal an operator approves, and what the run leaves
+// behind.
+//
+// The same three rules hold here as above. Every state is a word from one of
+// the tables below, so a verdict or a state the server adds later reads as
+// itself rather than as a colour with no word. Every value that came off a
+// host -- a unit name, a reading, the allow-list line, a refusal -- is escaped
+// and marked, because a node that is compromised writes those strings. And a
+// time the node's own clock said is labelled as the node's, because nothing
+// here compares it with the server's.
+//
+// One more rule is this feature's own: silence is never an answer. What the
+// product could not read is named in words, so nobody reads a quiet screen as
+// "everything else was fine".
+
+// The verdict, in a word. Only the four classes styles.css gives a glyph may
+// be used.
+export const DIAGNOSIS_TONES = {
+  running: "ok",
+  stopped: "warn",
+  failed: "critical",
+  "crash-loop": "critical",
+  "dependency-down": "warn",
+  "resource-exhausted": "critical",
+  unknown: "unknown",
+};
+export const DIAGNOSIS_TEXT = {
+  running: "Running",
+  stopped: "Stopped",
+  failed: "Failed",
+  "crash-loop": "Restarting over and over",
+  "dependency-down": "Something it needs is down",
+  "resource-exhausted": "The node is out of disk or memory",
+  unknown: "Not known",
+};
+
+// What each fact a verdict rests on was a reading of. One key per thing the
+// product reads, so a row of the evidence table is one word and one reading.
+export const EVIDENCE_FACT_TEXT = {
+  service_state: "What systemd says it is doing",
+  service_result: "What systemd recorded for the last run",
+  service_restarts: "How many times systemd restarted it",
+  service_active_since: "Since when it has been up",
+  service_inactive_since: "Since when it has been down",
+  unit_file_state: "Whether the unit is enabled",
+  dependency_state: "A service it needs",
+  dependency_mount: "A mount it needs",
+  disk_space: "Disk space",
+  disk_inodes: "Disk inodes",
+  memory: "Memory",
+  inventory_age: "How old this node's service list is",
+  agent_last_seen: "When this node last reported",
+  service_missing: "A service that was here and is gone",
+  service_absent: "This node does not list this service",
+  container_detail: "What a container row cannot say",
+  operator_confirmed: "An operator confirmed this service",
+};
+
+// Whose reading it was. The heartbeat is the server's own observation; the
+// rest are the node's or a person's.
+export const EVIDENCE_ORIGIN_TEXT = {
+  inventory: "This node's service list",
+  metrics: "A reading from this node",
+  heartbeat: "The server's own observation",
+  operator: "Somebody confirmed it",
+};
+
+// A time the node's own clock said. Labelled wherever it is shown, because the
+// product never compares it with the server's clock to decide anything.
+export const NODE_CLOCK_TEXT = "The node's own clock";
+// systemd releases the recorded state of a cleanly stopped unit nothing
+// references, and a unit that never ran has none, so this is a common answer
+// and not an error. It is said in words rather than left looking like a zero.
+export const NO_NODE_TIME_TEXT = "systemd reports no time for this";
+
+// What one thing a service needs is, and what it was last seen doing.
+export const DEPENDENCY_KIND_TEXT = { service: "Service", mount: "Mount" };
+export const DEPENDENCY_STATE_TEXT = {
+  active: "Active",
+  inactive: "Inactive",
+  failed: "Failed",
+  absent: "Absent",
+  unknown: "Unknown",
+  mounted: "Mounted",
+  "not-mounted": "Not mounted",
+};
+export const DEPENDENCY_STATE_TONES = {
+  active: "ok",
+  mounted: "ok",
+  inactive: "warn",
+  absent: "warn",
+  failed: "critical",
+  "not-mounted": "critical",
+  unknown: "unknown",
+};
+
+// The three answers the host's own allow list can give. Unknown is not "no":
+// an agent too old to report its list has not refused anything, and a screen
+// that read silence as a refusal would send an operator looking for a setting
+// that is already right.
+export const ALLOW_LIST_TEXT = {
+  allowed: "This host allows this service to be restarted",
+  "not-allowed": "This host does not allow this service to be restarted",
+  unknown: "This agent did not say which services it allows, which is not the same as no",
+};
+export const ALLOW_LIST_TONES = { allowed: "ok", "not-allowed": "critical", unknown: "unknown" };
+export const allowListState = (allowList) =>
+  !allowList?.known ? "unknown" : allowList.allowed ? "allowed" : "not-allowed";
+
+// What the product cannot read about a database, keyed by the name the server
+// sends in front of each sentence. Restarting a standby, a server replaying its
+// log, or one member of a protection group can make an outage worse, and none
+// of the three is anything this product reads.
+export const DATABASE_UNKNOWN_TEXT = {
+  standby:
+    "Whether this server is a replica of another one is not read, and restarting a replica can leave it behind.",
+  "in-recovery":
+    "Whether this server is replaying its log is not read, and restarting a server mid-recovery can lengthen the outage.",
+  "protection-group":
+    "Whether this server is one member of a cluster or protection group is not read, and restarting one member can fail the group over.",
+};
+
+// The role of the site this node is in. A node in a recovery site is where
+// services are meant to come back, which is a reason to look harder.
+export const SITE_ROLE_TEXT = { primary: "Primary site", recovery: "Recovery site" };
+
+// Why no procedure is offered. A verdict with nothing to run says so rather
+// than showing an empty step list.
+export const NO_PROCEDURE_TEXT = {
+  running: "This service is running, so there is nothing to recover.",
+  unknown:
+    "What this node reports is missing or too old to act on, so nothing is offered. Nothing may be done about a service nobody can see.",
+  none: "No built-in procedure fits this verdict, so nothing is offered.",
+};
+
+// What a check in the procedure reads, as a word, with the thing it is about
+// beside it. The engine reads these five facts and nothing else.
+export const CONDITION_FACT_TEXT = {
+  service_state: "The service's state must be",
+  service_active_for: "It must have stayed up for",
+  port_listening: "Something must be listening on port",
+  metric_threshold: "A reading must be",
+  agent_online: "This node must be reporting",
+};
+
+// What an action is told to do. A log capture names the window it covers, which
+// is a time, so it is read as one.
+export const STEP_PARAMETER_TEXT = {
+  service: "Service",
+  source: "Log source",
+  priority: "Priority",
+  since: "Logs from",
+  lines: "Lines at most",
+};
+
+// The instants a recovery is measured by, in the order they happen.
+export const RECOVERY_TIME_TEXT = {
+  failureBegan: "When the failure began",
+  downSince: "Down since",
+  failureSeen: "Failure seen",
+  requested: "Recovery requested",
+  approved: "Approved",
+  firstAction: "First action sent to the host",
+  provenRecovery: "Recovery proven",
+};
+const RECOVERY_TIME_ORDER = Object.keys(RECOVERY_TIME_TEXT);
+// The one of them the node's clock said, rather than the server's.
+const NODE_CLOCK_TIMES = ["downSince"];
+// Whether a time is known, in three words rather than two: a time the record
+// says nothing about is not a time nobody can know.
+export const TIME_KNOWN_TEXT = {
+  measured: "Measured",
+  unknown: "Cannot be known",
+  "not-said": "The record does not say",
+};
+const TIME_KNOWN_TONES = { measured: "ok", unknown: "unknown", "not-said": "unknown" };
+
+// Which times the record says were measured. The server names one of them with
+// a note about whose clock it was, so the name is read off the front.
+export function measuredTimes(times) {
+  return new Set((times?.measured || []).map((name) => String(name).split(",")[0].trim()));
+}
+
+// A label and a word from the dictionary, which is the pair the step and fact
+// lines above are already built from.
+const factWord = (label, word) =>
+  `<div class="run-fact"><span>${label}</span><span>${word}</span></div>`;
+
+const diagnosisMark = (verdict) =>
+  toneMark(
+    DIAGNOSIS_TONES[verdict] || "unknown",
+    DIAGNOSIS_TEXT[verdict] || escapeHTML(verdict || ""),
+  );
+
+const dependencyMark = (dependency) =>
+  toneMark(
+    DEPENDENCY_STATE_TONES[dependency.state] || "unknown",
+    DEPENDENCY_STATE_TEXT[dependency.state] || escapeHTML(dependency.state || ""),
+  );
+
+// A time the node's clock said, or the words that say systemd reported none.
+const nodeTime = (value) =>
+  value ? `<span class="mono">${formatDateTime(value)}</span>` : `<span>${NO_NODE_TIME_TEXT}</span>`;
+
+// Every fact the verdict rests on, each with its reading, where it came from,
+// and when. A verdict with no evidence is a bug in the server, so the table
+// says it is empty rather than being left out.
+function evidenceTable(evidence = []) {
+  const row = (item) =>
+    `<tr><td>${EVIDENCE_FACT_TEXT[item.fact] || escapeHTML(item.fact || "")}</td><td class="mono" data-i18n-skip>${escapeHTML(
+      item.detail || "—",
+    )}</td><td>${EVIDENCE_ORIGIN_TEXT[item.origin] || escapeHTML(item.origin || "")}</td><td class="mono">${formatDateTime(
+      item.observedAt,
+    )}${
+      item.nodeClock
+        ? `<div class="muted"><span>${NODE_CLOCK_TEXT}</span> <span class="mono">${formatDateTime(item.nodeClock)}</span></div>`
+        : ""
+    }</td></tr>`;
+  return `<div class="table-wrap"><table class="table compact"><thead><tr><th>What was read</th><th>What it said</th><th>Where it came from</th><th>When it was read</th></tr></thead><tbody>${
+    evidence.length
+      ? evidence.map(row).join("")
+      : `<tr><td colspan="4"><div class="empty">No fact was recorded for this verdict</div></td></tr>`
+  }</tbody></table></div>`;
+}
+
+// What the service needs and what each was last seen doing, with the one to
+// recover first named. The first thing that is not up is the order to start in.
+function dependencyTable(dependencies = [], recoverFirst = "") {
+  if (!dependencies.length) return "";
+  const row = (dependency) =>
+    `<tr><td class="mono" data-i18n-skip>${escapeHTML(dependency.name || "—")}</td><td>${
+      DEPENDENCY_KIND_TEXT[dependency.kind] || escapeHTML(dependency.kind || "")
+    }</td><td>${dependencyMark(dependency)}</td><td>${
+      recoverFirst && dependency.name === recoverFirst
+        ? `<span>Recover this one first</span>`
+        : `<span class="muted">—</span>`
+    }</td></tr>`;
+  return `<div class="table-wrap"><table class="table compact"><thead><tr><th>What it needs</th><th>Kind</th><th>Last seen</th><th>Where to start</th></tr></thead><tbody>${dependencies
+    .map(row)
+    .join("")}</tbody></table></div>`;
+}
+
+// What this host's own agent says about restarting this service, and, where it
+// says no, the exact line that changes the answer. The product never writes an
+// agent's allow list, so the line is for a person to put on the host.
+function allowListBlock(allowList) {
+  const state = allowListState(allowList);
+  const change = allowList?.change || "";
+  return (
+    `<div class="spec-grid">${specMark("Restarting this service on this host", toneMark(ALLOW_LIST_TONES[state], ALLOW_LIST_TEXT[state]))}${spec(
+      "The agent's own setting",
+      allowList?.setting || "—",
+    )}${spec("Allowed on this host today", (allowList?.current || []).join(", ") || "—")}</div>` +
+    (change
+      ? `<div class="form-row"><label>PUT THIS LINE IN THE AGENT'S ENVIRONMENT FILE</label><div class="copy-field wrap"><code data-i18n-skip>${escapeHTML(
+          change,
+        )}</code><button class="btn btn-sm" data-copy="${escapeHTML(
+          change,
+        )}">Copy</button></div><div class="field-hint">Put it on the host, restart the agent, and ask again. Nothing in this console can widen a host's allow list.</div></div>`
+      : "")
+  );
+}
+
+// What is known about the database, and what is not. The unknowns are the
+// point: an operator reading silence as safety is the failure this card exists
+// to prevent.
+function databaseBlock(database) {
+  if (!database) return "";
+  const unknown = (entry) => {
+    const key = String(entry).split(":")[0].trim();
+    return `<li>${DATABASE_UNKNOWN_TEXT[key] || `<span data-i18n-skip>${escapeHTML(entry)}</span>`}</li>`;
+  };
+  return `<div class="warning-box"><div>Restarting a database needs a second look</div>${fact(
+    "Database",
+    database.program || "—",
+  )}${
+    (database.dataPaths || []).length
+      ? fact("Where its data is", (database.dataPaths || []).join(", "))
+      : ""
+  }${
+    database.dataDirectoryUnknown
+      ? `<div>The data directory of this database was not found</div>`
+      : ""
+  }${
+    database.siteRole
+      ? factWord(
+          "The site this node is in",
+          SITE_ROLE_TEXT[database.siteRole] || escapeHTML(database.siteRole),
+        )
+      : ""
+  }${
+    database.confirmed ? factWord("Confirmed by an operator", "Yes") : ""
+  }<div>What this product cannot read about this database</div><ul>${(database.unknowns || [])
+    .map(unknown)
+    .join("")}</ul></div>`;
+}
+
+// What would stop this recovery, said before anybody presses anything. It is
+// the server's own answer for this procedure on this node.
+const refusalsBlock = (refusals = []) =>
+  refusals.length
+    ? `<div class="warning-box"><div>Would be refused</div>${refusals
+        .map(
+          (refusal) =>
+            `<div class="run-fact"><span class="mono" data-i18n-skip>${escapeHTML(
+              refusal.limit || "",
+            )}</span><span class="mono" data-i18n-skip>${escapeHTML(refusal.reason || "")}</span></div>`,
+        )
+        .join("")}</div>`
+    : `<div class="field-hint">Nothing would be refused.</div>`;
+
+// What one check in the procedure reads, as a word and the thing it is about.
+// Built here rather than taken from the dry run, because the whole procedure
+// has to be readable before anybody runs anything at all.
+function conditionRows(condition) {
+  if (!condition) return "";
+  const target = {
+    service_state: () => `${condition.unit || ""} = ${condition.expect || ""}`,
+    service_active_for: () => `${condition.unit || ""}, ${Number(condition.forSeconds || 0)}s`,
+    port_listening: () => String(Number(condition.port || 0)),
+    metric_threshold: () =>
+      `${condition.metric || ""} ${condition.compare || ""} ${Number(condition.threshold || 0)}`,
+    agent_online: () => "",
+  }[condition.fact];
+  const words = CONDITION_FACT_TEXT[condition.fact] || escapeHTML(condition.fact || "");
+  const value = target ? target() : "";
+  return (
+    `<div class="run-fact"><span>${words}</span>${
+      value ? `<span class="mono" data-i18n-skip>${escapeHTML(value)}</span>` : ""
+    }</div>` +
+    (condition.negate ? factWord("How this check is read", "The opposite of what it names") : "")
+  );
+}
+
+// What an action is told to do, in the words the step carries. The capture
+// window is a time, so it is read as one.
+const parameterRows = (parameters = {}) =>
+  Object.entries(parameters)
+    .map(([key, value]) =>
+      key === "since"
+        ? factAt(STEP_PARAMETER_TEXT.since, formatDateTime(value))
+        : `<div class="run-fact"><span>${
+            STEP_PARAMETER_TEXT[key] || escapeHTML(key)
+          }</span><span class="mono" data-i18n-skip>${escapeHTML(value)}</span></div>`,
+    )
+    .join("");
+
+// One step of a procedure nobody has started: what it is, what it would read or
+// do, how long it may take, and what happens if it goes wrong. Every step says
+// the last of those, not only the one that is running, because the whole point
+// of this list is that it is read before any of it runs.
+function proposedStep(step, at) {
+  const kind = step.kind || "action";
+  return `<li class="step run-step"><div class="step-head"><span class="run-step-no mono" data-i18n-skip>${
+    Number(at) + 1
+  }</span><b data-i18n-skip>${escapeHTML(step.name || "")}</b><span class="status-pill">${
+    STEP_KIND_TEXT[kind] || escapeHTML(kind)
+  }</span><span class="mono muted" data-i18n-skip>${escapeHTML(step.operation || "")}</span></div><div class="step-result">${
+    conditionRows(step.condition) +
+    parameterRows(step.parameters) +
+    (Number(step.timeoutSeconds || 0) > 0
+      ? factAt("Deadline", formatSpan(Number(step.timeoutSeconds)))
+      : "") +
+    `<div class="run-fact"><span>If this step fails</span><span>${
+      FAILURE_POLICY_TEXT[step.onFailure || DEFAULT_FAILURE_POLICY] || escapeHTML(step.onFailure || "")
+    }</span></div>`
+  }</div></li>`;
+}
+
+// What was wrong with the service, from a diagnosis: the verdict, the one
+// sentence, the facts under it, and what it needs. Shared by the proposal and
+// by the run's own page, because a record that says something different from
+// the screen it was approved on is not a record.
+function diagnosisBlock(diagnosis, recoverFirst = "") {
+  return (
+    `<div class="spec-grid">${specMark("What is wrong", diagnosisMark(diagnosis?.verdict))}${spec(
+      "Service",
+      diagnosis?.service || "—",
+    )}${spec("Node", diagnosis?.nodeId || "—")}${specAt(
+      "Failure seen",
+      formatDateTime(diagnosis?.seenAt),
+    )}${specMark("Down since, by the node's own clock", nodeTime(diagnosis?.downSince))}</div>` +
+    `<div class="card-body">${fact("In one sentence", diagnosis?.summary || "—")}${evidenceTable(
+      diagnosis?.evidence,
+    )}${(diagnosis?.unknowns || [])
+      .map((unknown) => fact("What could not be read", unknown))
+      .join("")}${dependencyTable(diagnosis?.dependencies, recoverFirst)}</div>`
+  );
+}
+
+// The proposal: everything an operator reads before approving a recovery, with
+// nothing started. The three buttons are in the body rather than on the dialog
+// frame because there are three of them and each says what it does.
+export function serviceRecoveryDialog(proposal, permits = {}) {
+  const diagnosis = proposal?.diagnosis || {};
+  const procedure = proposal?.procedure || null;
+  const node = escapeHTML(proposal?.nodeId || "");
+  const unit = escapeHTML(proposal?.service || "");
+  const carries = `data-resource-id="${node}" data-service-name="${unit}"`;
+  const button = (action, label, allowed, extra = "", primary = false) =>
+    `<button class="btn${primary ? " btn-primary" : ""}" data-action="${action}" ${carries}${extra}${
+      allowed ? "" : " disabled"
+    }>${label}</button>`;
+  const leftOut = Number(proposal?.dependenciesLeftOut || 0);
+  return (
+    `<p class="confirm-target"><strong data-i18n-skip>${unit}</strong></p>` +
+    diagnosisBlock(diagnosis, proposal?.recoverFirst || "") +
+    `<div class="card-body">${
+      leftOut
+        ? fact("Dependencies this procedure does not check", String(leftOut)) +
+          `<div class="field-hint">This procedure checks the first four. The rest are listed above, and each can be recovered on its own.</div>`
+        : ""
+    }${allowListBlock(proposal?.allowList)}${databaseBlock(proposal?.database)}${refusalsBlock(
+      proposal?.refusals,
+    )}</div>` +
+    (procedure
+      ? `<div class="spec-grid">${spec("Procedure", procedure.name || "")}${spec(
+          "Procedure version",
+          String(Number(procedure.version || 0)),
+        )}${specAt("It must stay up for", formatSpan(Number(proposal?.watchSeconds || 0)))}</div>` +
+        `<div class="card-body"><ol class="run-steps">${(procedure.steps || [])
+          .map(proposedStep)
+          .join("")}</ol></div>` +
+        `<div class="form-row"><label>WHY THIS RECOVERY IS NEEDED</label><textarea id="recovery-reason" maxlength="500" placeholder="Why this recovery is needed"></textarea></div>` +
+        `<div class="run-choices">${button(
+          "plan-service-recovery",
+          "Dry run",
+          permits.plan !== false,
+          ` data-runbook-id="${escapeHTML(procedure.id || "")}"`,
+        )}${button(
+          "request-service-recovery",
+          "Request this recovery",
+          permits.request !== false,
+          ` data-runbook-id="${escapeHTML(procedure.id || "")}"`,
+          true,
+        )}${button(
+          "copy-service-procedure",
+          "Copy as an editable procedure",
+          permits.copy !== false,
+        )}</div><div class="field-hint">Opening this screen starts nothing. Nothing reaches the host until the recovery is requested and approved.</div>`
+      : `<div class="warning-box"><div>${
+          NO_PROCEDURE_TEXT[diagnosis.verdict] || NO_PROCEDURE_TEXT.none
+        }</div></div>`)
+  );
+}
+
+// The first thing the service needs that was not up, which is the order to
+// recover in. The proposal carries the server's own answer; a run carries the
+// dependencies it was approved on, so the same rule is read off those.
+const firstDown = (diagnosis) =>
+  (diagnosis?.dependencies || []).find((dependency) => dependency.down)?.name || "";
+
+// What the run was about, on the run's own page. Read from the run rather than
+// asked for again: a run outlives the reading it was started from, and a record
+// that cannot say what was wrong is not a record.
+export function recoverySubjectCard(run) {
+  const subject = run?.subject;
+  if (!subject) return "";
+  return (
+    card(
+      "What this recovery is about",
+      diagnosisBlock(subject.diagnosis, firstDown(subject.diagnosis)) +
+        `<div class="card-body"><div class="field-hint">This is what the product read when this recovery was asked for. It is not read again, so it is not what the service is doing now.</div>${allowListBlock(
+          subject.allowList,
+        )}${databaseBlock(subject.database)}</div>`,
+    ) + `<div style="height:12px"></div>`
+  );
+}
+
+// The record: the times a recovery is measured by, which of them were measured,
+// which cannot be known and why, what each step recorded, and the file a
+// reviewer takes away.
+export function recoveryRecordCard(record, runId = "") {
+  if (!record) return "";
+  const times = record.times || {};
+  const measured = measuredTimes(times);
+  const unknown = times.unknown || {};
+  const id = escapeHTML(runId);
+  const timeRow = (key) => {
+    const state = measured.has(key) ? "measured" : key in unknown ? "unknown" : "not-said";
+    const value = times[key];
+    return `<tr><td>${RECOVERY_TIME_TEXT[key]}${
+      NODE_CLOCK_TIMES.includes(key) ? `<div class="muted"><span>${NODE_CLOCK_TEXT}</span></div>` : ""
+    }</td><td class="mono">${value ? formatDateTime(value) : "—"}</td><td class="${
+      TIME_KNOWN_TONES[state]
+    }"><i class="dot"></i><span>${TIME_KNOWN_TEXT[state]}</span>${
+      unknown[key] ? `<div class="muted" data-i18n-skip>${escapeHTML(unknown[key])}</div>` : ""
+    }</td></tr>`;
+  };
+  const stepRow = (step) =>
+    `<tr><td class="mono" data-i18n-skip>${Number(step.index || 0) + 1}</td><td data-i18n-skip>${escapeHTML(
+      step.name || "",
+    )}</td>${statusCell(
+      STEP_STATUS_TONES[step.status] || "unknown",
+      STEP_STATUS_TEXT[step.status] || escapeHTML(step.status || ""),
+    )}<td>${
+      [
+        step.evidence ? fact("Evidence", step.evidence) : "",
+        step.error ? fact("Error", step.error) : "",
+        step.decision ? fact("Decision", step.decision) : "",
+        step.finishedAt ? factAt("Finished", formatDateTime(step.finishedAt)) : "",
+      ].join("") || '<span class="muted">—</span>'
+    }</td></tr>`;
+  const downloads = `<span>Download the record</span><button class="btn btn-sm" data-action="export-runbook-record" data-format="json" data-run-id="${id}">${icon(
+    "download",
+  )}Download JSON</button><button class="btn btn-sm" data-action="export-runbook-record" data-format="csv" data-run-id="${id}">${icon(
+    "download",
+  )}Download CSV</button>`;
+  return card(
+    "Recovery record",
+    `<div class="table-wrap"><table class="table compact"><thead><tr><th>Time</th><th>When</th><th>Is it known?</th></tr></thead><tbody>${RECOVERY_TIME_ORDER.map(
+      timeRow,
+    ).join("")}</tbody></table></div><div class="card-body">${(record.run?.approvals || [])
+      .map(
+        (approval) =>
+          fact("Approved by", approval.approvedBy || "—") +
+          (approval.reason ? fact("Why it was approved", approval.reason) : ""),
+      )
+      .join("")}</div><div class="table-wrap"><table class="table compact"><thead><tr><th>Step</th><th>What it was</th><th>State</th><th>What it recorded</th></tr></thead><tbody>${
+      (record.steps || []).length
+        ? record.steps.map(stepRow).join("")
+        : `<tr><td colspan="4"><div class="empty">This procedure has no steps</div></td></tr>`
+    }</tbody></table></div>`,
+    downloads,
   );
 }
