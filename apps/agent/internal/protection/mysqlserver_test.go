@@ -50,8 +50,28 @@ func (f mysqlFlavour) path(parts ...string) string {
 // tests, these skip rather than fail where the binaries are absent: they are
 // the only tests in this package that need a database, and the rest must
 // still run on a machine with none.
+// mysqlServersWanted is the variable that turns the real-server tests on.
+//
+// They are opt-in rather than on wherever the binaries happen to be, and the
+// reason is a measurement: together they take about twenty minutes, and
+// `go test` gives a package ten by default. A developer who sets the base
+// directories up so they can run these would otherwise find that the
+// project's own verify command fails on their machine, with a timeout panic
+// naming whichever test the clock happened to stop on -- a failure that is
+// about the budget and reads as if it were about the code.
+//
+// So the full suite stays green everywhere, and proving against real servers
+// is one variable and one flag:
+//
+//	KLOUDVIEW_TEST_MYSQL_SERVERS=1 go test -timeout 30m ./internal/protection/
+const mysqlServersWanted = "KLOUDVIEW_TEST_MYSQL_SERVERS"
+
 func mysqlFlavours(t *testing.T) []mysqlFlavour {
 	t.Helper()
+	if os.Getenv(mysqlServersWanted) == "" {
+		t.Skipf("real-server tests are off; set %s=1 and run with -timeout 30m to start real MySQL and MariaDB servers",
+			mysqlServersWanted)
+	}
 	var found []mysqlFlavour
 	for _, candidate := range []struct {
 		engine, env, cache, daemon, client, install string

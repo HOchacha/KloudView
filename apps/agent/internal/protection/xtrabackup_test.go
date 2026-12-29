@@ -14,10 +14,15 @@ import (
 )
 
 // The fixtures below are Percona XtraBackup's and mariabackup's own
-// documented metadata, written into a temporary directory by these tests.
+// metadata, written into a temporary directory by these tests. They began as
+// what this file's author believed the tools write, and were afterwards
+// checked against MariaDB's published page and against backup_mysql.cc in
+// both trees, which is the file that writes the info document. That found one
+// value wrong -- see the caveat in docs/dr-protection.md for what is settled
+// and the three words that are not.
 // Neither tool is installed on the host this was built on and neither was
 // run: nothing here is captured from an execution. The files in
-// testdata/xtrabackup are the documented output of a full backup that was
+// testdata/xtrabackup are what this file's author believed a full backup that was
 // then prepared, and the constants in this file are the variants of it that
 // a site produces -- an unprepared copy, an incremental, MariaDB's spelling
 // of the same two files, and the malformed shapes.
@@ -480,6 +485,36 @@ func TestAFigureTheMetadataDoesNotGiveIsAbsentAndNeverZero(t *testing.T) {
 	}
 }
 
+// Both tools append the GTID clause to binlog_pos only when GTIDs are on,
+// so the shorter line is what a site running without them writes for every
+// copy it takes. It must read as the coordinates it gives and not as a copy
+// that recorded none: a point-in-time recovery is reachable from a file and
+// an offset whether or not an identifier set was written beside them.
+func TestACopyTakenWithGtidsOffStillReportsItsBinaryLogCoordinates(t *testing.T) {
+	root := t.TempDir()
+	anXtraBackupCopy(t, root, theCopyTheTestsDeclare,
+		string(fixture(t, "xtrabackup/full-prepared.checkpoints")),
+		"tool_name = xtrabackup\nbinlog_pos = filename 'binlog.000041', position '9180'\n")
+
+	backup := readXtraBackup(t, root)
+
+	if backup.State != protection.StateRead {
+		t.Fatalf("state %q reason %q, want read", backup.State, backup.Reason)
+	}
+	state := backup.Copies[0].XtraBackup
+	if state.BinlogFile != "binlog.000041" {
+		t.Errorf("binary log file %q, want the one the copy ends at", state.BinlogFile)
+	}
+	if state.BinlogPosition == nil || *state.BinlogPosition != 9180 {
+		t.Errorf("binary log position %v, want the offset the copy ends at", state.BinlogPosition)
+	}
+	// Absent rather than wrong: the server wrote no identifier set, so there
+	// is none to report, and reporting one would be inventing it.
+	if state.BinlogGTIDSet != "" {
+		t.Errorf("gtid set %q where the metadata gives none", state.BinlogGTIDSet)
+	}
+}
+
 // MariaDB writes the same two documents under its own names. A site running
 // MariaDB must not report a blank where a MySQL site reports a backup.
 func TestMariabackupsSpellingReadsTheSameAsXtraBackups(t *testing.T) {
@@ -707,3 +742,56 @@ func assertFlag(t *testing.T, name string, got *bool, want bool) {
 }
 
 func flag(value bool) *bool { return &value }
+
+// compressed is the one flag in the info document that does not take Y and N.
+// MariaDB documents it as the word "compressed" when --compress was given and
+// "N" when it was not:
+//
+//	https://mariadb.com/kb/en/files-created-by-mariabackup/
+//	"If the --compress option was provided, then this value are `compressed`.
+//	 Otherwise, this value are `N`."
+//
+// Read with the flag parser the other keys use, the word came back as nothing
+// said -- so a compressed copy reported nothing about the one thing standing
+// between it and a restore, and beside prepared, nothing-said reads as a copy
+// that would start. It will not, until somebody decompresses it. That is a
+// verdict better than the truth, and no fixture caught it because every
+// fixture agreed with the reader: only the published format disagreed.
+func TestACompressedCopyIsNotReportedAsOneThatWouldRestore(t *testing.T) {
+	for _, one := range []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{"the word MariaDB actually writes", "compressed", true},
+		{"not compressed", "N", false},
+		{"not compressed, spelled the other way", "no", false},
+		// Anything this reader does not recognise is read as compressed,
+		// because that is the direction that understates the verdict: a copy
+		// called plain when it is compressed overstates it.
+		{"a word from a release nobody taught this", "lz4", true},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			root := t.TempDir()
+			anXtraBackupCopy(t, root, theCopyTheTestsDeclare,
+				string(fixture(t, "xtrabackup/full-prepared.checkpoints")),
+				"compressed = "+one.value+"\n")
+
+			backup := readXtraBackup(t, root)
+			if len(backup.Copies) != 1 {
+				t.Fatalf("state %q reason %q: %d copies", backup.State, backup.Reason, len(backup.Copies))
+			}
+			made := backup.Copies[0].XtraBackup
+			if made == nil {
+				t.Fatal("the copy carries no xtrabackup section")
+			}
+			if made.Compressed == nil {
+				t.Fatalf("compressed = %q reads as nothing said, which beside prepared reads as a copy that would restore",
+					one.value)
+			}
+			if *made.Compressed != one.want {
+				t.Errorf("compressed = %q reads %v, want %v", one.value, *made.Compressed, one.want)
+			}
+		})
+	}
+}

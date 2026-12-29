@@ -843,6 +843,12 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{productRule()},
 	},
 	{
+		Code: "copy.chain-broken", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
+		Summary:  "an incremental copy that starts at a log sequence number no copy beside it ends at continues a chain that is not all there",
+		NextStep: "Take a new full backup, and check what expired or deleted the copies in the middle. An incremental is applied to its base and to every incremental between, in order, so a chain with one copy gone restores nothing past the gap.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
 		Code: "replica.disconnected", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
 		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
 		Summary:  "a standby has no running receiver, so it is cut off from its primary whatever its byte counts say",
@@ -1766,11 +1772,85 @@ func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBac
 					copied.ID, read.source.Name, copied.Type, copyBaseLabel(copied.ID)), nil, evidence)
 			keep = false
 		}
+		if from, broken := e.chainBroken(backup, copied); broken {
+			e.add("copy.chain-broken", subject,
+				fmt.Sprintf("copy %s of %s starts at log sequence number %d and no copy beside it ends there, so the chain it continues is incomplete and it restores nothing",
+					copied.ID, read.source.Name, from),
+				map[string]int64{"fromLsn": from}, evidence)
+			keep = false
+		}
 		if keep {
 			usable = append(usable, copied)
 		}
 	}
 	return usable
+}
+
+// chainBroken reports whether an incremental physical copy continues a chain
+// that is not all here, and the log sequence number it starts from.
+//
+// This is baseMissing's counterpart for XtraBackup and mariabackup, and it
+// asks the question a different way because the evidence is different.
+// pgBackRest names the full backup an increment was taken against in the
+// increment's own label, so the check there is whether a copy with that label
+// is present. XtraBackup names nothing: what it records is the log sequence
+// number each copy spans, and an incremental's from_lsn is its base's to_lsn.
+// So a chain is whole when every incremental starts where some other copy
+// ends, and an orphan is an incremental that starts at a number no copy
+// beside it reaches.
+//
+// Without this, a node holding an orphaned incremental reports the two
+// figures that prove it is orphaned and is judged as though the base were
+// there -- the evidence being better than the verdict built on it, which is
+// the one failure this product exists to prevent.
+//
+// Two silences, both of which would otherwise be false alarms:
+//
+// It never fires on a truncated copy list, for the same reason baseMissing
+// does not. The cap keeps the newest copies, so a base past the cap is a cap
+// that bit rather than a repository that lost its base, and a site with a
+// long retention would be told its chain is broken every round. A finding
+// that cries wolf every round is how operators learn to ignore the product.
+//
+// It never fires where from_lsn is absent. Nil there means the metadata did
+// not say, not that the copy starts from nowhere: an absent figure is a
+// reading nobody took, and this product does not convict on one.
+//
+// Found and specified by the agent that wrote the reader, which reports
+// fromLsn and toLsn for exactly this purpose; the check lives here because
+// the engine is where a verdict is decided.
+func (e *readinessEval) chainBroken(backup *ProtectionBackup, copied ProtectionCopy) (int64, bool) {
+	if backup.Tool != "xtrabackup" || copied.XtraBackup == nil {
+		return 0, false
+	}
+	from := copied.XtraBackup.FromLSN
+	if from == nil {
+		return 0, false
+	}
+	// Only an incremental continues a chain. A full copy starts from nought
+	// and continues nothing, and reading one as an orphan would condemn the
+	// first backup on every node. backup_type is the authority on which this
+	// is, and the nought is checked as well rather than instead: a tool that
+	// spelled the type differently would otherwise have every full copy of
+	// its convicted on a figure that means "the beginning".
+	if !strings.EqualFold(strings.TrimSpace(copied.Type), "incremental") {
+		return 0, false
+	}
+	if *from == 0 {
+		return 0, false
+	}
+	if backup.CopiesTruncated {
+		return 0, false
+	}
+	for _, other := range backup.Copies {
+		if other.ID == copied.ID || other.XtraBackup == nil || other.XtraBackup.ToLSN == nil {
+			continue
+		}
+		if *other.XtraBackup.ToLSN == *from {
+			return 0, false
+		}
+	}
+	return *from, true
 }
 
 // baseMissing reports whether an incremental or differential copy's full base

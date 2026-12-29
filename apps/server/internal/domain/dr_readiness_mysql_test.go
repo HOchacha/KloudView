@@ -956,3 +956,129 @@ func TestReadinessAPreparedCopyStillInAnArchiveIsNotRestorableAsItStands(t *test
 		})
 	}
 }
+
+// An incremental copy whose base is gone reports the two figures that prove
+// it: its from_lsn is a number no copy beside it ends at. Until something read
+// them, a node holding an orphan was judged as though the base were there --
+// the evidence being better than the verdict built on it.
+func TestReadinessAnIncrementalWhoseChainIsBrokenRestoresNothing(t *testing.T) {
+	copyAt := func(id, kind string, from, to int64) ProtectionCopy {
+		started := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+		finished := started.Add(20 * time.Minute)
+		return ProtectionCopy{
+			ID: id, Type: kind, StartedAt: &started, FinishedAt: &finished,
+			Covers:     ProtectionCovers{Database: "switch"},
+			XtraBackup: &ProtectionXtraBackupCopy{FromLSN: &from, ToLSN: &to, Prepared: boolOf(true)},
+		}
+	}
+	for _, one := range []struct {
+		name      string
+		truncated bool
+		copies    []ProtectionCopy
+		want      bool
+	}{{
+		name: "the chain is all there",
+		copies: []ProtectionCopy{
+			copyAt("full", "full-prepared", 0, 100),
+			copyAt("inc-1", "incremental", 100, 180),
+			copyAt("inc-2", "incremental", 180, 240),
+		},
+	}, {
+		name: "a copy is gone from the middle",
+		copies: []ProtectionCopy{
+			copyAt("full", "full-prepared", 0, 100),
+			// the copy spanning 100..180 has been expired
+			copyAt("inc-2", "incremental", 180, 240),
+		},
+		want: true,
+	}, {
+		name: "the base itself is gone",
+		copies: []ProtectionCopy{
+			copyAt("inc-1", "incremental", 100, 180),
+		},
+		want: true,
+	}, {
+		// The cap keeps the newest copies, so a base past it is a cap that bit
+		// rather than a repository that lost its base. A site with a long
+		// retention would otherwise be told its chain is broken every round,
+		// which is how operators learn to ignore the product.
+		name:      "the copy list was truncated, so the base may be past the cap",
+		truncated: true,
+		copies: []ProtectionCopy{
+			copyAt("inc-2", "incremental", 180, 240),
+		},
+	}, {
+		// A full backup starts from nought and continues nothing. Convicting
+		// one would condemn the first backup on every node.
+		name: "a full backup continues no chain",
+		copies: []ProtectionCopy{
+			copyAt("full", "full-prepared", 0, 100),
+		},
+	}, {
+		// The two guards above cover for each other on an ordinary full copy,
+		// which is both not-incremental and starts at nought. These next two
+		// separate them, because the comment on chainBroken claims each does
+		// work the other does not and a claim nothing tests is a claim that
+		// rots.
+		//
+		// Only backup_type saves this one: a full copy whose from_lsn is not
+		// nought, which is what a tool that counts differently would write.
+		name: "a full copy that does not start at nought",
+		copies: []ProtectionCopy{
+			copyAt("full", "full-backuped", 500, 900),
+		},
+	}, {
+		// And only the nought saves this one: a copy calling itself an
+		// incremental and starting at the beginning of the log, which is a
+		// contradiction the metadata is allowed to contain and not a chain
+		// anybody broke.
+		name: "an incremental that starts at the beginning of the log",
+		copies: []ProtectionCopy{
+			copyAt("inc-0", "incremental", 0, 180),
+		},
+	}} {
+		t.Run(one.name, func(t *testing.T) {
+			in := healthyReadiness()
+			in.Group.Sources[0].Kind = SourceXtraBackup
+			backup := &in.Evidence[readyBackup].Report.Report.Backups[0]
+			backup.Tool = "xtrabackup"
+			backup.Copies = one.copies
+			backup.CopiesTruncated = one.truncated
+			got := readinessHasAny(EvaluateReadiness(in), "copy.chain-broken")
+			if got != one.want {
+				t.Errorf("copy.chain-broken fired %v, want %v, from:\n%s",
+					got, one.want, strings.Join(readinessCodes(EvaluateReadiness(in)), "\n"))
+			}
+		})
+	}
+}
+
+// An absent from_lsn means the metadata did not say, not that the copy starts
+// from nowhere. This product does not convict on a reading nobody took.
+func TestReadinessAnIncrementalWithNoFigureIsNotConvictedOfABrokenChain(t *testing.T) {
+	started := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	finished := started.Add(20 * time.Minute)
+	in := healthyReadiness()
+	in.Group.Sources[0].Kind = SourceXtraBackup
+	backup := &in.Evidence[readyBackup].Report.Report.Backups[0]
+	backup.Tool = "xtrabackup"
+	backup.Copies = []ProtectionCopy{{
+		ID: "inc-1", Type: "incremental", StartedAt: &started, FinishedAt: &finished,
+		Covers:     ProtectionCovers{Database: "switch"},
+		XtraBackup: &ProtectionXtraBackupCopy{Prepared: boolOf(true)},
+	}}
+	if readinessHasAny(EvaluateReadiness(in), "copy.chain-broken") {
+		t.Error("an incremental whose from_lsn nobody read is convicted of a broken chain")
+	}
+}
+
+// readinessHasAny is whether a code fired for any event at all, where the
+// event it fired for is not what the test is about.
+func readinessHasAny(result GroupReadiness, code string) bool {
+	for _, event := range RecoveryEvents {
+		if readinessHas(result, event, code) {
+			return true
+		}
+	}
+	return false
+}

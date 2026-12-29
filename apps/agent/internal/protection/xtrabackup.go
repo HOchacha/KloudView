@@ -324,7 +324,7 @@ func readInfo(raw []byte, state *XtraBackupCopy) (startedAt, finishedAt *time.Ti
 		case "format":
 			state.Format = sanitizeText(value)
 		case "compressed":
-			state.Compressed = metadataFlag(value)
+			state.Compressed = compressedFlag(value)
 		case "encrypted":
 			state.Encrypted = metadataFlag(value)
 		case "partial":
@@ -413,16 +413,50 @@ func metadataFlag(value string) *bool {
 	return nil
 }
 
+// compressedFlag reads the compressed key, which is the one flag here that
+// does not take Y and N. Both tools write the word "compressed" when
+// --compress was given and "N" when it was not -- it is
+// `xtrabackup_compress ? "compressed" : "N"` in backup_mysql.cc in each tree,
+// not a MariaDB divergence -- so metadataFlag returns nil for a copy that is
+// compressed, reporting "nothing said" about the one thing standing between
+// that copy and a restore.
+//
+// The default is the opposite way round from every other flag in this file,
+// and the asymmetry is the reason. A copy reported compressed when it is
+// plain understates the verdict, which this product prefers. A copy reported
+// plain when it is compressed overstates it: beside prepared, it reads as a
+// copy that would start, when it will not until somebody decompresses it. So
+// anything that is not plainly a no is read as compressed.
+//
+// metadataFlag is deliberately not widened to take the word: partial and
+// incremental are documented as Y and N on the same page, and nil for an
+// unknown value is right for them.
+func compressedFlag(value string) *bool {
+	plain := false
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "n", "no", "false", "0":
+		return &plain
+	}
+	compressed := true
+	return &compressed
+}
+
 // xtraBackupTime reads start_time and end_time.
 //
 // Both tools write a wall clock with no zone on it, so the only zone there is
 // to read it in is the one the writer was in. The agent reads a file written
 // by a process on its own host, so that is this host's zone, and it is read
 // that way rather than as UTC: on a node east of UTC, reading a local time as
-// UTC makes a copy look older than it is, and on a node west of UTC it makes
-// one look fresher, which is the direction this product must never be wrong
-// in. A value in no shape at all is no time rather than the zero time, which
-// would read as 1970 and sort a copy last.
+// UTC makes a copy look FRESHER than it is -- a wall clock of 22:41 written in
+// KST happened at 13:41Z and would be read as 22:41Z, nine hours late -- and
+// that is the direction this product must never be wrong in. West of UTC the
+// same mistake makes a copy look older, which is safe. A value in no shape at
+// all is no time rather than the zero time, which would read as 1970 and sort
+// a copy last.
+//
+// Both tools build these with strftime("%Y-%m-%d %H:%M:%S") over localtime_r,
+// so reading them in the host's zone is what the writer meant and not an
+// assumption about it.
 func xtraBackupTime(value string) *time.Time {
 	at, err := time.ParseInLocation(metadataTimeLayout, value, time.Local)
 	if err != nil {
