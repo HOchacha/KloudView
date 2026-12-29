@@ -719,12 +719,17 @@ Before anything is written, the drill is refused unless all of this holds:
 
 - The directory is the declared one, exists, is owned by root, and is **empty**,
   read rather than assumed.
-- The directory is not inside or above any data directory a database on this
-  host is actually running out of, read from `/proc` rather than from the
-  declaration.
-- The directory's **filesystem** is not one a running database writes to. A
-  restore that filled production's disk would take production down. This is the
-  check that caught a real neighbour while this feature was being built.
+- The directory's **filesystem** is not one a database running on this host is
+  writing its data to. Every `postgres`, `postmaster`, `mysqld` and `mariadbd`
+  on the host is read out of `/proc` for its data directory, and each is
+  compared by device rather than by path — so this also covers a drill
+  directory *inside* a live data directory, and a bind mount or a symlink that
+  reaches one by another name. A restore that filled production's disk would
+  take production down. This is the check that caught a real neighbour while
+  this feature was being built.
+- The directory is not one a declared cluster uses as its socket directory, and
+  not another drill's. Those two are refused at declaration time, before the
+  file is ever acted on.
 - There is enough free space on that filesystem for the drill's own `maxBytes`.
 - This host is not holding any unit fenced. A host in the middle of an incident
   is not a host to start a restore on. Whether this group's copies are the only
@@ -790,6 +795,15 @@ What **cannot** be disabled, and is a known limit:
 - **Scheduled jobs inside the database**, if any product puts them there
   (pg_cron keeps its schedule in a table and needs preloading, so it does not
   start here; something else might). Nothing proves the general case.
+- **A database started with a relative `-D`.** The filesystem check resolves
+  each data directory it read out of `/proc` to a device. A cluster started
+  with a relative path gives a relative answer, which cannot be resolved from
+  here — this process's working directory is not that one's — so **that cluster
+  is not compared at all**. A drill on the same filesystem as such a cluster
+  would not be refused. This is a real gap and not a safe failure: it is
+  narrow, because every packaged unit starts PostgreSQL with an absolute `-D`,
+  and a hand-started cluster on a bank's host is a thing to find for other
+  reasons too, but it is the one case where this check looks and does not see.
 - **The data itself is real customer data.** It is restored with the account's
   own umask into a 0700 directory under a root-owned 0710 one, no copy is made
   of it, and nothing of its content is in the record, the logs or the console:
@@ -813,6 +827,24 @@ What **cannot** be disabled, and is a known limit:
 | `newest-row-recent-enough` | The newest value of the declared column is inside the declared window. | That nothing between that row and now is missing. |
 | `sample-matches` (restic) | Each declared sample file came back with the size and modification time the repository itself records for it. | That the bytes are right — only `restic check --read-data-subset` reads bytes, and it reads 5% of them. |
 | `repository-verified` (restic) | `restic check --read-data-subset=5%` found no fault. | The other 95%. |
+
+#### What a record may and may not carry
+
+The record travels to the server and onto an operator's screen, so the line is
+drawn deliberately rather than by accident:
+
+- **Never**: anything out of the restored data; the repository path; the key or
+  password file; the tool's argv. A failed tool is reduced to "the tool exited
+  N and said: …", and where pgBackRest says nothing on the console, to the
+  `ERROR:` line of its own log with every absolute path replaced by `<path>`. A
+  test reads a value that exists only in a row of the restored table and
+  insists it is nowhere in the record, and another insists a failed restic
+  drill's reason carries neither the repository file nor the password file.
+- **Yes**: the drill's own directory and socket path. They are the declaration's
+  and an operator diagnosing a drill that did not open needs them — "the
+  restored cluster did not accept a connection on `<dir>/sock` within 10m0s" is
+  the sentence that says what to look at. The settings read back out of the
+  cluster name that socket directory too.
 
 #### Cleaning up, and proving it
 

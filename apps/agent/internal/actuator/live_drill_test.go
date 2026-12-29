@@ -818,6 +818,12 @@ func TestLiveDrillFailsWhenTheArchiveIsMissingASegment(t *testing.T) {
 	// cut to something a test can sit through; on a host it is half an hour,
 	// because a real cluster replaying a day of log is not a failure.
 	host.drills.recoverWait = 90 * time.Second
+	// A cluster that cannot reach a consistent point never accepts a
+	// connection either -- hot standby only opens once recovery is consistent
+	// -- so this drill ends at the start stage, after startWait. On a host
+	// that is ten minutes, because a real cluster replaying a day of log takes
+	// time to open; here it is cut to something a test can sit through.
+	host.drills.startWait = 2 * time.Minute
 	directory := filepath.Join(root, "drill")
 	config := liveRepositoryCopy(t, root, "repo-nowal")
 
@@ -849,6 +855,12 @@ func TestLiveDrillFailsWhenTheArchiveIsMissingASegment(t *testing.T) {
 	}
 	if liveCheckPassed(record, DrillCheckRecovered) {
 		t.Error("the record says the recovery finished")
+	}
+	// The restore itself worked: the files came back and the fault is in what
+	// they need to become a database. That distinction is the whole argument
+	// for reading a copy back rather than trusting what the tool said of it.
+	if !liveCheckPassed(record, DrillCheckRestore) {
+		t.Errorf("the record does not say the files came back: %s", record.Reason)
 	}
 	if record.Cleanup != DrillCleanupRemoved {
 		t.Fatalf("a failed drill left data behind: %s", record.CleanupProof)
