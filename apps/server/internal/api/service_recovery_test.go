@@ -534,3 +534,66 @@ func TestTheWatchReadsAsPlainWordsInTheStepList(t *testing.T) {
 		t.Fatalf("the watch reads as %q", words)
 	}
 }
+
+// ---- the watch across two clocks ----
+
+// skewBy makes the product measure this node's clock as off from the server's
+// by the given amount, the way it already does: from the timestamp on a metric
+// sample against the moment it arrived.
+func (f *engineFixture) skewBy(offset time.Duration) {
+	f.t.Helper()
+	f.reportMetric(f.beat().FactsToken, time.Now().UTC().Add(offset), `"cpu":4,"memory":4,"disk":4`)
+}
+
+// A node whose clock has drifted backwards reports a start time earlier than it
+// was, which makes a span measured across the two clocks look longer than it
+// was. Without a correction a 60-second watch would pass on the first reading
+// after a restart, and the product would certify a recovery of a service that
+// had been up for no time at all. This is the "works and dies again" case
+// arriving through a clock rather than through a second failure.
+func TestANodeReportedBehindTheServerDoesNotPassTheWatchEarly(t *testing.T) {
+	f := newEngineFixture(t)
+	f.reportNode([]string{"kv-drsvc-ok.service"}, nil, stoppedUnit())
+	run := f.startBuiltin(domain.BuiltinServiceRestart, "kv-drsvc-ok.service")
+	f.approve(run.ID)
+	f.driveToRestart(run)
+	f.skewBy(-90 * time.Second)
+	// 90 seconds of raw span, every second of it the clock's: in the node's own
+	// terms the unit came up the instant the report was collected.
+	f.upFor("kv-drsvc-ok.service", 90*time.Second)
+	f.server.advanceRun(t.Context(), run.ID)
+
+	final := f.read(run.ID)
+	if final.Status == domain.RunSucceeded {
+		t.Fatalf("a node 90s behind proved a recovery that had not happened; the steps are %s", stepSummary(final))
+	}
+	watch := final.Steps[len(final.Steps)-1]
+	if watch.Status != domain.RunStepRunning {
+		t.Fatalf("the watch is %s rather than still waiting: %s", watch.Status, watch.Evidence)
+	}
+	if !strings.Contains(watch.Evidence, "1m30s") {
+		t.Errorf("the evidence does not name the offset it took off: %q", watch.Evidence)
+	}
+}
+
+// A node that has sent no metric samples has no measured offset. Refusing
+// there would mean such a node could never finish a watch, so the span rests on
+// its own clock and the record says so rather than implying it was checked.
+func TestANodeWithNoMeasuredOffsetStillFinishesItsWatch(t *testing.T) {
+	f := newEngineFixture(t)
+	f.reportNode([]string{"kv-drsvc-ok.service"}, nil, stoppedUnit())
+	run := f.startBuiltin(domain.BuiltinServiceRestart, "kv-drsvc-ok.service")
+	f.approve(run.ID)
+	f.driveToRestart(run)
+	f.upFor("kv-drsvc-ok.service", 5*time.Minute)
+	f.server.advanceRun(t.Context(), run.ID)
+
+	final := f.read(run.ID)
+	if final.Status != domain.RunSucceeded {
+		t.Fatalf("the run is %s; the steps are %s", final.Status, stepSummary(final))
+	}
+	watch := final.Steps[len(final.Steps)-1]
+	if !strings.Contains(watch.Evidence, "no offset has been measured") {
+		t.Errorf("the record does not say the span rests on the node's own clock: %q", watch.Evidence)
+	}
+}

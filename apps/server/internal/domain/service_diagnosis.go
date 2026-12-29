@@ -529,6 +529,19 @@ func serviceIsLooping(facts ServiceFacts) (string, []DiagnosisEvidence, bool) {
 	looping := facts.Service.Sub == "auto-restart"
 	changed := lastStateChange(runtime)
 	if !looping {
+		// This window crosses the two clocks: facts.Now is the server's and
+		// the stamp is the node's, so a node whose clock has drifted can put a
+		// recent change outside the window or an old one inside it. It is left
+		// uncorrected because what it gates is narrow -- a unit actively
+		// between attempts never reaches here, the sub state above answers it
+		// without a window, so only a stale cumulative count is judged.
+		//
+		// The cost of getting it wrong is bounded on both sides. Reading a
+		// live loop as failed proposes a restart, and two things still hold
+		// after that: the cap on actions per target per hour, and the watch
+		// step, which sees the service die again and hands over instead of
+		// calling it recovered. Reading history as a live loop proposes the
+		// crash-loop procedure, which restarts nothing at all.
 		if changed == nil || facts.Now.Sub(*changed) > CrashLoopWindow {
 			// A cumulative count with no recent state change is history, not a
 			// live loop: NRestarts stays where it is until the unit starts

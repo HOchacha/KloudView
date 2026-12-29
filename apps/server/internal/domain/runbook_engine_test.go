@@ -43,9 +43,9 @@ func (f facts) AgentLastSeen(target string) (FactTime, bool) {
 
 // activeSince is when this stand-in says each unit came up, on the node's own
 // clock, for the one fact that reads it.
-func (f facts) ServiceActiveSince(target, unit string) (bool, time.Time, FactTime, bool) {
+func (f facts) ServiceActiveSince(target, unit string) (NodeUptime, FactTime, bool) {
 	state, ok := f.service[unit]
-	return state == ServiceActive, f.activeSince[unit], taken(f.serviceSeen[unit]), ok
+	return NodeUptime{Active: state == ServiceActive, Since: f.activeSince[unit]}, taken(f.serviceSeen[unit]), ok
 }
 
 // taken is a reading the server recorded at this instant and can place after
@@ -706,6 +706,6 @@ func (h held) MetricValue(target, metric string) (float64, FactTime, bool) {
 	return 0, FactTime{}, false
 }
 func (h held) AgentLastSeen(target string) (FactTime, bool) { return FactTime{}, false }
-func (h held) ServiceActiveSince(target, unit string) (bool, time.Time, FactTime, bool) {
-	return h.state == ServiceActive, h.time.At, h.time, true
+func (h held) ServiceActiveSince(target, unit string) (NodeUptime, FactTime, bool) {
+	return NodeUptime{Active: h.state == ServiceActive, Since: h.time.At}, h.time, true
 }

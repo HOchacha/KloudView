@@ -16,6 +16,10 @@ type upSince struct {
 	since  time.Time
 	at     FactTime
 	ok     bool
+	// offset is the node's clock minus the server's, positive when the node
+	// runs ahead, and offsetKnown is false where nothing has measured it.
+	offset      time.Duration
+	offsetKnown bool
 }
 
 func (u upSince) ServiceState(string, string) (ServiceState, FactTime, bool) {
@@ -28,8 +32,8 @@ func (u upSince) ServiceState(string, string) (ServiceState, FactTime, bool) {
 func (u upSince) PortListening(string, int) (bool, FactTime, bool)     { return false, FactTime{}, false }
 func (u upSince) MetricValue(string, string) (float64, FactTime, bool) { return 0, FactTime{}, false }
 func (u upSince) AgentLastSeen(string) (FactTime, bool)                { return u.at, u.ok }
-func (u upSince) ServiceActiveSince(string, string) (bool, time.Time, FactTime, bool) {
-	return u.active, u.since, u.at, u.ok
+func (u upSince) ServiceActiveSince(string, string) (NodeUptime, FactTime, bool) {
+	return NodeUptime{Active: u.active, Since: u.since, Offset: u.offset, OffsetKnown: u.offsetKnown}, u.at, u.ok
 }
 
 func activeFor(now time.Time, facts upSince, forSeconds int) ConditionResult {
@@ -127,5 +131,61 @@ func TestAWatchWithNoLengthTakesTheDefault(t *testing.T) {
 		at: FactTime{At: now, CollectedAfter: now}}, 0)
 	if long.Outcome != ConditionTrue {
 		t.Fatalf("two minutes did not hold a watch with no length: %s", long.Evidence)
+	}
+}
+
+// A node whose clock has drifted backwards reports a start time earlier than it
+// was, so the raw span comes out longer than the truth. That is the one failure
+// the watch exists to prevent: a service restarted a moment ago would be
+// certified as having stayed up. The span has the measured offset taken off it,
+// so it does not.
+func TestANodeWhoseClockRanBehindDoesNotPassTheWatchEarly(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	// 90 seconds behind, reporting a unit that in truth came up this instant.
+	facts := upSince{
+		active: true, since: now.Add(-90 * time.Second), ok: true,
+		offset: -90 * time.Second, offsetKnown: true,
+		at: FactTime{At: now, CollectedAfter: now},
+	}
+	// The raw span is the full 90 seconds and would clear the watch. The
+	// corrected one is nothing, which is the truth.
+	result := activeFor(now, facts, 60)
+	if result.Outcome != ConditionFalse {
+		t.Fatalf("a node 90s behind passed a 60s watch on a service that had just come up: %s %s",
+			result.Outcome, result.Evidence)
+	}
+	if !strings.Contains(result.Evidence, "1m30s") {
+		t.Errorf("the evidence does not name the offset it took off: %q", result.Evidence)
+	}
+}
+
+// A node running ahead already under-reports the span. Subtracting again only
+// makes the watch wait a little longer, which is the side to err on.
+func TestANodeWhoseClockRanAheadIsCorrectedTheSameWay(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	facts := upSince{
+		active: true, since: now.Add(-80 * time.Second), ok: true,
+		offset: 30 * time.Second, offsetKnown: true,
+		at: FactTime{At: now, CollectedAfter: now},
+	}
+	if result := activeFor(now, facts, 60); result.Outcome != ConditionFalse {
+		t.Fatalf("80s raw minus a 30s offset should not clear a 60s watch: %s %s", result.Outcome, result.Evidence)
+	}
+}
+
+// A node that sends no metric samples has no measured offset, and refusing
+// there would mean it could never finish a watch at all. The span rests on the
+// node's clock alone and the evidence says exactly that.
+func TestWithNoMeasuredOffsetTheSpanRestsOnTheNodesClockAlone(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	result := activeFor(now, upSince{
+		active: true, since: now.Add(-5 * time.Minute), ok: true,
+		at: FactTime{At: now, CollectedAfter: now},
+	}, 60)
+	if result.Outcome != ConditionTrue {
+		t.Fatalf("a node with no measured offset could not finish a watch: %s %s", result.Outcome, result.Evidence)
+	}
+	if !strings.Contains(result.Evidence, "no offset has been measured") {
+		t.Errorf("the evidence does not say the span rests on the node's clock alone: %q", result.Evidence)
 	}
 }
