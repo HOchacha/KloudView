@@ -542,3 +542,9 @@ const AuditDeclareAuthority = "declare-authority"
 // switched off, or add themselves to the list of people who can declare a
 // disaster.
 const DeclareAuthority = "declare-authority"
+
+// AuditFenceAttestation is the action of an event that records one person's
+// word that a server is off or isolated. It is an action of its own because it
+// is the one place a recovery rests on a person rather than on a reading, and
+// an examiner asks about those first.
+const AuditFenceAttestation = "fence-attestation"

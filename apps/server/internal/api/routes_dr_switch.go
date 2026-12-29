@@ -13,5 +13,6 @@ import "net/http"
 // a part that is not registered here is a part the API does not serve.
 func (s *Server) registerDRSwitchRoutes(mux *http.ServeMux) {
 	s.registerPowerFencingRoutes(mux)
+	s.registerFenceAttestationRoutes(mux)
 	s.registerDeclarerAuthorityRoutes(mux)
 }

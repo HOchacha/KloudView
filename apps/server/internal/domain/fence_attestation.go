@@ -138,8 +138,16 @@ func ReadFenceAttestations(items []FenceAttestation, runID, nodeID string, now t
 		}
 	}
 
+	// A word that has run out is said in the same sentence as what is still
+	// standing. Without it, somebody who gave their word half an hour ago reads
+	// "it takes one person more" and cannot tell whether they are the one being
+	// waited for.
+	stale := ""
+	if len(verdict.Expired) > 0 {
+		stale = ". " + strings.Join(verdict.Expired, "; ") + ", so it no longer counts and has to be given again"
+	}
 	if len(said) == 0 {
-		verdict.Words = fmt.Sprintf("nobody has looked at this server and said what they found; %d different people have to", FenceAttestationsWanted)
+		verdict.Words = fmt.Sprintf("nobody has looked at this server and said what they found; %d different people have to%s", FenceAttestationsWanted, stale)
 		verdict.ExpiresAt = time.Time{}
 		return verdict
 	}
@@ -148,12 +156,12 @@ func ReadFenceAttestations(items []FenceAttestation, runID, nodeID string, now t
 		accounts = append(accounts, fmt.Sprintf("%s says it is %s, checked %s (%s)", item.By, item.State, item.Method, item.Checked))
 	}
 	if len(said) < FenceAttestationsWanted {
-		verdict.Words = fmt.Sprintf("%d of the %d people this needs have looked: %s. It takes one person more, and it is not proof when it comes",
-			len(said), FenceAttestationsWanted, strings.Join(accounts, "; "))
+		verdict.Words = fmt.Sprintf("%d of the %d people this needs have looked: %s%s. It takes one person more, and it is not proof when it comes",
+			len(said), FenceAttestationsWanted, strings.Join(accounts, "; "), stale)
 		return verdict
 	}
 	verdict.Attested = true
-	verdict.Words = fmt.Sprintf("attested by %d people, which is not proven: %s. This server is taken to be unable to write because people say so, not because anything measured it; the word stands until %s",
-		len(said), strings.Join(accounts, "; "), verdict.ExpiresAt.UTC().Format(time.RFC3339))
+	verdict.Words = fmt.Sprintf("attested by %d people, which is not proven: %s%s. This server is taken to be unable to write because people say so, not because anything measured it; the word stands until %s",
+		len(said), strings.Join(accounts, "; "), stale, verdict.ExpiresAt.UTC().Format(time.RFC3339))
 	return verdict
 }
