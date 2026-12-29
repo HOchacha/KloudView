@@ -1,0 +1,264 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { loadApp } from "./app-harness.js";
+import { ko } from "../src/i18n.js";
+
+// A service as the node's services endpoint sends it. Every list is an array
+// on the wire, including when the agent could not look: "could not look"
+// arrives as an unknown verdict and a reason, never as a missing list.
+const service = (over = {}) => ({
+  name: "fwupd.service",
+  kind: "unit",
+  state: "active",
+  sub: "running",
+  containerId: "",
+  image: "",
+  statefulCandidate: "yes",
+  statefulReason: "state-directory",
+  dataPaths: [{ path: "/var/lib/fwupd", signal: "state-directory" }],
+  configPaths: [],
+  operatorDataPaths: [],
+  dependsOn: [],
+  needsMounts: [],
+  listenPort: 0,
+  confirmed: false,
+  confirmedAt: null,
+  confirmedBy: "",
+  operatorStateful: "",
+  operatorNote: "",
+  healthCheck: { type: "none", port: 0 },
+  missing: false,
+  firstSeenAt: null,
+  lastSeenAt: "2026-12-29T05:27:03Z",
+  ...over,
+});
+
+const report = (items, over = {}) => ({
+  resourceId: "node-1",
+  items,
+  observedAt: "2026-12-29T05:27:03Z",
+  truncated: false,
+  reported: true,
+  ...over,
+});
+
+// A service's row answers the three questions a recovery plan is built from:
+// what kind of thing it is, whether it is up, and whether it holds data —
+// with the path behind each verdict and the signal that found it.
+test("a service's row shows its kind, its state, its verdict and each data path with its signal", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([
+      service({
+        name: "mysqld.service",
+        dataPaths: [
+          { path: "/var/lib/mysql", signal: "database-data-directory" },
+          { path: "/var/log/mysql", signal: "logs-directory" },
+        ],
+        configPaths: [{ path: "/etc/mysql", signal: "configuration-directory" }],
+      }),
+    ]),
+    "node-1",
+  );
+  assert.match(html, /<span class="mono" data-i18n-skip>mysqld\.service<\/span>/);
+  assert.match(html, /<td>Unit<\/td>/);
+  assert.match(html, /<span class="mono" data-i18n-skip>active<\/span>/);
+  assert.match(html, /<td class="mono" data-i18n-skip>running<\/td>/);
+  assert.match(html, /<span>Holds data<\/span>/);
+  assert.match(
+    html,
+    /<span class="mono" data-i18n-skip>\/var\/lib\/mysql<\/span> <span class="muted">Database data directory<\/span>/,
+  );
+  assert.match(
+    html,
+    /<span class="mono" data-i18n-skip>\/var\/log\/mysql<\/span> <span class="muted">Logs directory<\/span>/,
+  );
+  assert.match(
+    html,
+    /<span>Configuration<\/span><\/div><div><span class="mono" data-i18n-skip>\/etc\/mysql<\/span> <span class="muted">Configuration directory<\/span>/,
+  );
+  // The row offers the write that settles the verdict, against this node.
+  assert.match(
+    html,
+    /data-action="confirm-service" data-resource-id="node-1" data-service-name="mysqld\.service"/,
+  );
+});
+
+// A container's runtime, a path and a signal are all machine text, so any of
+// them can carry markup.
+test("every field of a service's row is escaped", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([
+      service({
+        name: "evil<b>.service",
+        kind: "container",
+        image: "registry/<img src=x>:1",
+        statefulCandidate: "unknown",
+        statefulReason: "<img src=x>",
+        dataPaths: [{ path: "/var/<b>lib", signal: "<img src=x>" }],
+        operatorStateful: "<img src=x>",
+        operatorNote: "<b>why",
+      }),
+    ]),
+    "node-1",
+  );
+  assert.match(html, /evil&lt;b&gt;\.service/);
+  assert.match(html, /registry\/&lt;img src=x&gt;:1/);
+  assert.match(html, /\/var\/&lt;b&gt;lib/);
+  assert.match(html, /&lt;img src=x&gt;/);
+  assert.match(html, /&lt;b&gt;why/);
+  // A reason the console has no words for reads as unknown rather than as a no.
+  assert.match(html, /<span>Verdict unknown<\/span>/);
+  assert.doesNotMatch(html, /<img|<b>/);
+});
+
+// An agent too old to discover services still reports its units. Saying the
+// verdict is not reported is a different fact from saying there is no data,
+// and the list of units is not empty.
+test("an agent that reports no service discovery says so for the section", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    { services: [{ name: "sshd.service", active: "active", sub: "running" }] },
+    report([], { reported: false }),
+    "node-1",
+  );
+  assert.match(html, /<span>Service discovery<\/span> · <span>Not reported by this agent<\/span>/);
+  assert.match(html, /<span class="mono" data-i18n-skip>sshd\.service<\/span>/);
+  assert.doesNotMatch(html, /No data path found/);
+  assert.doesNotMatch(html, /holds no data/i);
+  // Nothing to confirm: the server holds no service record for this node.
+  assert.doesNotMatch(html, /confirm-service/);
+});
+
+// A unit that stopped being reported is the one fact on this table nobody went
+// looking for, so it is marked rather than dropped.
+test("a service that is gone reads as missing and is still listed", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection({}, report([service({ name: "mysqld.service", missing: true })]), "node-1");
+  assert.match(
+    html,
+    /<span class="mono" data-i18n-skip>mysqld\.service<\/span> <span class="status-pill critical">Missing<\/span>/,
+  );
+  assert.match(html, /1 of 1/);
+});
+
+// What the operator answered sits beside what the agent found, labelled as
+// theirs: a correction read as a discovery would send a recovery plan after
+// the wrong paths.
+test("an operator's correction is shown as theirs, apart from the discovered verdict", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([
+      service({
+        statefulCandidate: "no",
+        statefulReason: "",
+        dataPaths: [],
+        operatorStateful: "yes",
+        operatorDataPaths: ["/srv/mysql"],
+        operatorNote: "the data lives on the SAN",
+        confirmed: true,
+        confirmedBy: "kim",
+        confirmedAt: "2026-12-29T05:27:03Z",
+      }),
+    ]),
+    "node-1",
+  );
+  assert.match(html, /<span>No data path found<\/span>/);
+  assert.match(
+    html,
+    /<span class="status-pill warn">Corrected by operator<\/span> <span>Holds data<\/span>/,
+  );
+  assert.match(
+    html,
+    /<span>Operator paths<\/span><\/div><div><span class="mono" data-i18n-skip>\/srv\/mysql<\/span>/,
+  );
+  assert.match(html, /<span>Confirmed by<\/span> <span class="mono" data-i18n-skip>kim<\/span>/);
+  assert.match(html, /<div class="muted" data-i18n-skip>the data lives on the SAN<\/div>/);
+});
+
+// The question the page exists to answer: which of these holds data. A
+// correction counts, so a service the operator called stateful is in.
+test("the stateful chip narrows the table to the services that hold data", async () => {
+  const { servicesSection, state } = await loadApp(["servicesSection", "state"]);
+  const items = [
+    service({ name: "mysqld.service" }),
+    service({ name: "fwupd.service", statefulCandidate: "no", statefulReason: "", dataPaths: [] }),
+    service({
+      name: "nginx.service",
+      statefulCandidate: "no",
+      statefulReason: "",
+      dataPaths: [],
+      operatorStateful: "yes",
+    }),
+  ];
+  assert.match(servicesSection({}, report(items), "node-1"), /data-service-filter="stateful">Stateful 2/);
+  state.serviceFilter = "stateful";
+  try {
+    const html = servicesSection({}, report(items), "node-1");
+    assert.match(html, /mysqld\.service/);
+    assert.match(html, /nginx\.service/);
+    assert.doesNotMatch(html, /fwupd\.service/);
+    assert.match(html, /2 of 3/);
+  } finally {
+    state.serviceFilter = "all";
+  }
+});
+
+test("every word the services section adds has Korean", () => {
+  const strings = [
+    "Kind",
+    "Stateful",
+    "Stateful candidate",
+    "Candidate paths",
+    "Service discovery",
+    "Holds data",
+    "No data path found",
+    "Verdict unknown",
+    "Unit properties unreadable",
+    "Container mounts unreadable",
+    "Missing",
+    "Corrected by operator",
+    "Confirmed by",
+    "Operator paths",
+    "Configuration",
+    "Confirm or correct",
+    "Only part of this node's services is shown",
+    "State directory",
+    "Logs directory",
+    "Working directory",
+    "Writable path",
+    "Bind mount",
+    "Volume",
+    "Database data directory",
+    "Configuration directory",
+    "Unit file",
+    "Health check",
+    "No health check",
+    "Listening port",
+    "HTTP request",
+    "Unit active",
+    "DISCOVERED",
+    "OPERATOR VERDICT",
+    "DATA PATHS",
+    "HEALTH CHECK",
+    "HEALTH CHECK PORT",
+    "Keep the discovered verdict",
+    "Keeping the discovered verdict also clears a correction already recorded.",
+    "Comma-separated absolute paths, kept apart from the discovered ones. Leave empty to rely on what was discovered.",
+    "Recorded for a later phase to run. Nothing probes it yet.",
+    "Why this verdict",
+    // Already in the dictionary, and the section leans on them.
+    "Not reported by this agent",
+    "Unit",
+    "Container",
+  ];
+  for (const s of strings) {
+    assert.ok(ko[s], s);
+    assert.notEqual(ko[s], s, s);
+  }
+});

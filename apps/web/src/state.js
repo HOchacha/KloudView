@@ -21,6 +21,11 @@ export const state = {
   resourceMetrics: [],
   // What the selected node's rules watch on it: { items, observedAt }.
   resourceWatches: { items: [], observedAt: null },
+  // What the selected node runs, as its agent discovered it:
+  // { resourceId, items, observedAt, reported, truncated }. Without a
+  // resourceId nothing has been read for the open node yet, and the services
+  // table falls back to the units in its last inventory.
+  resourceServices: { items: [], observedAt: null, reported: false, truncated: false },
   detailTab: "summary",
   agentTab: "hardware",
   subFilter: "",
