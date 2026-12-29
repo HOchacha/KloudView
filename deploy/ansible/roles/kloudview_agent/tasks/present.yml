@@ -10,8 +10,17 @@
 - name: Say what a plain http server URL costs
   ansible.builtin.debug:
     msg:
-      - "WARNING: {{ kloudview_agent_server_url }} is plain http. This agent is installed with KLOUDVIEW_ALLOW_INSECURE_HTTP=true, so its credential, its readings and anything it is told to run cross the network readable and alterable by anyone on the path."
-      - "WARNING: the installer itself is fetched over that connection, so nothing in it can be trusted either. Serve the server over https with a private CA, set kloudview_public_url to its https address, and set kloudview_agent_server_ca and kloudview_agent_server_ca_sha256 (docs/deployment.md)."
+      - >-
+        WARNING: {{ kloudview_agent_server_url }} is plain http. This agent is
+        installed with KLOUDVIEW_ALLOW_INSECURE_HTTP=true, so its credential,
+        its readings and anything it is told to run cross the network readable
+        and alterable by anyone on the path.
+      - >-
+        WARNING: the installer itself is fetched over that connection, so
+        nothing in it can be trusted either. Serve the server over https with a
+        private CA, set kloudview_public_url to its https address, and set
+        kloudview_agent_server_ca and kloudview_agent_server_ca_sha256
+        (docs/deployment.md).
   when: not (kloudview_agent_server_url | default('')).startswith('https://')
 
 - name: Stage the server CA for the installer to check
