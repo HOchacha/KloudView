@@ -2837,6 +2837,225 @@ export const ko = {
   "Nothing to copy": "복사할 것이 없습니다",
   "No procedure was offered for this service, so there is nothing to copy.":
     "이 서비스에 제시된 절차가 없으므로 복사할 것이 없습니다.",
+
+  // ---- Power fencing: a server's management controller, what cutting its
+  // power proved, and what two people's word amounts to. ----
+  //
+  // The four answers keep their own brackets in Korean too: the bracket shape
+  // is one of the four signals that tell them apart, and a reader who sees no
+  // colour reads the same difference in either language.
+  "Power fencing": "전원 차단 제어",
+  "Each server's management controller: read its power, cut it when a recovery needs it, and say honestly what that proved":
+    "서버마다의 관리 제어기: 전원 상태를 읽고, 복구에 필요하면 전원을 끊고, 그것이 무엇을 증명했는지 그대로 말합니다",
+  "Cutting a server's power is the one action here that cannot be taken back":
+    "서버 전원 차단은 이 화면에서 되돌릴 수 없는 유일한 작업입니다",
+  "A fence is proven only when the controller belongs to this server, it reported the power off twice, and the server itself has stopped reporting. Anything short of that is not known.":
+    "차단이 증명되려면 제어기가 이 서버의 것임이 확인되고, 전원이 꺼졌다고 두 번 보고하고, 서버 자신도 보고를 멈춰야 합니다. 그에 못 미치면 모두 알 수 없음입니다.",
+  "Management controllers": "관리 제어기",
+  "No management controller is recorded": "등록된 관리 제어기가 없습니다",
+  "Servers with no management controller recorded": "관리 제어기가 등록되지 않은 서버",
+  "Every server this console can see has one recorded":
+    "이 콘솔에서 보이는 모든 서버에 제어기가 등록되어 있습니다",
+  "A server with no controller recorded cannot have its power cut from here. What is left for it is two people going to look, which is recorded as attested and never as proven.":
+    "제어기가 등록되지 않은 서버는 여기서 전원을 끊을 수 없습니다. 남는 방법은 두 사람이 직접 확인하는 것이며, 그것은 사람 확인으로 기록될 뿐 증명으로는 기록되지 않습니다.",
+  "Record a controller": "제어기 등록",
+  "+ Record a controller": "+ 제어기 등록",
+  "Record it": "등록",
+  "Record a management controller": "관리 제어기 등록",
+  "Edit this management controller": "관리 제어기 수정",
+  "Delete this management controller": "관리 제어기 삭제",
+  "This removes what is recorded about this server's management controller. Its power can no longer be read or cut from here until one is recorded again. Nothing is sent to the controller and nothing about the server changes.":
+    "이 서버의 관리 제어기에 대해 기록된 내용을 삭제합니다. 다시 등록하기 전까지는 여기서 전원을 읽거나 끊을 수 없습니다. 제어기에는 아무것도 전송하지 않으며 서버 자체는 달라지지 않습니다.",
+  // What is recorded about a controller.
+  Server: "서버",
+  Note: "비고",
+  "Where it is": "위치",
+  "Files it names": "참조하는 파일",
+  Certificate: "인증서",
+  "Redfish, acted on": "Redfish(전원을 조작함)",
+  "IPMI, recorded and never acted on": "IPMI(기록만 하고 조작하지 않음)",
+  "This server reads and changes the power through this controller.":
+    "이 서버는 이 제어기를 통해 전원을 읽고 변경합니다.",
+  "This server never sends anything to this controller. It is recorded so the gap is on a screen.":
+    "이 서버는 이 제어기에 아무것도 보내지 않습니다. 빈틈이 화면에 드러나도록 기록만 해 둡니다.",
+  "Checked against a named authority": "지정한 인증기관으로 검증",
+  "One pinned certificate and no other": "고정한 인증서 하나만 허용",
+  "The certificate is checked against the authority named below, and the name is checked against the certificate.":
+    "아래에 지정한 인증기관으로 인증서를 검증하고, 인증서에 적힌 이름도 함께 검증합니다.",
+  "Exactly one certificate is accepted. A controller's certificate is usually self-signed and carries a name nobody reaches it by, which is what a pin is for.":
+    "인증서 하나만 허용합니다. 제어기의 인증서는 대개 자체 서명이고 아무도 그 이름으로 접속하지 않기 때문에, 고정이 필요합니다.",
+  "Every controller's certificate is checked. There is no way to record one that is not, and nothing on this screen turns the check off.":
+    "모든 제어기의 인증서를 검증합니다. 검증하지 않는 제어기를 등록할 방법은 없으며, 이 화면의 어떤 항목도 검증을 끄지 않습니다.",
+  "Authority file": "인증기관 파일",
+  "Credential file": "자격 증명 파일",
+  "Pinned certificate": "고정한 인증서",
+  "Name on the certificate": "인증서에 적힌 이름",
+  "This server can read this file": "이 서버가 이 파일을 읽을 수 있습니다",
+  "This server cannot read this file": "이 서버가 이 파일을 읽을 수 없습니다",
+  "These are file names in the credential directory on the KloudView server's own host. The login itself never passes through this screen, this console, or the server's answers.":
+    "KloudView 서버 호스트의 자격 증명 디렉터리에 있는 파일 이름입니다. 로그인 정보 자체는 이 화면에도, 이 콘솔에도, 서버의 응답에도 절대 실리지 않습니다.",
+  // The form.
+  SERVER: "서버",
+  ADDRESS: "주소",
+  SYSTEM: "시스템",
+  "HOW THE CERTIFICATE IS CHECKED": "인증서 검증 방식",
+  "AUTHORITY FILE": "인증기관 파일",
+  "NAME ON THE CERTIFICATE": "인증서에 적힌 이름",
+  "PINNED CERTIFICATE": "고정한 인증서",
+  "CREDENTIAL FILE": "자격 증명 파일",
+  "A controller is recorded against the one server it sits beside. A controller that answers on the server's own address is the server, and cutting its power through itself is not fencing.":
+    "제어기는 바로 옆에 있는 서버 하나에 등록합니다. 서버 자신의 주소로 응답하는 제어기는 곧 그 서버이며, 서버를 통해 그 서버의 전원을 끊는 것은 차단이 아닙니다.",
+  "The controller's own host or address, with an optional port and nothing else. A scheme, a path or a space is refused.":
+    "제어기 자신의 호스트나 주소이며, 포트는 선택입니다. 그 밖의 것은 적지 않습니다. 스킴·경로·공백은 거부됩니다.",
+  "Which system of this controller's to act on. Leave it empty for a controller with exactly one, which is every rack server.":
+    "이 제어기의 어느 시스템을 대상으로 할지입니다. 시스템이 하나뿐인 제어기(랙 서버는 모두 그렇습니다)는 비워 둡니다.",
+  "The name of the authority's certificate in the credential directory, for a controller checked against a named authority.":
+    "지정한 인증기관으로 검증하는 제어기를 위해, 자격 증명 디렉터리에 있는 인증기관 인증서의 파일 이름입니다.",
+  "Only where the name on the certificate is not the address above.":
+    "인증서에 적힌 이름이 위 주소와 다를 때만 입력합니다.",
+  "The digest of the one certificate accepted, for a pinned controller. A digest is public: it is not a secret and nothing here asks for one.":
+    "고정 방식 제어기에서 허용할 인증서 하나의 해시값입니다. 해시값은 공개 정보이며 비밀이 아닙니다. 이 화면은 비밀을 묻지 않습니다.",
+  // The four answers, each with its own word and its own brackets.
+  "Proven off": "꺼짐 증명됨",
+  "Attested by people": "사람이 확인함",
+  Refused: "거부됨",
+  "Powered on": "전원 켜짐",
+  "[PROVEN OFF]": "[꺼짐 증명됨]",
+  "(ATTESTED, NOT PROVEN)": "(사람 확인, 증명 아님)",
+  "<NOT KNOWN>": "<알 수 없음>",
+  "{REFUSED}": "{거부됨}",
+  "/POWERED ON/": "/전원 켜짐/",
+  "This server cannot write, and the lines below say what proved it. This is the only answer a replacement may start on.":
+    "이 서버는 쓰기를 할 수 없으며, 아래 문장들이 그것을 증명한 근거입니다. 대체 서버를 띄워도 되는 답은 이것뿐입니다.",
+  "People looked and said this server is off or cut off. Nothing measured it, so this is not proof, and it runs out.":
+    "사람이 직접 보고 이 서버가 꺼졌거나 끊겼다고 말한 것입니다. 측정한 것이 아니므로 증명이 아니며, 유효 기간이 지나면 사라집니다.",
+  "Nothing was proved either way. A controller that took the request and did nothing looks exactly like this, so a person decides what happens next.":
+    "어느 쪽도 증명되지 않았습니다. 요청만 받아들이고 아무것도 하지 않은 제어기도 똑같이 보이므로, 다음 조치는 사람이 결정합니다.",
+  "Nothing was sent to the controller, because it was not proven to belong to this server.":
+    "제어기가 이 서버의 것임이 확인되지 않아, 제어기에 아무것도 보내지 않았습니다.",
+  "The controller reports this server is on. That is what a failback wants, and what a fence must never end on.":
+    "제어기가 이 서버는 켜져 있다고 보고합니다. 복귀에는 이것이 목표이지만, 차단이 이 상태로 끝나서는 안 됩니다.",
+  "How to read these answers": "이 답을 읽는 방법",
+  Answer: "답",
+  "What it means": "의미",
+  "Every answer carries a word and a marker of its own, so none of them depends on its colour.":
+    "모든 답에는 고유한 낱말과 표식이 있으므로, 어느 것도 색에 의존하지 않습니다.",
+  // One attempt, and what it proved.
+  "Read the power state": "전원 상태 읽기",
+  "Cut the power": "전원 차단",
+  "Switch the server on": "서버 전원 켜기",
+  "Switch it back on": "다시 켜기",
+  "Switch it on": "전원 켜기",
+  "Switch this server back on": "이 서버 다시 켜기",
+  "Cut this server's power": "이 서버 전원 차단",
+  "The power state now": "현재 전원 상태",
+  "What has been asked of this controller": "이 제어기에 요청한 내역",
+  "What this settled": "이 작업이 확정한 것",
+  "What was asked": "요청한 작업",
+  "Asked by": "요청자",
+  "Part of the run": "소속 실행",
+  "Why this was done": "사유",
+  "Does this controller belong to this server?": "이 제어기는 이 서버의 것입니까?",
+  "Proven to be this server's": "이 서버의 것으로 증명됨",
+  "Not proven to be this server's": "이 서버의 것으로 증명되지 않음",
+  "What this proved": "증명된 것",
+  "What this did not prove": "증명되지 않은 것",
+  "Nothing was proved": "증명된 것이 없습니다",
+  "Nothing was left unproven": "증명되지 않은 것이 없습니다",
+  "Which reading": "몇 번째 판독",
+  "What the controller said": "제어기의 응답",
+  "What went wrong": "실패 사유",
+  "The power is off": "전원 꺼짐",
+  "The power is on": "전원 켜짐",
+  "The controller did not answer": "제어기가 응답하지 않았습니다",
+  "The power state was never read": "전원 상태를 한 번도 읽지 못했습니다",
+  "Nothing has been asked of this controller": "이 제어기에 요청한 내역이 없습니다",
+  "WHY THIS SERVER'S POWER IS BEING CUT": "이 서버의 전원을 차단하는 사유",
+  "WHY THIS SERVER IS BEING SWITCHED ON": "이 서버를 켜는 사유",
+  "Say why this server's power is being cut": "이 서버의 전원을 차단하는 사유를 입력하세요",
+  "Say why this server is being switched on": "이 서버를 켜는 사유를 입력하세요",
+  "It goes on the record with who asked, when, and what was taken as proof.":
+    "요청자·시각·무엇을 증거로 삼았는지와 함께 기록에 남습니다.",
+  "This asks the controller to switch this server off hard, as if its power had been pulled. Anything the server was writing stops where it is. It cannot be taken back from here.":
+    "전원을 뽑은 것처럼 서버를 강제로 끄도록 제어기에 요청합니다. 서버가 쓰고 있던 작업은 그 자리에서 멈춥니다. 여기서는 되돌릴 수 없습니다.",
+  "Afterwards the power state is read twice and this server's own reports are checked. Only all of that together is a proven fence; anything less reads as not known.":
+    "그다음 전원 상태를 두 번 읽고 이 서버 자신의 보고도 확인합니다. 그 전부가 맞아야 증명된 차단이며, 하나라도 빠지면 알 수 없음으로 표시됩니다.",
+  "This asks the controller to switch this server on. It is a failback and never part of a fence: a server coming back while a replacement is running is how two of them write at once.":
+    "이 서버를 켜도록 제어기에 요청합니다. 이것은 복귀이며 차단의 일부가 아닙니다. 대체 서버가 돌아가는 동안 원래 서버가 살아나면 두 서버가 동시에 쓰게 됩니다.",
+  "A check reads the power state and changes nothing. One reading is never a fence: nothing asked for the power to be cut, nothing read the state a second time, and nothing checked that the server has stopped reporting.":
+    "확인은 전원 상태를 읽을 뿐 아무것도 바꾸지 않습니다. 한 번의 판독은 결코 차단이 아닙니다. 전원 차단을 요청하지도, 상태를 두 번째로 읽지도, 서버가 보고를 멈췄는지 확인하지도 않았습니다.",
+  "Every time this server's power was changed, or a change was refused, newest first. Reading the power state is not kept here, because it changes nothing.":
+    "이 서버의 전원이 바뀌었거나 변경이 거부된 모든 기록이며, 최신 순입니다. 전원 상태 읽기는 아무것도 바꾸지 않으므로 여기에 남기지 않습니다.",
+  // Two people's word.
+  "Two people's word that this server is off": "이 서버가 꺼졌다는 두 사람의 확인",
+  "Where this stands": "현재 상태",
+  "Proven by this product?": "이 제품이 증명했습니까?",
+  "No, and it never becomes proven": "아니요, 그리고 증명으로 바뀌지도 않습니다",
+  "This is people's word and not proof. Nothing here measured whether this server can write, and the word runs out.":
+    "이것은 사람의 확인이지 증명이 아닙니다. 이 서버가 쓰기를 할 수 있는지는 아무것도 측정하지 않았으며, 확인에는 유효 기간이 있습니다.",
+  "People it takes": "필요한 인원",
+  "One person's word counts for": "한 사람의 확인이 유효한 시간",
+  "This pair runs out at": "두 사람의 확인이 만료되는 시각",
+  "Not attested yet": "아직 확인되지 않음",
+  "What the record says": "기록에 적힌 문장",
+  "Who has given their word": "확인한 사람",
+  "Nobody yet": "아직 없음",
+  "Whose word has run out": "유효 기간이 지난 확인",
+  "Who said it": "확인한 사람",
+  "What they say": "확인 내용",
+  "How they checked": "확인 방법",
+  "What they checked": "실제로 확인한 것",
+  "Runs out": "만료",
+  "Nobody has looked at this server and said what they found":
+    "이 서버를 직접 보고 확인한 사람이 아직 없습니다",
+  "Say what you found": "확인 내용 기록",
+  "Record what I found": "확인 내용 기록",
+  "Its power is off": "전원이 꺼져 있음",
+  "It can reach neither its storage nor its network": "스토리지에도 네트워크에도 닿지 못함",
+  "At the rack, by looking at the server": "랙에서 서버를 직접 확인",
+  "At the power strip": "전원 분배 장치에서 확인",
+  "At the switch port": "스위치 포트에서 확인",
+  "At the storage fabric": "스토리지 패브릭에서 확인",
+  "At the controller's own console": "제어기 자체 콘솔에서 확인",
+  "WHAT YOU FOUND": "확인한 내용",
+  "HOW YOU CHECKED IT": "확인 방법",
+  "WHAT YOU ACTUALLY CHECKED": "실제로 확인한 것",
+  "Which outlet, which port, which reading": "어느 콘센트, 어느 포트, 어떤 표시였는지",
+  "Either means this server cannot write. The record keeps which of the two you checked.":
+    "둘 다 이 서버가 쓰기를 할 수 없다는 뜻입니다. 둘 중 어느 쪽을 확인했는지는 기록에 남습니다.",
+  "The whole value of this record is that somebody can weigh it afterwards, so it is required and it is kept.":
+    "이 기록의 가치는 나중에 누군가 판단할 수 있다는 데 있으므로, 반드시 입력해야 하며 그대로 보관됩니다.",
+  "Say what you checked": "확인한 내용을 입력하세요",
+  "Which outlet, which port, which reading. The whole value of this record is that somebody can weigh it afterwards.":
+    "어느 콘센트, 어느 포트, 어떤 표시였는지. 이 기록의 가치는 나중에 누군가 판단할 수 있다는 데 있습니다.",
+  // Who may declare a disaster.
+  "Who may declare": "선언 권한자",
+  "Who may declare a disaster": "재해를 선언할 수 있는 사람",
+  "Standing now": "현재 자격",
+  "Who the team could field": "팀에서 나설 수 있는 사람",
+  "Could declare now": "지금 선언 가능",
+  "Could not declare now": "지금 선언 불가",
+  Person: "사람",
+  Team: "팀",
+  "Nobody may declare a disaster for this group": "이 그룹의 재해를 선언할 수 있는 사람이 없습니다",
+  "Nobody on this list could declare a disaster today":
+    "이 목록에 있는 누구도 오늘 재해를 선언할 수 없습니다",
+  "A list nobody on it can act on is the same as no list at all. Put somebody on it who is still working here.":
+    "아무도 실행할 수 없는 목록은 목록이 없는 것과 같습니다. 아직 재직 중인 사람을 넣으세요.",
+  "The grant a change to this list needs": "이 목록을 바꾸는 데 필요한 권한",
+  "It is separate from editing the group, because somebody who may correct a description is not thereby somebody who may decide which server gets switched off.":
+    "그룹 수정 권한과는 별개입니다. 설명을 고칠 수 있는 사람이 곧 어느 서버를 끌지 정할 수 있는 사람은 아니기 때문입니다.",
+  'Nobody can add themselves to this list, through a team or any other way. Ask somebody else who holds the grant below to add you, so that "add yourself and declare alone" has no first step.':
+    '팀을 통해서든 다른 방법으로든 누구도 자기 자신을 이 목록에 넣을 수 없습니다. 아래 권한을 가진 다른 사람에게 요청하세요. "스스로 넣고 혼자 선언한다"는 첫걸음부터 막혀 있습니다.',
+  // Toasts these screens raise.
+  "Nothing to record": "등록할 것이 없습니다",
+  "Every server this console can see already has a management controller recorded.":
+    "이 콘솔에서 보이는 모든 서버에 이미 관리 제어기가 등록되어 있습니다.",
+  "Say why this server's power is being changed": "이 서버의 전원을 바꾸는 사유를 입력하세요",
+  "It goes on the record with who asked and what was taken as proof. Say why before cutting the power.":
+    "요청자와 무엇을 증거로 삼았는지와 함께 기록에 남습니다. 전원을 차단하기 전에 사유를 입력하세요.",
+  "A failback is a decision somebody makes on purpose. Say why before switching the server on.":
+    "복귀는 누군가 의도적으로 내리는 결정입니다. 서버를 켜기 전에 사유를 입력하세요.",
 };
 
 // Patterns for text nodes that embed dynamic values (numbers, timestamps) and

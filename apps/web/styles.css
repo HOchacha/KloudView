@@ -2453,6 +2453,50 @@ td.num,
 .finding.warn {
   border-left-color: var(--amber);
 }
+/* What a fence settled: proven, attested, not known, refused, or a server that
+   is on. The colour is the last of four signals and never the only one -- each
+   answer carries its own word, its own glyph through the tone classes above,
+   and the marker below, whose border shape differs per answer. A reader who
+   sees no colour, a printed page and a projector that washes the reds out all
+   still tell a proven fence from an attested one. */
+.fence-outcome {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.fence-mark {
+  font: 11px "DM Mono";
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border: 2px solid currentColor;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.fence-mark.proven {
+  border-style: double;
+}
+.fence-mark.attested {
+  border-style: dashed;
+}
+.fence-mark.not-known {
+  border-style: dotted;
+}
+.fence-mark.refused {
+  border-style: solid;
+}
+.fence-mark.powered-on {
+  border-style: groove;
+  border-radius: 999px;
+}
+/* The sentences a fence proved and did not prove, in the server's own words. */
+.fence-sentences {
+  margin: 0 0 8px 18px;
+  padding: 0;
+}
+.fence-sentences li {
+  margin: 2px 0;
+}
 :root[data-theme="light"] .relation-node {
   background: var(--panel);
 }

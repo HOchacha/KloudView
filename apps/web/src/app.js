@@ -4,6 +4,7 @@ import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
+import { attestFields, controllerFields, declarersView, deleteControllerConfirm, fenceAttemptsView, fencePowerConfirm, powerFencingPage, powerOnConfirm, powerReadView, fenceAttemptView } from "./power-fencing.js";
 import {
   formatClock,
   formatDate,
@@ -3854,7 +3855,7 @@ function protectionGroupsTable(data) {
   const row = (g) => {
     const profile = criteriaProfile(g.profileId, g.profileVersion);
     const tier = tierLabel(profile, g.tier);
-    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
+    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="group-declarers" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Who may declare</button> <button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
   };
   return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
     data.length
@@ -3909,6 +3910,132 @@ function protectionGroupsPage() {
     `<div style="height:12px"></div>` +
     unprotectedServicesCard()
   );
+}
+
+// Power fencing: the management controller beside each server, what it says
+// about the power, and what cutting it proved. Nothing here is discovered: an
+// operator writes the controller down, and the three things it may be asked are
+// asked one at a time, by somebody who holds the grant for that one thing.
+
+// The controller recorded for one server, from the list already on screen.
+const powerControllerOf = (nodeId) =>
+  (state.livePowerControllers || []).find((controller) => controller.nodeId === nodeId) || {};
+
+// The servers this console can see with no controller recorded. A server whose
+// power cannot be cut is the thing a recovery finds out about on the worst
+// possible day, so it is on the page rather than behind a filter. Only a
+// machine has one: a VM or a container is wherever the node that runs it is.
+function controllerlessNodes() {
+  const recorded = new Set((state.livePowerControllers || []).map((c) => c.nodeId));
+  return siteNodes()
+    .filter((node) => !recorded.has(node.id))
+    .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+}
+
+// One of the three things a controller may be asked, carried out and answered.
+//
+// A refusal comes back as the whole attempt rather than as a message: the
+// server will not send anything to a controller it cannot tie to this server,
+// and what it refused on is exactly what the person in front of it has to read.
+// So a 409 carrying an outcome is an answer here, not a failure.
+async function powerAttempt(nodeId, path, body) {
+  try {
+    return await api(`/api/v1/power-controllers/${encodeURIComponent(nodeId)}/${path}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error.payload?.outcome) return error.payload;
+    toast("Request failed", error.message);
+    return null;
+  }
+}
+
+// Cutting a server's power, and switching it back on: a reason, one request,
+// and the answer in the same dialog. The answer replaces the question rather
+// than opening a second dialog, because what was proven is the whole point of
+// having pressed the button, and a toast cannot carry it.
+async function powerChange(el, path, opts) {
+  const nodeId = el.dataset.nodeId;
+  let answered = false;
+  modal(
+    opts.title,
+    opts.body + `<div id="power-result"></div>`,
+    opts.confirm,
+    opts.danger,
+    async () => {
+      // The second press closes the dialog. The attempt has already happened,
+      // and pressing again must never send a second one.
+      if (answered) {
+        closeModal();
+        await hydrate();
+        return true;
+      }
+      const reason = ($(opts.field)?.value || "").trim();
+      if (!reason) {
+        toast(opts.missing[0], opts.missing[1]);
+        return true;
+      }
+      const attempt = await powerAttempt(nodeId, path, { reason });
+      if (!attempt) return true;
+      answered = true;
+      setHTML($("#power-result"), fenceAttemptView(attempt));
+      $(opts.field).disabled = true;
+      $("[data-confirm]").textContent = t("Close");
+      return true;
+    },
+    { wide: true },
+  );
+}
+
+// Where each server a run touches stands on two people's word that it is off.
+//
+// Asked only for a run whose procedure has a step that rests on one: every
+// other run has nothing to say about anybody's word. Asked once per server,
+// because a word is about one server -- somebody who looked at a rack did not
+// look at every server in it -- and the name is put beside the id here, where
+// the console knows it.
+async function loadFenceWords(run) {
+  const rests = (run?.steps || []).some(
+    (step) => step.operation === "fence.attested" || step.operation === "power.fence",
+  );
+  if (!run || !rests) {
+    state.selectedRunFenceWords = [];
+    return;
+  }
+  const words = [];
+  for (const nodeId of run.targetIds || []) {
+    try {
+      const body = await api(
+        `/api/v1/runbook-runs/${encodeURIComponent(run.id)}/fence-attestations?nodeId=${encodeURIComponent(nodeId)}`,
+      );
+      words.push({ ...body, nodeName: resourceName(nodeId) });
+    } catch {
+      // A server outside this reader's scope, or a read that failed. The run
+      // itself is what the page is for, so the other servers still show.
+    }
+  }
+  state.selectedRunFenceWords = words;
+}
+
+// The record the form posts. Both ways of checking a certificate are sent as
+// typed: the server clears whichever the chosen way does not use, so a way
+// changed and changed back still finds its value where it was left.
+//
+// There is no secret here and there is no field for one. The two references
+// are names of files in the credential directory on the server's own host.
+function controllerPayload() {
+  return {
+    kind: $("#controller-kind").value,
+    address: $("#controller-address").value.trim(),
+    systemId: $("#controller-system").value.trim(),
+    verify: $("#controller-verify").value,
+    caRef: $("#controller-ca").value.trim(),
+    serverName: $("#controller-server-name").value.trim(),
+    pin: $("#controller-pin").value.trim(),
+    credentialRef: $("#controller-credential").value.trim(),
+    note: $("#controller-note").value,
+  };
 }
 
 // DR readiness: for each protection group, whether it could actually be
@@ -5225,6 +5352,7 @@ function pageContent() {
               state.selectedRunbookRun,
               state.selectedRunbookRunId,
               state.selectedRunbookRecord,
+              state.selectedRunFenceWords,
             )
         : state.page === "overview"
           ? overview()
@@ -5278,6 +5406,11 @@ function pageContent() {
                                                     ? sitesPage()
                                                     : state.page === "protection-groups"
                                                       ? protectionGroupsPage()
+                                                      : state.page === "power-fencing"
+                                                        ? powerFencingPage(
+                                                            state.livePowerControllers || [],
+                                                            controllerlessNodes(),
+                                                          )
                                                       : state.page === "dr-readiness"
                                                         ? drReadinessPage()
                                                         : state.page === "dr-sheets"
@@ -7492,6 +7625,160 @@ async function action(a, el) {
         await hydrate();
       },
     );
+  } else if (a === "create-power-controller") {
+    // The server list the form offers is the servers with nothing recorded yet.
+    // A row in that card names its own server, so the form opens on it.
+    const nodes = controllerlessNodes();
+    if (!nodes.length) {
+      toast(
+        "Nothing to record",
+        "Every server this console can see already has a management controller recorded.",
+      );
+      return;
+    }
+    modal(
+      "Record a management controller",
+      controllerFields({ nodeId: "", nodeName: "" }, nodes),
+      "Record it",
+      false,
+      async () => {
+        const nodeId = $("#controller-node").value;
+        await api(`/api/v1/power-controllers/${encodeURIComponent(nodeId)}`, {
+          method: "PUT",
+          body: JSON.stringify(controllerPayload()),
+        });
+        await hydrate();
+      },
+      { wide: true },
+    );
+    if (el.dataset.nodeId) $("#controller-node").value = el.dataset.nodeId;
+  } else if (a === "edit-power-controller") {
+    const controller = powerControllerOf(el.dataset.nodeId);
+    modal(
+      "Edit this management controller",
+      controllerFields(controller, controllerlessNodes()),
+      "Save changes",
+      false,
+      async () => {
+        await api(`/api/v1/power-controllers/${encodeURIComponent(controller.nodeId)}`, {
+          method: "PUT",
+          body: JSON.stringify(controllerPayload()),
+        });
+        await hydrate();
+      },
+      { wide: true },
+    );
+  } else if (a === "delete-power-controller") {
+    const controller = powerControllerOf(el.dataset.nodeId);
+    modal(
+      "Delete this management controller",
+      deleteControllerConfirm(controller),
+      "Delete",
+      true,
+      async () => {
+        await api(`/api/v1/power-controllers/${encodeURIComponent(el.dataset.nodeId)}`, {
+          method: "DELETE",
+        });
+        await hydrate();
+      },
+    );
+  } else if (a === "check-power-state") {
+    // A check reads the power state and changes nothing, so it asks for no
+    // reason and needs no confirmation: it is the read its own grant allows.
+    const attempt = await powerAttempt(el.dataset.nodeId, "check", {});
+    if (!attempt) return;
+    modal("The power state now", powerReadView(attempt), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
+  } else if (a === "fence-power") {
+    await powerChange(el, "fence", {
+      title: "Cut this server's power",
+      confirm: "Cut the power",
+      danger: true,
+      body: fencePowerConfirm(powerControllerOf(el.dataset.nodeId)),
+      field: "#fence-reason",
+      missing: [
+        "Say why this server's power is being cut",
+        "It goes on the record with who asked and what was taken as proof. Say why before cutting the power.",
+      ],
+    });
+  } else if (a === "power-on-node") {
+    await powerChange(el, "power-on", {
+      title: "Switch this server back on",
+      confirm: "Switch it on",
+      danger: false,
+      body: powerOnConfirm(powerControllerOf(el.dataset.nodeId)),
+      field: "#power-on-reason",
+      missing: [
+        "Say why this server is being switched on",
+        "A failback is a decision somebody makes on purpose. Say why before switching the server on.",
+      ],
+    });
+  } else if (a === "power-fence-attempts") {
+    let items;
+    try {
+      items = (
+        await api(
+          `/api/v1/power-controllers/${encodeURIComponent(el.dataset.nodeId)}/attempts`,
+        )
+      ).items;
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal(
+      "What has been asked of this controller",
+      fenceAttemptsView(items || [], el.dataset.targetName || ""),
+      "Close",
+      false,
+      null,
+      { wide: true, viewer: true },
+    );
+  } else if (a === "attest-fence") {
+    const runId = el.dataset.runId;
+    const nodeId = el.dataset.nodeId;
+    modal(
+      "Say what you found",
+      attestFields(el.dataset.targetName || nodeId),
+      "Record what I found",
+      false,
+      async () => {
+        const checked = ($("#attest-checked")?.value || "").trim();
+        if (!checked) {
+          toast(
+            "Say what you checked",
+            "Which outlet, which port, which reading. The whole value of this record is that somebody can weigh it afterwards.",
+          );
+          return true;
+        }
+        await api(`/api/v1/runbook-runs/${encodeURIComponent(runId)}/fence-attestations`, {
+          method: "POST",
+          body: JSON.stringify({
+            nodeId,
+            state: $("#attest-state").value,
+            method: $("#attest-method").value,
+            checked,
+          }),
+        });
+        await loadFenceWords(state.selectedRunbookRun);
+        render();
+      },
+    );
+  } else if (a === "group-declarers") {
+    let body;
+    try {
+      body = await api(
+        `/api/v1/protection-groups/${encodeURIComponent(el.dataset.groupId)}/declarers`,
+      );
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("Who may declare a disaster", declarersView(body), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
   } else if (a === "confirm-service") {
     const name = el.dataset.serviceName;
     const service =
@@ -10904,6 +11191,7 @@ async function loadRunbookRun(id) {
   if (ticket !== runAsked) return;
   state.selectedRunbookRun = run;
   await loadRecoveryRecord(run, ticket);
+  if (ticket === runAsked) await loadFenceWords(run);
 }
 
 // The recovery record of a run that says what service it was about. Read beside
@@ -10954,6 +11242,7 @@ function openRunbookRun(id) {
     state.selectedRunbookRunId = id;
     state.selectedRunbookRun = runbookRunOf(id);
     state.selectedRunbookRecord = null;
+    state.selectedRunFenceWords = [];
     state.selectedResourceId = null;
     state.selectedResource = null;
     state.selectedAgentId = null;
@@ -11188,6 +11477,7 @@ async function refresh() {
       criteriaProfiles,
       unprotectedServices,
       drReadiness,
+      powerControllers,
       runbookRuns,
       utilization,
     ] = await Promise.all([
@@ -11236,6 +11526,9 @@ async function refresh() {
       // groups themselves because every page that shows a group shows its
       // verdict. It needs the same read permission the groups do.
       api("/api/v1/dr-readiness").catch(() => ({})),
+      // The management controller beside each server. It needs the fencing read
+      // permission, so an identity without it sees none rather than an error.
+      api("/api/v1/power-controllers").catch(() => ({})),
       api("/api/v1/runbook-runs").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
@@ -11269,6 +11562,7 @@ async function refresh() {
       unknownNodes: unprotectedServices.unknownNodes || 0,
     };
     state.liveDrReadiness = { items: drReadiness.items || [] };
+    state.livePowerControllers = powerControllers.items || [];
     state.liveRunbookRuns = runbookRuns.items || [];
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])

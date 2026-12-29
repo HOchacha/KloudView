@@ -90,6 +90,26 @@ export const actionPermissions = {
   "delete-protection-group": ["protection-groups", "delete"],
   // Putting a service into a group is a change to that group.
   "protect-service": ["protection-groups", "update"],
+  // Power fencing. Four grants, because they are four different trusts.
+  // Reading what is recorded and what a controller says is one. Cutting a
+  // server's power is the second and is the one that cannot be taken back.
+  // Switching a server on again is the third, because a failback is a decision
+  // somebody makes on purpose. Changing what a controller is -- its address, its
+  // credential, the way its certificate is checked -- is the fourth, and it is
+  // the grant that guards who may declare a disaster, because somebody who can
+  // repoint a controller can decide which server gets switched off.
+  "create-power-controller": ["protection-groups", "declare-authority"],
+  "edit-power-controller": ["protection-groups", "declare-authority"],
+  "delete-power-controller": ["protection-groups", "declare-authority"],
+  "check-power-state": ["power-fencing", "read"],
+  "power-fence-attempts": ["power-fencing", "read"],
+  "fence-power": ["power-fencing", "fence"],
+  "power-on-node": ["power-fencing", "power-on"],
+  // One person's word that a server is off. Its own grant, because it is the
+  // one place a recovery rests on a person rather than on a reading.
+  "attest-fence": ["power-fencing", "attest"],
+  // Who may declare a disaster for a group is read with the group itself.
+  "group-declarers": ["protection-groups", "read"],
   "create-team": ["teams", "create"],
   "edit-team": ["teams", "update"],
   "delete-team": ["teams", "delete"],

@@ -163,6 +163,88 @@ already set, because there is no other version to save it against.
 See [Protection groups and recovery criteria](api.md#protection-groups-and-recovery-criteria)
 for the criteria tables and the finding codes.
 
+A group's row also carries **Who may declare**, which opens the list of people and
+teams that may declare a disaster for it, each with the standing they have *now*: a
+person whose account is disabled or who has lost the grant is on the list and shown
+as somebody who could not declare today, because the day to find that out is not the
+day of the disaster. Where nobody on the list could act, the dialog says so in a box
+of its own: a list nobody on it can act on is the same as no list at all. The dialog
+names the grant a change needs — `protection-groups:declare-authority`, separate from
+editing the group, because somebody who may correct a description is not thereby
+somebody who may decide which server gets switched off — and says plainly that nobody
+can add themselves, through a team or any other way, so that "add yourself and declare
+alone" has no first step.
+
+**Power fencing** (전원 차단 제어) — the last page under *Infrastructure*: each server's
+management controller, what reading or cutting its power proved, and what two people's
+word amounts to when there is no controller to ask.
+
+The table gives one row per controller: the server it sits beside, its address and
+system, how its certificate is checked, the credential and authority **file names**,
+who recorded it and when. A controller's login lives in a file in the credential
+directory on the server's own host; this screen shows the name of that file and
+whether this server can read it, and there is no field anywhere on it that could carry
+a password — not to the browser, not to a request body, not to an audit record. Every
+controller's certificate is checked, either against a named authority or against one
+pinned certificate, and the form offers those two and nothing else: there is no way to
+record a controller whose certificate is not checked, and the screen does not imply
+there is one. A pinned digest is public and the hint says so, so nobody reads the
+field as a place for a secret.
+
+A **Redfish** controller is acted on. An **IPMI** controller is recorded and never
+acted on: its row says so, carries the server's own sentence about why, and offers no
+power button at all rather than a disabled one with no reason beside it. What is
+recorded about it can still be read, corrected and removed.
+
+Three buttons, three grants. **Read the power state** (`power-fencing:read`) reads and
+changes nothing, and says in words that one reading is never a fence. **Cut the power**
+(`power-fencing:fence`) asks the controller to switch the server off hard and requires
+a reason, which goes on the record with who asked and what was taken as proof; nothing
+is sent until the reason is written. **Switch it back on** (`power-fencing:power-on`)
+is a failback and says so — a server coming back while its replacement is running is
+how two of them write at once — and asks its own reason. Recording, editing or deleting
+a controller needs `protection-groups:declare-authority`, because somebody who can
+repoint a controller can decide which server gets switched off. A button whose grant
+the identity lacks is disabled like every other, and **What has been asked of this
+controller** lists every attempt, newest first.
+
+What an attempt settled is shown as one of four answers, and they are told apart
+without any reliance on colour. Each carries its own **word** (*Proven off*, *Attested
+by people*, *Not known*, *Refused*), its own **text marker** in brackets of its own
+(`[PROVEN OFF]`, `(ATTESTED, NOT PROVEN)`, `<NOT KNOWN>`, `{REFUSED}`), its own border
+shape on that marker, and its own glyph on the status dot (`✓`, `!`, `?`, `✕`). The
+colour is the fourth signal and never the only one, so a reader who is colour-blind, a
+black-and-white printout and a projector that washes the reds out all still tell a
+proven fence from an attested one — in Korean as well, where the brackets are kept and
+only the words inside them change. A legend card on the page says what each answer
+means for the decision in front of you.
+
+Under the answer, **what this proved** and **what this did not prove**, as two lists of
+the server's own sentences, shown exactly as it sent them: each carries the figures it
+was measured from, and the console neither paraphrases nor translates them. Then every
+reading the controller gave, in order, with a reading it never answered shown as *The
+controller did not answer* and the error beside it, rather than as a power state. A
+refused attempt says what it refused on — usually that the controller was not proven to
+belong to this server, so nothing was sent to it.
+
+**Two people's word that this server is off** appears on a run's own page for each
+server a `power.fence` or `fence.attested` step names. It is never drawn with the
+proven marker: it carries *(ATTESTED, NOT PROVEN)*, answers *Proven by this product?*
+with "No, and it never becomes proven", and repeats that nothing here measured whether
+the server can write and that the word runs out. The card shows the server's own
+sentence, who has given their word, whose word has run out, how many people it takes,
+how long one person's word counts for, and when the pair expires; and a table of what
+each person said, how they checked it, and what they actually checked. **Say what you
+found** (`power-fencing:attest`) records one person's word: the state (its power is
+off, or it can reach neither its storage nor its network), the method from the closed
+list the server accepts, and what was checked, which is required because the whole
+value of the record is that somebody can weigh it afterwards.
+
+Servers with no controller recorded are listed under the table with a button to record
+one, and the card says what that gap costs: a server with no controller cannot have its
+power cut from here, and what is left for it is two people going to look — recorded as
+attested, never as proven.
+
 **Resources** — the inventory: type, health, group, agent, and last update. Search
 matches name, id, type, and tags on the server. A row opens the resource detail. The
 *Terminated* chip shows VMs, containers, and processes that stopped being reported;
@@ -345,6 +427,11 @@ and delivery), and the Audit log.
   window without a long scroll and re-fits on resize.
 - **Permissions** — a control whose action the identity lacks is disabled rather than
   failing on submit. The mapping lives in `src/policy.js`.
+- **Status without colour** — every status dot carries a glyph for its tone (`✓` ok,
+  `!` warning, `✕` critical, `?` unknown, `▸` information), and a verdict is a word
+  before it is a colour. Where telling two answers apart decides whether a replacement
+  may be started — the four answers a fence can end on — the console adds a bracketed
+  text marker and a border shape of its own, so a printed page carries the difference.
 - **Scope** — taken at sign-in from the paths `auth/me` reports for the identity, and
   sent on every request. A remembered choice is kept while it is still one of them.
 - **LIVE / OFFLINE** — reachability, not permission: the badge turns only when nothing
@@ -370,6 +457,7 @@ and delivery), and the Audit log.
 | `src/components.js` | Shell, navigation, page head, KPI tiles, cards, icons |
 | `src/state.js` | The single mutable state object |
 | `src/runbook-runs.js` | Run views, the recovery proposal and the recovery record, and their vocabulary |
+| `src/power-fencing.js` | Management-controller views, the four fence answers and their markers, attestation and declarer views |
 | `src/policy.js` | Action-to-permission mapping |
 | `src/api.js` | Fetch wrapper and cursor-following collection loader |
 | `src/i18n.js` | Korean dictionary and dynamic patterns |
