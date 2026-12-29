@@ -140,9 +140,22 @@ func (s *Server) alertLabels(alert domain.Alert) map[string]string {
 	return labels
 }
 
+// dispatchNotification sends an alert about a resource to the routes whose
+// scope covers that resource.
 func (s *Server) dispatchNotification(alert domain.Alert, event string) {
+	s.dispatchNotificationMatching(alert, event, func(route domain.NotificationRoute) bool {
+		return s.store.ResourceMatchesScope(alert.ResourceID, route.ScopePath, route.Selector)
+	})
+}
+
+// dispatchNotificationMatching sends an alert to every enabled route that
+// wants its severity and event and that match says covers it. What a route
+// covers is the caller's to decide: an alert about a resource is matched by
+// that resource's scope, and one about a protection group by the scopes of the
+// nodes the group holds.
+func (s *Server) dispatchNotificationMatching(alert domain.Alert, event string, match func(domain.NotificationRoute) bool) {
 	for _, route := range s.store.ListNotificationRoutes() {
-		if !route.Enabled || len(route.Severities) > 0 && !slices.Contains(route.Severities, alert.Severity) || len(route.Events) > 0 && !slices.Contains(route.Events, event) || !s.store.ResourceMatchesScope(alert.ResourceID, route.ScopePath, route.Selector) {
+		if !route.Enabled || len(route.Severities) > 0 && !slices.Contains(route.Severities, alert.Severity) || len(route.Events) > 0 && !slices.Contains(route.Events, event) || !match(route) {
 			continue
 		}
 		for _, channelID := range route.ChannelIDs {

@@ -695,6 +695,12 @@ const AuditProtectionGroup = "protection-group"
 // being generated or signed off. The date it is about is in the metadata.
 const AuditJudgementSheet = "judgement-sheet"
 
+// AuditDRSheet is the action of an event that records a daily DR sheet being
+// taken or signed off. The date it is about is in the metadata, and so is the
+// snapshot that was signed: a day is taken again until somebody signs it, so
+// the log alone must say which snapshot the person on duty stood behind.
+const AuditDRSheet = "dr-sheet"
+
 // AuditAttemptedUser is the metadata key for the username a refused sign-in
 // gave. The actor stays anonymous: nobody proved that name.
 const AuditAttemptedUser = "attemptedUser"

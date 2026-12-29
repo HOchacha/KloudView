@@ -171,10 +171,10 @@ func (s *Server) exportAlerts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_export", err.Error())
 		return
 	}
-	allowed := s.resourceAuthorizer(r, "alerts", "read")
+	allowed := s.alertAuthorizer(r)
 	items := []alertRecord{}
 	for _, alert := range s.store.AlertHistory(query.from, query.to) {
-		if !allowed(alert.ResourceID) {
+		if !allowed(alert) {
 			continue
 		}
 		end := now
@@ -228,11 +228,11 @@ func (s *Server) exportOutages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_export", err.Error())
 		return
 	}
-	allowed := s.resourceAuthorizer(r, "alerts", "read")
+	allowed := s.alertAuthorizer(r)
 	items := []outageRecord{}
 	for _, alert := range s.store.AlertHistory(query.from, query.to) {
 		agentID, ok := connectivityAlertAgent(alert)
-		if !ok || !allowed(alert.ResourceID) {
+		if !ok || !allowed(alert) {
 			continue
 		}
 		hostname := strings.TrimPrefix(alert.Name, connectivityAlertName)

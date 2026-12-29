@@ -57,7 +57,7 @@ const profiles = () => [
   {
     id: "general",
     version: 1,
-    name: "Public sector (행정안전부고시)",
+    name: "General recommended values (행정안전부고시)",
     document: "행정기관 및 공공기관 정보시스템 안정성 고시",
     severity: "suggestion",
     tierSource: { document: "행정기관 및 공공기관 정보시스템 안정성 고시", article: "별표 10" },

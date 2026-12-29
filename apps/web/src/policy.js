@@ -95,6 +95,11 @@ export const actionPermissions = {
   // The spreadsheet is the same day the page already shows, so it is gated by
   // the permission the page itself is read with.
   "export-judgement-sheet": ["metrics", "read"],
+  "generate-dr-sheet": ["dr-sheets", "create"],
+  "confirm-dr-sheet": ["dr-sheets", "confirm"],
+  // As with the judgement sheet's export: the CSV holds the day already on
+  // screen, so it is gated by what the readiness page itself is read with.
+  "export-dr-sheet": ["protection-groups", "read"],
 };
 
 // Permissions can() asks about directly rather than through a [data-action]

@@ -1,0 +1,378 @@
+# DR readiness
+
+For each protection group this answers one question: **if this fails now, can we recover it, and within the target?** It is a judgement, and it is made from the [recovery evidence](dr-protection.md) the agents report and from nothing else. Every verdict carries the evidence it was read from, the document that obliges it — or the statement that nothing does — and the next step.
+
+**A false "ready" is the worst thing this product can do.** Everything below is arranged around that. A reading that could not be taken is `unknown` and never a pass. A question nobody has implemented is listed as unanswered rather than left out. And where the evidence does not say where a copy is kept, the answer is that nobody has said, never a guess in either direction: a product that guesses "fine" is the thing this exists to prevent, and one that guesses "lost" gets switched off and takes the real answers with it.
+
+> **These five verdicts, the order they are ranked in, and the fencing rule are KloudView's own rules. They are not an official standard and are never presented as one.** The citations in the rule table say what a published document obliges its readers to do. The verdict beside them is this product's judgement about the evidence it could read, which is a different kind of statement. No document publishes these labels, nobody certifies a site against them, and nothing here should be quoted to an auditor as a standard. The console says the same thing on both screens that show a verdict.
+
+The engine is one Go file, `apps/server/internal/domain/dr_readiness.go`, and this page is written to be read beside it. It reads nothing and writes nothing: the caller gathers the evidence, so every verdict is a function of its input and the clock it was given.
+
+## The five verdicts
+
+Worst first. The rank is the position in this list, counting from zero, and `WorseOf` is how an item decides an event and an event decides a group. A word this product does not define ranks worse than all of them, so a value that should not exist can never read as better than one that does.
+
+| Rank | Verdict | On screen (English) | On screen (Korean) | What it means |
+|---|---|---|---|---|
+| 0 | `not-recoverable` | Not recoverable | 복구 불가 | The evidence says positively that a recovery would not work. |
+| 1 | `unknown` | Cannot tell | 확인 불가 | A question could not be answered from the evidence that was readable. |
+| 2 | `misses-target` | Misses the target | 목표 미달 | A recovery would work and would not meet the figure the group signed up to. |
+| 3 | `needs-work` | Needs work | 보완 필요 | A recovery would work, inside the target, with something about it that should be put right. |
+| 4 | `ready` | Ready | 준비됨 | Every question asked of the evidence was answered and none of them badly. |
+
+**`unknown` ranks second worst — worse than every verdict except `not-recoverable` — and that placement is deliberate.** A bank cannot act on "we could not tell" any more than it can act on "not recoverable", and an operator who reads an unanswered question as a passed one is in exactly the position a false ready puts them in. Both are alerted at `critical`; `misses-target` and `needs-work` are alerted at `warning`.
+
+A group the evaluation job has not reached yet is `unknown` with `status: awaiting-evaluation`, never absent and never ready.
+
+## Three events, and the items each is judged on
+
+A group is judged against three different questions and never one. A replica answers the first and is no part of the second.
+
+| Event | On screen (English) | On screen (Korean) | Items judged |
+|---|---|---|---|
+| `server-failure` | Server failure | 서버 고장 | coverage, freshness, integrity, location, restore-test |
+| `data-damage` | Data damage or deletion | 데이터 손상·삭제 | coverage, freshness, integrity, restore-test |
+| `site-disaster` | Site disaster | 사이트 재해 | coverage, freshness, integrity, location, restore-test |
+
+It is not a cross product. A copy on the same server still undoes a deletion, so `location` is no part of judging data damage.
+
+| Item | On screen (English) | On screen (Korean) | The question |
+|---|---|---|---|
+| `coverage` | What is covered | 보호 범위 | Is anything declared that protects this data? |
+| `freshness` | How recent | 최신성 | How far back would a recovery have to go? |
+| `integrity` | Whether the copy is sound | 사본 무결성 | Is the copy sound, and does anybody know? |
+| `location` | Where the copy is | 사본 위치 | Is a copy somewhere this event would not take? |
+| `restore-test` | Restore test | 복구 시험 | Has a recovery of this group been rehearsed? |
+
+**The worst item decides the event, the worst event decides the group, and everything that fired stays visible.** A group is not reduced to its worst finding: every rule that fired is on the group with its own subject, evidence and next step, filed under the item and the event it answers. An item with no findings is `ready`, because the questions are asked of the evidence and nothing to report is the evidence answering. An item whose question could not be asked at all — because the evidence it reads could not be read — is `unknown` rather than `ready`, even where no rule fired about it. An item nothing judged that shows as a pass is the same lie as a false ready, told one level down where it is harder to see.
+
+One fact reached from two directions is reported once: a finding is keyed by event, rule code and subject.
+
+## The fence: in this phase no group can be `ready`
+
+`restore-test.not-recorded` fires on **every group, every time**, because nothing in this product records a recovery drill yet. The restore-test item is therefore `needs-work` on all three events of every group, so no event and no group ever reaches `ready`, and **no recovery time is confirmed** anywhere.
+
+The reason is this product's own rule and is stated as one: a recovery nobody has rehearsed is not a recovery anybody has. Evidence that copies exist, are sound, are recent and are kept elsewhere is evidence about the copies. It is not evidence that a recovery from them completes, and it says nothing at all about how long one takes. So this engine prints no recovery-time verdict and compares a group's `rtoMinutes` with nothing. (The group's *target itself* is still judged against its criteria profile, which is a different question and is answered on the [protection group](api.md#what-a-group-does-not-meet) routes.)
+
+**Where the drill records will go.** The `restore-test` item exists on all three events now and carries only this one finding, so the place a recorded drill will be read is already on the page and in the API: a drill record would be attached to the protection group, and the `restore-test` item of each event would read it in place of the fence. Nothing stores one today, no route accepts one, and the finding's own evidence says so in words (`kind: "none"`, "no drill record exists for any group: recording them is not built yet"). Until then the fence is not an incomplete check but a stated limit on what this product can claim.
+
+Each group's next step for this rule names the drill its own criteria profile asks for, where its profile asks for one: 제23조제10항 or 제24조제1항 for a finance group, 제20조 for a general one.
+
+### What the fence means for alerts
+
+A group's alert is raised when its verdict first becomes anything but `ready`, and a notification is sent on **every later change of that verdict, improvements included** — the same alert, carrying the new severity and a summary that names the new verdict. Nothing is sent while the verdict stays where it is, however much the findings underneath it move.
+
+**An improvement is not announced as a resolution.** The notification layer renders a resolved event into the title of every channel, so a group that merely became less bad than it was would arrive as `[CRITICAL] DR readiness: Core banking resolved` above a sentence saying its recoverability cannot be told. That is a false "ready" reached through the alert instead of the page, and it is worse than one on the page, because a title is read in passing and a page has to be opened. So `resolved` is kept for a group reaching `ready` — which the fence makes unreachable in this phase, and that is the honest consequence of the fence rather than a gap in the alerting. An operator learns a group got better by being told its verdict moved, not by being told the trouble is over.
+
+An alert is also closed, silently and with no notification, when the group itself is deleted: a group that no longer exists is not news of a recovery that now works.
+
+## The rule table
+
+One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
+
+There are **59 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
+
+The tables below are in the Go table's own order. The **event(s)** column is the rule's `Events` field, and `all` means the field is empty and the rule fires for every event. **What it means** is the rule's own `Summary`, which is the one line the docs and the console both read, quoted as the code writes it.
+
+The **basis** column is short for the documents below. Each citation was checked line by line against the published text, several were deliberately taken back off rules where they did not carry, and nothing here is paraphrased from memory. Do not reword one.
+
+| Short | Document |
+|---|---|
+| **P** | **This product's own rule.** No published document is cited. The basis carries no document, and the API sends `{"productRule": true}` for it. |
+| **F** | 전자금융감독규정 (금융위원회고시 제2026-56호, 시행 2026. 12. 17.). Cited **only** for a group on the `finance` profile. |
+| **G** | 행정기관 및 공공기관 정보시스템 안정성 고시 (행정안전부고시 제2026-23호, 시행 2026. 4. 13.). Cited **only** for a group on the `general` profile. |
+| **N209** | NIST SP 800-209. Cited for any group. |
+| **N53** | NIST SP 800-53 Rev. 5. Cited for any group. |
+
+### Is this evidence at all?
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `evidence.agent-not-reporting` | all | coverage | unknown | the node's agent does not read protection at all, so nothing has been read of it | P |
+| `evidence.no-report` | all | coverage | unknown | the agent reads protection and has sent nothing yet | P |
+| `evidence.report-stale` | all | coverage | unknown | the newest reading of this node is older than a report may be and still describe now | P |
+| `evidence.node-offline` | all | coverage | unknown | the node's agent is offline, so nothing it last said describes now | P |
+| `evidence.clock-skew` | all | coverage | unknown | the node's reading is dated ahead of this server, so no time in it can be trusted | P |
+| `evidence.declaration-missing` | all | coverage | unknown | the node declares nothing to read, so nothing was read | P |
+| `evidence.declaration-unsafe` | all | coverage | unknown | the node's declaration may be written by somebody other than root and was refused rather than read | P |
+| `evidence.declaration-malformed` | all | coverage | unknown | the node's declaration could not be read as a whole, so none of it was read | P |
+| `evidence.source-not-reported` | all | coverage | unknown | a source this group declares is in no report from its node | P |
+| `evidence.source-errored` | all | integrity | needs-work | the tool listed this source's copies and reported an error about the repository itself alongside them | N209 RA-SS-R8, P |
+| `evidence.source-unreadable` | all | coverage | unknown | a source this group declares could not be read, and the reason travels with the finding | P, G 제19조제4항 |
+| `evidence.services-unreadable` | all | coverage | unknown | the node's service list is stale, absent, or from an agent that does not discover services | P |
+| `evidence.profile-unknown` | all | coverage | unknown | this group is pinned to a profile version this server no longer defines | P |
+
+### `coverage` — is anything declared to protect this?
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `coverage.nothing-to-check` | all | coverage | unknown | no member of this group names a data path, a configuration path or a database, so there was nothing to check for cover | P |
+| `coverage.no-sources` | all | coverage | not-recoverable | the group holds data and declares nothing that protects it | N209 RA-SS-R1, G 제19조제2항제1호, G 별표 11, F 제13조제1항제6호 |
+| `coverage.data-path-uncovered` | all | coverage | not-recoverable | a data path of a member this group protects is covered by no declared source | N209 RA-SS-R1, G 제19조제2항제1호, G 별표 11, F 제13조제1항제6호 |
+| `coverage.config-path-uncovered` | all | coverage | needs-work | a configuration path of a member is covered by no declared source | N209 RA-SS-R2, G 별표 11, F 제14조제5호 |
+| `coverage.data-directory-unknown` | all | coverage | unknown | a member runs a database whose data directory nothing found, so nobody can say whether it is covered | P |
+| `coverage.member-missing` | all | coverage | unknown | a service this group protects is not in its node's service list | P |
+| `coverage.replica-only` | data-damage | coverage | not-recoverable | every source covering this member is replication, and a replica copies a deletion as faithfully as it copies everything else | P, G 제19조제1항 |
+| `coverage.source-other` | all | coverage | needs-work | the only cover for this member is a source outside this product, which it cannot read | P |
+
+### `freshness` — how far back would a recovery have to go?
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `freshness.no-rpo` | all | freshness | unknown | the group has no recovery point objective, so nothing says whether its newest recovery point is recent enough | N209 RA-SS-R6, G 제19조제2항제4호, G 별표 10 |
+| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable that this event leaves behind covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
+| `freshness.point-in-future` | all | freshness | unknown | the newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is | P |
+| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member that this event leaves behind is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
+| `freshness.survival-unknown` | server-failure, site-disaster | freshness | unknown | a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known; the recovery point shown is the older one that certainly survives | N209 RA-SS-R6, N53 CP-9(5) |
+| `freshness.rpo-zero-asynchronous` | server-failure, site-disaster | freshness | misses-target | the group allows no data loss at all and its standby is asynchronous, which can never promise that however small the delay is now | N209 RA-SS-R6, P |
+| `freshness.point-approximate` | all | freshness | unknown | the copy this recovery point was read from records only when it finished, and its tool does not promise consistency at that moment, so the real point is earlier by however long the copy ran | N209 RA-SS-R6, P |
+| `freshness.result-file-stale` | all | freshness | needs-work | a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running | P, N209 RA-SS-R6 |
+| `freshness.archive-stalled` | data-damage | freshness | unknown | WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike | P, N53 CP-9 |
+| `freshness.archive-off` | data-damage | freshness | needs-work | WAL archiving is off on a primary this group protects, so there is no point in time to go back to between copies | P, N209 RA-SS-R6 |
+| `freshness.archive-failing` | data-damage | freshness | needs-work | WAL archiving is on and failing, which is worse than off because somebody believes it works | P, N209 RA-SS-R6 |
+| `freshness.no-point-in-time` | data-damage | freshness | needs-work | there is a copy and nothing proves WAL archiving works, so the newest copy is the only point to go back to | P, N209 RA-SS-R6 |
+
+### `integrity` — is the copy sound, and does anybody know?
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `integrity.none-verified` | all | integrity | needs-work | no copy of this source has been read back, so it is not known to restore | N53 CP-9(1), N209 RA-SS-R8, G 제19조제4항, F 제13조제1항제7호 |
+| `integrity.latest-failed` | all | integrity | needs-work | the newest copy of this source failed, whatever the older ones did | G 제19조제4항, N209 RA-SS-R8, P |
+| `integrity.verification-stale` | all | integrity | needs-work | the newest copy of this source that was read back was read back longer ago than a copy should go unverified | N209 RA-SS-R8, G 제19조제4항, F 제13조제1항제7호 |
+| `integrity.no-copies` | all | integrity | unknown | this source was read and holds no copies at all, so there is nothing whose soundness could be checked | P |
+| `integrity.size-unknown` | all | integrity | unknown | the newest usable copy of this source reports no size, so nothing says whether it holds as much as the copies before it | P |
+| `integrity.size-history-truncated` | all | integrity | unknown | this source holds more copies than the agent reported, so its full history was not seen and the newest copy cannot be compared against the ones before it | P |
+| `integrity.verification-failed` | all | integrity | not-recoverable | a copy of this source was read back, the read-back failed, and no copy of it has ever been read back successfully | N209 RA-SS-R8, N53 CP-9(1), G 제19조제4항, F 제13조제1항제7호 |
+| `integrity.size-drop` | all | integrity | needs-work | the newest copy is under half the median of the earlier copies of its source, which is evidence that something stopped being copied | P, N209 RA-SS-R8 |
+
+`integrity.none-verified`, `integrity.verification-failed` and `integrity.verification-stale` fire on every event, and each is judged **separately for each one**, over the copies that event leaves behind. See [which copies and replicas an event leaves behind](#which-copies-and-replicas-an-event-leaves-behind). The other five read the repository as a whole and are asked once.
+
+### The usability filter: every exclusion names itself
+
+A copy or a replica is either usable evidence of a recovery or it is not, and that is decided before any item reads it. Each exclusion writes one of these findings naming why, so a reader never has to work out which copies were counted.
+
+Copies:
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `copy.undated` | all | integrity | needs-work | a copy carries no finish time, so it cannot be placed in time and cannot be a recovery point | P |
+| `copy.failed` | all | integrity | needs-work | a copy the tool itself reports as failed is not evidence of a recovery | G 제19조제4항, N209 RA-SS-R8 |
+| `copy.covers-elsewhere` | all | integrity | needs-work | a copy states what it would restore, and what it states does not include the data this source is declared to protect | P, N209 RA-SS-R1 |
+| `copy.errored` | all | integrity | needs-work | the tool recorded an error against this copy, whatever it recorded as its result | N209 RA-SS-R8, P |
+| `copy.result-unrecognised` | all | integrity | unknown | a copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed | P |
+| `copy.size-zero` | all | integrity | needs-work | a copy of zero bytes is not a copy, whatever the tool called it | P |
+| `copy.future-dated` | all | freshness | unknown | a copy is dated after the reading that found it, so a clock is wrong and no time on it can be trusted | P |
+| `copy.base-missing` | all | integrity | needs-work | an incremental or differential copy whose full base is not in the repository restores nothing | P |
+
+Replicas, which here means a standby of a `postgresql-replication` source:
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `replica.disconnected` | server-failure, site-disaster | freshness | needs-work | a standby has no running receiver, so it is cut off from its primary whatever its byte counts say | P |
+| `replica.catching-up` | server-failure, site-disaster | freshness | needs-work | the primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say | P |
+| `replica.identity-mismatch` | server-failure, site-disaster | freshness | not-recoverable | a standby's system identifier is not its primary's, so it is a copy of a different cluster | P |
+| `replica.absent` | server-failure, site-disaster | freshness | needs-work | a replica this group declares is in nobody's evidence: no standby reports for it and no primary sees it | P |
+| `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | N209 RA-SS-R6, P |
+
+A disconnected standby is never a recovery point, whatever its byte counts say. `replica.identity-mismatch` is `not-recoverable` rather than `unknown` because it is positive evidence that what an operator believes protects them is a copy of something else. It is not "we could not tell"; it is "we told you, and it is not yours". How far back a connected standby would actually recover to is the next section.
+
+### How far behind a standby is: what places a recovery point and what only bounds it
+
+A standby has applied everything it received, whether it is a millisecond behind its primary or a week. That one sentence is why its own figures cannot show that it is receiving late, and why this engine divides every reading into those that **place** the recovery point and those that only say a distance exists.
+
+| Reading | Who reports it | What it does |
+|---|---|---|
+| `replay_lag` for this standby | the primary | **places** the point, at the primary's own observation minus the lag |
+| replay behind, 0 bytes | the primary | **places** the point at the primary's observation — unless the standby itself says something is waiting |
+| replay behind, above 0 bytes | the primary | says the standby is behind and places nothing |
+| `pg_current_wal_lsn()` against the standby's received position | both, compared | says the standby is behind and places nothing; counted only where the primary's reading is **no newer** than the standby's |
+| nothing waiting to be replayed, receiver connected | the standby | places the point at `last_msg_receipt_time`, **only where nothing from a primary placed it or said it was behind** — which is the usual case when the primary cannot be read at all |
+| `last_msg_receipt_time` | the standby | caps every point: nothing newer than the last message taken can be here |
+| something waiting to be replayed | the standby | says the standby is behind and places nothing |
+| replay paused | the standby | places nothing, whatever else says: nothing received is being applied |
+
+**The primary is the authority on distance.** Where it says this standby is behind and nothing measures that in time, the point is unknown — `replica.point-unknown` carries the byte figure — whatever the standby's own figures would have placed it at. Nothing here turns bytes into time, because nothing here knows how fast a primary writes.
+
+**The two nodes report at different moments and the gap is part of the answer.** Every figure is placed at the observation it was read from, so a lag measured three minutes ago places the recovery point three minutes ago. The primary's write position is compared against the standby's received position only where the primary's reading is no newer than the standby's: read the other way round, the standby had the time between the two readings to catch up, and the gap is evidence of nothing.
+
+**A primary reporting nothing behind beside a standby reporting gigabytes waiting is a contradiction**, and one of the two readings is stale with nothing to say which. The worse of them stands: a standby that reports something unapplied is not caught up whatever the other end says, so the point is unknown rather than now.
+
+The idle case stays right. An idle primary writes no transactions, so a byte-for-byte current standby's last replayed transaction climbs without bound; a connected standby with nothing waiting is placed at the moment its receiver last heard from its primary, which an idle primary still does.
+
+### A recovery point of zero, which no arithmetic can meet
+
+A copy is always in the past and a replica always has something in flight, so an objective of zero can never be met by comparing times. Only synchronous replication promises no loss at all, because only there does the primary wait for the standby before telling the client the commit happened.
+
+- A standby the primary calls `sync` or `quorum`, placed in time and surviving the event, **meets** an objective of zero. "quorum" is synchronous too: the same promise made by a group rather than by one node.
+- A standby the primary calls `async` raises `freshness.rpo-zero-asynchronous` **instead of** `freshness.over-rpo`, because telling an operator the same thing twice in two sentences is telling them neither.
+- A standby whose kind nobody reported falls through to the ordinary comparison, which an objective of zero loses by however old the point is.
+- Data damage never reaches this rule. A replica is no recovery point for a deletion, so an objective of zero against one is a figure the copies miss and the arithmetic says so.
+
+### The stability rule: bad news at once, good news on proof
+
+A busy primary nearly always has some bytes in flight. Reading a standby as a recovery point only at exactly zero bytes behind made every healthy pair fall back to its last backup and flap, and each flap sent an alert. The rule that replaced it, stated exactly:
+
+> **A missed objective is raised on the first evaluation where the recovery point is past the objective, and is never delayed. It is withdrawn only once the point has come back inside the objective by more than `ReadinessRecoveryPointMargin`.**
+
+The margin is **derived, not chosen**: it is one `ProtectionRoundInterval`, the shortest time any figure in this engine can move at all. A point that has crossed back inside by less than one round has jittered rather than moved. It never exceeds half the objective, so a tight objective can still be met again — a group with a five minute objective would otherwise have to reach three minutes to clear a margin fixed at two.
+
+Nothing is hidden by it. The hold is one-directional, so a verdict getting worse is never delayed by even one evaluation; the finding keeps its own figures; and a group with no previous answer reads the evidence in front of it. The previous answer travels in on `ReadinessInput.Previous` and is read by this rule and nothing else, so the engine remains a function of its input: the same evidence with the same previous answer is the same verdict every time.
+
+### Which copies and replicas an event leaves behind
+
+`freshness`, `integrity` and `location` judge each event only from the copies and replicas **that event leaves behind**. Judging every event from the newest copy anywhere is the fault this section exists to describe: an hour-old backup on the server that just failed, read beside a ten-day-old copy at the other site, read as an hour-old recovery point for a site disaster too, so a bank's site disaster plan looked met by a backup the disaster destroys.
+
+Survival has three answers and never two, because "nobody has said where this is kept" is neither "it is somewhere else" nor "it is gone".
+
+| | data damage | losing the server | losing the site |
+|---|---|---|---|
+| **a copy** | survives — the event takes the data and leaves the hardware | **yes** if read from another node, or if its location names another site; otherwise **unknown**, never no | **yes** if its location names another site, **no** if it names this member's own, **unknown** if it names none |
+| **a replica** | **no** — a replica copies a deletion as faithfully as everything else | **yes** on another node, **no** on the member's own, **unknown** where only the primary's view was read, which reports a connection and not a node | **yes** at another site, **no** at the member's own, **unknown** where either site is unrecorded |
+
+**Losing the server is never "no".** A pgBackRest repository on a mount and one on the node's own disk read identically from that node, so this product says nobody has told it where the copy is rather than that the copy is in the wrong place. A member's site falls back to the group's primary site where the member's own node records none.
+
+What the three items do with those answers:
+
+- **`freshness`** keeps the two apart. The verdict is made on the newest point among what certainly survives. Where something unplaced would place the point later, `freshness.survival-unknown` reports that question beside the verdict in its own sentence. A member whose only cover is unplaced reads `unknown`, never `freshness.no-usable-copy` — which would tell a bank holding a perfectly good backup that it cannot be recovered at all.
+- **`integrity`** asks whether the copies restore once **per event**, over the copies that event leaves behind. A repository whose surviving copy has never been read back is no longer vouched for by the copy the disaster takes. Where any copy certainly survives, only those count; where none does, the unplaced ones are examined instead, so recording no location never quietly stops a repository being checked. Where a repository covers a member and an event leaves none of its copies, the item reads `unknown` rather than `ready`: a pass obtained by having nothing to check is the fault `integrity.no-copies` already exists to prevent. The questions no event changes the answer to — `integrity.latest-failed`, `integrity.size-drop`, `integrity.no-copies` — stay asked once.
+- **`location`** reads survival from the same pair of rules, rather than its own copy of them. Where the two drifted apart, a group read as off site on the strength of a copy the disaster destroys.
+
+### A file copy's recovery point is when it started
+
+A tool that copies files copies them as they were when it began, so data written after the start may not be in the copy. The recovery point is therefore **the start time** for restic and for result files, and the **finish time only where the tool guarantees consistency at the end** — as pgBackRest does, because it carries the write-ahead log that makes the cluster consistent at the moment the backup finished.
+
+Where a copy records only a finish time, the safer reading is taken (the finish time stands as the point, since nothing says how long the run took) and `freshness.point-approximate` says so: the real point is earlier by however long the copy ran, and the next step is to record when the copy started.
+
+### `location` — nobody has said where the copy is kept
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `location.off-server-unknown` | server-failure | location | unknown | nothing says this member's cover is anywhere but the member's own node | N53 CP-9(3), P |
+| `location.member-site-unknown` | site-disaster | location | unknown | nothing records which site this member is at, so nothing can say any copy of it is kept at another one | P, N53 CP-9(3) |
+| `location.off-site-unknown` | site-disaster | location | unknown | no cover for this member is known to be at another site, and no copy says where it is kept | N53 CP-6(1), N53 CP-9(5), G 제19조제5항, F 제13조제1항제6호, F 제23조제8항 |
+| `location.same-site` | site-disaster | location | unknown | every copy that says where it is kept says this member's own site, which is what the disaster takes | N53 CP-6(1), N53 CP-9(5), G 제19조제5항, F 제13조제1항제6호, F 제23조제8항 |
+
+**This product never says a copy is in the wrong place.** It says nobody has told it where the copy is. A pgBackRest repository on an NFS mount and one on the node's own disk read identically from the node, so `not-recoverable` would be a guess, and a guess in this column is exactly the false confidence the product exists to prevent. Every rule here is `unknown` with a next step naming what to record.
+
+### The fence
+
+| Code | Event(s) | Item | Verdict | What it means | Basis |
+|---|---|---|---|---|---|
+| `restore-test.not-recorded` | all | restore-test | needs-work | nothing records a recovery drill yet, so no group reaches ready and no recovery time is confirmed | P, N53 CP-4, N53 CP-9(2), N209 RA-SS-R5, G 제20조, F 제23조제10항, F 제24조제1항 |
+
+## What a basis is, and what it is not
+
+A basis is what makes a rule more than this product's opinion. A rule with no document is this product's own rule and says so.
+
+**A product rule serializes as `{"productRule": true}`.** It is not an empty object and it is not a document named "product-rule". A client reading `{}` cannot tell a product rule from a field that failed to encode, and the one thing this boundary must never do is look like a bug where it is making a claim about authority. The `document` field is left out rather than filled with a word of this product's own, because every client that shows a document shows it verbatim as the standard's own name, and "product-rule" in that position would read as the name of a standard that does not exist. The same shape is used for the `notChecked` entries and in the CSV, where a product rule is written as `KloudView's own rule`.
+
+**The Korean articles are filtered by profile.** 전자금융감독규정 binds electronic financial businesses and nobody else, and 행정안전부고시 binds public institutions, so each is cited only for a group that chose that profile. A finance group's findings never quote 행정안전부고시 and a general group's never quote 전자금융감독규정. NIST citations and product rules are shown to every group. The filter reads the group's own `profileId` rather than the loaded profile, so a group pinned to a version this server no longer defines still gets the articles that bind it.
+
+Four results of checking the published texts bind this engine, and they are why some obvious-looking citations are absent:
+
+- **전자금융감독규정 names no recovery point anywhere.** Its only mention of 복구목표 is 복구목표**시간**. So no rule under the `freshness` item cites the finance regulation, and no rule anywhere cites it for a recovery point. A finance group's freshness rests on NIST and on this product's own rule, and the silence is the regulation's rather than an obligation nobody wrote.
+- **N53 CP-4, CP-9(1) and CP-9(5), and N209 RA-SS-R6 and RA-SS-R7, quantify nothing.** Every figure in them is an organization-defined assignment. None of them is ever cited for a number.
+- **N53 CP-6(1) is a same-threat test and not a distance test**, and its discussion says so. It is paired with G 제19조제5항, whose test is also the blast radius (동일한 재해상황에 동시에 영향을 받지 않는 원격지) and not a distance. Neither rule that cites them claims a number of kilometres.
+- **F 제23조제9항, which carries the 3시간 and 24시간 figures, is cited by no rule here.** 제9항 opens 제8항 각 호의 금융회사는, so it has two gates and not one, and nothing in this phase prints a recovery-time verdict for it to hang on. It is on the [criteria profiles](api.md#criteria-profiles) as the target a group is measured against, which is a different question.
+
+## The constants, and why each is what it is
+
+Every figure the engine compares against is a named constant in `dr_readiness.go`, and several of them are **derived rather than chosen**. The comments in the file say which, and so does this table.
+
+| Constant | Value | Chosen or derived |
+|---|---|---|
+| `ProtectionRoundInterval` | 2 minutes | Mirrors the agent. Lives in `docs/contracts/agent-server.json` under `protectionTiming`, because both sides have to agree on it. |
+| `ProtectionSourceReadTimeout` | 15 seconds | Mirrors the agent, same contract. |
+| `ProtectionRoundWorstCase` | 12 minutes | **Derived.** `(MaxProtectionDatabases + MaxProtectionBackups) * ProtectionSourceReadTimeout` = (16 + 32) × 15s. The agent reads its declared sources one after another, each with its own deadline, so a round in which every source at the caps times out takes this long. |
+| `ReadinessEvidenceMaxAge` | **26 minutes** | **Derived.** See below. |
+| `ReadinessClockSkewLimit` | 2 minutes | Chosen. NTP keeps a healthy host inside a second; two minutes is one whole round of slack, so ordinary scheduling jitter is not reported as a wrong clock. |
+| `ReadinessSizeDropNumerator` / `Denominator` | 1 / 2, so "half" | Chosen. Compression and a quiet day move a backup by tens of percent; a halving does not, and a half is the smallest drop that cannot be explained away. Kept as two integers so the threshold is exact and this page can quote it as "half". |
+| `ReadinessSizeDropMinCopies` | 3 | Chosen. How many earlier copies the median needs before a drop means anything. Two is not a trend. |
+| `ReadinessArchiveIdleLimit` | 24 hours | **Chosen, and the rule says so.** Nothing in the references quantifies it. A day is a working guess at the point past which an archiver that has produced nothing is more likely broken than idle, and `freshness.archive-stalled` reads `unknown` rather than `needs-work` precisely because the figure carries no authority. |
+| `ReadinessVerificationMaxAge` | **one year** (365 days) | **Borrowed.** See below. |
+| `ReadinessRecoveryPointMargin` | 2 minutes (`ProtectionRoundInterval`), capped at half the objective | **Derived.** How far back inside its objective a recovery point must come before a missed objective is withdrawn. One agent round is the shortest time any figure here can move at all, so a point that has crossed back by less is jitter and not movement. The cap keeps a tight objective meetable. See [the stability rule](#the-stability-rule-bad-news-at-once-good-news-on-proof). |
+| `MaxReadinessHistory` | 100 | Chosen, as `MaxProtectionHistory` bounds a node's. A change row is written only when the signature moves, so this is the list of times a group's readiness was different and not a sample log. |
+| `readinessInterval` (in `main.go`) | 1 minute | How often every group is judged again. |
+
+### `ReadinessEvidenceMaxAge` is 26 minutes, and the arithmetic is the point
+
+How old a protection report may be and still be judged from. It is `2 * ProtectionRoundWorstCase + ProtectionRoundInterval` — **twice the worst round plus one interval**, which at the declared caps is 2 × 12 + 2 = 26 minutes.
+
+The doubling is not slack. **A round stamps `observedAt` when it starts and publishes when it ends, and the interval is waited after it finishes.** Write the worst round as D and start one at T: it publishes at T+D, the next starts at T+D+interval and publishes at T+2D+interval. From T+D until T+2D+interval the newest report anybody holds is still the one stamped T. So the round falls **twice** — the stamp is at the start of the first and its replacement does not exist until the end of the second — and the interval falls **once**, between them.
+
+Two shorter limits were tried and both were wrong in the same direction. Ten minutes, to match the inventory's staleness, reports a node whose every source times out as a node nobody read, because such a node publishes a report already twelve minutes old. Sixteen minutes is wrong the same way for ten of those minutes, because it counts the interval twice and the round once. That is the wrong reason on the screen in the one place this product has to be exact. An agent that has actually stopped is caught by its heartbeat instead, and much sooner, which is what lets this limit be this generous.
+
+### `ReadinessVerificationMaxAge` is one year, and the year is borrowed
+
+How long a copy may go unverified before this product stops reading the last verification as evidence that the source restores. **The year is borrowed, not chosen.**
+
+**NIST SP 800-209 RA-SS-R8 is the only reference this engine cites that quantifies anything at all**, and it says to validate backups no less than once per year. Every figure in N53 CP-4, CP-9(1) and CP-9(5), and in N209 RA-SS-R6 and RA-SS-R7, is an organization-defined assignment. So this is the one number in the feature that nobody here had to invent, and it is visibly taken from the document rather than dressed up as this product's judgement. `integrity.verification-stale` cites RA-SS-R8 first for that reason.
+
+## Monotonicity: taking evidence away never improves an answer
+
+This is the property the whole engine exists to have. If it can be broken, some arrangement of missing evidence reads better than the truth. It is subtle in one place, so it is worth stating exactly.
+
+**Taking evidence away never improves an *answer*.** A verdict that is an answer — `not-recoverable`, `misses-target`, `needs-work`, `ready` — never gets better on strictly less evidence.
+
+**But a question becoming unanswerable moves a verdict to `unknown`, and `unknown` ranks worse than `needs-work` and `misses-target`.** So a verdict moving into `unknown` shows up as a *rank increase* while describing a site nobody can vouch for. That move is permitted and is not a fault: a source that was read and is empty says there is no copy, and the same source unreadable says nothing at all, so calling the second an improvement would force the engine to keep asserting the first. The consequence runs both ways: **resolving a question can raise the rank in either direction.** Telling the engine a standby is cut off turns "nobody can vouch for its position" into "it is cut off". Taking the date off a copy turns "the sizes needed to compare this copy may be missing" into "this copy has no date", because the question stops arising. Both cross the `unknown` boundary, and neither is the engine being more certain on less evidence.
+
+In one line, as the property test implements it: **a rank increase is a fault unless it lands on `unknown`.** The other direction is checked too, and is a real fault: `unknown` becoming an answer on less evidence means something was inferred from absence. `unknown` becoming `not-recoverable` is a rank *decrease* and is deliberately not flagged, because that is the engine learning something definite and worse, which is the direction this product is supposed to move in when evidence arrives.
+
+### Which is why `unknown` and `not-recoverable` are different answers and not degrees of one
+
+The line the engine is organised around is **whether the node still asserts something, or has stopped telling us.**
+
+- A backup report still marked `read` that lists no copies is **the tool asserting the repository is empty**. That is a fact about the data, so `integrity.no-copies` and `freshness.no-usable-copy` fire off it as definite findings.
+- A source `unreadable`, a node offline, a report aged past `ReadinessEvidenceMaxAge`, an agent that has sent nothing yet — these are **the node declining to say**. They move a verdict to `unknown`.
+
+The two look identical on a screen: both are "we have no copy". Only one of them is a verdict about the data. That is the whole reason the two sit at different ranks rather than at two ends of one scale, and an operator reading a group has to know which of the two they are looking at. The finding's own evidence says which: a definite finding carries the report it was read from, and an `unknown` carries the reason the reading failed.
+
+### Removing evidence and changing a declaration are different axes
+
+Taking a *fact* away is not the same as changing what the group *claims*, and the property is a statement about the first only.
+
+A group that no longer declares a standby has no unanswered question about that standby, so "could not read it" correctly stops being the answer. The same move one step in: losing a node's service list means nothing says whether a member holds data at all, so "nothing usable covers its data" stops being a sentence with a subject. In both cases the group is **protected worse and described completely**, and those are different axes. The property test marks such mutations as premises and never uses one as the second half of a comparison, because the comparison only means something when both sides answer the same question.
+
+### How it is tested, and what that test can and cannot show
+
+The engine's property test builds 45 inputs — a healthy site and 44 single changes to it, each a real way evidence goes missing, a copy moves closer to the event, or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture because that fixture raises nothing but the fence, so "improved" is unrepresentable at the maximum and the non-monotonicity this engine actually had lived in the interior.
+
+Of the 44 changes, 8 change the group's own declaration rather than the evidence and are never used as the second half of a pair, and 19 record a bad fact rather than taking a good one away and are exempt from the comparison, since new information is allowed to resolve an open question into a definite one. That leaves 17 held to it in both directions, in every pairing with every other change: 15 removals of evidence, plus the two that move a copy closer to the event — moving the copy to the member's own site, and moving the node that holds it to the member's own site. Those two are compared rather than exempted, because the property runs in that direction too: **moving a copy closer to the event never improves a verdict.** They found a real hole on their first run, where a site disaster that left no copy behind made the integrity item read `ready` by having nothing to check. Removing a surviving copy is covered by the `drop a copy` mutation, and by a separate two-copy test that drops the copy at the other site and holds every event and item to the same rule. The absolute rule — no pair ever reads `ready` — binds all 45 whether they are comparable or not.
+
+**The property cannot be demonstrated by breaking a single guard.** Disabling one changes both sides of every comparison equally, so the asymmetry the test looks for never appears. What it detects is one input reading as *more certain* than a strictly less-informed sibling of it, which is a relation between two evaluations and not a property of either. There is no mutation score for it and none is claimed.
+
+## What is not checked yet
+
+Two kinds of thing belong here, and neither is ever counted as a pass.
+
+### The questions listed on every group
+
+Every group carries all five of these, in the API as `notChecked` and on the console under *Not checked yet*. They are the questions this product cannot answer at all yet. None carries a verdict.
+
+| Code | Text | Basis |
+|---|---|---|
+| `unchecked.deletion-protection` | Whether a copy can be deleted or expired early is not read yet. | P |
+| `unchecked.encryption-keys` | Whether the key a copy was encrypted with still exists and is held somewhere the disaster would not take is not read yet. | N209 RA-SS-R1, N209 RA-SS-R2 |
+| `unchecked.capacity` | Whether the recovery site has the capacity to run these services is not read yet. | F 제23조제8항 |
+| `unchecked.config-drift` | Whether the recovery side's configuration still matches the primary's is not read yet. | N209 RA-SS-R2, F 제14조제5호 |
+| `unchecked.failover-path` | Whether the failover itself works — addresses, DNS, routing — is not read yet. | G 제20조, F 제23조제10항 |
+
+### Evidence the agent reports and this phase's engine does not read
+
+Each entry below is something a reader may **not** assume from the absence of a finding. The agent reports these fields; this engine does not read them. They are not rules, none carries a verdict, and nothing on any screen marks them.
+
+- **`replicationSlots[].walStatus`.** A slot reporting `lost` means the primary has already discarded write-ahead log the standby still needs, so that standby can never catch up and will need rebuilding from scratch. This product does not read it. A group can read as recoverable from a server failure on a standby that is permanently broken in exactly this way.
+- **`cluster.standby.timelineID` against the primary's.** A standby on a diverged timeline has followed a different history since a promotion and cannot rejoin its primary without a rewind or a rebuild. This product does not compare them. Together with `walStatus: lost`, these are the two ways a standby that looks current is actually unrecoverable, and an operator reading a `needs-work` group should know we did not look for either.
+- **`protectionSource.database` against the member's service.** This product checks only that the *engine* matches: a pgBackRest stanza and a PostgreSQL standby protect PostgreSQL. Whether the particular database a source names is the one this service runs is not checked anywhere, because a node reports which database *program* a service runs and not which databases it holds. A source pointed at the wrong database of the right engine reads as covering the member.
+- **`copy.covers.database`.** A copy stating only a database name, with no paths, is read as covering the member whose service runs that engine, for the reason above. Only a stated path set is checked against the member's data.
+- **`backup.repository.deletable`.** Whether the repository a copy sits in can be deleted by the same credentials that write to it, which is what decides whether ransomware or a mistaken operator can destroy the copies along with the original. This product does not read it, so no verdict here distinguishes an immutable repository from one that is one command away from empty.
+- **`cluster.primary.statsResetAt`.** When the primary's replication statistics were last reset. Every byte count and every lag this product reads from the primary's view of a standby is measured from that moment, so a recent reset makes a long-broken standby's counters look healthy, and a recovery point placed from such a lag is placed too near. This product does not read it and cannot tell the two apart.
+- **`observation.state` on a service.** The node's own word for whether the service is running, failed or stopped. Readiness judges the copies and the replication of a group, never whether what is being protected is up right now. A group whose database has been down for a week reads exactly as one that is serving traffic.
+- **`backup.tool` beyond pgBackRest and restic.** A tool this product does not know is read for its copies and nothing else. None of the tool-specific checks — missing bases, archive mode, stanza identity — applies to it, so a verdict on such a source rests on the copy list alone and is correspondingly thinner. Its absence from a finding is not evidence that the tool-specific checks passed.
+- **How many bytes a standby is behind, as a length of time.** A byte distance is read, reported and compared, and it is never converted into a recovery point: nothing here knows how fast a primary writes. A standby known to be behind with nothing measuring that in time reads `replica.point-unknown` rather than a figure, so a reader is told the distance in bytes and that its cost in data is unknown. `syncState` itself is now read, and decides an objective of zero.
+
+Several rules in the table above are also limits of what was read rather than findings about a site, and they are `unknown` for that reason: `integrity.size-history-truncated` where the agent cut the copy list off, `integrity.size-unknown` where the tool reports no size, `copy.result-unrecognised` where a backup tool's own word for a result is one this product does not read, and `coverage.nothing-to-check` where no member names a path or a database at all.
+
+## Where this is read
+
+`GET /api/v1/dr-readiness` is the live verdict for every group a reader may see, and the daily DR sheet freezes a day's verdicts as the record of that day. Both are documented under [Recovery readiness](api.md#recovery-readiness), including the scope rule: **a reader who cannot see every member is shown the group's real verdict**, with only the findings about nodes outside their scope removed. The console pages are described in the [console guide](console.md).

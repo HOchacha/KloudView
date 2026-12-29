@@ -83,9 +83,9 @@ func (s *Server) derivedIncidentEvents(r *http.Request, incident domain.Incident
 		}
 		events = append(events, terminalEvents(incident.ID, session, now, s.commandsTyped(session.ID))...)
 	}
-	allowedAlert := s.resourceAuthorizer(r, "alerts", "read")
+	allowedAlert := s.alertAuthorizer(r)
 	for _, alert := range alerts {
-		if !allowedAlert(alert.ResourceID) {
+		if !allowedAlert(alert) {
 			continue
 		}
 		events = append(events, alertEvents(incident.ID, alert)...)

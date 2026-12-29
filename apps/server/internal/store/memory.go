@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -18,6 +19,13 @@ type Memory struct {
 	// Held apart from everything below because it is never persisted: a log
 	// read's answer is evidence while someone is looking at it, not state.
 	reports *reportStore
+
+	// scopeReads counts the fleet-wide scope resolutions this store has done.
+	// Resolving them is a pass over every membership and relation, so the one
+	// thing that must never do it on a timer is counted: a background job that
+	// starts calling ResourceScopes is a cost nothing else would show, and a
+	// test holds the readiness job to never doing it.
+	scopeReads atomic.Uint64
 
 	mu                     sync.RWMutex
 	agents                 map[string]domain.Agent

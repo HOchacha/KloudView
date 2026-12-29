@@ -1,0 +1,3 @@
+Fatal: unable to open config file: stat /srv/restic/kv-backup/config: no such file or directory
+Is there a repository at the following location?
+/srv/restic/kv-backup

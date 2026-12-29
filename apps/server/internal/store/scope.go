@@ -115,6 +115,12 @@ func (s *Memory) groupPathOf(index *scopeIndex, groupID string) (string, bool) {
 	return path, true
 }
 
+// ResourceScopeReads is how many times the whole fleet's scopes have been
+// resolved. It is read by the test that holds the readiness job to resolving
+// none: the job judges every group over the whole of it, and what a reader may
+// see is decided once per request, where a list already resolves them.
+func (s *Memory) ResourceScopeReads() uint64 { return s.scopeReads.Load() }
+
 // ResourceScope is everything a fleet-wide read needs to place one resource:
 // the groups it belongs to, and the context an authorization decision takes.
 type ResourceScope struct {
@@ -127,6 +133,7 @@ type ResourceScope struct {
 // Groups and paths come out together because the paths are derived from the
 // groups; asking for them separately would walk the fleet twice.
 func (s *Memory) ResourceScopes() map[string]ResourceScope {
+	s.scopeReads.Add(1)
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	index := s.invertedScopeIndexLocked()

@@ -15,8 +15,164 @@
     "metrics",
     "terminal",
     "logs",
-    "services"
+    "services",
+    "protection"
   ],
+  "_protectionComment": [
+    "An agent advertises 'protection' when it reports what would be needed to",
+    "recover a service on its node: the state of PostgreSQL replication and of",
+    "the backups that have been taken. The capability is how a reader can say",
+    "'not reported by this agent' for an older one, instead of reading an",
+    "absent report as a node with nothing to protect.",
+    "",
+    "The report is facts and never a verdict. Nothing in it says whether a node",
+    "is protected well enough; that is decided elsewhere, from this evidence.",
+    "",
+    "protectionStates and protectionUnreadableReasons are the one rule the",
+    "whole shape rests on: every finding carries an observation whose state is",
+    "read or unreadable, so a reading that could not be taken says so instead",
+    "of arriving as a zero value that reads as healthy. The reasons are",
+    "separate because each one is a different thing for an operator to fix: a",
+    "tool that is not installed, an account that may not read, a database that",
+    "did not answer, and a read that hit its deadline are four different",
+    "problems and only the first is not an incident.",
+    "",
+    "Nothing secret crosses this boundary. pg_stat_wal_receiver.conninfo holds",
+    "primary_conninfo as written, password included, and archive_command holds",
+    "whatever a repository needs; neither is selected by the agent, so neither",
+    "can appear here. An observation's 'source' names a socket directory, a",
+    "host and port, a command or a file path, never a connection string.",
+    "",
+    "protectionFileStates are for the result file: the small versioned JSON",
+    "document any backup tool or script can write after a run, for products",
+    "KloudView does not read directly. 'stale' and 'future-dated' are",
+    "measured against the window the host's own declaration gave, so they are",
+    "facts about the file, not judgements about the backup. A file that is",
+    "missing or malformed has no content to date and arrives as an unreadable",
+    "observation instead."
+  ],
+  "protectionSchema": 1,
+  "protectionDeclarationStates": [
+    "read",
+    "missing",
+    "unsafe-permissions",
+    "malformed",
+    "too-large"
+  ],
+  "protectionStates": [
+    "read",
+    "unreadable"
+  ],
+  "protectionUnreadableReasons": [
+    "missing",
+    "not-configured",
+    "no-permission",
+    "tool-absent",
+    "timed-out",
+    "unreachable",
+    "malformed",
+    "too-large"
+  ],
+  "protectionRoles": [
+    "primary",
+    "standby"
+  ],
+  "protectionBackupTools": [
+    "pgbackrest",
+    "restic",
+    "result-file"
+  ],
+  "protectionFileStates": [
+    "current",
+    "stale",
+    "future-dated",
+    "undated"
+  ],
+  "_protectionCopyResultsComment": [
+    "A copy's 'result' is the one protection word this file does NOT close.",
+    "tools/backup-result/kloudview-backup-result.sh tells an operator that",
+    "'--result and --type are your tool's own words', its own example writes 'ok',",
+    "and the example in docs/dr-protection.md writes 'succeeded'. These lists are",
+    "therefore a READING of an open vocabulary, not the vocabulary itself, and",
+    "they live here because the script, the docs and whatever judges the evidence",
+    "have already drifted apart once. Compare case-insensitively, after trimming",
+    "spaces. There are THREE readings and they must be kept apart:",
+    "  - a word in 'succeeded': the tool says this copy worked.",
+    "  - a word in 'failed': the tool says it did not.",
+    "  - any other word: not recognised. Never read as success, because the",
+    "    other direction is a false 'ready'; never reported as a failed copy",
+    "    either, because the tool did not say that. Quote the word back and ask",
+    "    the operator for one of these.",
+    "Absent is not failure: pgbackrest reports a copy's trouble in its own",
+    "'error' field and restic reports no per-copy result at all, so '' means the",
+    "tool states nothing about this copy, which is the normal case for both of",
+    "them. Only a result file ever carries a word, and the script requires one.",
+    "Add to 'succeeded' only a word that can mean nothing but success: 'done' and",
+    "'completed' are excluded on purpose, because a run can complete with errors."
+  ],
+  "protectionCopyResults": {
+    "succeeded": [
+      "",
+      "succeeded",
+      "success",
+      "ok"
+    ],
+    "failed": [
+      "failed",
+      "failure",
+      "fail",
+      "error",
+      "aborted",
+      "cancelled",
+      "canceled",
+      "timeout",
+      "timed-out"
+    ]
+  },
+  "_protectionLimitsComment": [
+    "Caps on one node's report. The agent holds itself to these and the server",
+    "refuses a report past them, so 43 nodes cannot grow the body without",
+    "bound. A cap that bites is reported rather than hidden: a source with more",
+    "copies than 'copies' sets copiesTruncated and keeps the newest.",
+    "'reportBytes' is the whole body; 'toolBytes' is how much of a backup",
+    "tool's output the agent reads before calling the answer too-large, and",
+    "'historyChanges' is how many changes the server keeps per node."
+  ],
+  "protectionLimits": {
+    "reportBytes": 524288,
+    "toolBytes": 4194304,
+    "resultFileBytes": 262144,
+    "declarationBytes": 65536,
+    "databases": 16,
+    "backups": 32,
+    "copies": 64,
+    "standbys": 32,
+    "slots": 32,
+    "paths": 16,
+    "nameChars": 64,
+    "textChars": 256,
+    "historyChanges": 100
+  },
+  "_protectionTimingComment": [
+    "How old the newest report a node has published can be. A round reads its",
+    "sources one after another, each with its own deadline, stamps observedAt",
+    "when it STARTS, and the interval is waited AFTER it finishes. So for a node",
+    "whose every declared source times out, with D = (databases + backups) *",
+    "sourceReadTimeoutSeconds: round 1 starts at T and publishes at T+D, round 2",
+    "starts at T+D+interval and publishes at T+2D+interval. From T+D until",
+    "T+2D+interval the newest report anyone holds is the one stamped T.",
+    "The bound is therefore 2D + roundIntervalSeconds, which is 26 minutes at the",
+    "caps above: the round falls twice because the stamp is at the start of the",
+    "first and the replacement does not exist until the end of the second, and",
+    "the interval falls once, between them.",
+    "Whatever judges this evidence derives its staleness limit from these numbers",
+    "and must not be shorter than that bound, so a node whose sources are all",
+    "timing out is reported as timing out and never as a node nobody read."
+  ],
+  "protectionTiming": {
+    "roundIntervalSeconds": 120,
+    "sourceReadTimeoutSeconds": 15
+  },
   "_serviceDiscoveryComment": [
     "An agent advertises 'services' when it reports what each service on the",
     "node runs from and writes, rather than only the four columns list-units",

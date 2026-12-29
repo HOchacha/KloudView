@@ -14,8 +14,8 @@ const SHOTS = process.env.KLOUDVIEW_E2E_SHOTS || "";
 // Every entry the sidebar offers, and the tabs the multi-page sections hide
 // behind them. A page nobody opens in a test is a page nobody knows renders.
 const PAGES = [
-  "overview", "alerts", "incidents",
-  "infra-map", "infrastructure", "utilization", "logs", "fleet",
+  "overview", "dr-readiness", "dr-sheets", "alerts", "incidents", "judgement-sheets",
+  "infra-map", "infrastructure", "sites", "protection-groups", "utilization", "logs", "fleet",
   "terminal", "runbooks", "jobs",
   "users", "teams", "roles", "scopes", "bindings",
   "groups", "dynamic-groups", "tags",

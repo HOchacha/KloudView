@@ -3777,10 +3777,32 @@ function protectionSitesCell(group) {
   return `<td><span data-i18n-skip>${escapeHTML(siteNameOf(group.primarySiteId))}</span> <span class="muted" data-i18n-skip>→</span> ${recovery}</td>`;
 }
 
+// Whether this group could be recovered if it failed now, as the readiness
+// engine last judged it. A group nothing has judged yet is not a group with
+// nothing wrong, so it says so rather than reading as ready or as nothing.
+const groupReadiness = (id) =>
+  (state.liveDrReadiness?.items || []).find((entry) => entry.groupId === id);
+// A group nothing has judged sorts with the ones nobody can answer for, which
+// is where an operator needs to find it.
+const protectionReadinessVerdict = (id) => {
+  const judged = groupReadiness(id);
+  return judged ? readinessVerdictOf(judged) : "unknown";
+};
+function protectionReadinessCell(group) {
+  const judged = groupReadiness(group.id);
+  if (!judged) return `<td><span class="status-pill warn">Not judged yet</span></td>`;
+  return `<td><button class="link" data-page="dr-readiness">${readinessPill(readinessVerdictOf(judged))}</button></td>`;
+}
+
 function protectionGroupsTable(data) {
   const table = sortedTable("protection-groups", data, [
     { key: "name", label: "Group", value: (g) => g.name },
     { key: "sites", label: "Sites", value: (g) => siteNameOf(g.primarySiteId) },
+    {
+      key: "readiness",
+      label: "Readiness",
+      value: (g) => readinessRank(protectionReadinessVerdict(g.id)),
+    },
     {
       key: "standard",
       label: "Standard and tier",
@@ -3801,12 +3823,12 @@ function protectionGroupsTable(data) {
   const row = (g) => {
     const profile = criteriaProfile(g.profileId, g.profileVersion);
     const tier = tierLabel(profile, g.tier);
-    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
+    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
   };
   return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
     data.length
       ? table.rows.map(row).join("")
-      : '<tr><td colspan="9"><div class="empty">No protection groups</div></td></tr>'
+      : '<tr><td colspan="10"><div class="empty">No protection groups</div></td></tr>'
   }</tbody></table></div>`;
 }
 
@@ -3855,6 +3877,671 @@ function protectionGroupsPage() {
     card("Protection groups", protectionGroupsTable(data)) +
     `<div style="height:12px"></div>` +
     unprotectedServicesCard()
+  );
+}
+
+// DR readiness: for each protection group, whether it could actually be
+// recovered if it failed now, and within the target it signed up to. A false
+// "ready" is the worst thing this product can do, so every verdict carries the
+// evidence it was read from, the document that obliges it -- or that nothing
+// does -- and the next step. Nothing here is a verdict of the console's own:
+// the server judges, and this page says what it judged and why.
+
+// The verdicts, worst first. This order is this product's own rule, and the
+// page says so rather than letting it pass for a standard.
+const READINESS_VERDICTS = ["not-recoverable", "unknown", "misses-target", "needs-work", "ready"];
+const READINESS_VERDICT_LABELS = {
+  "not-recoverable": "Not recoverable",
+  unknown: "Cannot tell",
+  "misses-target": "Misses the target",
+  "needs-work": "Needs work",
+  ready: "Ready",
+};
+// Tones follow the severity each verdict is alerted at: not knowing whether a
+// recovery works is as serious as knowing it does not. The words carry the
+// verdict on their own, so no reader depends on the colour.
+const READINESS_VERDICT_TONES = {
+  "not-recoverable": "critical",
+  unknown: "critical",
+  "misses-target": "warn",
+  "needs-work": "warn",
+  ready: "ok",
+};
+// A verdict this console has no label for sorts worst, which is the only safe
+// direction for a word nobody here recognises.
+const readinessRank = (verdict) => {
+  const at = READINESS_VERDICTS.indexOf(verdict);
+  return at < 0 ? -1 : at;
+};
+
+// The three questions a group is judged against, in the order every screen
+// shows them. They are different questions and never one: a replica answers
+// the first and not the second.
+const READINESS_EVENTS = ["server-failure", "data-damage", "site-disaster"];
+const READINESS_EVENT_LABELS = {
+  "server-failure": "Server failure",
+  "data-damage": "Data damage or deletion",
+  "site-disaster": "Site disaster",
+};
+const READINESS_ITEM_LABELS = {
+  coverage: "What is covered",
+  freshness: "How recent",
+  integrity: "Whether the copy is sound",
+  location: "Where the copy is",
+  "restore-test": "Restore test",
+};
+
+// What one rule found, as the console says it. The server sends the code, the
+// figures and the evidence; the sentence is written here because a sentence
+// with a number in it cannot be translated as a whole, and because an operator
+// reading this in Korean must not be handed the server's English.
+const READINESS_REASONS = {
+  "evidence.agent-not-reporting":
+    "This node's agent does not read what protects it, so nothing about it could be read",
+  "evidence.no-report": "This node's agent reads what protects it but has sent nothing yet",
+  "evidence.report-stale": "The last reading from this node is too old to judge from",
+  "evidence.node-offline": "This node's agent is offline, so nothing current was read from it",
+  "evidence.clock-skew":
+    "This node's clock is ahead of the server's, so no time it reports is trusted",
+  "evidence.declaration-missing": "The file that declares what protects this node is not there",
+  "evidence.declaration-unsafe":
+    "The file that declares what protects this node can be written by anyone, so it was not read",
+  "evidence.declaration-malformed":
+    "The file that declares what protects this node could not be read",
+  "evidence.source-not-reported":
+    "This group names something that protects it, and the node reported nothing about it",
+  "evidence.source-unreadable": "The node could not read what this protection source did",
+  "evidence.source-errored":
+    "The tool listed this source's copies and reported an error about the repository itself alongside them",
+  "evidence.services-unreadable":
+    "What this node runs could not be read, so what is covered is unknown",
+  // The same sentence the protection group page shows for a pinned version
+  // this server lost: reading a group against figures it never agreed to is
+  // exactly what pinning prevents.
+  "evidence.profile-unknown":
+    "This group follows a version of its standard this server no longer defines, so nothing is judged.",
+  "coverage.no-sources": "This group names nothing that protects its data",
+  "coverage.data-path-uncovered":
+    "Nothing usable protects a place this service keeps its data",
+  "coverage.config-path-uncovered":
+    "Nothing protects a place this service keeps its configuration",
+  "coverage.data-directory-unknown":
+    "Nothing found where this service keeps its data, so whether it is covered is unknown",
+  "coverage.member-missing": "This group names a service the node does not report",
+  "coverage.replica-only":
+    "Only a replica covers this service, and a replica copies a deletion as fast as it copies anything else",
+  "coverage.nothing-to-check":
+    "No member of this group names a data path, a configuration path or a database, so there was nothing to check for cover",
+  "coverage.source-other":
+    "The only thing covering this service is outside KloudView, so nothing here can read whether it worked",
+  "freshness.no-rpo":
+    "This group has not said how much recent data a recovery may lose, so there is nothing to judge the newest copy against",
+  "freshness.no-usable-copy":
+    "There is no copy and no caught-up replica this service could be recovered from",
+  "freshness.over-rpo":
+    "The newest thing this service could be recovered from is older than this group allows",
+  "freshness.archive-off":
+    "This database is not keeping its write-ahead log, so between copies there is no moment to go back to",
+  "freshness.archive-stalled":
+    "WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike",
+  "freshness.point-in-future":
+    "The newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is",
+  "freshness.archive-failing":
+    "This database's write-ahead log is failing to archive, so the moments between copies are being lost",
+  "freshness.no-point-in-time":
+    "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to",
+  "freshness.point-approximate":
+    "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown",
+  "freshness.rpo-zero-asynchronous":
+    "This group allows no data loss at all, and its standby replicates asynchronously, which can never promise that however small the delay is now",
+  "freshness.survival-unknown":
+    "A newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known: the recovery point shown is the older one that certainly survives",
+  "freshness.result-file-stale":
+    "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
+  "integrity.none-verified": "No copy of this source has been checked against what it holds",
+  "integrity.verification-stale":
+    "The newest copy of this source that was read back was read back longer ago than a copy should go unverified",
+  "integrity.latest-failed": "The newest copy of this source failed its own check",
+  "integrity.no-copies":
+    "This source was read and holds no copies at all, so there is nothing whose soundness could be checked",
+  "integrity.verification-failed":
+    "A copy of this source was read back, the read-back failed, and no copy of it has ever been read back successfully",
+  "integrity.size-unknown":
+    "The newest usable copy of this source reports no size, so nothing says whether it holds as much as the copies before it",
+  "integrity.size-history-truncated":
+    "This source holds more copies than the agent reported, so the earlier sizes needed to judge the newest one may be among those left out",
+  "integrity.size-drop": "The newest copy is far smaller than the copies before it",
+  "copy.undated":
+    "A copy of this source does not say when it finished, so it cannot be counted as a recovery point",
+  "copy.failed": "A copy of this source failed",
+  "copy.errored":
+    "The tool recorded an error against this copy, whatever it recorded as its result",
+  "copy.result-unrecognised":
+    "A copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
+  "copy.covers-elsewhere":
+    "A copy states what it would restore, and what it states does not include the data this source is declared to protect",
+  "copy.size-zero": "A copy of this source holds nothing",
+  "copy.future-dated":
+    "A copy of this source is dated later than the node's own clock, so no time on it is trusted",
+  "copy.base-missing":
+    "This copy is an increment on a full copy that is not there, so it cannot be restored on its own",
+  "replica.disconnected":
+    "This standby is not connected to its primary, so it is not following it any more",
+  "replica.catching-up":
+    "The primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say",
+  "replica.identity-mismatch":
+    "This standby is a copy of a different database from the one it is meant to protect",
+  "replica.absent": "The primary reports no standby by this name",
+  "replica.point-unknown":
+    "Nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known",
+  "location.off-server-unknown":
+    "Every usable copy of this service is on the server that runs it, and nothing says a copy is kept anywhere else",
+  "location.member-site-unknown":
+    "Nothing records which site this member is at, so nothing can say any copy of it is kept at another one",
+  "location.off-site-unknown":
+    "Nothing says a copy of this service is kept at another site",
+  "location.same-site":
+    "Every copy that says where it is kept names this service's own site",
+  "restore-test.not-recorded":
+    "Nothing records a recovery drill for this group, so whether a recovery works, and how long it takes, is not known",
+};
+
+// What to do about it, one per rule. Written here for the same reason the
+// reasons are: the server's own next step cannot be translated.
+const READINESS_NEXT_STEPS = {
+  "evidence.agent-not-reporting": "Update the agent on this node to one that reads what protects it.",
+  "evidence.no-report": "Wait for this node's next report, or check its agent is running.",
+  "evidence.report-stale": "Check the agent on this node is running and reaching the server.",
+  "evidence.node-offline": "Bring this node's agent back online.",
+  "evidence.clock-skew": "Put this node's clock back in step with the server's.",
+  "evidence.declaration-missing": "Write the protection declaration file on this node.",
+  "evidence.declaration-unsafe":
+    "Let only root write the protection declaration file on this node.",
+  "evidence.declaration-malformed":
+    "Fix the protection declaration file on this node so it can be read.",
+  "evidence.source-not-reported":
+    "Check the tool named here runs on this node and records what it did.",
+  "evidence.source-errored":
+    "Read the error the tool reported. A repository that lists copies and reports a problem is reporting a problem: the list is not an answer to it.",
+  "evidence.source-unreadable":
+    "Read the reason below on the node, and make this source readable.",
+  "evidence.services-unreadable":
+    "Check the agent on this node is running and reading its services.",
+  "evidence.profile-unknown":
+    "Move this group to a version of its standard this server defines.",
+  "coverage.no-sources":
+    "Record what protects this group's data: a backup, a replica, or something outside KloudView.",
+  "coverage.data-path-uncovered":
+    "Cover this path with a backup or a replica, and record it on the group.",
+  "coverage.config-path-uncovered":
+    "Cover this configuration path with a backup, and record it on the group.",
+  "coverage.data-directory-unknown":
+    "Say where this service keeps its data, on the service or on the group.",
+  "coverage.member-missing":
+    "Check this service still exists on the node, or take it out of the group.",
+  "coverage.replica-only":
+    "Add a backup of this service, so there is a copy a deletion does not reach.",
+  "coverage.nothing-to-check":
+    "Check that this group holds the members you meant it to, and that their services report their paths. An answer about cover means nothing until something is there to cover.",
+  "coverage.source-other":
+    "Record how this cover is checked, or add one KloudView can read.",
+  "freshness.no-rpo": "Set this group's recovery point.",
+  "freshness.no-usable-copy":
+    "Make a copy of this service's data, and check that it finished.",
+  "freshness.over-rpo":
+    "Copy this service's data more often, or loosen the group's recovery point to what is actually met.",
+  "freshness.archive-off": "Turn on write-ahead log archiving for this database.",
+  "freshness.archive-stalled":
+    "Check that archive_command still completes, and compare against whether anything has been written to this database. Setting archive_timeout makes an idle primary archive anyway, which is what tells the two apart.",
+  "freshness.point-in-future":
+    "Fix the clock on the node that wrote this copy, or on this server. A recovery point dated ahead of now is inside every objective by arithmetic and tells you nothing.",
+  "freshness.archive-failing": "Read the archive command's own error on the node, and fix it.",
+  "freshness.no-point-in-time":
+    "Check write-ahead log archiving is working on this database and is reported here.",
+  "freshness.point-approximate":
+    "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.",
+  "freshness.rpo-zero-asynchronous":
+    "Make this standby synchronous, or set a recovery point this group can meet. An asynchronous standby loses whatever the primary had not yet sent, and nothing makes that nothing.",
+  "freshness.survival-unknown":
+    "Record where this copy is kept, by site at least. A repository read from a server looks the same whether it is that server's own disk or a mount at another site, and that difference is the whole question this event asks.",
+  "freshness.result-file-stale":
+    "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
+  "integrity.none-verified": "Verify a copy of this source, and keep the record of it.",
+  "integrity.verification-stale":
+    "Verify a copy of this source again and record the result. A copy that restored a year ago is not evidence that today's copy restores.",
+  "integrity.latest-failed":
+    "Read this source's own log on the node, and make a copy that passes.",
+  "integrity.no-copies":
+    "Find out why this repository is empty. Whether its copies would restore is a question with no answer here, and the freshness of this group says what the emptiness costs.",
+  "integrity.verification-failed":
+    "Treat this repository as holding nothing you can restore until a read-back of it passes. A failed verification is the tool telling you the copy does not restore, which is worse news than never having tried.",
+  "integrity.size-unknown":
+    "Check why the tool reports no size for this copy. A copy of unknown size cannot be compared against the ones before it, which is how a backup that silently stopped including something is caught.",
+  "integrity.size-history-truncated":
+    "Reduce the retention this source reports, or read the repository directly, if you need the size comparison. This is a limit of what was read, not a finding about the repository.",
+  "integrity.size-drop":
+    "Check what this source copied, and whether it is still copying everything.",
+  "copy.undated": "Check this source records when each copy finished.",
+  "copy.failed": "Read this source's own log on the node, and make a copy that finishes.",
+  "copy.errored":
+    "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.",
+  "copy.result-unrecognised":
+    "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, canceled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.",
+  "copy.size-zero": "Check this source is copying what it is meant to.",
+  "copy.covers-elsewhere":
+    "Point this source at the data it is declared to protect, or correct what the group says it covers. The tool is restoring something else than the group believes.",
+  "copy.future-dated": "Put this node's clock back in step, then make a copy.",
+  "copy.base-missing": "Make a full copy of this source, so the increments have a base.",
+  "replica.disconnected": "Reconnect this standby to its primary.",
+  "replica.catching-up":
+    "Wait for the standby to reach streaming, and read its own log if it does not. A standby still starting up or catching up can report nothing behind while holding none of the recent data.",
+  "replica.identity-mismatch":
+    "Rebuild this standby from the primary it is meant to protect.",
+  "replica.absent":
+    "Check this standby's name on the primary, and record it as the primary names it.",
+  "replica.point-unknown":
+    "Read the primary's own replay lag for this standby. A byte distance is not a recovery point, and a standby's own figures cannot show it is receiving late: it has applied everything it received either way.",
+  "location.off-server-unknown": "Keep a copy off this server, and record where it is kept.",
+  "location.member-site-unknown":
+    "Record the site of this member's node, and the group's primary site. Until one of them is known, a copy that names its own site cannot be compared against anything.",
+  "location.off-site-unknown": "Keep a copy at another site, and record where it is kept.",
+  "location.same-site":
+    "Keep a copy at a site the same disaster would not reach, and record where it is kept.",
+  "restore-test.not-recorded":
+    "Run the recovery drill this group's standard asks for, and record what happened.",
+};
+
+// What this product cannot answer yet. Listed on every group and never counted
+// as passed: a check nobody runs that reads as a pass is the one thing this
+// product must never do.
+const READINESS_UNCHECKED = {
+  "unchecked.deletion-protection":
+    "Whether a copy can be deleted or expired early is not read yet.",
+  "unchecked.encryption-keys":
+    "Whether the key a copy was encrypted with still exists and is held somewhere the disaster would not take is not read yet.",
+  "unchecked.capacity":
+    "Whether the recovery site has the capacity to run these services is not read yet.",
+  "unchecked.config-drift":
+    "Whether the recovery side's configuration still matches the primary's is not read yet.",
+  "unchecked.failover-path":
+    "Whether the failover itself works — addresses, DNS, routing — is not read yet.",
+};
+
+// The numbers a reason is about, named. A figure this console has no label for
+// is left out: a bare number nobody can read is worse than no number.
+const READINESS_FIGURES = {
+  ageMinutes: "Age of the newest recovery point",
+  rpoMinutes: "Recovery point objective",
+  limitMinutes: "Limit",
+  sizeBytes: "Size of the newest copy",
+  earlierSizeBytes: "Usual size of the earlier copies",
+};
+const READINESS_FIGURE_ORDER = [
+  "ageMinutes",
+  "rpoMinutes",
+  "limitMinutes",
+  "sizeBytes",
+  "earlierSizeBytes",
+];
+// What one piece of evidence was read from.
+const READINESS_EVIDENCE_KINDS = {
+  "protection-report": "Protection report",
+  "backup-copy": "Backup copy",
+  replica: "Replica",
+  archive: "Archive",
+  declaration: "Declaration",
+  service: "Service",
+  group: "Protection group",
+  agent: "Agent",
+  none: "Nothing was read",
+};
+
+// A verdict with no word at all would be a pill carrying only its colour, which
+// is the one thing this page may not do -- and a red pill with nothing in it
+// reads as decoration rather than as an answer. A missing verdict is reachable
+// whenever the body omits the field, so it falls back to the words for "cannot
+// tell" rather than to an empty span. An unrecognised but non-empty verdict is
+// still shown verbatim and escaped, because hiding the word the server actually
+// sent would make the disagreement harder to find, not easier.
+const readinessPill = (verdict) =>
+  `<span class="status-pill ${READINESS_VERDICT_TONES[verdict] || "critical"}">${
+    READINESS_VERDICT_LABELS[verdict] ||
+    (verdict ? escapeHTML(verdict) : READINESS_VERDICT_LABELS.unknown)
+  }</span>`;
+
+// A group the evaluation job has not reached is not a group with nothing
+// wrong. Whatever verdict travels with it, this page reads it as "cannot
+// tell", because the one thing this product must never do is show a recovery
+// nobody has judged as one somebody has.
+const readinessVerdictOf = (group) =>
+  group.status === "evaluated" ? group.verdict : "unknown";
+const readinessEventVerdict = (group, name) => {
+  if (group.status !== "evaluated") return "unknown";
+  const found = (group.events || []).find((entry) => entry.event === name);
+  return found ? found.verdict : "unknown";
+};
+
+const readinessFigureRows = (figures = {}) =>
+  READINESS_FIGURE_ORDER.filter((name) => figures[name] != null)
+    .map(
+      (name) =>
+        `<div class="muted"><span>${READINESS_FIGURES[name]}</span> <span class="mono">${
+          name === "sizeBytes" || name === "earlierSizeBytes"
+            ? formatBytes(Number(figures[name]))
+            : durationWords(Number(figures[name]))
+        }</span></div>`,
+    )
+    .join("");
+
+// One thing the verdict was read from, with its time and where it came from, so
+// a reader can check the verdict without rerunning anything.
+const readinessEvidenceRows = (evidence) =>
+  (evidence || [])
+    .map((piece) => {
+      const name = piece.name
+        ? ` <span class="mono" data-i18n-skip>${escapeHTML(piece.name)}</span>`
+        : "";
+      const read = piece.source
+        ? `<div class="muted"><span>Read from</span> <span class="mono" data-i18n-skip>${escapeHTML(piece.source)}</span></div>`
+        : "";
+      const when = piece.observedAt
+        ? `<div class="muted"><span>Observed</span> <span class="mono">${formatDateTime(piece.observedAt)}</span></div>`
+        : piece.receivedAt
+          ? `<div class="muted"><span>Received</span> <span class="mono">${formatDateTime(piece.receivedAt)}</span></div>`
+          : "";
+      const detail = piece.detail
+        ? `<div class="muted mono wrap-any" data-i18n-skip>${escapeHTML(piece.detail)}</div>`
+        : "";
+      return `<div class="muted"><span>Evidence</span> <span>${
+        READINESS_EVIDENCE_KINDS[piece.kind] || escapeHTML(piece.kind || "")
+      }</span>${name}</div>${read}${when}${detail}`;
+    })
+    .join("");
+
+// What makes a rule more than this product's opinion. A rule with no document
+// behind it says so, in those words: borrowing authority this product does not
+// have is the same lie as a false "ready".
+const readinessBasisRows = (basis) => {
+  const all = basis || [];
+  const cited = all.filter((entry) => entry.document);
+  const own = all.length === 0 || all.length > cited.length;
+  return (
+    cited
+      .map(
+        (entry) =>
+          `<div class="muted">${
+            entry.article
+              ? `<span class="mono" data-i18n-skip>${escapeHTML(entry.article)}</span> `
+              : ""
+          }<span data-i18n-skip>${escapeHTML(entry.document)}</span></div>`,
+      )
+      .join("") + (own ? `<div class="muted"><span>This product's own rule</span></div>` : "")
+  );
+};
+
+function readinessFinding(finding) {
+  const reason = READINESS_REASONS[finding.code];
+  const next = READINESS_NEXT_STEPS[finding.code];
+  return `<div class="finding ${READINESS_VERDICT_TONES[finding.verdict] || "critical"}"><div><span${
+    reason ? "" : " data-i18n-skip"
+  }>${reason || escapeHTML(finding.reason || "")}</span></div>${
+    finding.subject
+      ? `<div class="muted"><span>What it is about</span> <span class="mono" data-i18n-skip>${escapeHTML(finding.subject)}</span></div>`
+      : ""
+  }${readinessFigureRows(finding.figures)}${readinessEvidenceRows(
+    finding.evidence,
+  )}${readinessBasisRows(finding.basis)}<div class="muted"><span>Next step</span> <span${
+    next ? "" : " data-i18n-skip"
+  }>${next || escapeHTML(finding.nextStep || "")}</span></div>${
+    finding.since
+      ? `<div class="muted"><span>Since when</span> <span class="mono">${formatDateTime(finding.since)}</span></div>`
+      : ""
+  }</div>`;
+}
+
+// One item of one event: its verdict, then every rule that fired under it. An
+// item nothing fired on keeps its row, so a reader can see it was asked.
+const readinessItemBlock = (entry) =>
+  `<div class="spec"><label>${
+    READINESS_ITEM_LABELS[entry.item] || escapeHTML(entry.item || "")
+  }</label>${readinessPill(entry.verdict)}${(entry.findings || [])
+    .map(readinessFinding)
+    .join("")}</div>`;
+
+const readinessEventBlock = (group, name) => {
+  const found = (group.events || []).find((entry) => entry.event === name);
+  const items = found ? found.items || [] : [];
+  return `<div class="section-label"><span>${
+    READINESS_EVENT_LABELS[name]
+  }</span> ${readinessPill(readinessEventVerdict(group, name))}</div>${
+    items.length
+      ? items.map(readinessItemBlock).join("")
+      : `<div class="empty">Nothing has been judged for this group yet</div>`
+  }`;
+};
+
+// What a group's verdict was read from, unfolded under its row: the fencing
+// rule first, then each event with its items and their findings, then what this
+// product cannot answer yet.
+function readinessDetail(group) {
+  // A verdict a reader sees only part of is still the group's real verdict.
+  // They are told in words that part of the reason is outside their scope, and
+  // nothing about a node they may not see -- name, id or path -- reaches them.
+  const hidden =
+    group.fullyVisible === false
+      ? `<div class="warning-box"><span>Part of the reason for this verdict is outside your scope</span> <span>Findings outside your scope</span> <span class="mono" data-i18n-skip>${Number(group.hiddenFindings || 0)}</span></div>`
+      : "";
+  const notChecked = (group.notChecked || [])
+    .map(
+      (entry) =>
+        `<div class="finding"><div><span${
+          READINESS_UNCHECKED[entry.code] ? "" : " data-i18n-skip"
+        }>${READINESS_UNCHECKED[entry.code] || escapeHTML(entry.text || "")}</span></div>${readinessBasisRows(
+          entry.basis,
+        )}</div>`,
+    )
+    .join("");
+  return `<div class="card-body"><div class="field-hint"><span>Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed</span></div>${hidden}${READINESS_EVENTS.map(
+    (name) => readinessEventBlock(group, name),
+  ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div>${notChecked}</div>`;
+}
+
+// Worst first, because a manager reads the list top down and stops at the first
+// row: the group in the most trouble has to be that row.
+const readinessWorstFirst = (groups) =>
+  [...groups].sort(
+    (a, b) =>
+      readinessRank(readinessVerdictOf(a)) - readinessRank(readinessVerdictOf(b)) ||
+      String(a.groupName).localeCompare(String(b.groupName)),
+  );
+
+function readinessGroupsTable(groups) {
+  const table = sortedTable("dr-readiness", groups, [
+    { key: "group", label: "Group", value: (g) => g.groupName },
+    { key: "verdict", label: "Overall", value: (g) => readinessRank(readinessVerdictOf(g)) },
+    ...READINESS_EVENTS.map((name) => ({
+      key: name,
+      label: READINESS_EVENT_LABELS[name],
+      value: (g) => readinessRank(readinessEventVerdict(g, name)),
+    })),
+    { key: "since", label: "Since when", value: (g) => instant(g.since) },
+    { key: "evidence", label: "Evidence" },
+  ]);
+  const row = (g) => {
+    const open = state.drReadinessExpanded.has(g.groupId);
+    return (
+      `<tr data-dr-group="${escapeHTML(g.groupId)}"><td class="row-head"><span data-i18n-skip>${escapeHTML(
+        g.groupName || g.groupId,
+      )}</span></td><td>${readinessPill(readinessVerdictOf(g))}${
+        g.status === "evaluated" ? "" : `<span class="status-pill warn">Not judged yet</span>`
+      }</td>${READINESS_EVENTS.map(
+        (name) => `<td>${readinessPill(readinessEventVerdict(g, name))}</td>`,
+      ).join("")}<td class="mono muted">${formatWhen(
+        g.since,
+      )}</td><td><button class="btn btn-sm" data-dr-readiness-row="${escapeHTML(
+        g.groupId,
+      )}" aria-expanded="${open ? "true" : "false"}">${open ? "Hide" : "Show"}</button></td></tr>` +
+      (open ? `<tr><td colspan="7">${readinessDetail(g)}</td></tr>` : "")
+    );
+  };
+  return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+    table.rows.length
+      ? table.rows.map(row).join("")
+      : `<tr><td colspan="7"><div class="empty">No protection group has been judged yet</div></td></tr>`
+  }</tbody></table></div>`;
+}
+
+// The page a manager opens. The worst group is the first row, its verdict is a
+// word and not a colour, and the drill rule that keeps everything short of
+// ready is said once at the top rather than hidden in a finding.
+function drReadinessPage() {
+  const groups = readinessWorstFirst(state.liveDrReadiness?.items || []);
+  const { slice, bar } = pagedList(groups, "dr-readiness");
+  return (
+    pageHead(
+      "DR readiness",
+      "For each protection group: if it fails now, can we recover it, and within the target",
+    ) +
+    `<div class="warning-box"><span>Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed</span> <span>A recovery nobody has rehearsed is not a recovery anybody has.</span></div>` +
+    `<div style="height:12px"></div>` +
+    card(
+      "Protection groups, worst first",
+      `${readinessGroupsTable(slice)}${bar}<div class="muted" style="margin-top:8px"><span>These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.</span></div>`,
+      `<span class="muted">Click a group to read what its verdict was based on</span>`,
+    ) +
+    `<div style="height:12px"></div>` +
+    unprotectedServicesCard()
+  );
+}
+
+// The snapshot days the site has taken, newest first as the server sends them,
+// each with how many groups fell into each verdict and whether the person on
+// duty has signed it off.
+function drSheetsPage() {
+  const days = state.liveDrSheets || [];
+  const { slice, bar } = pagedList(days, "drSheets");
+  const verdictCount = (day, verdict) => Number(day.counts?.[verdict] || 0);
+  const table = sortedTable("drSheets", slice, [
+    { key: "date", label: "Snapshot day", value: (d) => d.date },
+    ...READINESS_VERDICTS.map((verdict) => ({
+      key: verdict,
+      label: READINESS_VERDICT_LABELS[verdict],
+      num: true,
+      value: (d) => verdictCount(d, verdict),
+    })),
+    { key: "groups", label: "Groups judged", num: true, value: (d) => Number(d.groups || 0) },
+    { key: "status", label: "Generation", value: (d) => d.status },
+    { key: "confirmed", label: "Confirmation", value: (d) => instant(d.confirmation?.at) },
+  ]);
+  // A day that could not be taken is on the list with its reason: a day absent
+  // from this list reads as a day nothing was wrong on.
+  const generation = (day) =>
+    day.status === "failed"
+      ? `<td><span class="status-pill critical">Generation failed</span><div class="muted">${escapeHTML(day.failureReason || "")}</div></td>`
+      : `<td><span class="status-pill">Generated</span><div class="mono muted">${formatWhen(day.generatedAt)}</div></td>`;
+  const confirmation = (day) =>
+    day.confirmation
+      ? `<td><span class="status-pill ok">Confirmed</span><div class="muted" data-i18n-skip>${escapeHTML(day.confirmation.by || "")}</div><div class="mono muted">${formatWhen(day.confirmation.at)}</div></td>`
+      : `<td><span class="status-pill warn">Awaiting confirmation</span></td>`;
+  const dayRow = (day) =>
+    `<tr data-dr-sheet-date="${escapeHTML(day.date)}"><td class="mono" data-i18n-skip>${escapeHTML(
+      day.date,
+    )}</td>${READINESS_VERDICTS.map(
+      (verdict) =>
+        `<td class="num ${
+          verdictCount(day, verdict) ? READINESS_VERDICT_TONES[verdict] : "muted"
+        }">${verdictCount(day, verdict)}</td>`,
+    ).join("")}<td class="num">${Number(day.groups || 0)}</td>${generation(day)}${confirmation(day)}</tr>`;
+  return (
+    pageHead(
+      "Daily DR sheets",
+      "One snapshot a day of every protection group's recovery readiness",
+      `<button class="btn btn-primary" data-action="generate-dr-sheet">+ Generate DR sheet</button>`,
+    ) +
+    card(
+      "Snapshot days",
+      `<div class="table-wrap"><table class="table table-cards"><thead><tr>${table.head}</tr></thead><tbody>${
+        table.rows.length
+          ? table.rows.map(dayRow).join("")
+          : `<tr><td colspan="9"><div class="empty">No day has been snapshotted yet</div></td></tr>`
+      }</tbody></table></div>${bar}`,
+      `<span class="muted">Click a day to read its sheet</span>`,
+    )
+  );
+}
+
+// One snapshot day, frozen as the groups stood. A sheet is a snapshot and not a
+// period, so it carries the date and the moment it was taken and nothing else.
+function drSheetPage() {
+  const date = state.drSheetDate;
+  const loaded = state.drSheet;
+  const sheet = loaded?.sheet;
+  const crumb = `<div class="breadcrumb"><button class="link" data-page="dr-sheets">Daily DR sheets</button> / <span data-i18n-skip>${escapeHTML(date || "")}</span></div>`;
+  if (!sheet || sheet.date !== date)
+    return (
+      crumb +
+      pageHead(escapeHTML(date || ""), "Reading this day's sheet", "", true) +
+      card("DR sheet", `<div class="card-body"><div class="empty">Reading this day's sheet…</div></div>`)
+    );
+  const confirmed = sheet.confirmation;
+  // Two days the server will not sign off, so the console says why rather than
+  // offering a button that fails when it is pressed. A confirmation stands
+  // behind every group the day holds, this reader's scope notwithstanding; and
+  // a day that could not be taken holds nothing to stand behind.
+  const refusal =
+    loaded.fullyVisible === false
+      ? "This day covers protection groups outside your scope, so it cannot be signed off here"
+      : sheet.status === "failed"
+        ? "This day could not be judged, so there is nothing to sign off"
+        : "";
+  const confirmButton = refusal
+    ? `<button class="btn" disabled title="${refusal}">Confirm sheet</button>`
+    : `<button class="btn btn-primary" data-action="confirm-dr-sheet">Confirm sheet</button>`;
+  const head = pageHead(
+    escapeHTML(date || ""),
+    `<span data-i18n-skip>${escapeHTML(sheet.timezone || "")}</span>`,
+    `<button class="btn" data-action="export-dr-sheet">${icon("download")}Download CSV</button>${
+      confirmed ? "" : confirmButton
+    }`,
+    true,
+  );
+  const confirmationCard = card(
+    "Confirmation",
+    confirmed
+      ? `<div class="spec-grid"><div class="spec"><label>Confirmed by</label><span data-i18n-skip>${escapeHTML(confirmed.by || "")}</span></div><div class="spec"><label>Confirmed at</label><span class="mono">${formatDateTime(confirmed.at)}</span></div></div>${
+          confirmed.note
+            ? `<div class="card-body"><div class="muted" data-i18n-skip>${escapeHTML(confirmed.note)}</div></div>`
+            : ""
+        }`
+      : `<div class="card-body"><div class="empty">This day has not been confirmed yet</div>${
+          refusal ? `<div class="field-hint">${refusal}</div>` : ""
+        }</div>`,
+    confirmed
+      ? `<span class="status-pill ok">Confirmed</span>`
+      : `<span class="status-pill warn">Awaiting confirmation</span>`,
+  );
+  if (sheet.status === "failed")
+    return (
+      crumb +
+      head +
+      card(
+        "Generation failed",
+        `<div class="card-body"><p>This day could not be judged, so it carries no groups. Generate it again once the reason below is dealt with.</p><pre class="wrap-any mono muted">${escapeHTML(sheet.failureReason || "")}</pre></div>`,
+      ) +
+      `<div style="height:12px"></div>` +
+      confirmationCard
+    );
+  const groups = readinessWorstFirst(sheet.groups || []);
+  return (
+    crumb +
+    head +
+    confirmationCard +
+    `<div style="height:12px"></div>` +
+    card(
+      "Groups judged on this day",
+      `${readinessGroupsTable(groups)}<div class="muted" style="margin-top:8px"><span>These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.</span> <span>Taken</span> <span class="mono">${formatDateTime(sheet.generatedAt)}</span></div>`,
+      `<span class="muted">Click a group to read what its verdict was based on</span>`,
+    )
   );
 }
 
@@ -4118,6 +4805,8 @@ const ROUTE_FIELDS = [
   "judgementSheetDate",
   "judgementSheet",
   "judgementVerdict",
+  "drSheetDate",
+  "drSheet",
   "detailTab",
   "query",
   "searchDraft",
@@ -4171,6 +4860,7 @@ function routeURL() {
         : "";
     return `/judgement-sheets/${encodeURIComponent(state.judgementSheetDate)}${narrowed}`;
   }
+  if (state.drSheetDate) return `/dr-sheets/${encodeURIComponent(state.drSheetDate)}`;
   // The list and a detail share one section, so /resources is the list URL and
   // /resources/{id} its detail; the internal page key differs.
   const path =
@@ -4205,7 +4895,13 @@ function syncURL() {
 
 // The table whose sort a page's link carries: the list the page leads with.
 function pageSortTable() {
-  if (state.selectedResourceId || state.selectedAgentId || state.selectedIncidentId || state.judgementSheetDate)
+  if (
+    state.selectedResourceId ||
+    state.selectedAgentId ||
+    state.selectedIncidentId ||
+    state.judgementSheetDate ||
+    state.drSheetDate
+  )
     return "";
   const util = { nodes: "utilNodes", workloads: "utilWorkloads", groups: "utilGroups" };
   const tables = {
@@ -4216,6 +4912,8 @@ function pageSortTable() {
     fleet: "agents",
     "alert-rules": "alertRules",
     "judgement-sheets": "judgementSheets",
+    "dr-readiness": "dr-readiness",
+    "dr-sheets": "drSheets",
     jobs: "operations",
     sites: "sites",
   };
@@ -4251,6 +4949,8 @@ async function applyRouteLocation() {
   state.selectedIncidentId = null;
   state.judgementSheetDate = null;
   state.judgementSheet = null;
+  state.drSheetDate = null;
+  state.drSheet = null;
   if (!section) {
     state.page = "overview";
     return;
@@ -4303,6 +5003,23 @@ async function applyRouteLocation() {
     } catch (error) {
       missingRecord("Judgement sheet", error);
     }
+    return;
+  }
+  if (section === "dr-sheets" && id) {
+    // Fetched rather than looked up among the days already listed: a shared
+    // link to one day arrives before any list has.
+    state.page = "dr-sheets";
+    try {
+      await loadDrSheet(id);
+      state.drSheetDate = id;
+    } catch (error) {
+      missingRecord("DR sheet", error);
+    }
+    return;
+  }
+  if (section === "dr-sheets") {
+    state.page = "dr-sheets";
+    loadDrSheets().then(render);
     return;
   }
   state.page = section;
@@ -4390,6 +5107,8 @@ function pageContent() {
         ? liveResourceDetailPage()
         : state.judgementSheetDate
           ? judgementSheetPage()
+        : state.drSheetDate
+          ? drSheetPage()
         : state.page === "overview"
           ? overview()
             : state.page === "infra-map"
@@ -4442,7 +5161,11 @@ function pageContent() {
                                                     ? sitesPage()
                                                     : state.page === "protection-groups"
                                                       ? protectionGroupsPage()
-                                                      : generic(state.page);
+                                                      : state.page === "dr-readiness"
+                                                        ? drReadinessPage()
+                                                        : state.page === "dr-sheets"
+                                                          ? drSheetsPage()
+                                                          : generic(state.page);
 }
 
 // Remote shell is something agents offer, each only when started with it
@@ -8036,6 +8759,58 @@ async function action(a, el) {
         return step.changed === true;
       },
     );
+  } else if (a === "generate-dr-sheet") {
+    modal(
+      "Generate DR sheet",
+      `<div class="form-row"><label>SNAPSHOT DAY</label><input id="dr-sheet-date" type="date" value="${escapeHTML(
+        state.liveDrSheets?.[0]?.date || localDateTime(new Date()).slice(0, 10),
+      )}"><div class="field-hint">A day already confirmed is never rewritten.</div></div>`,
+      "Generate",
+      false,
+      async () => {
+        const result = await api("/api/v1/dr-sheets", {
+          method: "POST",
+          body: JSON.stringify({ date: $("#dr-sheet-date").value }),
+        });
+        await loadDrSheets();
+        // The day just taken may be the one open; show what came back.
+        if (result?.sheet?.date && result.sheet.date === state.drSheetDate)
+          state.drSheet = { ...state.drSheet, ...result };
+        render();
+      },
+    );
+  } else if (a === "confirm-dr-sheet") {
+    const date = state.drSheetDate;
+    // The snapshot on screen, taken when the dialog opens. A day taken again
+    // between here and the write is a day this reader has not read.
+    const generatedAt = state.drSheet?.sheet?.generatedAt;
+    modal(
+      "Confirm DR sheet",
+      `<div class="form-row"><label>NOTE</label><textarea id="dr-sheet-note" maxlength="1000" placeholder="What was checked, and what was done about it"></textarea><div class="field-hint">A confirmed day is the signed record of that day: it cannot be confirmed or generated again.</div></div>`,
+      "Confirm",
+      false,
+      async () => {
+        const step = await stepDrSheetConfirm(date, generatedAt, $("#dr-sheet-note").value);
+        if (state.drSheetDate === date && step.confirmed)
+          state.drSheet = { ...state.drSheet, ...step.confirmed };
+        await loadDrSheets();
+        if (step.changed) {
+          closeModal();
+          toast(
+            "The DR sheet changed",
+            "This day was taken again while it was open. The sheet has been read again; read it and confirm.",
+          );
+        }
+        render();
+        return step.changed === true;
+      },
+    );
+  } else if (a === "export-dr-sheet") {
+    try {
+      await downloadExport(`/api/v1/dr-sheets/${encodeURIComponent(state.drSheetDate)}?format=csv`);
+    } catch (error) {
+      toast("Download failed", error.message);
+    }
   } else if (a === "export-judgement-sheet") {
     try {
       await downloadExport(
@@ -8186,11 +8961,14 @@ function bind() {
           state.selectedIncidentId = null;
           state.judgementSheetDate = null;
           state.judgementSheet = null;
+          state.drSheetDate = null;
+          state.drSheet = null;
           state.mobileSidebarOpen = false;
         });
         if (state.page === "logs" && LOG_SCOPES[state.logSource])
           loadLogStream().then(render);
         if (state.page === "judgement-sheets") loadJudgementSheets().then(render);
+        if (state.page === "dr-sheets") loadDrSheets().then(render);
       }),
   );
   document.querySelectorAll("[data-metric]").forEach(
@@ -8639,6 +9417,20 @@ function bind() {
       (b.onclick = () => {
         state.judgementVerdict = b.dataset.judgementVerdict;
         syncURL();
+        render();
+      }),
+  );
+  document.querySelectorAll("[data-dr-sheet-date]").forEach(
+    (b) => (b.onclick = () => openDrSheet(b.dataset.drSheetDate)),
+  );
+  document.querySelectorAll("[data-dr-readiness-row]").forEach(
+    (b) =>
+      (b.onclick = (event) => {
+        event.stopPropagation();
+        const key = b.dataset.drReadinessRow;
+        state.drReadinessExpanded.has(key)
+          ? state.drReadinessExpanded.delete(key)
+          : state.drReadinessExpanded.add(key);
         render();
       }),
   );
@@ -9755,6 +10547,73 @@ function openJudgementSheet(date) {
     .finally(render);
 }
 
+// The snapshot days the list shows. A DR sheet is the record of a day that has
+// been taken rather than live state, so the list is read when its page opens
+// and again after a day is taken or signed off.
+async function loadDrSheets() {
+  try {
+    const result = await api("/api/v1/dr-sheets?limit=30");
+    state.liveDrSheets = result.items || [];
+  } catch (error) {
+    toast("DR sheets refresh failed", error.message);
+  }
+}
+
+// One day in full. Only the day asked for last may land: a reader clicking down
+// the list must not have an earlier day's groups arrive over a later one.
+let drSheetAsked = 0;
+async function loadDrSheet(date) {
+  const ticket = ++drSheetAsked;
+  try {
+    const result = await api(`/api/v1/dr-sheets/${encodeURIComponent(date)}`);
+    if (ticket === drSheetAsked) state.drSheet = result;
+  } catch (error) {
+    if (ticket === drSheetAsked) state.drSheet = null;
+    throw error;
+  }
+}
+
+// stepDrSheetConfirm signs off the snapshot of a day that was read, naming it
+// by the generatedAt the sheet carried. A day taken again since then is a day
+// this reader has not read: the server refuses it, and the console reads the
+// day again so what is on screen is what a second press would sign.
+async function stepDrSheetConfirm(date, generatedAt, note) {
+  try {
+    return {
+      confirmed: await api(`/api/v1/dr-sheets/${encodeURIComponent(date)}/confirm`, {
+        method: "POST",
+        body: JSON.stringify({ generatedAt, note }),
+      }),
+    };
+  } catch (error) {
+    if (error.code !== "sheet_changed") throw error;
+    await loadDrSheet(date);
+    return { changed: true };
+  }
+}
+
+// Opening a day from the list. Each day opens with nothing unfolded, so a group
+// left open on one day does not hide the rest of the next.
+function openDrSheet(date) {
+  navTo(() => {
+    state.drSheetDate = date;
+    state.drSheet = null;
+    state.drReadinessExpanded = new Set();
+    state.selectedResourceId = null;
+    state.selectedResource = null;
+    state.selectedAgentId = null;
+    state.selectedIncidentId = null;
+    state.judgementSheetDate = null;
+    state.judgementSheet = null;
+  });
+  loadDrSheet(date)
+    .catch((error) => {
+      state.drSheetDate = null;
+      missingRecord("DR sheet", error);
+    })
+    .finally(render);
+}
+
 // A refresh that started earlier must not land after one that started later.
 // Page actions and the periodic refresh both hydrate, so two are regularly in
 // flight; the later one wins.
@@ -9884,6 +10743,7 @@ async function refresh() {
       protectionGroups,
       criteriaProfiles,
       unprotectedServices,
+      drReadiness,
       utilization,
     ] = await Promise.all([
       api("/api/v1/agents"),
@@ -9927,6 +10787,10 @@ async function refresh() {
       api("/api/v1/protection-groups").catch(() => ({})),
       api("/api/v1/criteria-profiles").catch(() => ({})),
       api("/api/v1/services?stateful=yes&group=none").catch(() => ({})),
+      // What the readiness engine last judged of each group, read beside the
+      // groups themselves because every page that shows a group shows its
+      // verdict. It needs the same read permission the groups do.
+      api("/api/v1/dr-readiness").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
     if (superseded()) return;
@@ -9958,6 +10822,7 @@ async function refresh() {
       total: unprotectedServices.total || 0,
       unknownNodes: unprotectedServices.unknownNodes || 0,
     };
+    state.liveDrReadiness = { items: drReadiness.items || [] };
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])
       .catch(() => []);

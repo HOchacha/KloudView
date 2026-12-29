@@ -1,0 +1,1 @@
+ERROR: [041]: unable to open file '/var/lib/pgbackrest/backup/corebank/backup.info' for read: [13] Permission denied

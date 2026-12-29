@@ -15,7 +15,7 @@ binary, runs on each managed host and reports to it.
 | [Console metrics](docs/metrics.md) | What each number on the console is made of |
 | [Agent installation](docs/agent-installation.md) | Putting an agent on a host, and taking it off |
 | [HTTP API](docs/api.md) · [OpenAPI](docs/openapi.json) | The API, and its generated reference |
-| [Alert routing](docs/alert-routing.md) · [Terminal security](docs/terminal-security.md) · [PostgreSQL](docs/postgresql.md) | One subsystem each |
+| [Alert routing](docs/alert-routing.md) · [Terminal security](docs/terminal-security.md) · [PostgreSQL](docs/postgresql.md) · [Recovery evidence](docs/dr-protection.md) | One subsystem each |
 | [Roadmap](docs/roadmap.md) · [Open decisions](docs/open-decisions.md) | What is not built, and what is waiting on a call |
 
 ## Quick start

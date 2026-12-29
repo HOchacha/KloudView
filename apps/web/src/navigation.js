@@ -3,6 +3,15 @@ export const nav = [
   { page: "overview", icon: "overview", name: "Dashboard" },
 
   { label: "Issues" },
+  {
+    page: "dr-readiness",
+    icon: "audit",
+    name: "DR readiness",
+    tabs: [
+      ["dr-readiness", "DR readiness"],
+      ["dr-sheets", "Daily DR sheets"],
+    ],
+  },
   { page: "alerts", icon: "alerting", name: "Alerts" },
   { page: "incidents", icon: "incidents", name: "Incidents" },
   { page: "judgement-sheets", icon: "audit", name: "Judgement sheets" },
@@ -70,6 +79,7 @@ const detailSections = [
   ["selectedAgentId", "fleet"],
   ["selectedResourceId", "infrastructure"],
   ["judgementSheetDate", "judgement-sheets"],
+  ["drSheetDate", "dr-readiness"],
 ];
 
 // The sidebar page the current route belongs to.

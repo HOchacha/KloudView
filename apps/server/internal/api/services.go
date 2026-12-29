@@ -399,6 +399,15 @@ func runsServices(resource domain.Resource) bool {
 // and what operators decided about each.
 func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceReport, []domain.NodeService, domain.AgentInventory) {
 	inventory, _ := s.store.Inventory(resource.AgentID)
+	report, services := s.nodeServicesWith(resource, now, s.store.ServiceDecisionsByNode())
+	return report, services, inventory
+}
+
+// nodeServicesWith is nodeServices with the fleet's service decisions already
+// read. Reading them is a pass over every decision the site holds, so a job
+// that walks every node reads them once instead of once a node.
+func (s *Server) nodeServicesWith(resource domain.Resource, now time.Time, decisions map[string]map[string]domain.ServiceDecision) (serviceReport, []domain.NodeService) {
+	inventory, _ := s.store.Inventory(resource.AgentID)
 	stale := inventoryStale(inventory, now)
 	data := inventory.Data
 	if stale {
@@ -410,7 +419,7 @@ func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceR
 	if stale {
 		report.status = serviceStatusStale
 	}
-	return report, withDecisions(report, s.store.ServiceDecisionsByNode()[resource.ID], inventory.ObservedAt), inventory
+	return report, withDecisions(report, decisions[resource.ID], inventory.ObservedAt)
 }
 
 func (s *Server) agentDiscoversServices(agentID string) bool {
