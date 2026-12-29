@@ -18,7 +18,7 @@ import (
 // turned into a guess, and a request whose answer was lost is settled by
 // reading the state rather than by sending it again.
 
-const stepFence = `{"name":"Cut the power","kind":"server","operation":"power.fence"}`
+const stepPowerFence = `{"name":"Cut the power","kind":"server","operation":"power.fence"}`
 const stepAttested = `{"name":"Two people look","kind":"server","operation":"fence.attested"}`
 
 // serverStepFixture is the engine fixture with a management controller on the
@@ -67,7 +67,7 @@ func (f *serverStepFixture) silent(ago time.Duration) {
 func TestAProcedureCutsThePowerAndFinishesOnlyOnAProvenFence(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepPowerFence), "alice")
 	f.server.advanceRun(context.Background(), run.ID)
 
 	after := f.read(run.ID)
@@ -92,7 +92,7 @@ func TestAFenceThatProvesNothingAsksAPersonAndIsNotRepeated(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)
 	f.fake.set(func(fake *redfishFake) { fake.acceptAndDoNothing = true })
-	run := f.start(f.procedure("high", stepFence, stepStatus), "alice")
+	run := f.start(f.procedure("high", stepPowerFence, stepStatus), "alice")
 	f.server.advanceRun(context.Background(), run.ID)
 
 	after := f.read(run.ID)
@@ -124,7 +124,7 @@ func TestAFenceThatFindsThePowerAlreadyOffSendsNothing(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)
 	f.fake.set(func(fake *redfishFake) { fake.state = "Off" })
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepPowerFence), "alice")
 
 	f.server.advanceRun(context.Background(), run.ID)
 	after := f.read(run.ID)
@@ -147,7 +147,7 @@ func TestAFenceWithNoControllerAsksAPersonAndSaysWhatElseThereIs(t *testing.T) {
 	if err := f.memory.DeletePowerController(engineNode); err != nil {
 		t.Fatal(err)
 	}
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepPowerFence), "alice")
 	f.server.advanceRun(context.Background(), run.ID)
 	after := f.read(run.ID)
 	if after.Steps[0].Status != domain.RunStepUnknown {
@@ -216,7 +216,7 @@ func TestOnlyTheServerStepsThisServerDoesCanBeStored(t *testing.T) {
 		}
 	}
 	// And the two that are real, with the one parameter one of them takes.
-	for _, step := range []string{stepFence, stepAttested, `{"name":"Off, not merely cut off","kind":"server","operation":"fence.attested","parameters":{"state":"off"}}`} {
+	for _, step := range []string{stepPowerFence, stepAttested, `{"name":"Off, not merely cut off","kind":"server","operation":"fence.attested","parameters":{"state":"off"}}`} {
 		body := fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s]}`, time.Now().UnixNano(), step)
 		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "", body)); code != http.StatusCreated {
 			t.Errorf("%s was refused: %d %s", step, code, raw)
@@ -251,7 +251,7 @@ func TestNothingAFenceStepWritesIntoARunCarriesTheLogin(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)
 	f.fake.set(func(fake *redfishFake) { fake.unauthorised = true })
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepPowerFence), "alice")
 	f.server.advanceRun(context.Background(), run.ID)
 	_, raw := send(f.handler, asSubject(http.MethodGet, "/api/v1/runbook-runs/"+run.ID, "alice", "", ""))
 	for _, secret := range []string{controllerPassword, "kloudview-fence"} {
@@ -273,7 +273,7 @@ func TestNothingAFenceStepWritesIntoARunCarriesTheLogin(t *testing.T) {
 func TestAFenceAProcedureCarriedOutIsAudited(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepPowerFence), "alice")
 	f.server.advanceRun(context.Background(), run.ID)
 
 	_, raw := send(f.handler, asSubject(http.MethodGet, "/api/v1/audit-events?limit=200", "alice", "", ""))
@@ -373,7 +373,7 @@ func TestAProcedureIsNotAWayRoundTheFenceGrant(t *testing.T) {
 		t.Fatalf("the direct fence = %d %s", code, raw)
 	}
 	// And so is the road through a procedure, before the run is created.
-	procedure := f.procedure("low", stepFence)
+	procedure := f.procedure("low", stepPowerFence)
 	code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "erin", "",
 		fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q],"reason":"it does not answer"}`, procedure, engineNode)))
 	if code != http.StatusForbidden {
@@ -403,7 +403,7 @@ func TestTheFenceStepChecksTheGrantAgainWhenItRuns(t *testing.T) {
 	// changes rather than already done. This is the shape of the real case: a
 	// recovery asked for, a person's sign-off waited on, and the grant taken
 	// away in between.
-	run := f.start(f.procedure("high", stepApproval, stepFence), "alice")
+	run := f.start(f.procedure("high", stepApproval, stepPowerFence), "alice")
 	// alice's grant to cut power is taken away between the run being asked for
 	// and the step being carried out. She keeps everything else, so what the
 	// step refuses is the fence and not the whole run.
