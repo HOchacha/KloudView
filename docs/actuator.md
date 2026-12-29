@@ -132,7 +132,7 @@ file leaving the host.
   "vips": [
     {
       "name": "ledger-service",
-      "address": "10.0.0.50/24",
+      "address": "192.0.2.50/24",
       "interface": "eth0"
     }
   ]
@@ -178,7 +178,7 @@ allows nothing, and it is what the installer writes.
 | `postgres[].user` | The role to connect as. Required. |
 | `postgres[].passwordFile` | Absolute path of a root-owned file holding that role's password. Omit it to authenticate by peer. The password is never in this file. |
 | `vips[].name` | The name a procedure names this address by. Same shape as a cluster name. |
-| `vips[].address` | The address with its prefix length, such as `10.0.0.50/24`. IPv4 only. |
+| `vips[].address` | The address with its prefix length, such as `192.0.2.50/24`. IPv4 only. |
 | `vips[].interface` | The interface it goes on. At most 15 characters. |
 
 Omitting `restart`, `start` and `fence` is how a verb is withheld. An entry that
@@ -205,7 +205,7 @@ host where some of the limits hold and nobody can say which.
 | A relative `socketDir` or `passwordFile` | Refused. |
 | A cluster with no `user` | Refused. |
 | An IPv6 address in `vips` | Refused. This build announces a move by ARP and sends nothing else, so an IPv6 entry would be added and never announced. That is an address that silently does not move. |
-| An address without a prefix length | Refused. Write `10.0.0.50/24`, not `10.0.0.50`. |
+| An address without a prefix length | Refused. Write `192.0.2.50/24`, not `192.0.2.50`. |
 | More than 64 services, clusters or addresses | Refused. A host declares a handful, not a fleet's worth. |
 
 ### What each state means
@@ -239,7 +239,7 @@ digest: 9b1d4e2f7a0c8351
 service: core-banking-api.service [restart start fence] ports=8443,9100
 service: nginx.service [restart]
 postgres: ledger systemIdentifier=7312345678901234567
-vip: ledger-service 10.0.0.50/24 on eth0
+vip: ledger-service 192.0.2.50/24 on eth0
 ```
 
 A host that is holding a unit stopped says so on a `held:` line, with the time
@@ -554,7 +554,7 @@ where peer is not available.
 
 ```
 # TYPE  DATABASE  USER               ADDRESS        METHOD
-host    postgres  kloudview_promote  10.0.0.11/32   scram-sha-256
+host    postgres  kloudview_promote  192.0.2.11/32   scram-sha-256
 ```
 
 Name the file in the declaration as `passwordFile`. It is held to the same rule

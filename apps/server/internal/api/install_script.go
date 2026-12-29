@@ -678,7 +678,7 @@ install_actuator() { # root
   "vips": [
     {
       "name": "core-banking",
-      "address": "10.0.0.50/24",
+      "address": "192.0.2.50/24",
       "interface": "eth0"
     }
   ]

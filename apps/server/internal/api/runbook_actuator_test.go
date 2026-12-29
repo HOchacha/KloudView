@@ -123,7 +123,7 @@ func TestNoNewActionCarriesAKeyItDoesNotTake(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
 	for _, step := range []string{
 		`{"name":"Hold it","operation":"service.fence","parameters":{"service":"sshd","command":"rm -rf /"}}`,
-		`{"name":"Move it","operation":"vip.add","parameters":{"vip":"core-banking","address":"10.0.0.1/24"}}`,
+		`{"name":"Move it","operation":"vip.add","parameters":{"vip":"core-banking","address":"192.0.2.1/24"}}`,
 		`{"name":"Move it","operation":"vip.add","parameters":{"vip":"core-banking","interface":"eth0"}}`,
 		`{"name":"Promote","operation":"postgres.promote","parameters":{"cluster":"core-banking","systemIdentifier":"7312345678901234567","dataDirectory":"/var/lib/pgsql"}}`,
 	} {
