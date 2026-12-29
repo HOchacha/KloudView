@@ -271,6 +271,15 @@ func (h *hostOps) DrillStatus(ctx context.Context, drill DeclaredDrill) (map[str
 			refuse("this host has no record of the drill %s", drill.Name)
 	}
 	facts := record.Facts()
+	// The whole record, as the document it is. The flattened facts above are
+	// what an operator reads in a step's evidence; this is what the agent
+	// forwards to the server, which keeps it, shows it and judges a group's
+	// recovery from it. A drill's stages, its checks and the sentence each
+	// check carries about what it proves do not survive being flattened to one
+	// key=value line, and that sentence is the whole point.
+	if document, err := json.Marshal(record); err == nil {
+		facts[FactDrillRecord] = string(document)
+	}
 	if record.Status == DrillRunning {
 		facts["outcome"] = "running"
 		return facts, nil

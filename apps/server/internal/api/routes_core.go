@@ -115,6 +115,11 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/protection-groups", s.require("protection-groups", "create", http.HandlerFunc(s.createProtectionGroup)))
 	mux.Handle("PUT /api/v1/protection-groups/{id}", s.require("protection-groups", "update", http.HandlerFunc(s.updateProtectionGroup)))
 	mux.Handle("DELETE /api/v1/protection-groups/{id}", s.require("protection-groups", "delete", http.HandlerFunc(s.deleteProtectionGroup)))
+	// A drill arrives by a route of its own rather than as a step's evidence:
+	// a step's evidence is flattened to one key=value line on its way through
+	// the agent, and what a drill records is a document.
+	mux.Handle("POST /api/v1/agents/{id}/drills", s.requireAgentKey(agentTelemetry, s.ingestDrill))
+	mux.Handle("GET /api/v1/dr-drills", s.require("protection-groups", "read", http.HandlerFunc(s.listDrills)))
 	mux.Handle("GET /api/v1/dr-readiness", s.require("protection-groups", "read", http.HandlerFunc(s.listDRReadiness)))
 	mux.Handle("GET /api/v1/dr-readiness/{groupId}", s.require("protection-groups", "read", http.HandlerFunc(s.getDRReadiness)))
 	mux.Handle("GET /api/v1/dr-sheets", s.require("protection-groups", "read", http.HandlerFunc(s.listDRSheets)))

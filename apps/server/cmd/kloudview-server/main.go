@@ -156,7 +156,7 @@ func main() {
 		WithRunLimits(runLimits).
 		WithSiteTimezone(siteTimezone)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets()).WithRunbookRuns(database.Runs())
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets()).WithRunbookRuns(database.Runs()).WithDrills(database.Drills())
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}

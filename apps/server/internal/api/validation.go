@@ -1144,7 +1144,7 @@ func validateOperationParameters(operationType string, parameters map[string]str
 			return fmt.Errorf("vip must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
 		}
 		return nil
-	case "drill.start":
+	case "drill.start", "drill.status", "drill.release":
 		if !declaredEntryName.MatchString(strings.TrimSpace(parameters["drill"])) {
 			return fmt.Errorf("drill must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
 		}
@@ -1156,10 +1156,16 @@ func validateOperationParameters(operationType string, parameters map[string]str
 		if value := strings.TrimSpace(parameters["systemIdentifier"]); value != "" && !postgresSystemIdentifier.MatchString(value) {
 			return fmt.Errorf("systemIdentifier is the cluster's own system identifier, as SELECT system_identifier FROM pg_control_system() reports it")
 		}
-		return nil
-	case "drill.status", "drill.release":
-		if !declaredEntryName.MatchString(strings.TrimSpace(parameters["drill"])) {
-			return fmt.Errorf("drill must name an entry in the host's /etc/kloudview/actions.json (lower case letters, digits, - and _)")
+		// The group this drill is evidence about. Required on the step that
+		// starts one: a drill nobody can file is a restore of real customer
+		// data that proves nothing, and the operator who wrote the procedure
+		// is the only one who knows which group it is for.
+		group := strings.TrimSpace(parameters["group"])
+		if operationType == "drill.start" && group == "" {
+			return fmt.Errorf("group is required and names the protection group this drill is evidence about")
+		}
+		if group != "" && !identifierParameter.MatchString(group) {
+			return fmt.Errorf("group must be a protection group id")
 		}
 		return nil
 	}
@@ -1183,6 +1189,9 @@ var (
 	declaredEntryName        = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
 	postgresSystemIdentifier = regexp.MustCompile(`^[0-9]{1,20}$`)
 	walPosition              = regexp.MustCompile(`^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$`)
+	// A group id as this product writes them, checked here so a procedure
+	// that could never name a real group is refused where it is written.
+	identifierParameter = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 )
 
 func (s *Server) validateExecutionTarget(targetIDs []string) error {

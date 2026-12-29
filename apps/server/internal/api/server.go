@@ -62,6 +62,8 @@ type Server struct {
 	// Never nil, for the same reason as protection: the verdict is read again
 	// from the evidence a minute from now.
 	readiness readinessStore
+	// drills is where restore drill records are kept.
+	drills drillStore
 	// drSheets is where the daily DR sheets are kept. Nil on a server with no
 	// database: a sheet is the signed record of a day and must outlive a
 	// restart.
@@ -231,7 +233,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness(), drills: store.NewMemoryDrills()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)

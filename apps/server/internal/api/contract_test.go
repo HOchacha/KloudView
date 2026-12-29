@@ -160,7 +160,7 @@ func TestContractOperationTypesPassParameterValidation(t *testing.T) {
 		"vip.add":          {"vip": "core-banking"},
 		"vip.remove":       {"vip": "core-banking"},
 		"logs.capture":     {"source": contract.LogCaptureSources[0]},
-		"drill.start":      {"drill": "ledger-restore", "systemIdentifier": "7312345678901234567"},
+		"drill.start":      {"drill": "ledger-restore", "systemIdentifier": "7312345678901234567", "group": "group-1"},
 		"drill.status":     {"drill": "ledger-restore"},
 		"drill.release":    {"drill": "ledger-restore"},
 	}

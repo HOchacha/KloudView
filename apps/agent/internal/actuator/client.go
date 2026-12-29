@@ -80,23 +80,40 @@ func (c *Client) Installed() bool {
 // and the facts travel either way: a fence that did not hold has to be able to
 // say what is still alive.
 func (c *Client) Act(ctx context.Context, request Request) (string, error) {
+	_, result, err := c.ActWithFacts(ctx, request)
+	return result, err
+}
+
+// FactDrillRecord is the fact a drill's whole record travels in. It is kept
+// out of the step's result line and read by whatever forwards it on.
+const FactDrillRecord = "record"
+
+// ActWithFacts is Act with the answer's own facts as well as the line an
+// operator reads, for the one caller that needs a value out of them rather
+// than the sentence they make.
+func (c *Client) ActWithFacts(ctx context.Context, request Request) (map[string]string, string, error) {
 	request.Protocol = Protocol
 	answer, err := c.send(ctx, request)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	result := formatFacts(answer)
-	switch answer.Status {
+	result, status, reason := formatFacts(answer), answer.Status, answer.Reason
+	return answer.Facts, result, actResult(status, reason)
+}
+
+// actResult turns the actuator's own status into this agent's error, or nil.
+func actResult(status, reason string) error {
+	switch status {
 	case StatusSucceeded:
-		return result, nil
+		return nil
 	case StatusUnknown:
-		return result, Unknown{Detail: answer.Reason}
+		return Unknown{Detail: reason}
 	case StatusRefused:
-		return result, fmt.Errorf("the actuator on this host refused it: %s", answer.Reason)
+		return fmt.Errorf("the actuator on this host refused it: %s", reason)
 	case StatusFailed:
-		return result, errors.New(answer.Reason)
+		return errors.New(reason)
 	default:
-		return result, fmt.Errorf("the actuator answered with a status this agent does not read: %q", clip(answer.Status))
+		return fmt.Errorf("the actuator answered with a status this agent does not read: %q", clip(status))
 	}
 }
 
@@ -187,6 +204,13 @@ func formatFacts(answer Response) string {
 	}
 	keys := make([]string, 0, len(answer.Facts))
 	for key := range answer.Facts {
+		// The drill record is a document and goes to the server by its own
+		// route. Flattening it into a step's result line would put a few
+		// kilobytes of JSON in a timeline and tell the reader less than the
+		// handful of facts beside it already do.
+		if key == FactDrillRecord {
+			continue
+		}
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)

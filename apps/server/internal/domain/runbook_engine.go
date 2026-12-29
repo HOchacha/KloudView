@@ -651,9 +651,14 @@ var RunbookActionParameters = map[string][]string{
 	"vip.add":           {"vip"},
 	"vip.remove":        {"vip"},
 	"logs.capture":      {"source", "since", "until", "priority", "lines"},
-	"drill.start":       {"drill", "systemIdentifier"},
-	"drill.status":      {"drill"},
-	"drill.release":     {"drill"},
+	// group is the protection group this drill is evidence about. It never
+	// reaches the host: the actuator takes a drill name and an expected
+	// system identifier and nothing else. The agent reads it off the step to
+	// know which group to file the record under, and the server refuses a
+	// group the node is not part of.
+	"drill.start":   {"drill", "systemIdentifier", "group"},
+	"drill.status":  {"drill", "group"},
+	"drill.release": {"drill", "group"},
 }
 
 // ActuatorActions are the actions a node carries out through its privileged

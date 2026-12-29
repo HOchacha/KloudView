@@ -19,7 +19,8 @@ func drillRunbook(steps ...domain.RunbookStep) domain.Runbook {
 
 func drillActionStep() domain.RunbookStep {
 	return domain.RunbookStep{Name: "restore the copy", Operation: "drill.start",
-		Parameters: map[string]string{"drill": "ledger-restore", "systemIdentifier": "7312345678901234567"}}
+		Parameters: map[string]string{"drill": "ledger-restore", "systemIdentifier": "7312345678901234567",
+			"group": "group-core-banking"}}
 }
 
 // A procedure that starts a restore drill cannot be stored unless a person has
@@ -64,10 +65,14 @@ func TestADrillRunbookIsHighRisk(t *testing.T) {
 // reads.
 func TestADrillStepTakesOnlyItsDeclaredParameters(t *testing.T) {
 	for _, parameters := range []map[string]string{
-		{"drill": "ledger-restore", "directory": "/var/lib/postgresql/17/main"},
-		{"drill": "ledger-restore", "command": "/bin/sh"},
-		{"drill": "../../etc/kloudview/actions.json"},
-		{"drill": ""},
+		{"drill": "ledger-restore", "group": "g1", "directory": "/var/lib/postgresql/17/main"},
+		{"drill": "ledger-restore", "group": "g1", "command": "/bin/sh"},
+		{"drill": "../../etc/kloudview/actions.json", "group": "g1"},
+		{"drill": "", "group": "g1"},
+		// A drill nobody can file is a restore of real customer data that
+		// proves nothing.
+		{"drill": "ledger-restore"},
+		{"drill": "ledger-restore", "group": "../other"},
 	} {
 		step := domain.RunbookStep{Name: "restore the copy", Operation: "drill.start", Parameters: parameters}
 		runbook := drillRunbook(domain.RunbookStep{Name: "let a person decide", Kind: domain.RunStepApproval}, step)
@@ -78,12 +83,12 @@ func TestADrillStepTakesOnlyItsDeclaredParameters(t *testing.T) {
 	// A status and a release name a drill and nothing else.
 	for _, operation := range []string{"drill.status", "drill.release"} {
 		good := drillRunbook(domain.RunbookStep{Name: "read it", Operation: operation,
-			Parameters: map[string]string{"drill": "ledger-restore"}})
+			Parameters: map[string]string{"drill": "ledger-restore", "group": "group-core-banking"}})
 		if err := validateRunbook(good); err != nil {
 			t.Errorf("%s was refused with the one parameter it takes: %v", operation, err)
 		}
 		bad := drillRunbook(domain.RunbookStep{Name: "read it", Operation: operation,
-			Parameters: map[string]string{"drill": "ledger-restore", "systemIdentifier": "7312345678901234567"}})
+			Parameters: map[string]string{"drill": "ledger-restore", "repository": "/srv/backups"}})
 		if err := validateRunbook(bad); err == nil {
 			t.Errorf("%s took a parameter it does not use", operation)
 		}

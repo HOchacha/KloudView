@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"slices"
@@ -24,6 +25,21 @@ type Executor struct {
 	// Every action that changes a service, a cluster or an address goes
 	// through it; this process holds no privilege to do any of them itself.
 	actuator *actuator.Client
+	// reportDrill forwards one restore drill record to the server, or is nil
+	// where nothing is wired to take one. A drill record is a document and
+	// goes by its own route: a step's evidence is one key=value line, and an
+	// operator reading "passed=true" about a restore of a bank's ledger is
+	// exactly what this product exists to make checkable.
+	reportDrill func(nodeID, groupID string, record json.RawMessage) error
+}
+
+// WithDrillReporting supplies what forwards a restore drill record to the
+// server. Without it a drill still runs, is still recorded on the host and is
+// still readable with actuator check; what is lost is the group's verdict,
+// which is read from the record the server keeps.
+func (e *Executor) WithDrillReporting(report func(nodeID, groupID string, record json.RawMessage) error) *Executor {
+	e.reportDrill = report
+	return e
 }
 
 type limitedBuffer struct {
@@ -92,6 +108,10 @@ func actuatorRequest(action string, operation client.Operation) actuator.Request
 	case actuator.ActionVIPAdd, actuator.ActionVIPRemove:
 		parameters["vip"] = operation.Parameters["vip"]
 	case actuator.ActionDrillStart:
+		// group is deliberately not forwarded. The actuator takes a declared
+		// drill name and the identifier the procedure expects, and refuses
+		// every other key: what a protection group is, is the server's idea
+		// and no business of a root-owned helper on a host.
 		parameters["drill"] = operation.Parameters["drill"]
 		parameters["systemIdentifier"] = operation.Parameters["systemIdentifier"]
 	case actuator.ActionDrillStatus, actuator.ActionDrillRelease:
@@ -114,7 +134,36 @@ func (e *Executor) askActuator(action string, operation client.Operation) (strin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), actuator.ClientTimeout)
 	defer cancel()
-	return e.actuator.Act(ctx, actuatorRequest(action, operation))
+	facts, result, err := e.actuator.ActWithFacts(ctx, actuatorRequest(action, operation))
+	// The record goes on whether the drill passed or failed, and whether the
+	// step is reported as a success or not. A drill that failed is the
+	// strongest evidence this product can hold about a group, and a drill
+	// whose clean-up failed is what tells an operator a copy of real customer
+	// data is sitting on a host.
+	e.forwardDrill(operation, facts)
+	return result, err
+}
+
+// forwardDrill sends a drill record on, if the answer carried one. A failure
+// to forward is logged and does not fail the step: the drill happened, the
+// host has the record, and a step reported as failed because the server was
+// briefly unreachable would read as a restore that did not work.
+func (e *Executor) forwardDrill(operation client.Operation, facts map[string]string) {
+	document := facts[actuator.FactDrillRecord]
+	if document == "" || e.reportDrill == nil {
+		return
+	}
+	group := operation.Parameters["group"]
+	if group == "" {
+		slog.Warn("a restore drill was run by a procedure that names no protection group, "+
+			"so no group's recovery verdict can read it",
+			"drill", operation.Parameters["drill"], "step", operation.ID)
+		return
+	}
+	if err := e.reportDrill(operation.TargetIDs[0], group, json.RawMessage(document)); err != nil {
+		slog.Error("a restore drill record could not be sent to the server; the host still holds it",
+			"drill", operation.Parameters["drill"], "group", group, "error", err)
+	}
 }
 
 func (e *Executor) Run(operation client.Operation) (string, error) {
