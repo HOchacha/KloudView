@@ -68,7 +68,7 @@ jobs:
           (cd apps/agent && go vet ./... && go test ./...)
       # The tool that signs this release, and its agreement with the vector the
       # agent verifies against. A signature neither side can check is a release
-      # the fleet refuses, found here rather than on 43 hosts.
+      # the fleet refuses, found here rather than on every host.
       - name: Test release-sign
         run: make test-tools
       - uses: actions/setup-node@v4

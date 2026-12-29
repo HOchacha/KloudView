@@ -98,7 +98,7 @@ var releaseKeys = []string{
 ```
 
 Two entries, so a leaked key1 can be replaced by a build signed with key2 rather than by
-reinstalling 43 hosts (see [Revocation](#revocation-key1-leaked)).
+reinstalling every host (see [Revocation](#revocation-key1-leaked)).
 
 Never paste the key in `contracts/agent-server.json`. Its seed is published there for
 the tests, so anyone can sign anything with it;
