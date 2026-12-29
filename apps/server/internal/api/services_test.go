@@ -370,3 +370,284 @@ func TestTheFleetServiceListCountsNodesThatCouldNotSay(t *testing.T) {
 		t.Fatalf("stateful=yes over two silent nodes = %d rows and %d unknown nodes, want 0 and 2", got.Total, got.UnknownNodes)
 	}
 }
+
+// confirm records an operator's decision about one service.
+func (f *serviceModelFixture) confirm(name, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	return f.call(http.MethodPut, "/api/v1/resources/"+f.nodeID+"/services/"+name, body)
+}
+
+// An operator's confirmation is theirs. A new report from the agent rewrites
+// what the agent discovered and never what the operator decided.
+func TestAConfirmationSurvivesANewReport(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow, sshRow)
+	got := f.confirm("mysql.service", `{"operatorStateful":"yes","operatorDataPaths":["/var/lib/mysql","/srv/dump"],"operatorNote":"replicated nightly","healthCheck":{"type":"listen-port","port":3306}}`)
+	if got.Code != http.StatusOK {
+		t.Fatalf("confirm = %d %s", got.Code, got.Body.String())
+	}
+
+	// The same service is reported again, now failed and with one path fewer.
+	f.report(`{"name":"mysql.service","load":"loaded","active":"failed","sub":"failed","kind":"unit","dataPaths":[{"path":"/var/lib/mysql","signal":"state-directory"}]}`, sshRow)
+	mysql, ok := f.services().byName("mysql.service")
+	if !ok {
+		t.Fatalf("mysql vanished after a new report: %+v", f.services().Items)
+	}
+	if !mysql.Confirmed || mysql.ConfirmedBy != "admin" || mysql.OperatorNote != "replicated nightly" {
+		t.Fatalf("the confirmation did not survive the report: %+v", mysql)
+	}
+	if strings.Join(mysql.OperatorDataPaths, ",") != "/var/lib/mysql,/srv/dump" {
+		t.Fatalf("the operator's paths after a report = %v", mysql.OperatorDataPaths)
+	}
+	if mysql.HealthCheck.Type != domain.HealthCheckListenPort || mysql.HealthCheck.Port != 3306 {
+		t.Fatalf("the operator's health check after a report = %+v", mysql.HealthCheck)
+	}
+	// And the report still rewrites what the report is about.
+	if mysql.State != domain.ServiceFailed || len(mysql.DataPaths) != 1 || mysql.DataPaths[0].Signal != "state-directory" {
+		t.Fatalf("the new report did not take: %+v", mysql)
+	}
+	if mysql.Missing {
+		t.Fatal("a service the report still lists reads as missing")
+	}
+	if mysql.FirstSeenAt == nil || mysql.LastSeenAt == nil || mysql.LastSeenAt.Before(*mysql.FirstSeenAt) {
+		t.Fatalf("first seen %v, last seen %v", mysql.FirstSeenAt, mysql.LastSeenAt)
+	}
+	// An unconfirmed service carries nobody's decision.
+	if ssh, _ := f.services().byName("ssh.service"); ssh.Confirmed || ssh.ConfirmedAt != nil || ssh.FirstSeenAt != nil {
+		t.Fatalf("an unconfirmed service reads as confirmed: %+v", ssh)
+	}
+}
+
+// A confirmed service that stops being reported is news, not a row to delete.
+// An unconfirmed one that stops being reported simply stops being listed.
+func TestAConfirmedServiceThatDisappearsReadsAsMissing(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow, sshRow)
+	if got := f.confirm("mysql.service", `{"operatorStateful":"yes"}`); got.Code != http.StatusOK {
+		t.Fatalf("confirm = %d %s", got.Code, got.Body.String())
+	}
+	before, _ := f.services().byName("mysql.service")
+
+	f.report(sshRow)
+	list := f.services()
+	mysql, ok := list.byName("mysql.service")
+	if !ok {
+		t.Fatalf("a confirmed service was deleted when the report stopped carrying it: %+v", list.Items)
+	}
+	if !mysql.Missing || mysql.State != domain.ServiceAbsent || !mysql.Confirmed {
+		t.Fatalf("the vanished service = %+v, want missing, absent and still confirmed", mysql)
+	}
+	if mysql.StatefulCandidate != domain.StatefulUnknown || mysql.StatefulReason != reasonServiceMissing {
+		t.Fatalf("the vanished service's verdict = %q because %q", mysql.StatefulCandidate, mysql.StatefulReason)
+	}
+	// It keeps the moment it was last there, rather than reading as present now.
+	if mysql.LastSeenAt == nil || before.LastSeenAt == nil || !mysql.LastSeenAt.Equal(*before.LastSeenAt) {
+		t.Fatalf("last seen moved from %v to %v after the service went away", before.LastSeenAt, mysql.LastSeenAt)
+	}
+	// The one nobody confirmed and the report no longer carries is simply gone.
+	f.report(mysqlRow)
+	if _, listed := f.services().byName("ssh.service"); listed {
+		t.Fatalf("an unconfirmed service that stopped being reported is still listed: %+v", f.services().Items)
+	}
+	// And the confirmed one coming back stops being missing.
+	if mysql, _ := f.services().byName("mysql.service"); mysql.Missing {
+		t.Fatal("a service that came back still reads as missing")
+	}
+}
+
+// auditEvents reads the audit log for one action.
+func (f *serviceModelFixture) auditEvents(action string) []domain.AuditEvent {
+	f.t.Helper()
+	got := f.call(http.MethodGet, "/api/v1/audit-events?action="+action, "")
+	var body struct{ Items []domain.AuditEvent }
+	if err := json.Unmarshal(got.Body.Bytes(), &body); err != nil || got.Code != http.StatusOK {
+		f.t.Fatalf("audit events = %d %s", got.Code, got.Body.String())
+	}
+	return body.Items
+}
+
+// The decision the whole model rests on is recorded field by field, so a later
+// reader can see what an operator corrected and not merely that they saved.
+func TestAConfirmationIsAuditedWithTheFieldsThatChanged(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow)
+	f.confirm("mysql.service", `{"operatorStateful":"yes","operatorNote":"holds the billing database"}`)
+
+	events := f.auditEvents(domain.AuditServiceDecision)
+	if len(events) != 1 {
+		t.Fatalf("a confirmation wrote %d events, want 1: %+v", len(events), events)
+	}
+	first := events[0]
+	if first.Actor != "admin" || first.Metadata["change"] != "confirmed" || first.Metadata["service"] != "mysql.service" || first.Metadata["resourceId"] != f.nodeID {
+		t.Fatalf("the event = %+v", first)
+	}
+	if !strings.Contains(first.Metadata["fields"], `"field":"stateful"`) || !strings.Contains(first.Metadata["fields"], `"field":"note"`) {
+		t.Fatalf("the event does not name the fields: %s", first.Metadata["fields"])
+	}
+
+	// A correction names what it changed and what it changed from.
+	f.confirm("mysql.service", `{"operatorStateful":"no","operatorNote":"holds the billing database"}`)
+	events = f.auditEvents(domain.AuditServiceDecision)
+	if len(events) != 2 {
+		t.Fatalf("a correction wrote %d events in all, want 2", len(events))
+	}
+	var fields []fieldChange
+	for _, event := range events {
+		if event.Metadata["change"] == "updated" {
+			if err := json.Unmarshal([]byte(event.Metadata["fields"]), &fields); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(fields) != 1 || fields[0].Field != "stateful" || string(fields[0].From) != `"yes"` || string(fields[0].To) != `"no"` {
+		t.Fatalf("the correction recorded %+v, want stateful yes to no alone", fields)
+	}
+}
+
+// Confirming twice with the same body leaves the same record.
+func TestConfirmingTwiceIsTheSameRecord(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow)
+	body := `{"operatorStateful":"yes","operatorDataPaths":["/var/lib/mysql"],"healthCheck":{"type":"unit-active"}}`
+	f.confirm("mysql.service", body)
+	first, _ := f.memory.ServiceDecision(f.nodeID, "mysql.service")
+	f.confirm("mysql.service", body)
+	second, _ := f.memory.ServiceDecision(f.nodeID, "mysql.service")
+	first.ConfirmedAt, second.ConfirmedAt = time.Time{}, time.Time{}
+	if plainJSON(first) != plainJSON(second) {
+		t.Fatalf("confirming twice gave %s then %s", plainJSON(first), plainJSON(second))
+	}
+}
+
+// A correction made in error is undone by sending the decision back empty.
+func TestAnOperatorClearsACorrection(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(sshRow)
+	f.confirm("ssh.service", `{"operatorStateful":"yes","operatorDataPaths":["/srv/wrong"],"operatorNote":"a mistake"}`)
+	if ssh, _ := f.services().byName("ssh.service"); ssh.OperatorStateful != domain.StatefulYes {
+		t.Fatalf("the correction was not taken: %+v", ssh)
+	}
+	if got := f.confirm("ssh.service", `{"operatorStateful":"","operatorDataPaths":[]}`); got.Code != http.StatusOK {
+		t.Fatalf("clearing = %d %s", got.Code, got.Body.String())
+	}
+	ssh, _ := f.services().byName("ssh.service")
+	if ssh.OperatorStateful != "" || len(ssh.OperatorDataPaths) != 0 || ssh.OperatorNote != "" {
+		t.Fatalf("after clearing: %+v", ssh)
+	}
+	// The service is back to its discovered verdict, and is still confirmed:
+	// somebody did look at it.
+	if ssh.StatefulCandidate != domain.StatefulNo || !ssh.Confirmed {
+		t.Fatalf("after clearing the verdict is %q, confirmed %v", ssh.StatefulCandidate, ssh.Confirmed)
+	}
+}
+
+// A decision is written by a person, so what they type is bounded and checked.
+func TestAConfirmationChecksWhatTheOperatorTyped(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow)
+	for body, code := range map[string]string{
+		`{"operatorStateful":"maybe"}`:                               "invalid_stateful",
+		`{"operatorDataPaths":["var/lib/mysql"]}`:                    "invalid_path",
+		`{"operatorDataPaths":["/var/lib/mysql/"]}`:                  "invalid_path",
+		`{"operatorDataPaths":["/a","/a"]}`:                          "invalid_path",
+		`{"healthCheck":{"type":"ping"}}`:                            "invalid_health_check",
+		`{"healthCheck":{"type":"listen-port"}}`:                     "invalid_health_check",
+		`{"healthCheck":{"type":"unit-active","port":3306}}`:         "invalid_health_check",
+		`{"operatorNote":"` + repeat("n", serviceNoteLimit+1) + `"}`: "invalid_note",
+	} {
+		got := f.confirm("mysql.service", body)
+		if got.Code != http.StatusBadRequest || !strings.Contains(got.Body.String(), code) {
+			t.Fatalf("%s = %d %s, want 400 %s", body, got.Code, got.Body.String(), code)
+		}
+	}
+	// A name that could collide with the key a decision is stored under, or
+	// that no host would report, is refused.
+	for _, name := range []string{"mysql%7Cother", "../etc/passwd", "a%20b"} {
+		got := f.call(http.MethodPut, "/api/v1/resources/"+f.nodeID+"/services/"+name, `{}`)
+		if got.Code == http.StatusOK {
+			t.Fatalf("the service name %q was accepted", name)
+		}
+	}
+	// A template instance is a service name a host really reports.
+	if got := f.confirm("openvpn@server.service", `{"operatorStateful":"no"}`); got.Code != http.StatusOK {
+		t.Fatalf("a template instance = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// The fleet list answers on the verdict an operator would act on: their
+// correction where they made one.
+func TestTheFleetListFiltersOnTheOperatorsCorrection(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow, sshRow)
+	f.confirm("ssh.service", `{"operatorStateful":"yes","operatorDataPaths":["/etc/ssh"]}`)
+
+	names := []string{}
+	for _, item := range f.fleet("admin", "?stateful=yes").Items {
+		names = append(names, item.Name)
+	}
+	if len(names) != 2 {
+		t.Fatalf("stateful=yes = %v, want the discovered one and the corrected one", names)
+	}
+}
+
+// Confirming a service is a change to a node, so it needs the grant for
+// services on that node and not merely the one to read it.
+func TestAConfirmationNeedsTheServicesUpdateGrant(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow)
+	f.server.access.PutRole(access.Role{ID: "role-read", Name: "Read", Permissions: []access.Permission{{Resource: "services", Action: "read"}, {Resource: "resources", Action: "*"}}})
+	f.server.access.PutBinding(access.Binding{ID: "b-read", SubjectID: "user-read", RoleID: "role-read", ScopeID: "scope-global"})
+	got := f.as("user-read", http.MethodPut, "/api/v1/resources/"+f.nodeID+"/services/mysql.service", `{"operatorStateful":"yes"}`)
+	if got.Code != http.StatusForbidden {
+		t.Fatalf("a reader confirming = %d %s, want 403", got.Code, got.Body.String())
+	}
+	if _, confirmed := f.memory.ServiceDecision(f.nodeID, "mysql.service"); confirmed {
+		t.Fatal("the refused confirmation was written")
+	}
+}
+
+// A confirmed service's last-seen moment moves with every report that still
+// carries it, so a service that goes away says when it was last there and not
+// when somebody happened to confirm it.
+func TestAConfirmedServicesLastSeenMomentMovesWithEachReport(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow)
+	f.confirm("mysql.service", `{"operatorStateful":"yes"}`)
+	confirmed, _ := f.memory.ServiceDecision(f.nodeID, "mysql.service")
+
+	// A later report still carries it, so it has been seen since.
+	f.report(mysqlRow)
+	seenAgain := f.services()
+	mysql, _ := seenAgain.byName("mysql.service")
+	if mysql.LastSeenAt == nil || !mysql.LastSeenAt.After(confirmed.LastSeenAt) {
+		t.Fatalf("after a second report last seen is %v, want later than %v", mysql.LastSeenAt, confirmed.LastSeenAt)
+	}
+	if mysql.FirstSeenAt == nil || !mysql.FirstSeenAt.Equal(confirmed.FirstSeenAt) {
+		t.Fatalf("first seen moved from %v to %v", confirmed.FirstSeenAt, mysql.FirstSeenAt)
+	}
+	latest := *seenAgain.ObservedAt
+
+	// Now it goes away: the moment it was last there is the second report's,
+	// not the moment it was confirmed.
+	f.report(sshRow)
+	gone, _ := f.services().byName("mysql.service")
+	if !gone.Missing || gone.LastSeenAt == nil || !gone.LastSeenAt.Equal(latest) {
+		t.Fatalf("the vanished service was last seen %v, want %v", gone.LastSeenAt, latest)
+	}
+}
+
+// The answer to a confirmation is the service as a read of it would return it,
+// so a console need not read the node again to show what it just saved.
+func TestAConfirmationAnswersWithTheWholeService(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(mysqlRow)
+	got := f.confirm("mysql.service", `{"operatorStateful":"yes"}`)
+	var saved domain.NodeService
+	if err := json.Unmarshal(got.Body.Bytes(), &saved); err != nil || got.Code != http.StatusOK {
+		t.Fatalf("confirm = %d %s", got.Code, got.Body.String())
+	}
+	read, _ := f.services().byName("mysql.service")
+	if plainJSON(saved) != plainJSON(read) {
+		t.Fatalf("the confirmation answered\n%s\nand a read gives\n%s", plainJSON(saved), plainJSON(read))
+	}
+}

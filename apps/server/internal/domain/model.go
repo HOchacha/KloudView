@@ -674,6 +674,12 @@ const (
 // because an import changes many rules in one request.
 const AuditAlertRule = "alert-rule"
 
+// AuditServiceDecision is the action of an event that records an operator
+// confirming or correcting what one service on one node holds. It sits beside
+// the request's own event, which says only that a PUT succeeded, because which
+// fields the operator corrected is what the recovery model rests on.
+const AuditServiceDecision = "service-decision"
+
 // AuditJudgementSheet is the action of an event that records a judgement sheet
 // being generated or signed off. The date it is about is in the metadata.
 const AuditJudgementSheet = "judgement-sheet"

@@ -222,13 +222,7 @@ func withDecisions(report serviceReport, decisions map[string]domain.ServiceDeci
 			if slices.ContainsFunc(report.services, func(service domain.NodeService) bool { return service.Name == name }) {
 				continue
 			}
-			missing := domain.NodeService{
-				Name: name, Kind: decision.Kind, State: domain.ServiceAbsent, Missing: true,
-				StatefulCandidate: domain.StatefulUnknown, StatefulReason: reasonServiceMissing,
-				DataPaths: []domain.ServicePath{}, ConfigPaths: []domain.ServicePath{},
-				DependsOn: []string{}, NeedsMounts: []string{}, OperatorDataPaths: []string{},
-			}
-			services = append(services, confirm(missing, decision))
+			services = append(services, confirm(missingService(name, decision), decision))
 		}
 	}
 	sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
@@ -254,7 +248,7 @@ func confirm(service domain.NodeService, decision domain.ServiceDecision) domain
 		firstSeenAt := decision.FirstSeenAt
 		service.FirstSeenAt = &firstSeenAt
 	}
-	if service.Missing && !decision.LastSeenAt.IsZero() {
+	if !decision.LastSeenAt.IsZero() {
 		lastSeenAt := decision.LastSeenAt
 		service.LastSeenAt = &lastSeenAt
 	}
