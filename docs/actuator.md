@@ -338,8 +338,8 @@ which are the releases in the field:
 | Checked | 239 | 249 | 252 | 255 |
 |---|---|---|---|---|
 | `systemd.unit(5)` Table 1 lists `/etc/systemd/system.control` first | yes | yes | yes | yes |
-| `path-lookup.c` orders `persistent_control` before `/etc/systemd/system` | yes | yes | yes | yes |
-| `unit_load_fragment` decides "masked" by `fstat` of the opened fragment against `/dev/null`, with no directory special-cased | yes | yes | yes | yes |
+| `path-lookup.c` orders `persistent_control` before `/etc/systemd/system` (`src/shared/` in 239, `src/basic/` after) | yes | yes | yes | yes |
+| The load decides "masked" by `fstat` of the opened fragment against `/dev/null`, with no directory special-cased (`load_from_path` in 239, `unit_load_fragment` after) | yes | yes | yes | yes |
 | `systemctl unmask` operates on the config directories only, never this one | yes | — | — | yes |
 | `systemctl revert` removes drop-in directories from it but not a unit file in it | yes | — | — | yes |
 
