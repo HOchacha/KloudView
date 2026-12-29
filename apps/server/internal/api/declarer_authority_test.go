@@ -272,3 +272,41 @@ func TestTheDisasterDayGrantsCanBeGivenThroughTheAPI(t *testing.T) {
 		}
 	}
 }
+
+// A change to who may declare a disaster that this server would not make is
+// written down as such. The request log's bare 403 against a URL tells an
+// examiner that somebody was refused something; an attempt to put yourself on
+// that list is the thing they ask about first, and it is found by looking for
+// the action, not by inferring it from a status code.
+func TestAnAttemptToAddYourselfIsWrittenDownAsWell(t *testing.T) {
+	f := authorityFixture(t)
+	group := f.create(groupWithDeclarers(f, `{"kind":"user","id":"user-101"}`))
+	if got := f.as("oh", http.MethodPut, "/api/v1/protection-groups/"+group.ID,
+		groupWithDeclarers(f, `{"kind":"user","id":"user-101"},{"kind":"user","id":"user-103"}`)); got.Code != http.StatusForbidden {
+		t.Fatalf("oh added oh: %d %s", got.Code, got.Body.String())
+	}
+
+	got := f.call(http.MethodGet, "/api/v1/audit-events?limit=50", "")
+	var log struct {
+		Items []domain.AuditEvent `json:"items"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &log); err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range log.Items {
+		if event.Action != domain.DeclareAuthority || event.Result != "refused" {
+			continue
+		}
+		if event.Actor != "oh" {
+			t.Fatalf("the refusal is recorded against %q", event.Actor)
+		}
+		if !strings.Contains(event.Metadata["refusal"], "yourself") {
+			t.Fatalf("the record does not say why: %q", event.Metadata["refusal"])
+		}
+		if event.Metadata["subjectOf"] != group.ID {
+			t.Fatalf("the record does not name the group: %q", event.Metadata["subjectOf"])
+		}
+		return
+	}
+	t.Fatalf("no refused declare-authority record: %s", got.Body.String())
+}

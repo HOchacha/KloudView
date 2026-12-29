@@ -126,6 +126,7 @@ func (s *Server) createProtectionGroup(w http.ResponseWriter, r *http.Request) {
 	// writes themselves onto the list. A group created with a list already on
 	// it is the same change as one added later. See declarer_authority.go.
 	if refusal := s.declarerChangeRefused(r, nil, body.Declarers, body.Tags); refusal != "" {
+		s.recordAuthorityRefused(r, "protection-group-declarers", "", refusal)
 		writeError(w, http.StatusForbidden, "declare_authority_required", refusal)
 		return
 	}
@@ -194,6 +195,7 @@ func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
 	// sets have just been checked, so the scope this is asked under is the
 	// group's own either way round.
 	if refusal := s.declarerChangeRefused(r, current.Declarers, body.Declarers, body.Tags); refusal != "" {
+		s.recordAuthorityRefused(r, "protection-group-declarers", current.ID, refusal)
 		writeError(w, http.StatusForbidden, "declare_authority_required", refusal)
 		return
 	}

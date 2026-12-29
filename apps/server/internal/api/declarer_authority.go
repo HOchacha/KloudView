@@ -286,6 +286,26 @@ func (s *Server) recordAuthorityChange(r *http.Request, kind, target string, bef
 	})
 }
 
+// recordAuthorityRefused writes down a change to who may declare a disaster
+// that this server would not make, and why.
+//
+// The ordinary request log already carries a 403 against the URL, which tells
+// an examiner that somebody was refused something and nothing more. An attempt
+// to put yourself on the list of people who may declare a disaster is the one
+// an examiner asks about first, so it is recorded under the same action as a
+// change that succeeded and is found by looking for the action rather than by
+// inferring it from a status code.
+func (s *Server) recordAuthorityRefused(r *http.Request, kind, target, reason string) {
+	s.audit.AddAudit(domain.AuditEvent{
+		ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: time.Now().UTC(), Actor: s.subjectFromRequest(r),
+		Action: domain.AuditDeclareAuthority, Target: r.URL.Path, Result: "refused", SourceIP: r.RemoteAddr,
+		Metadata: map[string]string{
+			"scope": r.Header.Get("X-KloudView-Scope"), "authorityKind": kind, "subjectOf": target,
+			"refusal": auditCut(reason, runEvidenceLimit),
+		},
+	})
+}
+
 // declarerAuditFields is a group's declarers as the audit log keeps them: the
 // list, in a fixed order, so a change reads as a change and not as a reorder.
 func declarerAuditFields(declarers []domain.Principal) map[string]json.RawMessage {
