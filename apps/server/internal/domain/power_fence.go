@@ -454,6 +454,18 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 // agentSilence reads the fourth leg: the server itself has to have stopped
 // speaking. It is the one leg that does not come from the controller, which is
 // why a controller that lies cannot produce it on its own.
+//
+// What it is not is evidence about power. A cut uplink, a stopped agent, a full
+// disk and a crashed process all produce exactly this silence, so a partition
+// satisfies this leg for free while the host runs. Measured in a lab: a run
+// proved a host off while its database was alive, accepting writes and still
+// holding the service address, with an honest controller reporting off because
+// it was asked to and this leg satisfied by a downed link. Both legs of the
+// strongest settlement in the product were true for reasons unrelated to power,
+// which is the case docs/dr-failover.md sets out for whoever reads a fence at
+// three in the morning. Nothing here is wrong; what is missing is any reading
+// of the machine itself, and this comment is here so that the next person to
+// reason about the guarantee starts from what it does not cover.
 func agentSilence(observation FenceObservation) (bool, string) {
 	wanted := observation.SilenceWanted
 	if wanted <= 0 {

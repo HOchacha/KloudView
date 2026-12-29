@@ -2806,6 +2806,7 @@ export const ko = {
   Deadline: "기한",
   Step: "단계",
   Decision: "판단",
+  "In their own words": "본인이 적은 내용",
   Open: "열기",
   "No runs": "실행이 없습니다",
   "This procedure has no steps": "이 절차에는 단계가 없습니다",

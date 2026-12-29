@@ -1,0 +1,67 @@
+package api
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+)
+
+// The downloaded record is what somebody carries into a room with an examiner
+// in it, and nothing below this line was covered: the text itself had no test,
+// which is how a canned sentence asserting a finding nobody made survived in it.
+
+func TestTheDownloadedRecordQuotesThePersonWhoAnsweredAStep(t *testing.T) {
+	wrote := "this host's agent is gone, so nothing on it can hold the unit down and this step can never settle. " +
+		"I am letting the procedure carry on to the power fence"
+	record := domain.FailoverRecord{
+		GroupName: "Ledger", RunID: "run-1", Status: domain.RunSucceeded,
+		Steps: []domain.FailoverRecordStep{
+			{Index: 0, Name: "Hold the unit down", Kind: domain.RunStepAction, Status: domain.RunStepUnknown,
+				Decision:    "a person decided this execution should carry on past this step: sue",
+				Observation: wrote, ObservedBy: "sue", Person: true},
+			{Index: 1, Name: "Promote", Kind: domain.RunStepAction, Status: domain.RunStepSucceeded},
+		},
+	}
+	text := failoverRecordText(record)
+	for _, want := range []string{"sue wrote:", "can never settle", "carry on past this step"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the record does not carry %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "took effect") {
+		t.Errorf("the record asserts the step took effect:\n%s", text)
+	}
+	// A step nobody answered quotes nobody.
+	if strings.Count(text, " wrote:") != 1 {
+		t.Errorf("the record quotes somebody about a step nobody answered:\n%s", text)
+	}
+	// Every line a person reads fits on a page. A record printed with one
+	// 160-character line in it is a record somebody retypes by hand.
+	for _, line := range strings.Split(text, "\n") {
+		if len(line) > 100 {
+			t.Errorf("a %d character line in the record: %q", len(line), line)
+		}
+	}
+}
+
+func TestWrappingAPersonsWordsNeverBreaksOneOfThem(t *testing.T) {
+	long := "kv-drfd-db-a.service.with.a.very.long.unit.name.that.is.longer.than.the.width.allowed"
+	lines := wrapWords("the unit "+long+" would not hold", 20)
+	joined := strings.Join(lines, " ")
+	if joined != "the unit "+long+" would not hold" {
+		t.Fatalf("wrapping changed the words: %q", joined)
+	}
+	found := false
+	for _, line := range lines {
+		if line == long {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("a word longer than the width was broken in half: %q", lines)
+	}
+	if wrapWords("   ", 20) != nil {
+		t.Error("blank words wrap to a line of nothing")
+	}
+}

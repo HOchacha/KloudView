@@ -1914,16 +1914,39 @@ person found on the host and what they decided:
 
 | Choice | What it says | What happens |
 |---|---|---|
-| `continue` | The step did take effect | Nothing more is sent for that step; the run carries on from the next one |
-| `again` | It did not | The action goes to the host a second time, under a new key, so it really does run. For a `verify`, `wait` or `branch` step it is read again instead, and only from a reading the node took after the person looked |
+| `continue` | Carry on past this step | Nothing more is sent for that step; the run carries on from the next one |
+| `again` | Send it again | The action goes to the host a second time, under a new key, so it really does run. For a `verify`, `wait` or `branch` step it is read again instead, and only from a reading the node took after the person looked |
 | `stop` | Neither; this needs something else | The run stops where it is, with the reading as its reason |
 
 `observation` is required and a blank one is refused: the record of why a half-finished
 recovery was let through is the whole point of asking a person.
 
 Carrying on does **not** record the step as done. It keeps its `unknown` status and gains
-a decision naming who said the host carries the change. A run that reads "succeeded" on
+a decision naming who let the run go past it. A run that reads "succeeded" on
 the strength of somebody's word is the thing the engine is built against.
+
+**And it does not say what they found, because this product does not know.** `continue` is
+one answer to two different situations — somebody checked the host by hand and the step had
+taken effect, or it had not and they want the run to go on anyway — and nothing here tells
+them apart. It used to record the first: measured in the field, an operator wrote that a
+host's agent was gone so the hold could never settle and the run should carry on to the
+power fence, and the record said "a person found that this step took effect" while the
+engine's very next line branched on the step being unknown. One run asserting both.
+
+So the words are the record. Every step a person answered carries `observation`, what they
+wrote, and `observedBy`, who wrote it, on the step itself and in the
+[failover record](dr-failover.md) — not only on the timeline behind a route of its own. The
+question anybody reading a switchover asks first is why a step was overridden, and only the
+person who overrode it can answer that.
+
+`answeredAt` is when they answered, and it is **not** the step's `finishedAt`. Answering used
+to overwrite the finish, so a step's own duration absorbed however long somebody took to come
+to the screen: measured on a real run, a fence step that gave up after 123.97 seconds read
+124.96 once the answer landed, and the step's own figure could only be had by reading the run
+before anybody answered. The failover record reports the two apart, the wait as
+`waitedSeconds` beside the step's own `seconds`. A step sent `again` has not finished at all,
+so its `finishedAt` is cleared and set afresh by the second attempt, and no wait is reported
+against a finish that came after the answer.
 
 Sending it again is the only place an idempotency key is ever replaced. The agent answers
 a key it has already seen from its ledger without touching the host, so a real second

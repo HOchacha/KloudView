@@ -892,6 +892,22 @@ type RunbookRunStep struct {
 	BehindSeconds *int `json:"behindSeconds,omitempty"`
 	// Decision is what the engine did next and why, in plain words.
 	Decision string `json:"decision,omitempty"`
+	// Observation is what the person who answered a handover on this step
+	// actually wrote, and ObservedBy who wrote it.
+	//
+	// On the step and not only on the timeline, because the failover record is
+	// built from the steps, and the record is what a regulator reads. Without
+	// this it carried a fixed phrase per choice and nothing a person said:
+	// measured in the field, an operator wrote that a host's agent was gone so
+	// the hold could never settle and the run should go on to the power fence,
+	// and the record said "a person found that this step took effect" while
+	// the engine's very next line branched on it not having taken effect.
+	Observation string `json:"observation,omitempty"`
+	ObservedBy  string `json:"observedBy,omitempty"`
+	// AnsweredAt is when a person answered the handover on this step, which is
+	// not when the step finished. Keeping one field for both made a step's own
+	// duration absorb however long somebody took to answer it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	// Reruns is how many times a person has looked at the host and sent this
 	// step again. It is part of the step's key, so a rerun really does reach
 	// the host rather than being answered from the agent's ledger.

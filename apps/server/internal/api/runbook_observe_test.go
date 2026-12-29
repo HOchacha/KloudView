@@ -528,3 +528,107 @@ func TestACheckSentAgainWaitsForAReadingTakenAfterThePersonLooked(t *testing.T) 
 		t.Fatalf("the run is %s: %q", settled.Status, settled.Steps[1].Evidence)
 	}
 }
+
+// The record must not assert a finding the person did not make.
+//
+// Measured in the field: an operator answered `continue` and wrote that side
+// A's agent was gone, so nothing on that host could hold its unit down and the
+// step could never settle, and they were letting the procedure carry on to the
+// power fence. The record said "a person found that this step took effect" --
+// while the engine's very next line branched on the step being unknown. One run
+// asserting both, and the operator's own reasoning kept only on the timeline.
+func TestCarryingOnPastAStepIsNotRecordedAsFindingItWorked(t *testing.T) {
+	f := newEngineFixture(t)
+	run := f.handedOver()
+	wrote := "this host's agent is gone, so nothing on it can hold the unit down and this step can never settle. " +
+		"I am letting the procedure carry on to the power fence"
+	if code, raw := f.observe(run.ID, "bob",
+		fmt.Sprintf(`{"observation":%q,"choice":%q}`, wrote, observeContinue)); code != http.StatusOK {
+		t.Fatalf("recording what was found -> %d %s", code, raw)
+	}
+
+	after := f.read(run.ID)
+	step := after.Steps[0]
+	if strings.Contains(step.Decision, "took effect") {
+		t.Errorf("the record says the step took effect on a person's say-so: %q", step.Decision)
+	}
+	if !strings.Contains(step.Decision, "carry on past this step") || !strings.Contains(step.Decision, "bob") {
+		t.Errorf("the decision does not say what bob actually did: %q", step.Decision)
+	}
+	if step.Status != domain.RunStepUnknown {
+		t.Errorf("the step itself reads %s: a person's word must not change what the engine saw", step.Status)
+	}
+	// And their own words are on the step, not only on the timeline.
+	if step.Observation != wrote || step.ObservedBy != "bob" {
+		t.Errorf("the step does not carry what bob wrote: %q by %q", step.Observation, step.ObservedBy)
+	}
+
+}
+
+// A person's own words go on the step whichever of the three they chose, so a
+// rerun and a stop are as answerable as an override.
+func TestEveryChoiceKeepsThePersonsOwnWordsOnTheStep(t *testing.T) {
+	for _, choice := range []string{observeContinue, observeAgain, observeStop} {
+		t.Run(choice, func(t *testing.T) {
+			f := newEngineFixture(t)
+			run := f.handedOver()
+			wrote := "what I did about it, answering " + choice
+			if code, raw := f.observe(run.ID, "bob",
+				fmt.Sprintf(`{"observation":%q,"choice":%q}`, wrote, choice)); code != http.StatusOK {
+				t.Fatalf("recording what was found -> %d %s", code, raw)
+			}
+			step := f.read(run.ID).Steps[0]
+			if step.Observation != wrote || step.ObservedBy != "bob" {
+				t.Fatalf("the step does not carry what bob wrote: %q by %q", step.Observation, step.ObservedBy)
+			}
+		})
+	}
+}
+
+// A step's own duration must not absorb however long somebody took to answer
+// it. Measured on a real run: a fence step that gave up after 123.97 seconds
+// read 124.96 once the answer landed, and the only way to get the step's own
+// figure was to read the run before anybody answered -- in the one account
+// whose purpose is to say where the recovery time went.
+func TestAnsweringAStepDoesNotStretchHowLongTheStepTook(t *testing.T) {
+	for _, choice := range []string{observeContinue, observeAgain, observeStop} {
+		t.Run(choice, func(t *testing.T) {
+			f := newEngineFixture(t)
+			run := f.handedOver()
+			before := f.read(run.ID).Steps[0]
+			if before.FinishedAt == nil {
+				t.Fatal("a step that handed over carries no finish to protect")
+			}
+			finished := *before.FinishedAt
+			if before.AnsweredAt != nil {
+				t.Fatal("a step nobody has answered carries a time somebody answered it")
+			}
+
+			if code, raw := f.observe(run.ID, "bob",
+				fmt.Sprintf(`{"observation":"what I found","choice":%q}`, choice)); code != http.StatusOK {
+				t.Fatalf("recording what was found -> %d %s", code, raw)
+			}
+
+			after := f.read(run.ID).Steps[0]
+			if after.AnsweredAt == nil {
+				t.Fatal("the step does not say when it was answered")
+			}
+			if after.AnsweredAt.Before(finished) {
+				t.Errorf("the step was answered at %s, before it finished at %s", after.AnsweredAt, finished)
+			}
+			if choice == observeAgain {
+				// A step going again has not finished: its finish is cleared
+				// and set afresh when the second attempt settles. The answer
+				// stands as the moment the handover was answered, and the
+				// record reports no wait against a finish that came later.
+				if after.FinishedAt != nil {
+					t.Errorf("a step being sent again still carries a finish: %v", after.FinishedAt)
+				}
+				return
+			}
+			if after.FinishedAt == nil || !after.FinishedAt.Equal(finished) {
+				t.Errorf("the step's finish moved from %s to %v when it was answered", finished, after.FinishedAt)
+			}
+		})
+	}
+}

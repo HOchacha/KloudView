@@ -209,6 +209,20 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		if step.Decision != "" {
 			line("       a person decided: %s", step.Decision)
 		}
+		// Their own words, under the decision, wrapped so a printed record
+		// does not run off the page. This is what an examiner asks for when a
+		// step was overridden, and it used to live only on the timeline.
+		if step.WaitedSeconds != nil {
+			line("       this step then waited %s for somebody to answer it, which is not counted in the",
+				domain.TrafficDuration(*step.WaitedSeconds))
+			line("       duration above: that is how long the step itself took")
+		}
+		if step.Observation != "" {
+			line("       %s wrote:", step.ObservedBy)
+			for _, wrapped := range wrapWords(step.Observation, 66) {
+				line("         %s", wrapped)
+			}
+		}
 	}
 	line("")
 	if len(record.Obligations) > 0 {
@@ -245,4 +259,26 @@ func momentWords(at *time.Time) string {
 		return "(never)"
 	}
 	return at.UTC().Format(time.RFC3339)
+}
+
+// wrapWords breaks a person's own sentence into lines of at most width
+// characters, on spaces, so a printed record keeps its shape. A single word
+// longer than the width is left whole: breaking an identifier or a unit name in
+// half would make the record wrong rather than tidy.
+func wrapWords(text string, width int) []string {
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+	lines := []string{}
+	current := words[0]
+	for _, word := range words[1:] {
+		if len(current)+1+len(word) > width {
+			lines = append(lines, current)
+			current = word
+			continue
+		}
+		current += " " + word
+	}
+	return append(lines, current)
 }

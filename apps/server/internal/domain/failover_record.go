@@ -228,6 +228,29 @@ type FailoverRecordStep struct {
 	// was the only thing this account dropped.
 	Attempts int `json:"attempts,omitempty"`
 	Reruns   int `json:"reruns,omitempty"`
+	// Observation is what the person who answered this step wrote, in their
+	// own words, and ObservedBy who wrote it.
+	//
+	// Their words and not this product's summary of them. A choice of three
+	// buttons cannot say why somebody made it, and the sentence this record
+	// wrote in its place was measured to contradict the engine in the same
+	// run: an operator wrote that a host's agent was gone so the hold could
+	// never settle and the run should go on to the power fence, and the
+	// record said they had found that the step took effect. An examiner
+	// reading a switchover asks why a step was overridden, and the answer was
+	// kept only on the timeline, behind another route.
+	Observation string `json:"observation,omitempty"`
+	ObservedBy  string `json:"observedBy,omitempty"`
+	// AnsweredAt is when a person answered the handover on this step, and
+	// WaitedSeconds how long the step sat waiting for them.
+	//
+	// Beside the step's own duration rather than inside it. Answering used to
+	// overwrite the step's finish, so a step that gave up after 124 seconds
+	// read as however long it took somebody to come to the screen -- in the
+	// one account whose purpose is to say where the recovery time went, and
+	// for exactly the figure an examiner asks about first.
+	AnsweredAt    *time.Time `json:"answeredAt,omitempty"`
+	WaitedSeconds *int       `json:"waitedSeconds,omitempty"`
 	// Person is true where a person had to answer this step, because the
 	// minutes a recovery spends waiting for a person are the minutes an
 	// examiner asks about.
@@ -313,6 +336,7 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 			Status: step.Status, StartedAt: step.StartedAt, FinishedAt: step.FinishedAt,
 			Evidence: step.Evidence, Error: step.Error, Decision: step.Decision,
 			Attempts: step.Attempts, Reruns: step.Reruns,
+			Observation: step.Observation, ObservedBy: step.ObservedBy,
 			Person: step.Kind == RunStepApproval || step.Decision != "" ||
 				step.Status == RunStepUnknown || step.Reruns > 0,
 		}
@@ -322,6 +346,11 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 		if step.StartedAt != nil && step.FinishedAt != nil {
 			seconds := int(step.FinishedAt.Sub(*step.StartedAt).Round(time.Second).Seconds())
 			account.Seconds = &seconds
+		}
+		account.AnsweredAt = step.AnsweredAt
+		if step.AnsweredAt != nil && step.FinishedAt != nil && !step.AnsweredAt.Before(*step.FinishedAt) {
+			waited := int(step.AnsweredAt.Sub(*step.FinishedAt).Round(time.Second).Seconds())
+			account.WaitedSeconds = &waited
 		}
 		steps = append(steps, account)
 	}

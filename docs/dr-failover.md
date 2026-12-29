@@ -126,6 +126,16 @@ The root caveat and the rule at the top of this page do not contradict each othe
 
 **A step whose outcome is unknown stops and asks.** Unknown never means fine and never means down. When the run hands over, read what the step actually said before you choose.
 
+**Write down why, because the record keeps your words and not its own.** Carrying on past a step is one answer to two different situations -- you checked the host and the step had taken effect, or it had not and you want the run to go on anyway -- and this product cannot tell which you meant. So it records neither. It records that you let the run go past that step, and then it quotes you: on the step, on the screen, and in the downloaded record. The question anybody reading a switchover afterwards asks first is why a step was overridden, and you are the only one who can answer it.
+
+**What "proven" proves, and what it does not.** A proven fence has two inputs and neither of them is the host. One is the management controller's own word that the power is off, read back twice, from a controller whose identity matched what that host had reported. The other is this server's loss of contact with the host's agent, for at least as long as this product calls a node offline -- which is there to catch a controller that shares its server's power supply and went quiet with it.
+
+Read those two together and the limit is plain. Nothing checks the machine. If a controller answers for a machine it is not attached to, answers from a stale cache, or is wired to the wrong server, the first input is false. And the second input -- silence -- is what a network failure produces first: a cut uplink, a dead agent, a full disk and a crashed process all produce exactly the silence a power cut produces. **So the strongest settlement in this product is at its weakest in the scenario it exists for.**
+
+Measured in a lab. A run proved a host's power off while that host's database was alive, accepting writes on its own timeline, and still holding the service address. The controller was behaving honestly: it reported off because this product asked it to, and the agent was silent because the link was down. Only that downed link kept the two sides apart, and both of the proof's inputs were true for reasons unrelated to power. In a second run the address step then found that host still answering for the service address, with the same hardware address the fence proof itself had cited, and nothing in the product connected the two facts.
+
+So: check each controller against its host before the day, which the readiness page asks for, and read a proven fence as "the controller says so, and we have stopped hearing from the host" rather than "the machine is dead". Two people's word is weaker evidence of the same thing and this product never dresses it up as proof. A controller's word is stronger evidence of the same thing, and it is still one device's word about itself.
+
 **After the promote there is no undo.** The way home is a failback, which is a different procedure with its own data loss. This product has no demote and never will: demoting a cluster that has accepted writes is not an undo of a promote, it is a second decision.
 
 ### 7. The old server coming back
@@ -197,7 +207,7 @@ Where the profile names no figure, the record says so rather than treating the o
 
 ### What else is on it
 
-Who declared and who approved, in their own words, and plainly when those are one account; which servers could have been writing and how each was stopped, keeping proven and attested apart; the loss read at the promote, against the group's recovery point; every step with how long it took, and how many times it had to be sent where a person looked at the host and asked for it again; and what the record cannot say — which is never an empty list.
+Who declared and who approved, in their own words, and plainly when those are one account; which servers could have been writing and how each was stopped, keeping proven and attested apart; the loss read at the promote, against the group's recovery point; every step with how long it took, and how long it then waited for somebody to answer it, which is counted apart from the step's own time; how many times it had to be sent where a person looked at the host and asked for it again; what each person who answered a step actually wrote, in their own words and under their own name; and what the record cannot say — which is never an empty list.
 
 A real failover is **not** reported as the year's exercise. 전자금융감독규정 제23조제10항 and 제24조제1항, and 행정안전부고시 제20조, oblige a yearly drill; an exercise is something chosen and planned, and a disaster is neither. A finished drill counts; a real disaster does not, and the record says why.
 

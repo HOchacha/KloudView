@@ -502,3 +502,54 @@ func TestAStepAPersonHadToSendAgainIsOnTheRecord(t *testing.T) {
 		t.Errorf("a step that took the first time reports %d reruns", first.Reruns)
 	}
 }
+
+// A person's own words about a step they answered are in the record. The
+// record is what an examiner reads, and the thing they ask about first is why
+// a step was overridden -- which until now was kept only on the timeline,
+// behind a route of its own, with a canned sentence in its place.
+func TestWhatAPersonWroteAboutAStepIsOnTheRecord(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	run.Steps[3].Status = RunStepUnknown
+	run.Steps[3].Decision = "a person decided this execution should carry on past this step: sue"
+	run.Steps[3].Observation = "this host's agent is gone, so nothing on it can hold the unit down and this step " +
+		"can never settle. I am letting the procedure carry on to the power fence"
+	run.Steps[3].ObservedBy = "sue"
+	record := recordOf(run, &declaration)
+	step := record.Steps[3]
+	if step.Observation != run.Steps[3].Observation || step.ObservedBy != "sue" {
+		t.Fatalf("the record does not carry what sue wrote: %q by %q", step.Observation, step.ObservedBy)
+	}
+	if !step.Person {
+		t.Error("a step a person answered does not count as one")
+	}
+	// And a step nobody answered carries nothing, so a reader is never shown a
+	// quotation from a conversation that did not happen.
+	if first := record.Steps[1]; first.Observation != "" || first.ObservedBy != "" {
+		t.Errorf("a step nobody answered quotes somebody: %q by %q", first.Observation, first.ObservedBy)
+	}
+}
+
+// The wait for a person is beside the step's own duration, never inside it.
+func TestTheWaitForAPersonIsItsOwnFigureOnTheRecord(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	started := planTime()
+	finished := started.Add(124 * time.Second)
+	answered := finished.Add(9 * time.Minute)
+	run.Steps[3].Status = RunStepUnknown
+	run.Steps[3].StartedAt, run.Steps[3].FinishedAt, run.Steps[3].AnsweredAt = &started, &finished, &answered
+	step := recordOf(run, &declaration).Steps[3]
+	if step.Seconds == nil || *step.Seconds != 124 {
+		t.Fatalf("the step's own duration reads %v, want 124: the wait is not part of it", step.Seconds)
+	}
+	if step.WaitedSeconds == nil || *step.WaitedSeconds != 540 {
+		t.Fatalf("the wait for a person reads %v, want 540", step.WaitedSeconds)
+	}
+	if step.AnsweredAt == nil || !step.AnsweredAt.Equal(answered) {
+		t.Errorf("the record does not say when it was answered: %v", step.AnsweredAt)
+	}
+	// A step nobody answered carries no wait, so a reader is never shown a
+	// person who was not there.
+	if first := recordOf(run, &declaration).Steps[1]; first.WaitedSeconds != nil || first.AnsweredAt != nil {
+		t.Errorf("a step nobody answered reports a wait: %v at %v", first.WaitedSeconds, first.AnsweredAt)
+	}
+}
