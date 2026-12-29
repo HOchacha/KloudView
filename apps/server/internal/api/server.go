@@ -264,6 +264,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerIncidentRoutes(mux)
 	s.registerExecutionRoutes(mux)
 	s.registerRunbookRunRoutes(mux)
+	s.registerDRSwitchRoutes(mux)
 	s.registerAccessRoutes(mux)
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
