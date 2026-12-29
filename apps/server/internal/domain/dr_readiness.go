@@ -384,6 +384,19 @@ const (
 	// before a drop means anything. Two is not a trend.
 	ReadinessSizeDropMinCopies = 3
 
+	// ReadinessVerificationMaxAge is how long a copy may go unverified before
+	// this product stops reading the last verification as evidence that the
+	// source restores.
+	//
+	// The year is borrowed, not chosen. NIST SP 800-209 RA-SS-R8 is the only
+	// reference this engine cites that quantifies anything at all -- every
+	// figure in NIST SP 800-53 CP-4, CP-9(1) and CP-9(5), and in RA-SS-R6 and
+	// RA-SS-R7, is an organization-defined assignment -- and it says to
+	// validate at least once a year. It is the one number in this feature that
+	// nobody here had to invent, so it is visibly taken from the document
+	// rather than dressed up as this product's judgement.
+	ReadinessVerificationMaxAge = 365 * 24 * time.Hour
+
 	// MaxReadinessHistory is how many verdict changes are kept per group, as
 	// MaxProtectionHistory bounds a node's. A change is written only when the
 	// signature moves, so this is the list of times a group's readiness was
@@ -580,6 +593,12 @@ var ReadinessRules = []ReadinessRule{
 		},
 	},
 	{
+		Code: "freshness.result-file-stale", Item: ItemFreshness, Verdict: ReadinessNeedsWork,
+		Summary:  "a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
+		NextStep: "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
 		Code: "freshness.archive-off", Events: []RecoveryEvent{EventDataDamage},
 		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
 		Summary:  "WAL archiving is off on a primary this group protects, so there is no point in time to go back to between copies",
@@ -617,6 +636,12 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{generalRule("제19조제4항"), nist209("RA-SS-R8"), productRule()},
 	},
 	{
+		Code: "integrity.verification-stale", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
+		Summary:  "the newest copy of this source that was read back was read back longer ago than a copy should go unverified",
+		NextStep: "Verify a copy of this source again and record the result. A copy that restored a year ago is not evidence that today's copy restores.",
+		Basis:    []ReadinessBasis{nist209("RA-SS-R8"), generalRule("제19조제4항"), financeRule("제13조제1항제7호")},
+	},
+	{
 		Code: "integrity.size-drop", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
 		Summary:  "the newest copy is under half the median of the earlier copies of its source, which is evidence that something stopped being copied",
 		NextStep: "Compare what this copy holds against the earlier ones. Compression and a quiet day move a backup by tens of percent; a halving does not.",
@@ -635,6 +660,12 @@ var ReadinessRules = []ReadinessRule{
 		Summary:  "a copy the tool itself reports as failed is not evidence of a recovery",
 		NextStep: "Read the tool's own error on this copy and run it again.",
 		Basis:    []ReadinessBasis{generalRule("제19조제4항"), nist209("RA-SS-R8")},
+	},
+	{
+		Code: "copy.covers-elsewhere", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
+		Summary:  "a copy states what it would restore, and what it states does not include the data this source is declared to protect",
+		NextStep: "Point this source at the data it is declared to protect, or correct what the group says it covers. The tool is restoring something else than the group believes.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R1")},
 	},
 	{
 		Code: "copy.errored", Item: ItemIntegrity, Verdict: ReadinessNeedsWork,
@@ -671,6 +702,13 @@ var ReadinessRules = []ReadinessRule{
 		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
 		Summary:  "a standby has no running receiver, so it is cut off from its primary whatever its byte counts say",
 		NextStep: "Read the standby's own log: a cut-off standby reports nothing waiting to be replayed, exactly as a current one does.",
+		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
+		Code: "replica.catching-up", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessNeedsWork,
+		Summary:  "the primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say",
+		NextStep: "Wait for the standby to reach streaming, and read its own log if it does not. A standby still starting up or catching up can report nothing behind while holding none of the recent data.",
 		Basis:    []ReadinessBasis{productRule()},
 	},
 	{
@@ -1123,6 +1161,15 @@ const (
 // errorWords carries the tool's own error into a sentence a person reads. It is
 // sanitized and capped by the agent before it leaves the node, so it travels
 // into the finding as the tool wrote it.
+// latestFailureWords says which of the two channels said the newest copy went
+// wrong, because the fix is in a different place for each.
+func latestFailureWords(copied ProtectionCopy) string {
+	if readCopyResult(copied.Result) == copyResultFailed {
+		return fmt.Sprintf(": the tool recorded it as %q%s", copied.Result, errorWords(copied.Error))
+	}
+	return errorWords(copied.Error)
+}
+
 func errorWords(reported string) string {
 	if reported == "" {
 		return ""
@@ -1296,7 +1343,50 @@ func (e *readinessEval) readBackupSource(read readinessSource, state readinessNo
 	}
 	read.read = true
 	read.usable = e.usableCopies(read, found, report)
+	// What the source's own result file says about its timing. The operator
+	// declared the window this is measured against, so a file outside it is
+	// their own expectation being missed, and it is a different claim from
+	// "the last copy is older than the objective": it stands whether the
+	// group's recovery point objective is loose, tight or unset, and nothing
+	// below suppresses it.
+	//
+	// future-dated and undated are deliberately left to copy.future-dated and
+	// copy.undated, which test the same two conditions on the copy itself: a
+	// file is future-dated exactly when its finish time is after the agent's
+	// clock, and undated exactly when it has none. Checked, not missed.
+	if file := found.File; file != nil && file.State == "stale" {
+		e.add("freshness.result-file-stale", read.subject(),
+			fmt.Sprintf("%s on %s last wrote a result %s, outside the window its own declaration on the node allows, which is evidence that the backup stopped running",
+				read.source.Name, state.subject(), resultFileAgeWords(file)),
+			resultFileFigures(file),
+			[]ReadinessEvidence{{
+				Kind: EvidenceReport, NodeID: read.nodeID, Name: found.Name, Source: found.Source,
+				ObservedAt: file.WrittenAt, ReceivedAt: timePointer(found.ObservedAt),
+				Detail: "the node declares this source should write a result more often than this",
+			}})
+	}
 	return read
+}
+
+func resultFileAgeWords(file *ProtectionFile) string {
+	if file.AgeSeconds == nil {
+		return "longer ago than its declared window"
+	}
+	return Duration(int(*file.AgeSeconds/60)) + " ago"
+}
+
+func resultFileFigures(file *ProtectionFile) map[string]int64 {
+	figures := map[string]int64{}
+	if file.AgeSeconds != nil {
+		figures["ageMinutes"] = *file.AgeSeconds / 60
+	}
+	if file.MaxAgeSeconds > 0 {
+		figures["limitMinutes"] = file.MaxAgeSeconds / 60
+	}
+	if len(figures) == 0 {
+		return nil
+	}
+	return figures
 }
 
 // usableCopies runs the filter over one source's copies. Every exclusion writes
@@ -1400,6 +1490,14 @@ func (e *readinessEval) usableCopies(read readinessSource, backup *ProtectionBac
 // its base, and reporting one as the other would send somebody looking in the
 // wrong place.
 func (e *readinessEval) baseMissing(backup *ProtectionBackup, copied ProtectionCopy) bool {
+	// pgBackRest only. The label-before-the-underscore convention is
+	// pgBackRest's, restic reports every snapshot as type "snapshot", and a
+	// result file's type is the operator's own word, so a script writing
+	// "incr" would otherwise have pgBackRest's label parsing applied to an id
+	// that means nothing of the kind.
+	if backup.Tool != "pgbackrest" {
+		return false
+	}
 	switch strings.ToLower(copied.Type) {
 	case "incr", "diff", "incremental", "differential":
 	default:
@@ -1554,6 +1652,17 @@ func (e *readinessEval) judgePrimarysView(read readinessSource, state readinessN
 		return replica
 	}
 	replica.usable = true
+	// Being in pg_stat_replication is being connected, and it is not being
+	// caught up. A standby in startup or catchup can report nothing behind
+	// while holding none of the recent data, which is the byte count lying in
+	// exactly the way a cut-off standby's does.
+	if seen.State != "" && seen.State != "streaming" {
+		e.add("replica.catching-up", read.subject(),
+			fmt.Sprintf("the primary on %s reports the standby %s in state %q rather than streaming, so it is not keeping up whatever its byte counts say",
+				state.subject(), read.source.Name, seen.State),
+			nil, evidence)
+		return replica
+	}
 	if seen.ReplayBehindBytes == nil {
 		replica.unknown = true
 		return replica
@@ -1683,6 +1792,79 @@ func (e *readinessEval) dataCoveringSources(member readinessMember, sources []re
 	return covering
 }
 
+// usableForMember is the copies of a source that are evidence of recovering
+// this member in particular.
+//
+// A copy states what it would restore. Where it states nothing the declaration
+// stands, exactly as an absent result word stands: pgBackRest sets no covers on
+// any copy, so an empty set is the normal case and must change nothing. Where it
+// states a set that does not reach the member's data, the tool is contradicting
+// the declaration, and the tool is the one that did the copying.
+//
+// It is filtered here rather than judged as a second coverage verdict, so the
+// existing rules compose: a source whose every copy restores somewhere else
+// yields this member no recovery point, and freshness.no-usable-copy reaches
+// not-recoverable on its own. Coverage keeps reading declarations and
+// usability keeps reading evidence.
+func (e *readinessEval) usableForMember(source readinessSource, member readinessMember) []ProtectionCopy {
+	if len(member.dataPaths) == 0 {
+		return source.usable
+	}
+	kept := []ProtectionCopy{}
+	for _, copied := range source.usable {
+		if len(copied.Covers.Paths) == 0 && copied.Covers.Database == "" {
+			kept = append(kept, copied)
+			continue
+		}
+		if copyCoversMember(copied, member) {
+			kept = append(kept, copied)
+			continue
+		}
+		e.add("copy.covers-elsewhere", e.copySubject(source, copied),
+			fmt.Sprintf("copy %s of %s states that it restores %s, which does not include %s, the data %s is declared to protect",
+				copied.ID, source.source.Name, coversWords(copied.Covers),
+				strings.Join(member.dataPaths, ", "), source.source.Name),
+			nil, append([]ReadinessEvidence{{
+				Kind: EvidenceCopy, NodeID: source.nodeID, Name: copied.ID,
+				Source: copied.Repository, ObservedAt: copied.FinishedAt,
+				Detail: "this copy states it restores " + coversWords(copied.Covers),
+			}}, member.evidence()...))
+	}
+	return kept
+}
+
+// copyCoversMember is whether what a copy states it restores reaches this
+// member's data. A copy covering a directory covers what is in it, as a
+// declared path does.
+func copyCoversMember(copied ProtectionCopy, member readinessMember) bool {
+	for _, path := range member.dataPaths {
+		for _, covered := range copied.Covers.Paths {
+			if covered == "" {
+				continue
+			}
+			if path == covered || strings.HasPrefix(path, strings.TrimSuffix(covered, "/")+"/") {
+				return true
+			}
+		}
+	}
+	// A copy that names a database and no path is read as the declaration is:
+	// this product cannot tell which database a service runs, only which
+	// program, so a stated database is not evidence against the declaration.
+	return copied.Covers.Database != "" && member.service.Database != ""
+}
+
+func coversWords(covers ProtectionCovers) string {
+	switch {
+	case len(covers.Paths) > 0 && covers.Database != "":
+		return strings.Join(covers.Paths, ", ") + " and the database " + covers.Database
+	case len(covers.Paths) > 0:
+		return strings.Join(covers.Paths, ", ")
+	case covers.Database != "":
+		return "the database " + covers.Database
+	}
+	return "nothing in particular"
+}
+
 func (e *readinessEval) sourceCoversData(source ProtectionSource, member readinessMember) bool {
 	for _, path := range member.dataPaths {
 		if sourceCoversPath(source, path) {
@@ -1714,9 +1896,16 @@ func sourceCoversPath(source ProtectionSource, path string) bool {
 // match is by engine, which is as far as the evidence goes: a pgBackRest stanza
 // and a PostgreSQL standby protect PostgreSQL and nothing else, while restic, a
 // result file and a tool outside this product protect whatever they were
-// pointed at. A source that names a database the member does not run reads as
-// covered here, and whether it really holds that member's data is answered by
-// the copies' own covers rather than by this.
+// pointed at.
+//
+// So a source that names a database the member does not run reads as covered
+// here, and nothing anywhere closes that gap. The copies' own covers narrow it
+// by path only (see usableForMember): a copy that states it restores paths
+// elsewhere stops being evidence for this member, but a copy that states a
+// database name is read as the declaration is, for the same reason this
+// function is. Whether the ledger a stanza backs up is the ledger this service
+// runs is not a question the evidence can answer, and docs/dr-readiness.md says
+// so rather than leaving a reader to assume it was checked.
 func sourceCoversDatabase(source ProtectionSource, service NodeService) bool {
 	if source.Database == "" || service.Database == "" {
 		return false
@@ -1907,7 +2096,7 @@ func (e *readinessEval) recoveryPoint(member readinessMember, covering []readine
 	event RecoveryEvent) (time.Time, []ReadinessEvidence, bool) {
 	newest, evidence, found := time.Time{}, []ReadinessEvidence{}, false
 	for _, source := range covering {
-		for _, copied := range source.usable {
+		for _, copied := range e.usableForMember(source, member) {
 			if copied.FinishedAt == nil {
 				continue
 			}
@@ -2008,7 +2197,7 @@ func (e *readinessEval) judgeArchiving(member readinessMember, covering []readin
 	// that copy is the only point to go back to and nothing proves otherwise.
 	// Where a source was declared and could not be read, the evidence rules
 	// have already said so and nothing is concluded here.
-	if e.coverIncomplete(covering) || !e.anyUsableCopy(covering) {
+	if e.coverIncomplete(covering) || !e.anyUsableCopy(member, covering) {
 		return
 	}
 	e.add("freshness.no-point-in-time", member.subject(),
@@ -2041,9 +2230,9 @@ func (e *readinessEval) archiveOf(covering []readinessSource) (ProtectionArchive
 	return ProtectionArchive{}, "", "", false
 }
 
-func (e *readinessEval) anyUsableCopy(covering []readinessSource) bool {
+func (e *readinessEval) anyUsableCopy(member readinessMember, covering []readinessSource) bool {
 	for _, source := range covering {
-		if len(source.usable) > 0 {
+		if len(e.usableForMember(source, member)) > 0 {
 			return true
 		}
 	}
@@ -2130,28 +2319,57 @@ func (e *readinessEval) judgeSourceIntegrity(source readinessSource) {
 		Kind: EvidenceReport, NodeID: source.nodeID, Name: source.backup.Name,
 		Source: source.backup.Source, ObservedAt: timePointer(source.backup.ObservedAt),
 	}}
-	verified := false
+	// Never verified and verified too long ago are different news with
+	// different next steps, so they are never the same finding.
+	verified, newestPass := false, time.Time{}
 	for _, copied := range copies {
-		if copied.Verification != nil && copied.Verification.Result == "passed" {
-			verified = true
+		if copied.Verification == nil || copied.Verification.Result != "passed" {
+			continue
+		}
+		verified = true
+		if at := copied.Verification.At; at != nil && at.After(newestPass) {
+			newestPass = *at
 		}
 	}
-	if !verified {
+	switch {
+	case !verified:
 		e.add("integrity.none-verified", source.subject(),
 			fmt.Sprintf("no copy of %s carries a verification that passed, so it is not known to restore",
 				source.source.Name),
 			nil, evidence)
+	case newestPass.IsZero():
+		// Something passed and nothing says when. A verification with no date
+		// cannot be shown to be inside any period, so it is not read as one
+		// that is.
+		e.add("integrity.verification-stale", source.subject(),
+			fmt.Sprintf("a copy of %s was read back and nothing records when, so nothing shows it was inside the year a copy may go unverified",
+				source.source.Name),
+			nil, evidence)
+	case e.in.Now.Sub(newestPass) > ReadinessVerificationMaxAge:
+		days := int64(e.in.Now.Sub(newestPass) / (24 * time.Hour))
+		e.add("integrity.verification-stale", source.subject(),
+			fmt.Sprintf("the newest copy of %s that was read back was read back %d days ago, over the year a copy may go unverified",
+				source.source.Name, days),
+			map[string]int64{"ageDays": days, "limitDays": int64(ReadinessVerificationMaxAge / (24 * time.Hour))},
+			evidence)
 	}
-	// Only a word the tool meant as a failure. A word this product does not
-	// recognise is reported as exactly that, by copy.result-unrecognised, and
-	// saying "the newest copy failed" of a tool that wrote "complete" would be
-	// a false sentence with a next step that sends somebody to look at a
-	// backup that worked.
+	// A word the tool meant as a failure, or an error on its own error
+	// channel. pgBackRest never writes a result word at all, so keying this on
+	// the word alone left "the newest copy of this source went wrong" silently
+	// unavailable for the flagship tool of the database this product is built
+	// around, which is the sentence an operator scanning a list actually
+	// reads.
+	//
+	// A word this product does not recognise is still not a failure here. It
+	// is reported as exactly what it is by copy.result-unrecognised, and
+	// saying "the newest copy went wrong" of a tool that wrote "complete"
+	// would be a false sentence with a next step that sends somebody to look
+	// at a backup that worked.
 	newest, found := newestCopy(copies)
-	if found && readCopyResult(newest.Result) == copyResultFailed {
+	if found && (readCopyResult(newest.Result) == copyResultFailed || newest.Error != "") {
 		e.add("integrity.latest-failed", source.subject(),
-			fmt.Sprintf("the newest copy of %s, %s, is recorded as %q, whatever the older ones did",
-				source.source.Name, newest.ID, newest.Result),
+			fmt.Sprintf("the newest copy of %s, %s, went wrong%s, whatever the older ones did",
+				source.source.Name, newest.ID, latestFailureWords(newest)),
 			nil, []ReadinessEvidence{{
 				Kind: EvidenceCopy, NodeID: source.nodeID, Name: newest.ID,
 				Source: newest.Repository, ObservedAt: newest.FinishedAt, Detail: newest.Error,
@@ -2257,7 +2475,7 @@ func (e *readinessEval) judgeOffServer(member readinessMember, covering []readin
 		if source.nodeID != "" && source.nodeID != ownNode {
 			return
 		}
-		for _, copied := range source.usable {
+		for _, copied := range e.usableForMember(source, member) {
 			if copied.Location.Site != "" && ownSite != "" && copied.Location.Site != ownSite {
 				return
 			}
@@ -2280,7 +2498,7 @@ func (e *readinessEval) judgeOffSite(member readinessMember, covering []readines
 			source.replica.siteID != "" && ownSite != "" && source.replica.siteID != ownSite {
 			return
 		}
-		for _, copied := range source.usable {
+		for _, copied := range e.usableForMember(source, member) {
 			if copied.Location.Site == "" {
 				continue
 			}
@@ -2306,7 +2524,7 @@ func (e *readinessEval) judgeOffSite(member readinessMember, covering []readines
 func (e *readinessEval) locationEvidence(member readinessMember, covering []readinessSource) []ReadinessEvidence {
 	evidence := []ReadinessEvidence{}
 	for _, source := range covering {
-		for _, copied := range source.usable {
+		for _, copied := range e.usableForMember(source, member) {
 			evidence = append(evidence, ReadinessEvidence{
 				Kind: EvidenceCopy, NodeID: source.nodeID, Name: copied.ID,
 				Source: copied.Repository, ObservedAt: copied.FinishedAt,

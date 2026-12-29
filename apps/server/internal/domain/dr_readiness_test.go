@@ -1397,6 +1397,238 @@ func TestReadinessAStandbyWithReplayPausedIsNotCurrent(t *testing.T) {
 	}
 }
 
+// A copy states what it would restore. Where what it states does not reach the
+// data its source is declared to protect, the tool is contradicting the
+// declaration, and the tool is the one that did the copying.
+func TestReadinessACopyThatStatesItRestoresSomewhereElseIsNotEvidenceHere(t *testing.T) {
+	in := readinessWithCopyResult("succeeded")
+	backup := in.Evidence[readyBackup].Report
+	backup.Report.Backups[0].Copies[0].Covers = ProtectionCovers{Paths: []string{"/srv/other"}}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "copy.covers-elsewhere")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a copy that restores somewhere else is %q, want needs-work on the finding", finding.Verdict)
+	}
+	if !strings.Contains(finding.Reason, "/srv/other") || !strings.Contains(finding.Reason, readyDataPath) {
+		t.Fatalf("the reason does not say what the copy restores and what it should: %q", finding.Reason)
+	}
+	// The composition, not the finding, is what makes it not-recoverable: the
+	// source yields this member no recovery point at all.
+	if !readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+		t.Fatalf("a copy of somewhere else was still counted as this member's recovery point:\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+	if readinessEventOf(t, result, EventDataDamage).Verdict != ReadinessNotRecoverable {
+		t.Fatal("a group whose only copy restores somewhere else is recoverable from a deletion")
+	}
+	// Nor does it place the data: a copy of somewhere else is not this
+	// member's cover wherever it is kept.
+	if readinessItemOf(t, result, EventSiteDisaster, ItemLocation).Verdict == ReadinessReady {
+		t.Fatal("a copy of somewhere else was counted as this member's off-site cover")
+	}
+
+	// pgBackRest sets no covers on any copy, so an empty set states nothing
+	// and must change nothing. This is the normal case, not a corner.
+	if readinessHas(EvaluateReadiness(healthyReadiness()), EventServerFailure, "copy.covers-elsewhere") {
+		t.Fatal("a copy that states nothing about what it restores was read as restoring somewhere else")
+	}
+	// And a copy covering a directory covers what is in it.
+	under := readinessWithCopyResult("succeeded")
+	under.Evidence[readyBackup].Report.Report.Backups[0].Copies[0].Covers =
+		ProtectionCovers{Paths: []string{"/var/lib/postgresql"}}
+	if readinessHas(EvaluateReadiness(under), EventServerFailure, "copy.covers-elsewhere") {
+		t.Fatal("a copy stating a directory above the data was read as restoring somewhere else")
+	}
+}
+
+// RA-SS-R8 is the only reference this engine cites that quantifies anything at
+// all, and what it quantifies is this: validate at least once a year. A copy
+// that restored three years ago is not evidence that today's copy restores.
+func TestReadinessAVerificationOlderThanAYearIsNotEvidenceTheSourceRestores(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Copies[0].Verification = &ProtectionVerification{
+		Result: "passed", At: timeOf(in.Now.Add(-400 * 24 * time.Hour)),
+	}
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "integrity.verification-stale")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a verification from over a year ago is %q, want needs-work", finding.Verdict)
+	}
+	if finding.Figures["ageDays"] != 400 || finding.Figures["limitDays"] != 365 {
+		t.Fatalf("the finding carries %v, want 400 days against a limit of 365", finding.Figures)
+	}
+	// Never verified and verified too long ago are different news with
+	// different next steps, so they are never the same finding.
+	if readinessHas(result, EventServerFailure, "integrity.none-verified") {
+		t.Fatal("a source that was verified was also reported as never verified")
+	}
+	cited := false
+	for _, basis := range finding.Basis {
+		if basis.Article == "RA-SS-R8" {
+			cited = true
+		}
+	}
+	if !cited {
+		t.Fatalf("the one reference that names a period is not cited for the period: %+v", finding.Basis)
+	}
+
+	// A verification inside the year is evidence, and the healthy group's is.
+	if readinessHas(EvaluateReadiness(healthyReadiness()), EventServerFailure, "integrity.verification-stale") {
+		t.Fatal("a verification from a quarter of an hour ago was called stale")
+	}
+	// A verification with no date cannot be shown to be inside any period.
+	undated := healthyReadiness()
+	backup = readyBackupReport(undated.Now)
+	backup.Report.Backups[0].Copies[0].Verification = &ProtectionVerification{Result: "passed"}
+	undated.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	if !readinessHas(EvaluateReadiness(undated), EventServerFailure, "integrity.verification-stale") {
+		t.Fatal("a verification that records no date was read as one inside the year")
+	}
+}
+
+// The operator declares how often a backup should write a result, the agent
+// measures the file against that window, and this is that measurement being
+// read. It is their own expectation being missed, not this product's.
+func TestReadinessAResultFileOutsideItsOwnWindowSaysTheBackupStoppedRunning(t *testing.T) {
+	in := healthyReadiness()
+	backup := readyBackupReport(in.Now)
+	backup.Report.Backups[0].Tool = "result-file"
+	backup.Report.Backups[0].File = &ProtectionFile{
+		State: "stale", Version: 1,
+		WrittenAt:  timeOf(in.Now.Add(-50 * time.Hour)),
+		AgeSeconds: millisOf(50 * 3600), MaxAgeSeconds: 93600,
+	}
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "freshness.result-file-stale")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a result file outside its own window is %q, want needs-work", finding.Verdict)
+	}
+	if finding.Figures["limitMinutes"] != 1560 {
+		t.Fatalf("the finding carries %v, want the window the node declared", finding.Figures)
+	}
+
+	// It is a different claim from the recovery point objective and stands
+	// whether that objective is loose, tight or unset.
+	for _, rpo := range []*int{nil, minutes(10080)} {
+		loose := healthyReadiness()
+		loose.Group.RPOMinutes = rpo
+		report := readyBackupReport(loose.Now)
+		report.Report.Backups[0].Tool = "result-file"
+		report.Report.Backups[0].File = &ProtectionFile{State: "stale", Version: 1, MaxAgeSeconds: 93600}
+		loose.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+		if !readinessHas(EvaluateReadiness(loose), EventServerFailure, "freshness.result-file-stale") {
+			t.Fatal("a stale result file was suppressed by the group's recovery point objective")
+		}
+	}
+	// A file inside its window says nothing.
+	current := healthyReadiness()
+	report := readyBackupReport(current.Now)
+	report.Report.Backups[0].File = &ProtectionFile{State: "current", Version: 1, MaxAgeSeconds: 93600}
+	current.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
+	if readinessHas(EvaluateReadiness(current), EventServerFailure, "freshness.result-file-stale") {
+		t.Fatal("a result file inside its declared window was reported as stale")
+	}
+}
+
+// Being in pg_stat_replication is being connected and is not being caught up.
+// A standby in startup or catchup can report nothing behind while holding none
+// of the recent data, which is the byte count lying exactly as a cut-off
+// standby's does.
+func TestReadinessAStandbyThePrimarySaysIsNotStreamingIsNotCurrent(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources[2].NodeID = readyPrimary
+	primary := readyPrimaryReport(in.Now)
+	primary.Report.Databases[0].Cluster.Primary.Standbys[0].State = "catchup"
+	primary.Report.Databases[0].Cluster.Primary.Standbys[0].ReplayBehindBytes = bytesOf(0)
+	in.Evidence[readyPrimary] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: primary}
+	standby := readyBackupReport(in.Now)
+	standby.Report.Databases = nil
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: standby}
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "replica.catching-up")
+	if finding.Verdict != ReadinessNeedsWork {
+		t.Fatalf("a standby that is not streaming is %q, want needs-work", finding.Verdict)
+	}
+	if !strings.Contains(finding.Reason, "catchup") {
+		t.Fatalf("the reason does not name the state the primary reported: %q", finding.Reason)
+	}
+	// Data damage is not judged on a replica at all, as for every replica rule.
+	if readinessHas(result, EventDataDamage, "replica.catching-up") {
+		t.Fatal("data damage was judged on a replica")
+	}
+	// A streaming standby is not this finding.
+	streaming := healthyReadiness()
+	streaming.Group.Sources[2].NodeID = readyPrimary
+	quiet := readyBackupReport(streaming.Now)
+	quiet.Report.Databases = nil
+	streaming.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: quiet}
+	if readinessHas(EvaluateReadiness(streaming), EventServerFailure, "replica.catching-up") {
+		t.Fatal("a standby the primary reports as streaming was called not caught up")
+	}
+}
+
+// pgBackRest never writes a result word, so keying the source-level sentence on
+// the word alone left it silently unavailable for the flagship tool of the
+// database this product is built around.
+func TestReadinessTheNewestCopyGoingWrongIsReportedOnEitherChannel(t *testing.T) {
+	for _, channel := range []struct {
+		name   string
+		result string
+		fault  string
+	}{
+		{"the tool's result word", "failed", ""},
+		{"the tool's error channel", "", "pgbackrest recorded an error in this backup"},
+	} {
+		in := healthyReadiness()
+		backup := readyBackupReport(in.Now)
+		first := backup.Report.Backups[0].Copies[0]
+		newest := first
+		newest.ID = "20261229-113000F"
+		newest.FinishedAt = timeOf(in.Now.Add(-10 * time.Minute))
+		newest.Result = channel.result
+		newest.Error = channel.fault
+		backup.Report.Backups[0].Copies = []ProtectionCopy{first, newest}
+		in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+		if !readinessHas(EvaluateReadiness(in), EventServerFailure, "integrity.latest-failed") {
+			t.Fatalf("a newest copy that went wrong on %s was not reported at the source", channel.name)
+		}
+	}
+	// And a word this product does not recognise is still not a failure here.
+	odd := healthyReadiness()
+	backup := readyBackupReport(odd.Now)
+	backup.Report.Backups[0].Copies[0].Result = "complete"
+	odd.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+	if readinessHas(EvaluateReadiness(odd), EventServerFailure, "integrity.latest-failed") {
+		t.Fatal("a copy whose result word is merely unrecognised was reported as one that went wrong")
+	}
+}
+
+// The label-before-the-underscore convention is pgBackRest's alone. restic
+// reports every snapshot as "snapshot" and a result file's type is the
+// operator's own word, so neither can be read with pgBackRest's label parsing.
+func TestReadinessOnlyPgBackRestCopiesAreReadForAMissingBase(t *testing.T) {
+	in := healthyReadiness()
+	in.Group.Sources = in.Group.Sources[:2]
+	backup := readyBackupReport(in.Now)
+	backup.Report.Databases = nil
+	backup.Report.Backups[0].Tool = "result-file"
+	backup.Report.Backups[0].Copies[0].Type = "incr"
+	backup.Report.Backups[0].Copies[0].ID = "nightly-incremental"
+	in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: backup}
+
+	if readinessHas(EvaluateReadiness(in), EventServerFailure, "copy.base-missing") {
+		t.Fatal("a result file whose own word for its type is \"incr\" had pgBackRest's label parsing applied to it")
+	}
+}
+
 // The server half of protectionCopyResults in docs/contracts/agent-server.json.
 // The lists are a reading of an open vocabulary rather than the vocabulary
 // itself, and they live in the contract because the script that writes a result
@@ -2068,6 +2300,42 @@ func readinessMutations(healthy ReadinessInput) []readinessMutation {
 	add("fail the copy", func(in *ReadinessInput) {
 		withBackup(in, func(report *StoredProtectionReport) {
 			report.Report.Backups[0].Copies[0].Result = "failed"
+		})
+	})
+	add("state that the copy restores somewhere else", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Covers = ProtectionCovers{Paths: []string{"/srv/other"}}
+		})
+	})
+	add("age the verification past a year", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Verification = &ProtectionVerification{
+				Result: "passed", At: timeOf(in.Now.Add(-400 * 24 * time.Hour)),
+			}
+		})
+	})
+	add("take the date off the verification", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].Copies[0].Verification = &ProtectionVerification{Result: "passed"}
+		})
+	})
+	add("let the result file go stale", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			report.Report.Backups[0].File = &ProtectionFile{
+				State: "stale", Version: 1, MaxAgeSeconds: 93600,
+				AgeSeconds: millisOf(50 * 3600),
+			}
+		})
+	})
+	add("report the standby as still catching up", func(in *ReadinessInput) {
+		withPrimary(in, func(report *StoredProtectionReport) {
+			report.Report.Databases[0].Cluster.Primary.Standbys[0].State = "catchup"
+		})
+	})
+	add("record an error against the newest copy only", func(in *ReadinessInput) {
+		withBackup(in, func(report *StoredProtectionReport) {
+			copies := report.Report.Backups[0].Copies
+			copies[len(copies)-1].Error = "pgbackrest recorded an error in this backup"
 		})
 	})
 	add("undate the copy", func(in *ReadinessInput) {
