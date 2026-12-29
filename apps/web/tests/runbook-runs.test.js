@@ -15,8 +15,12 @@ import {
   STEP_STATUS_TEXT,
   STEP_STATUS_TONES,
   WAITING_FOR_READING_TEXT,
+  CUSTOMER_DATA_RULE,
+  CUSTOMER_DATA_RULE_KOREAN,
   approveRunConfirm,
   currentStepIndex,
+  customerDataBasisFact,
+  procedureStartsADrill,
   observeRunConfirm,
   requestRunFields,
   runPastDeadline,
@@ -772,4 +776,46 @@ test("a run the server says is out of time is read again, not dead-ended", async
     stepRunObservation("run-1", "the unit was already back up", "continue"),
     /cannot observe it/,
   );
+});
+
+// 전자금융감독규정 제13조제1항제8호 forbids using customer information in a test;
+// 제13조제1항제7호 of the same article obliges the institution to verify its
+// backups, which is what a restore drill does. Which of the two a drill is, is
+// that institution's reading of the rule and its regulator's. This console asks
+// the question and keeps the answer; it does not answer it, and it does not
+// read what was written.
+test("a procedure that restores customer data asks on what basis, and says why", () => {
+  const drill = {
+    id: "drill",
+    steps: [{ name: "approve", kind: "approval" }, { name: "restore", operation: "drill.start" }],
+  };
+  const restart = { id: "restart", steps: [{ name: "restart", operation: "service.restart" }] };
+  assert.equal(procedureStartsADrill(drill), true);
+  assert.equal(procedureStartsADrill(restart), false);
+  assert.equal(procedureStartsADrill(undefined), false);
+
+  // The block is in the form for a drill and hidden for anything else, so the
+  // one listener the dialog wires can show it without rebuilding the form.
+  const asked = requestRunFields([drill], [{ id: "node-1", name: "node-1" }]);
+  assert.match(asked, /id="run-customer-data"/);
+  assert.doesNotMatch(asked, /id="run-customer-data" hidden/);
+  assert.match(asked, /id="run-customer-data-basis"/);
+  const notAsked = requestRunFields([restart], [{ id: "node-1", name: "node-1" }]);
+  assert.match(notAsked, /id="run-customer-data" hidden/);
+
+  // The rule is in the form itself, in both languages, rather than behind a
+  // link: the point of asking is that it is read.
+  for (const phrase of ["제13조제1항제8호", "제13조제1항제7호", "KloudView does not decide it"]) {
+    assert.ok(CUSTOMER_DATA_RULE.includes(phrase), `the rule does not say ${phrase}`);
+  }
+  for (const phrase of ["제13조제1항제8호", "제13조제1항제7호", "KloudView는 판단하지 않습니다"]) {
+    assert.ok(CUSTOMER_DATA_RULE_KOREAN.includes(phrase), `the Korean rule does not say ${phrase}`);
+  }
+  assert.ok(asked.includes("KloudView does not decide it"));
+
+  // What somebody wrote is shown as given, escaped, and marked as nobody's
+  // word from the dictionary.
+  const shown = customerDataBasisFact({ customerDataBasis: "<board minute>" });
+  assert.match(shown, /&lt;board minute&gt;/);
+  assert.equal(customerDataBasisFact({}), "");
 });

@@ -3,7 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
+import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, procedureStartsADrill, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -4539,11 +4539,24 @@ function readinessDrillTable(groupID) {
       const point = drill.pointAt
         ? `<div class="muted"><span>Restored up to</span> <span class="mono">${formatDateTime(drill.pointAt)}</span></div>`
         : `<div class="muted"><span>The restored database put no time against the point it reached</span></div>`;
+      // Whether a copy of real customer data could be restored at all is a
+      // question this product asks and does not answer: see the server's
+      // dr_drill_customer_data.go. What it shows here is the answer the person
+      // who asked for the drill gave, in their words -- and, where the group's
+      // profile asks for one and the record carries none, that it is missing.
+      // A record with neither line is a group the rule does not speak to.
+      const basis = drill.customerDataBasis
+        ? `<div class="muted wrap-any"><span>Basis for restoring customer data (제13조제1항제8호)</span> <span data-i18n-skip>${escapeHTML(
+            drill.customerDataBasis,
+          )}</span></div>`
+        : drill.customerDataBasisRequired
+          ? `<div class="critical wrap-any"><span>No basis for restoring customer data was recorded (제13조제1항제8호)</span></div>`
+          : "";
       return `<tr><td class="row-head"><span class="mono" data-i18n-skip>${escapeHTML(
         drill.drill || "",
       )}</span><div class="muted"><span class="mono" data-i18n-skip>${escapeHTML(drill.tool || "")}</span> <span class="mono" data-i18n-skip>${escapeHTML(
         drill.copy || "",
-      )}</span></div></td><td>${
+      )}</span></div>${basis}</td><td>${
         passed ? `<span class="status-pill ok">Passed</span>` : `<span class="status-pill bad">Failed</span>`
       }${
         drill.reason ? `<div class="muted wrap-any" data-i18n-skip>${escapeHTML(drill.reason)}</div>` : ""
@@ -8607,10 +8620,15 @@ async function action(a, el) {
       false,
       async () => {
         const chosen = [...$("#run-targets").selectedOptions].map((option) => option.value);
+        const basis = $("#run-customer-data-basis")?.value || "";
         const body = JSON.stringify({
           runbookId: $("#run-runbook").value,
           targetIds: chosen,
           ...(dry ? {} : { reason: $("#run-reason").value }),
+          // Sent on the dry run too: the dry run is where the rule is read and
+          // the answer tried, and a plan that refused a basis the operator had
+          // already given would be answering a question nobody asked.
+          ...(basis ? { customerDataBasis: basis } : {}),
         });
         if (dry) {
           const plan = await api("/api/v1/runbook-runs/plan", { method: "POST", body });
@@ -8626,6 +8644,16 @@ async function action(a, el) {
         if (run?.id) openRunbookRun(run.id);
       },
     );
+    // The customer-data question belongs to the procedure, not to the dialog:
+    // a drill asks it and a service restart does not, so it follows the choice
+    // rather than sitting there for everything.
+    const runbookSelect = $("#run-runbook");
+    if (runbookSelect) {
+      runbookSelect.onchange = () => {
+        const chosen = state.liveRunbooks.find((item) => item.id === runbookSelect.value);
+        $("#run-customer-data").hidden = !procedureStartsADrill(chosen);
+      };
+    }
   } else if (a === "stop-runbook-run") {
     const id = el.dataset.runId;
     modal("Stop this run", stopRunConfirm(runbookRunOf(id)), "Stop this run", true, async () => {

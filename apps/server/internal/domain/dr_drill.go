@@ -74,6 +74,20 @@ type DrillRecord struct {
 	ApprovedBy  string `json:"approvedBy,omitempty"`
 	RunID       string `json:"runId,omitempty"`
 	StepID      string `json:"stepId,omitempty"`
+	// CustomerDataBasisRequired is whether this group's profile asks for one
+	// at all, decided by the server from the group's own profile as
+	// OnRecoverySite is. Without it a record with no basis would read the same
+	// whether none was asked for or none was given, and those are different
+	// answers: the first is a group the rule does not speak to, the second is a
+	// drill an auditor has to ask about.
+	CustomerDataBasisRequired bool `json:"customerDataBasisRequired,omitempty"`
+	// CustomerDataBasis is what the person who asked for this drill recorded
+	// about why a copy of real customer data may be restored, where the group
+	// follows a profile whose rules speak about customer information in a
+	// test. The server takes it off the run and the host never sees it: a host
+	// that could set it would be writing its own permission. Empty where none
+	// was asked for, and empty on a drill that did not come from a run.
+	CustomerDataBasis string `json:"customerDataBasis,omitempty"`
 
 	StartedAt  time.Time  `json:"startedAt"`
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`

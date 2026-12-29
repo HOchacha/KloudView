@@ -1451,6 +1451,24 @@ the route that cannot keep them.
 | `GET /api/v1/runbook-runs/{id}/record` | `runbook-runs:read` | One recovery as a manager or auditor reads it, as JSON or CSV |
 | `GET /api/v1/resources/{id}/service-recovery?service=` | `services:read` | What is wrong with one service and which procedure fits. Starts nothing |
 
+`POST /api/v1/runbook-runs` takes `{"runbookId", "targetIds", "reason"}`, and
+`"customerDataBasis"` where the procedure starts a restore drill on a protection group
+that pinned the **finance** profile. A drill restores real customer data onto a host;
+전자금융감독규정 제13조제1항제8호 forbids using customer information in a test and
+제13조제1항제7호 obliges the institution to verify its backups. Which of the two a drill
+is, is that institution's reading of the rule and its regulator's, and this product does
+not decide it: the run is refused with `409 run_refused` and a `drill_customer_data`
+refusal **carrying the rule itself** until the person asking records, in their own words,
+on what basis the drill is allowed. `POST /api/v1/runbook-runs/plan` runs the same check,
+so the rule is readable before anything is asked for, and takes the same field so a plan
+can be read with the answer in place. What is recorded is kept word for word on the run
+(`customerDataBasis`), in its timeline, in the audit entry for the request, and on the
+drill record the host reports afterwards — where the server also records whether one was
+asked for at all (`customerDataBasisRequired`), so a record with no basis on a group the
+rule does not speak to reads differently from one on a group it does. At most
+1000 characters. **Nothing in this product reads it:** a product that graded the answer
+would be deciding the question it has just said is not its to decide.
+
 Four permissions, because editing a procedure, asking for it to run, approving it and
 stopping it are four decisions about one person's authority. Recording what was found on a
 host the engine lost track of carries the approve grant rather than a fifth: it is the same

@@ -931,6 +931,13 @@ type RunbookRun struct {
 	Subject     *RunSubject `json:"subject,omitempty"`
 	RequestedBy string      `json:"requestedBy"`
 	Reason      string      `json:"reason"`
+	// CustomerDataBasis is what the person asking recorded about why this
+	// procedure may restore a copy of real customer data onto a host, where
+	// the group it is about follows a profile that speaks about customer
+	// information in a test. It is kept verbatim and never read: see
+	// dr_drill_customer_data.go for why this product does not decide the
+	// question it asks.
+	CustomerDataBasis string `json:"customerDataBasis,omitempty"`
 	// StoppedBy and StopReason record who pressed stop, and what was left
 	// behind, which is what the screen shows afterwards.
 	StoppedBy  string     `json:"stoppedBy,omitempty"`

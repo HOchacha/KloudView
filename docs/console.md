@@ -52,7 +52,11 @@ what that answer proves and what it does not, and — on its own, never folded i
 result — what the drill left behind. An operator deciding whether a restore meets a
 target reads the numbers, not a pill. A group whose drills have not been read yet, one
 whose records could not be read, and one with no drill recorded say three different
-things, because only the third is evidence about the backups. Then each event with its
+things, because only the third is evidence about the backups. Each drill also carries
+what the person who asked for it recorded about restoring a copy of real customer data,
+in their own words, where the group's profile asks for one; where it asks and the record
+carries none, the row says that in red, and where the rule does not speak to the group
+there is no line at all. Then each event with its
 verdict, under it each item — what is covered, how recent,
 whether the copy is sound, where the copy is, restore test — with its own verdict, and
 under each item every finding that fired. A finding carries the reason with its figures,
@@ -339,6 +343,19 @@ showing a dash that could be read as zero.
 it would do on failure, and anything that would be refused — under the heading *Nothing
 has been started*. It is the way to read a procedure against a real fleet without touching
 it.
+
+**Asking for a run that restores customer data.** When the procedure chosen starts a
+restore drill, the request form carries a **customer data** block: 전자금융감독규정
+제13조제1항제8호 in plain words, in English and in Korean, what it forbids, what it allows,
+what a restore drill actually does, the 제13조제1항제7호 obligation beside it, and the
+sentence saying that whether a drill is a test under 제8호 is for the institution and its
+regulator to decide and KloudView does not decide it. Under that, a box for the person
+asking to record, in their own words, on what basis the drill is allowed. The block
+follows the procedure chosen — a service restart does not ask — and the server refuses a
+drill on a group that pinned the finance profile until something is recorded. What is
+written is sent with the dry run as well, so the plan can be read with the answer in
+place, and is kept word for word on the run, in the audit entry and on the drill record.
+Nothing in the console reads it.
 
 **Task history** — every operation run through an agent, filterable by status from
 the KPI tiles and by task, target, requester, or reason.

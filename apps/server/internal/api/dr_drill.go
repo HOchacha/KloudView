@@ -100,6 +100,19 @@ func (s *Server) ingestDrill(w http.ResponseWriter, r *http.Request) {
 	// does not know what it is a recovery site for, and a host that decided it
 	// for itself could claim a drill proved something it did not.
 	record.OnRecoverySite = group.RecoverySiteID != "" && record.SiteID == group.RecoverySiteID
+	// And so is what the person who asked for it recorded about restoring a
+	// copy of real customer data. It comes off the run this drill names, never
+	// off the request: the host was never told it, and a host that could set
+	// it would be writing its own permission. A drill that names no run -- one
+	// an operator started on the host itself -- carries none, and the console
+	// says so rather than leaving the field looking answered.
+	record.CustomerDataBasisRequired = domain.DrillCustomerDataBasisRequired(group.ProfileID)
+	record.CustomerDataBasis = ""
+	if record.RunID != "" && s.runs != nil {
+		if run, found, err := s.runs.Run(r.Context(), record.RunID); err == nil && found {
+			record.CustomerDataBasis = run.CustomerDataBasis
+		}
+	}
 	record.ReceivedAt = time.Now().UTC().Truncate(time.Microsecond)
 	if record.ID == "" {
 		record.ID = fmt.Sprintf("drill-%s-%s-%d", record.NodeID, record.Drill, record.StartedAt.UnixNano())

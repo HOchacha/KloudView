@@ -64,6 +64,52 @@ The reason is this product's own rule and is stated as one: a copy nobody has re
 
 **The group's own site matters.** A drill that only ever ran beside the primary proves the copies can be read *there*. `restore-test.primary-site-only` fires on the site-disaster event alone, because that is the event where reading them at the other site is the question.
 
+**Customer information in a test, and the question this product does not answer.**
+A restore drill restores real customer data onto a host. 전자금융감독규정
+제13조제1항제8호 forbids using 이용자 정보 in a test, allowing it only for a
+corporate customer who has consented as the 금융감독원장 prescribes, or where the
+use is unavoidable and the information is **converted** before use and deleted
+the moment the test ends. A drill converts nothing — a converted copy would not
+prove the backup restores — and it deletes what it restored when it finishes,
+and proves it did. 제13조제1항제7호 of the same article obliges the institution to
+verify its important backup data periodically, which is exactly what a drill
+does, and is why `restore-test.not-recorded` cites it.
+
+Whether a restore drill is a test under 제8호, or the verification 제7호 obliges,
+or both, is a reading of the rule that binds the customer. **KloudView does not
+decide it, and nothing in this product grades the answer.** What it does is make
+sure the question reaches the right person before the data reaches the host:
+
+- A run that would start a drill on a group that pinned the **finance** profile
+  is **refused** until the person asking records, in their own words, on what
+  basis the drill is allowed. The refusal carries the rule itself — both
+  articles, both exceptions, and the sentence saying this product does not
+  decide between them — because an operator told only that a field is required
+  goes looking for the rule, and the point of asking is that they read it first.
+- The **dry run** calls the same check, so the rule and the question are on the
+  screen before anybody asks for the drill at all. The console shows the rule in
+  English and in Korean, written out rather than linked.
+- What was recorded is kept **verbatim** on the run, in the run's timeline, in
+  the audit entry for the request, and on the drill record the host reports
+  afterwards. The server takes it off the run and never off the host's report: a
+  host that could set it would be writing its own permission.
+- A group on any other profile is **not asked**. 전자금융감독규정 binds the
+  institutions it names and nobody else, which is the rule every other citation
+  in this product follows. The drill record says which case it was
+  (`customerDataBasisRequired`), so a record with no basis on a group that was
+  never asked reads differently from one on a group that was — the console says
+  the second in words, in red.
+- A drill about a group this server does not hold is **refused**. If nothing
+  here can say which rules a group is held to, the answer is not to assume the
+  lenient ones.
+
+What this does **not** do: it does not make a drill lawful, it does not record a
+consent, and it does not check that whoever typed the basis was entitled to
+decide it. It records who asked, when, and what they said the basis was. The
+one limit worth naming: a drill started on the host itself rather than through
+a procedure carries no basis, because there is no run to take one from, and the
+console says so rather than leaving the field looking answered.
+
 **Less evidence never improves the answer.** `restore-test.not-recorded` is `unknown`, not `needs-work`, and that is a consequence of the monotonicity law rather than a judgement about how bad it is: `setup-changed` and `point-not-measured` are `unknown`, so if "no drill at all" were worse than them, deleting a drill record would improve a group's verdict. The property test asserts exactly this.
 
 ### What this means for alerts

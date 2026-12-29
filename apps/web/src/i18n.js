@@ -2746,6 +2746,19 @@ export const ko = {
   "Reading this run…": "이 실행을 읽는 중…",
   "Where this run stands": "지금 어디까지 진행됐는지",
   "Why this run is needed": "이 실행이 필요한 이유",
+  // A restore drill restores real customer data. 전자금융감독규정
+  // 제13조제1항제8호 forbids using it in a test and 제13조제1항제7호 obliges the
+  // backup to be verified; which of the two a drill is, is the institution's
+  // reading of the rule and its regulator's, and this product asks rather than
+  // decides. The rule itself is not here -- it is a paragraph, written out in
+  // both languages in runbook-runs.js, because a dictionary of words is the
+  // wrong place for a quotation somebody is held to.
+  "CUSTOMER DATA": "이용자 정보",
+  "This restores a copy of real customer data": "실제 이용자 정보의 사본을 복원합니다",
+  "On what basis is this drill allowed?": "이 훈련이 허용되는 근거는 무엇입니까?",
+  "Basis for restoring customer data (제13조제1항제8호)": "이용자 정보 복원 근거 (제13조제1항제8호)",
+  "No basis for restoring customer data was recorded (제13조제1항제8호)":
+    "이용자 정보 복원 근거가 기록되지 않았습니다 (제13조제1항제8호)",
   // Run states.
   "Waiting for approval": "승인 대기 중",
   Waiting: "대기 중",

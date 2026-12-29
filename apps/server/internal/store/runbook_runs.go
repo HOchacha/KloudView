@@ -234,6 +234,12 @@ type runDocument struct {
 	// nothing queries it: it is read whole with the run and shown whole on the
 	// record, and a run written before recoveries existed simply has none.
 	Subject *domain.RunSubject `json:"subject,omitempty"`
+	// CustomerDataBasis is what the person who asked for a drill recorded about
+	// why a copy of real customer data may be restored. Here rather than in a
+	// column for the same reason as Subject: nothing queries it, it is read
+	// whole with the run and shown whole on the record, and a run asked for
+	// where no such question arises simply has none.
+	CustomerDataBasis string `json:"customerDataBasis,omitempty"`
 }
 
 const runInsertSQL = `
@@ -255,7 +261,8 @@ WHERE id = $1 AND updated_at = $11`
 // transaction. ErrRunInFlight if the target already has a run the engine or a
 // person still owns.
 func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, approval *domain.RunbookApproval, events []domain.RunbookTimelineEvent) error {
-	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter, Subject: run.Subject})
+	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter, Subject: run.Subject,
+		CustomerDataBasis: run.CustomerDataBasis})
 	if err != nil {
 		return err
 	}
@@ -297,7 +304,8 @@ func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, app
 // move does: a stored decision that says granted beside a run nobody approved
 // would be a record of something that did not happen.
 func (r *PostgresRuns) SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error {
-	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter, Subject: run.Subject})
+	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter, Subject: run.Subject,
+		CustomerDataBasis: run.CustomerDataBasis})
 	if err != nil {
 		return err
 	}
@@ -536,6 +544,7 @@ func scanRun(row scanner) (domain.RunbookRun, error) {
 		}
 		run.FactsAfter = document.FactsAfter
 		run.Subject = document.Subject
+		run.CustomerDataBasis = document.CustomerDataBasis
 	}
 	if run.TargetIDs == nil {
 		run.TargetIDs = []string{}
