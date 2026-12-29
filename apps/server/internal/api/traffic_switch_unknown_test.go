@@ -107,6 +107,35 @@ func TestAWebhookThatWasAnsweredIsNotRecordedAsALostAnswer(t *testing.T) {
 	}
 }
 
+// A lost webhook answer does not become known when the DNS half is settled. A
+// switch whose names are proven not to have moved still leaves a request the
+// far end may be holding, so the whole reads unknown and not as proof that
+// nothing happened.
+func TestALostWebhookAnswerSurvivesTheDNSHalfBeingSettled(t *testing.T) {
+	f := newTrafficFixture(t, map[string]string{"core.example.com.|A": "192.0.2.5"}, 0)
+	// A DNS server that accepts the update and changes nothing, and a far end
+	// that takes the request and never answers.
+	f.dns.apply = false
+	f.hook.silent = true
+	f.save(fmt.Sprintf(`{"webhook":{"method":"POST","url":%q,"trustMode":"pin","pin":%q,"timeoutSeconds":1},
+		"dns":{"server":%q,"zone":"example.com","tsigRef":"tsig-core",
+		"records":[{"name":"core.example.com","type":"A","value":"203.0.113.10","ttl":30}],
+		"resolvers":[%q],"timeoutSeconds":2}}`, f.hookTLS.URL+"/switch", f.hookTLS.Pin, f.dns.Addr, f.dns.Addr))
+
+	sent := f.switchNow()
+	if !sent.Webhook.AnswerLost || !sent.Open() {
+		t.Fatalf("attempt = %+v, want an open attempt with a lost webhook answer", sent)
+	}
+	settled := f.observeNow()
+	if settled.DNS.Outcome() != domain.TrafficDidNotTakeEffect {
+		t.Fatalf("the DNS half = %s, want did-not-take-effect: the name still answers with the old address", settled.DNS.Outcome())
+	}
+	if settled.Outcome != domain.TrafficUnknown {
+		t.Fatalf("outcome = %s, want unknown: the far end may be holding a request nobody can account for\nsummary: %s",
+			settled.Outcome, settled.Summary)
+	}
+}
+
 // A DNS update whose answer was lost leaves its attempt open. The server may
 // have applied it, so a second switch is refused and the question is settled by
 // looking from outside.

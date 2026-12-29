@@ -206,8 +206,13 @@ type TrafficWebhookResult struct {
 // endpoint that answered 200 has said it received a request; whether anything
 // changed is not visible from here, so an accepted webhook is unknown and a
 // refused one did not take effect.
+//
+// A request that was never answered is unknown too, and stays unknown however
+// the DNS half is settled afterwards. Nothing this server can look at says what
+// the far end did with a request it may be holding, so a switch whose names are
+// proven not to have moved still does not prove that its webhook moved nothing.
 func (r TrafficWebhookResult) Outcome() TrafficSwitchOutcome {
-	if r.Accepted {
+	if r.Accepted || r.AnswerLost {
 		return TrafficUnknown
 	}
 	return TrafficDidNotTakeEffect
