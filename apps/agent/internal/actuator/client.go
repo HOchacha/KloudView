@@ -10,6 +10,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,6 +25,10 @@ import (
 // come up is a configuration problem on the host, answered quickly rather than
 // waited out inside a recovery step.
 const DialTimeout = 10 * time.Second
+
+// dialRetryWait is how long to wait between dials the kernel turned away.
+// Short, because what is being waited for is a process starting.
+const dialRetryWait = 50 * time.Millisecond
 
 // ClientTimeout bounds one request end to end. It is longer than the engine's
 // own step limit on purpose: a promote waits for a cluster to accept writes,
@@ -129,11 +134,45 @@ func (c *Client) send(ctx context.Context, request Request) (Response, error) {
 }
 
 func (c *Client) open(ctx context.Context) (net.Conn, error) {
+	// A refused connection is retried, and it is safe to retry because
+	// nothing has been sent: a dial that failed carried no request, so this
+	// cannot do an action twice. Measured on a live host: when socket
+	// activation starts the actuator, nothing accepts for as long as the
+	// process takes to come up, the socket's backlog fills, and the kernel
+	// answers the rest with EAGAIN. A burst of requests arriving together
+	// then gets "resource temporarily unavailable" for most of them, which
+	// would reach an operator as a failed recovery step for no reason.
+	deadline := time.Now().Add(DialTimeout)
+	for attempt := 0; ; attempt++ {
+		conn, err := c.dialOnce(ctx)
+		if err == nil {
+			return conn, nil
+		}
+		if ctx.Err() != nil || !time.Now().Before(deadline) || !refusedConnection(err) {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(dialRetryWait):
+		}
+	}
+}
+
+func (c *Client) dialOnce(ctx context.Context) (net.Conn, error) {
 	if c.dial != nil {
 		return c.dial(ctx)
 	}
 	dialer := net.Dialer{Timeout: DialTimeout}
 	return dialer.DialContext(ctx, "unix", c.socket)
+}
+
+// refusedConnection is a dial the kernel turned away because nothing was
+// accepting yet, as against a socket that is not there at all. The first is
+// worth waiting for; the second means no actuator is installed and waiting
+// would only make the step slower before it says the same thing.
+func refusedConnection(err error) bool {
+	return errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 // formatFacts is the result line the engine keeps and the console shows. Sorted

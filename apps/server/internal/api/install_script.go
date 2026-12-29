@@ -701,7 +701,11 @@ SocketMode=0660
 Accept=no
 # More than this waiting is not a recovery, and the kernel refusing the rest
 # is a faster answer than a queue nobody is reading.
-Backlog=16
+# A burst of requests can arrive while socket activation is still starting the
+# actuator, when nothing is accepting yet. A backlog this deep holds them until
+# it is, rather than letting the kernel turn most of them away: a live host with
+# a backlog of 16 refused 23 of 40 requests sent at once.
+Backlog=128
 
 [Install]
 WantedBy=sockets.target
