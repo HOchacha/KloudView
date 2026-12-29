@@ -22,10 +22,11 @@ export const state = {
   // What the selected node's rules watch on it: { items, observedAt }.
   resourceWatches: { items: [], observedAt: null },
   // What the selected node runs, as its agent discovered it:
-  // { resourceId, items, observedAt, reported, truncated }. Without a
-  // resourceId nothing has been read for the open node yet, and the services
-  // table falls back to the units in its last inventory.
-  resourceServices: { items: [], observedAt: null, reported: false, truncated: false },
+  // { resourceId, items, observedAt, status, truncated }. Only status "ok" is
+  // an answer; with any other status, or none at all because nothing has been
+  // read yet, the services table falls back to the units in the last
+  // inventory and says why.
+  resourceServices: { items: [], observedAt: null, status: "", truncated: false },
   detailTab: "summary",
   agentTab: "hardware",
   subFilter: "",

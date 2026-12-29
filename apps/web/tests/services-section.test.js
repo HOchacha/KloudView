@@ -39,7 +39,7 @@ const report = (items, over = {}) => ({
   items,
   observedAt: "2026-12-29T05:27:03Z",
   truncated: false,
-  reported: true,
+  status: "ok",
   ...over,
 });
 
@@ -64,7 +64,7 @@ test("a service's row shows its kind, its state, its verdict and each data path 
   );
   assert.match(html, /<span class="mono" data-i18n-skip>mysqld\.service<\/span>/);
   assert.match(html, /<td>Unit<\/td>/);
-  assert.match(html, /<span class="mono" data-i18n-skip>active<\/span>/);
+  assert.match(html, /<td class="ok"><i class="dot"><\/i><span>Active<\/span><\/td>/);
   assert.match(html, /<td class="mono" data-i18n-skip>running<\/td>/);
   assert.match(html, /<span>Holds data<\/span>/);
   assert.match(
@@ -116,24 +116,6 @@ test("every field of a service's row is escaped", async () => {
   assert.doesNotMatch(html, /<img|<b>/);
 });
 
-// An agent too old to discover services still reports its units. Saying the
-// verdict is not reported is a different fact from saying there is no data,
-// and the list of units is not empty.
-test("an agent that reports no service discovery says so for the section", async () => {
-  const { servicesSection } = await loadApp(["servicesSection"]);
-  const html = servicesSection(
-    { services: [{ name: "sshd.service", active: "active", sub: "running" }] },
-    report([], { reported: false }),
-    "node-1",
-  );
-  assert.match(html, /<span>Service discovery<\/span> · <span>Not reported by this agent<\/span>/);
-  assert.match(html, /<span class="mono" data-i18n-skip>sshd\.service<\/span>/);
-  assert.doesNotMatch(html, /No data path found/);
-  assert.doesNotMatch(html, /holds no data/i);
-  // Nothing to confirm: the server holds no service record for this node.
-  assert.doesNotMatch(html, /confirm-service/);
-});
-
 // A unit that stopped being reported is the one fact on this table nobody went
 // looking for, so it is marked rather than dropped.
 test("a service that is gone reads as missing and is still listed", async () => {
@@ -144,6 +126,107 @@ test("a service that is gone reads as missing and is still listed", async () => 
     /<span class="mono" data-i18n-skip>mysqld\.service<\/span> <span class="status-pill critical">Missing<\/span>/,
   );
   assert.match(html, /1 of 1/);
+});
+
+// Only "ok" is an answer. Each other status says which kind of non-answer it
+// is, falls back to the units the last inventory holds, and drops the
+// discovery columns rather than drawing them empty.
+test("each report status that is not an answer says which kind of non-answer it is", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const inventory = { services: [{ name: "sshd.service", active: "active", sub: "running" }] };
+  const cases = [
+    ["not-reported", "Not reported by this agent"],
+    ["unreadable", "The agent could not read this node's services"],
+    ["stale", "This report is out of date"],
+  ];
+  for (const [status, words] of cases) {
+    const html = servicesSection(inventory, report([], { status }), "node-1");
+    assert.match(
+      html,
+      new RegExp(`<span>Service discovery</span> · <span>${words.replace(/'/g, "'")}</span>`),
+      status,
+    );
+    // The units the node last reported are still listed, and nothing claims a
+    // verdict about them.
+    assert.match(html, /<span class="mono" data-i18n-skip>sshd\.service<\/span>/, status);
+    assert.doesNotMatch(html, /Stateful candidate|Candidate paths|confirm-service/, status);
+    // None of these is a node that holds nothing, and none may read as one.
+    assert.doesNotMatch(html, /This node runs no service/, status);
+    assert.doesNotMatch(html, /No data path found/, status);
+    assert.doesNotMatch(html, /holds no data/i, status);
+  }
+});
+
+// The one case where an empty table is the answer, and the only place the
+// console may say a node runs nothing.
+test("an answered report with nothing in it says this node runs no service", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection({}, report([]), "node-1");
+  assert.match(html, /<div class="empty">This node runs no service<\/div>/);
+  assert.doesNotMatch(html, /No service matches the current filters/);
+});
+
+// A container whose runtime listed it without saying what it is doing is an
+// absence of information, so it reads as unknown and keeps a quiet tone.
+test("a container whose runtime did not say what it is doing reads as unknown", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([service({ name: "redis", kind: "container", state: "unknown", sub: "" })]),
+    "node-1",
+  );
+  assert.match(html, /<td class="muted"><i class="dot"><\/i><span>Unknown<\/span><\/td>/);
+  assert.doesNotMatch(html, /class="critical"><i class="dot"><\/i><span>Unknown/);
+});
+
+// The dialog asks for a health-check port, so it shows the port the agent
+// already saw rather than making the operator guess at it.
+test("the confirm dialog shows the port the agent saw and offers it as the health-check port", async () => {
+  const { serviceCorrectionFields } = await loadApp(["serviceCorrectionFields"]);
+  const html = serviceCorrectionFields(
+    service({ name: "ssh.service", listenPort: 22, healthCheck: { type: "none", port: 0 } }),
+  );
+  assert.match(html, /<span>Listening on port<\/span> <span class="mono" data-i18n-skip>22<\/span>/);
+  assert.match(html, /id="service-health-port"[^>]*value="22"/);
+});
+
+// A cut list is not an answer. A service whose only data path was dropped for
+// being over-long reads as unknown, never as a service that holds no data:
+// that mistake would hide exactly the data this page exists to find.
+test("a service whose path list was cut reads as unknown, not as holding no data", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([
+      service({
+        name: "postgres.service",
+        statefulCandidate: "unknown",
+        statefulReason: "truncated",
+        dataPaths: [],
+      }),
+    ]),
+    "node-1",
+  );
+  assert.match(html, /<td class="unknown"><i class="dot"><\/i><span>Path list truncated<\/span>/);
+  assert.doesNotMatch(html, /No data path found/);
+  // Still a service somebody has to answer for.
+  assert.match(html, /data-service-name="postgres\.service"/);
+});
+
+// Same refusal one level up: a node whose service list itself was cut must not
+// read as a node that runs nothing stateful.
+test("a service list the agent cut says so, beside when it was observed", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const html = servicesSection(
+    {},
+    report([service({ name: "mysqld.service" })], { truncated: true }),
+    "node-1",
+  );
+  assert.match(
+    html,
+    /<span class="muted">Only part of this node's services is shown<\/span> · <span class="muted">Observed /,
+  );
+  assert.doesNotMatch(html, /holds no data/i);
 });
 
 // What the operator answered sits beside what the agent found, labelled as
@@ -221,6 +304,11 @@ test("every word the services section adds has Korean", () => {
     "Verdict unknown",
     "Unit properties unreadable",
     "Container mounts unreadable",
+    "Path list truncated",
+    "The agent could not read this node's services",
+    "This report is out of date",
+    "This node runs no service",
+    "Listening on port",
     "Missing",
     "Corrected by operator",
     "Confirmed by",
@@ -256,6 +344,12 @@ test("every word the services section adds has Korean", () => {
     "Not reported by this agent",
     "Unit",
     "Container",
+    "State",
+    "Active",
+    "Failed",
+    "Inactive",
+    "Absent",
+    "Unknown",
   ];
   for (const s of strings) {
     assert.ok(ko[s], s);
