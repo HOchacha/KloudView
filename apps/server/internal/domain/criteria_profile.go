@@ -254,7 +254,10 @@ var CriteriaProfiles = []CriteriaProfile{
 		TierSource: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 		Tiers: []CriteriaTier{
 			{
-				Name: "a1", Label: "A1", Approach: "Active-Active",
+				// 별표 10 allows Active-Standby here where it still meets the
+				// grade, and a console showing only Active-Active would read
+				// as an obligation the annex does not make.
+				Name: "a1", Label: "A1", Approach: "Active-Active (재해복구 목표를 충족하면 Active-Standby 가능)",
 				RTO: CriteriaTarget{
 					Minutes: at(oneHour), MaxMinutes: at(oneHour), Text: "실시간~1시간 內",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},

@@ -750,7 +750,7 @@ Obligations that are not numbers, each shown beside a group that follows this pr
 
 | Tier | RTO (filled in / range / as written) | RPO | Build (별표 10's 구축 방식) |
 |---|---|---|---|
-| `a1` | 60 min / up to 60 / 실시간~1시간 內 | 0 / up to 0 / 0(실시간) | Active-Active |
+| `a1` | 60 min / up to 60 / 실시간~1시간 內 | 0 / up to 0 / 0(실시간) | Active-Active, or Active-Standby where it still meets the grade |
 | `a2` | 180 min / 180–720 / 3~12시간 內 | none / 수 분 | Active-Standby |
 | `a3` | 1440 min / 1440–7200 / 1~5일 內 | none / 수 분 | 스토리지 DR |
 | `a4` | 30240 min / up to 30240 / 3주 內 | 1440 min / 1440–10080 / 1~7일 | 원격지 소산 |

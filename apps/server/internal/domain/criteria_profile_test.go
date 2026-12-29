@@ -136,7 +136,11 @@ func TestTheGeneralProfileProposesTheTiersOfAnnex10(t *testing.T) {
 		rpo, rpoMin, rpoMax     *int
 		rtoText, rpoText, build string
 	}{
-		{"a1", minutes(60), nil, minutes(60), minutes(0), nil, minutes(0), "실시간~1시간 內", "0(실시간)", "Active-Active"},
+		// A1's build carries 별표 10's own allowance: a console that showed
+		// only Active-Active would read as an obligation the annex does not
+		// make.
+		{"a1", minutes(60), nil, minutes(60), minutes(0), nil, minutes(0), "실시간~1시간 內", "0(실시간)",
+			"Active-Active (재해복구 목표를 충족하면 Active-Standby 가능)"},
 		{"a2", minutes(180), minutes(180), minutes(720), nil, nil, nil, "3~12시간 內", "수 분", "Active-Standby"},
 		{"a3", minutes(1440), minutes(1440), minutes(7200), nil, nil, nil, "1~5일 內", "수 분", "스토리지 DR"},
 		{"a4", minutes(30240), nil, minutes(30240), minutes(1440), minutes(1440), minutes(10080), "3주 內", "1~7일", "원격지 소산"},
