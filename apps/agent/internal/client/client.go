@@ -23,6 +23,7 @@ import (
 type Client struct {
 	baseURL, enrollmentToken, credential, version string
 	terminalEnabled, logStreamEnabled             bool
+	runbookLedger                                 bool
 	http                                          *http.Client
 }
 
@@ -66,6 +67,11 @@ type Operation struct {
 	Type       string            `json:"type"`
 	TargetIDs  []string          `json:"targetIds"`
 	Parameters map[string]string `json:"parameters"`
+	// IdempotencyKey names the recovery procedure's step this operation is,
+	// so a second delivery of the same step is answerable without running it
+	// again. Empty for everything created outside the engine, which is every
+	// operation an operator starts from the console.
+	IdempotencyKey string `json:"idempotencyKey"`
 }
 
 type TerminalCommand struct {
@@ -85,6 +91,14 @@ func New(baseURL, token, version string, terminalEnabled, logStreamEnabled bool)
 	return &Client{baseURL: strings.TrimRight(baseURL, "/"), enrollmentToken: token, version: version, terminalEnabled: terminalEnabled, logStreamEnabled: logStreamEnabled, http: &http.Client{Timeout: 10 * time.Second}}
 }
 
+// WithRunbookLedger says the agent has a ledger of the procedure steps it has
+// already finished. Only then does it advertise "runbook": a host that cannot
+// record what it ran is one the server must not send procedure steps to.
+func (c *Client) WithRunbookLedger(open bool) *Client {
+	c.runbookLedger = open
+	return c
+}
+
 func (c *Client) SetCredential(credential string) {
 	c.credential = credential
 }
@@ -102,6 +116,9 @@ func (c *Client) capabilities() []string {
 	}
 	if c.logStreamEnabled {
 		capabilities = append(capabilities, "logs")
+	}
+	if c.runbookLedger {
+		capabilities = append(capabilities, "runbook")
 	}
 	return capabilities
 }
@@ -268,8 +285,11 @@ func (c *Client) ClaimOperation(agentID string) (*Operation, error) {
 	return &operation, nil
 }
 
-func (c *Client) CompleteOperation(agentID, operationID, status, result, operationError string) error {
-	payload := map[string]string{"status": status, "result": result, "error": operationError}
+// CompleteOperation reports one operation's outcome. repeat says the agent
+// answered from its ledger without running anything, so the engine can tell a
+// step that just ran from one that had already run.
+func (c *Client) CompleteOperation(agentID, operationID, status, result, operationError string, repeat bool) error {
+	payload := map[string]any{"status": status, "result": result, "error": operationError, "repeat": repeat}
 	return c.do(http.MethodPut, "/api/v1/agents/"+agentID+"/operations/"+operationID, payload, nil)
 }
 

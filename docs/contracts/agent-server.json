@@ -15,7 +15,23 @@
     "metrics",
     "terminal",
     "logs",
-    "services"
+    "services",
+    "runbook"
+  ],
+  "_runbookComment": [
+    "An agent advertises 'runbook' only while its ledger of finished procedure",
+    "steps is open, so a host that cannot record what it ran is one the engine",
+    "must not send a step to. The ledger is bounded by",
+    "KLOUDVIEW_RUNBOOK_LEDGER_MAX, and a bound of 0 turns both the ledger and",
+    "the capability off.",
+    "",
+    "A procedure step is an ordinary operation carrying idempotencyKey: 32",
+    "lowercase hex characters, absent or empty on everything created outside",
+    "the engine. The agent answers a key it has already finished from its",
+    "ledger, without running anything, and its completion carries repeat:true",
+    "to say so. So a step still has to be an operationType the agent",
+    "implements, with parameters its own allow lists accept: being part of a",
+    "procedure is not permission to run an action the host refuses."
   ],
   "_serviceDiscoveryComment": [
     "An agent advertises 'services' when it reports what each service on the",

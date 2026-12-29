@@ -17,6 +17,7 @@ import (
 	"github.com/kloudview/kloudview/apps/agent/internal/executor"
 	"github.com/kloudview/kloudview/apps/agent/internal/identity"
 	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
+	"github.com/kloudview/kloudview/apps/agent/internal/ledger"
 	"github.com/kloudview/kloudview/apps/agent/internal/logstream"
 	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 	"github.com/kloudview/kloudview/apps/agent/internal/probe"
@@ -38,7 +39,10 @@ func main() {
 	pings := probe.NewRunner()
 	go pings.Run(ctx)
 	host := collectInventory(applied, pings)
-	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
+	// The ledger opens before the first report: whether it is open decides a
+	// capability, and the capability travels with the enrollment.
+	book := openLedger(cfg)
+	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled).WithRunbookLedger(book != nil)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
 	agentID, nodeID := establishIdentity(ctx, api, host, cfg)
@@ -96,12 +100,8 @@ func main() {
 		if operation, err := api.ClaimOperation(agentID); err != nil {
 			slog.Warn("operation claim failed", "error", err)
 		} else if operation != nil {
-			result, runErr := runner.Run(*operation)
-			status, operationError := "succeeded", ""
-			if runErr != nil {
-				status, operationError = "failed", runErr.Error()
-			}
-			if err := api.CompleteOperation(agentID, operation.ID, status, result, operationError); err != nil {
+			done := settleOperation(book, runner.Run, *operation)
+			if err := api.CompleteOperation(agentID, operation.ID, done.status, done.result, done.failure, done.repeat); err != nil {
 				slog.Warn("operation completion failed", "error", err)
 			}
 		}
@@ -229,6 +229,28 @@ func openSpool(cfg config.Config) *spool.Spool {
 		slog.Info("metric spool holds requests from before the restart", "requests", kept.Len(), "bytes", kept.Bytes())
 	}
 	return kept
+}
+
+// openLedger opens the record of finished procedure steps beside the agent
+// identity, in the state directory the unit leaves writable. A ledger that
+// cannot be opened is a warning, not a stop: the agent goes on collecting and
+// simply does not advertise "runbook", so the server sends it no procedure
+// step rather than sending one to a host that could run it twice.
+func openLedger(cfg config.Config) *ledger.Ledger {
+	if cfg.RunbookLedgerMax <= 0 || cfg.StatePath == "" {
+		slog.Info("runbook ledger disabled; this agent will not be sent procedure steps")
+		return nil
+	}
+	dir := filepath.Join(filepath.Dir(cfg.StatePath), "runbook-ledger")
+	book, err := ledger.Open(dir, cfg.RunbookLedgerMax)
+	if err != nil {
+		slog.Warn("runbook ledger unavailable; this agent will not be sent procedure steps", "dir", dir, "error", err)
+		return nil
+	}
+	if book.Len() > 0 {
+		slog.Info("runbook ledger holds steps finished before the restart", "steps", book.Len(), "drops", book.Drops())
+	}
+	return book
 }
 
 // containerIDs are the runtime IDs from the last inventory; cgroup readings are

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -128,6 +129,77 @@ func TestHeartbeatPastTheLimitKeepsThePreviousConfig(t *testing.T) {
 	}
 	if got := applied.Config; got.Version != "cccccccccccccccc" || got.Sysctl.Keys[0] != "net.core.somaxconn" {
 		t.Fatalf("config after a heartbeat at the limit = %+v, want the new one", got)
+	}
+}
+
+// The agent claims it can run a recovery procedure only while its ledger of
+// finished steps is open. The server reads the capability as "this host will
+// not run a step twice", which an agent with nowhere to record what it ran
+// cannot promise.
+func TestRunbookIsAdvertisedOnlyWhileTheLedgerIsOpen(t *testing.T) {
+	for _, flags := range everyConfiguration() {
+		got := flags.client().capabilities()
+		if slices.Contains(got, "runbook") != flags.runbook {
+			t.Errorf("%+v advertises %v", flags, got)
+		}
+	}
+}
+
+// A claimed step carries the key that makes it answerable twice, and the
+// completion says whether this answer came from the ledger instead of from the
+// host.
+func TestAClaimCarriesItsKeyAndACompletionSaysIfItIsARepeat(t *testing.T) {
+	wanted := strings.Repeat("ab", 16)
+	var body map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"operation-1","type":"service.restart","idempotencyKey":"` + wanted + `","parameters":{"service":"nginx"}}`))
+			return
+		}
+		body = nil
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	c := New(server.URL, "token", "0.1.0", false, false)
+	operation, err := c.ClaimOperation("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.IdempotencyKey != wanted {
+		t.Fatalf("the claimed step carried key %q, want %q", operation.IdempotencyKey, wanted)
+	}
+	for _, repeat := range []bool{true, false} {
+		if err := c.CompleteOperation("agent-1", operation.ID, "succeeded", "nginx restarted", "", repeat); err != nil {
+			t.Fatal(err)
+		}
+		if body["repeat"] != repeat {
+			t.Errorf("completion body = %v, want repeat %v", body, repeat)
+		}
+		if body["status"] != "succeeded" || body["result"] != "nginx restarted" || body["error"] != "" {
+			t.Errorf("completion body = %v", body)
+		}
+	}
+}
+
+// An operation created outside the engine carries no key at all, and the agent
+// has to read that as "no key", not as a key it could record under.
+func TestAClaimWithNoKeyDecodesAsNoKey(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"operation-1","type":"inventory.refresh"}`))
+	}))
+	defer server.Close()
+	operation, err := New(server.URL, "token", "0.1.0", false, false).ClaimOperation("agent-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if operation.IdempotencyKey != "" {
+		t.Fatalf("an operation with no key decoded as %q", operation.IdempotencyKey)
 	}
 }
 

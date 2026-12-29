@@ -57,20 +57,38 @@ func loadContract(t *testing.T) agentContract {
 	return contract
 }
 
+// configuration is one setting of every flag capabilities() reads.
+type configuration struct {
+	terminal, logs, runbook bool
+}
+
+func (f configuration) client() *Client {
+	return New("http://localhost", "token", "0.0.0", f.terminal, f.logs).WithRunbookLedger(f.runbook)
+}
+
+// everyConfiguration is every combination of those flags, so a capability no
+// configuration can emit fails the build.
+func everyConfiguration() []configuration {
+	var all []configuration
+	for _, terminal := range []bool{false, true} {
+		for _, logs := range []bool{false, true} {
+			for _, runbook := range []bool{false, true} {
+				all = append(all, configuration{terminal: terminal, logs: logs, runbook: runbook})
+			}
+		}
+	}
+	return all
+}
+
 // Whatever this agent can put on the wire has to be something the contract
 // declares -- and therefore something the server was tested to accept. A
 // capability added here and nowhere else fails every heartbeat.
 func TestEveryAdvertisedCapabilityIsInTheContract(t *testing.T) {
 	contract := loadContract(t)
-	// All four combinations capabilities() can produce.
-	for _, flags := range []struct{ terminal, logs bool }{
-		{false, false}, {true, false}, {false, true}, {true, true},
-	} {
-		client := New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs)
-		for _, capability := range client.capabilities() {
+	for _, flags := range everyConfiguration() {
+		for _, capability := range flags.client().capabilities() {
 			if !slices.Contains(contract.Capabilities, capability) {
-				t.Errorf("terminal=%v logs=%v advertises %q, which the contract does not list",
-					flags.terminal, flags.logs, capability)
+				t.Errorf("%+v advertises %q, which the contract does not list", flags, capability)
 			}
 		}
 	}
@@ -81,10 +99,8 @@ func TestEveryAdvertisedCapabilityIsInTheContract(t *testing.T) {
 func TestEveryContractCapabilityIsReachable(t *testing.T) {
 	contract := loadContract(t)
 	reachable := map[string]bool{}
-	for _, flags := range []struct{ terminal, logs bool }{
-		{false, false}, {true, false}, {false, true}, {true, true},
-	} {
-		for _, capability := range New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs).capabilities() {
+	for _, flags := range everyConfiguration() {
+		for _, capability := range flags.client().capabilities() {
 			reachable[capability] = true
 		}
 	}

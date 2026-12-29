@@ -23,6 +23,10 @@ type Config struct {
 	// SpoolMaxBytes bounds the metrics kept on disk through an outage; 0
 	// keeps none.
 	SpoolMaxBytes int64
+	// RunbookLedgerMax is the most finished recovery-procedure steps the agent
+	// remembers, so a redelivered step is answered instead of run again; 0
+	// keeps none, which also stops the agent advertising "runbook" at all.
+	RunbookLedgerMax int
 }
 
 func Load() Config {
@@ -42,7 +46,14 @@ func Load() Config {
 	if err != nil || spoolMB < 0 {
 		spoolMB = 64
 	}
-	return Config{SpoolMaxBytes: spoolMB << 20, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false")}
+	// A step the ledger has forgotten is a step a redelivery runs twice, so an
+	// unreadable or negative bound falls back to the default rather than to
+	// nothing. Only an explicit 0 turns the ledger off.
+	ledgerMax, err := strconv.Atoi(getenv("KLOUDVIEW_RUNBOOK_LEDGER_MAX", "2000"))
+	if err != nil || ledgerMax < 0 {
+		ledgerMax = 2000
+	}
+	return Config{SpoolMaxBytes: spoolMB << 20, RunbookLedgerMax: ledgerMax, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false")}
 }
 
 func getenv(key, fallback string) string {
