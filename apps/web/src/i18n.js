@@ -2430,6 +2430,8 @@ export const ko = {
     "이 보호 수단의 사본 시각이 노드 자신의 시계보다 뒤여서, 그 사본의 시각을 믿을 수 없습니다",
   "This copy is an increment on a full copy that is not there, so it cannot be restored on its own":
     "이 사본은 존재하지 않는 전체 사본에 덧붙인 증분이어서, 그것만으로는 복구할 수 없습니다",
+  "This copy is an increment that starts where no copy beside it ends, so the chain it continues has a gap and it restores nothing past that gap":
+    "이 사본은 옆의 어느 사본도 끝나지 않는 지점에서 시작하는 증분이어서, 이어 가려는 사슬에 빈 곳이 있으며 그 지점부터는 아무것도 복구하지 못합니다",
   "This standby is not connected to its primary, so it is not following it any more":
     "이 대기 서버가 주 서버에 연결되어 있지 않아, 더 이상 따라가지 않습니다",
   "This standby is a copy of a different database from the one it is meant to protect":
@@ -2530,6 +2532,8 @@ export const ko = {
     "이 노드의 시계를 맞춘 뒤 사본을 만드세요.",
   "Make a full copy of this source, so the increments have a base.":
     "이 보호 수단의 전체 사본을 만들어, 증분이 기준으로 삼을 사본을 두세요.",
+  "Make a full copy of this source, and find out what removed the copies in between. An increment is applied to its base and to every increment after it, in order, so one copy missing from the middle stops the restore there.":
+    "이 보호 수단의 전체 사본을 만들고, 중간의 사본들이 무엇 때문에 사라졌는지 확인하세요. 증분은 기준 사본과 그 뒤의 모든 증분에 순서대로 적용되므로, 중간에서 사본 하나가 빠지면 복구는 그 지점에서 멈춥니다.",
   "Reconnect this standby to its primary.": "이 대기 서버를 주 서버에 다시 연결하세요.",
   "Rebuild this standby from the primary it is meant to protect.":
     "이 대기 서버를 지켜야 할 주 서버에서 다시 구성하세요.",

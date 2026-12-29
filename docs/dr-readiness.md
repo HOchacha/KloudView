@@ -267,6 +267,25 @@ The fourth needs both ends. A source that is waiting for acknowledgements is not
 
 `AFTER_COMMIT`, the other wait point, does not count: under it another client can read a transaction that a failover would still lose. MariaDB has no such setting and commits after the wait, which is `AFTER_SYNC` in effect, so it reports no wait point and an empty wait point is read as the promise **only on MariaDB**. On MySQL an empty wait point is a reading that did not happen.
 
+### An incremental copy that starts nowhere
+
+An incremental copy is applied to its base and to every incremental between, in order. One copy gone from the middle stops the restore at the gap, and the copies after it are of no use at all — so an incremental whose chain is incomplete restores nothing past that point, however recent and however well verified it is.
+
+pgBackRest and XtraBackup make that checkable in different ways, and the rules differ only in the question they ask:
+
+| Evidence | The question | Rule |
+|---|---|---|
+| pgBackRest | is a copy with the base's label present? The label before the underscore in an incremental's own id names the full backup it was taken against. | `copy.base-missing` |
+| XtraBackup, mariabackup | does any copy end where this one starts? The tools name no base; what they record is the log sequence number each copy spans, and an incremental's `from_lsn` is its base's `to_lsn`. | `copy.chain-broken` |
+
+Either way the copy stops counting as one anybody could restore, so it no longer answers for freshness or for coverage.
+
+Both stay quiet in two cases, and the silences matter as much as the findings:
+
+**A truncated copy list proves nothing about a missing base.** The cap keeps the newest copies, so a base past it is a cap that bit rather than a repository that lost anything. A site with a long retention would otherwise be told its chain was broken on every round, and a finding that cries wolf every round is how operators learn to ignore the product.
+
+**A figure nobody read is not a figure of nought.** An absent `from_lsn` means the metadata did not say, not that the copy starts from the beginning of the log. Nothing is convicted on a reading that was never taken.
+
 ### A copy is placed where it is certain, not where it stopped
 
 A copy made by a tool that reads files while they change is placed at the moment it **began**: anything written during the run may be in it and may not, so the finish time is a recovery point newer than anything the copy can deliver.

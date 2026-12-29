@@ -4039,6 +4039,8 @@ const READINESS_REASONS = {
     "A copy of this source is dated later than the node's own clock, so no time on it is trusted",
   "copy.base-missing":
     "This copy is an increment on a full copy that is not there, so it cannot be restored on its own",
+  "copy.chain-broken":
+    "This copy is an increment that starts where no copy beside it ends, so the chain it continues has a gap and it restores nothing past that gap",
   "replica.disconnected":
     "This standby is not connected to its primary, so it is not following it any more",
   "replica.catching-up":
@@ -4158,6 +4160,8 @@ const READINESS_NEXT_STEPS = {
     "Point this source at the data it is declared to protect, or correct what the group says it covers. The tool is restoring something else than the group believes.",
   "copy.future-dated": "Put this node's clock back in step, then make a copy.",
   "copy.base-missing": "Make a full copy of this source, so the increments have a base.",
+  "copy.chain-broken":
+    "Make a full copy of this source, and find out what removed the copies in between. An increment is applied to its base and to every increment after it, in order, so one copy missing from the middle stops the restore there.",
   "replica.disconnected": "Reconnect this standby to its primary.",
   "replica.catching-up":
     "Wait for the standby to reach streaming, and read its own log if it does not. A standby still starting up or catching up can report nothing behind while holding none of the recent data.",
