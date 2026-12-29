@@ -21,6 +21,60 @@ A deep link visited while signed out returns to that link after login.
 active alerts plus unhealthy resources that have no alert, so a degraded node is
 never invisible.
 
+**DR readiness** (재해복구 준비 상태) — the first page under *Issues*, and the one a manager
+opens. It answers one question per protection group: if this fails now, can we recover
+it, and within the target. **In a few seconds it reads as one list, worst group first**:
+one row per group with its overall verdict and one pill per event — server failure, data
+damage, site disaster — in that fixed order, with how long the group has read that way.
+A manager who reads the list top down and stops at the first row has read the group in
+the most trouble. Every verdict is a word and never a colour alone: *Not recoverable*,
+*Cannot tell*, *Misses the target*, *Needs work*, *Ready*. A group the server has not
+judged yet is not a group with nothing wrong, so it reads as *Cannot tell* and sorts with
+the ones nobody can answer for.
+
+Above the list, in a box nobody can miss: nothing records recovery drills yet, so no
+group can be ready and no recovery time is confirmed. Under it, on this page and on a
+frozen day: these five labels, their order and the drill rule are KloudView's own rules
+and not an official standard.
+
+**Opening a group** unfolds what its verdict was read from, in place rather than in a
+modal: each event with its verdict, under it each item — what is covered, how recent,
+whether the copy is sound, where the copy is, restore test — with its own verdict, and
+under each item every finding that fired. A finding carries the reason with its figures,
+the evidence with its time and where it came from, the basis (the document and article,
+or *this product's own rule*), the next step, and since when it has been true. Nothing is
+reduced to the worst finding: the worst item decides the event and the worst event decides
+the group, and everything that fired stays on the page. The group's own list of what is
+*not checked yet* is under the events, because a question nobody has implemented must
+never read as a question that passed. A group whose verdict a reader can see only part of
+says so and counts the findings outside their scope; the verdict itself is the real one,
+judged over the whole group.
+
+Under the list, the same **services that hold data and are in no protection group** card
+the protection group page carries, for the same reason: a service holding data that no
+group protects is the first thing a customer has to see, and it belongs on the page a
+manager opens as much as on the page an operator edits. The protection group page in turn
+gains a **Readiness** column linking here.
+
+**Daily DR sheets** (일일 재해복구 점검표) — the second tab: one snapshot a day of every
+group's verdict, the days newest first with a column per verdict, how many groups the
+reader sees, whether the day was taken and who signed it off. A day that could not be
+taken is on the list with its reason, because a day absent from it reads as a day nothing
+was wrong on. Opening a day draws the frozen groups with the same table and the same
+unfolding rows as the live page, so a day read back next year reads exactly as it did on
+the day. The day downloads as a spreadsheet, one line per finding. Confirming takes a
+note and signs the day off, after which it never changes; the console signs the snapshot
+it had on screen, so a day taken again while it was being read is refused and read again
+rather than signed unseen. Confirming is offered only for a day the reader can see whole,
+because it signs for every group the day holds, and not for a day that could not be taken
+— in both cases the button says why instead of failing when it is pressed.
+
+Both pages are Korean and English in plain words, every value escaped and every time
+through the shared formatters.
+See [Recovery readiness](api.md#recovery-readiness) for the routes and the scope rule, and
+[DR readiness](dr-readiness.md) for the rule table, the verdict order and what is not
+checked yet.
+
 **Alerts / Incidents** — the alert lifecycle (acknowledge, resolve, delete) and
 incident response (timeline, notes, status, linked alerts). The KPI tiles on both
 pages are status filters. Ticking the alerts one outage is showing through declares
