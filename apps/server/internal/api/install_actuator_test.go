@@ -161,6 +161,10 @@ func TestTheActuatorUnitIsHardened(t *testing.T) {
 		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW",
 		"ProtectSystem=strict",
 		"ReadWritePaths=/var/lib/kloudview-actuator",
+		// The one path under /etc it may write: where a hold goes for a unit
+		// whose own file is at /etc/systemd/system/<unit>. The dash is so a
+		// host whose directory was removed still runs every other action.
+		"ReadWritePaths=-/etc/systemd/system.control",
 		"ProtectHome=true",
 		"ProtectKernelModules=true",
 		"ProtectKernelTunables=true",
@@ -185,6 +189,30 @@ func TestTheActuatorUnitIsHardened(t *testing.T) {
 	}
 	if strings.Contains(service, "/var/lib/kloudview/bin") {
 		t.Error("the unit runs something out of the directory the agent account owns")
+	}
+	// The customer's own unit files stay read-only to it. The hold for a unit
+	// in there is a symlink one directory higher in systemd's load path, which
+	// is why this grant can be the narrow one.
+	if strings.Contains(service, "ReadWritePaths=/etc/systemd/system\n") {
+		t.Error("the unit may write the directory the customer's own unit files are in")
+	}
+}
+
+// The directory the second kind of hold goes in exists after an install. The
+// actuator's own unit leaves the rest of /etc read-only and cannot create it,
+// and a failover is the wrong moment to find that out.
+func TestTheInstallerMakesTheDirectoryTheSecondHoldNeeds(t *testing.T) {
+	root := t.TempDir()
+	runActuatorStep(t, root, "1", nil)
+	info, err := os.Stat(filepath.Join(root, "etc/systemd/system.control"))
+	if err != nil {
+		t.Fatalf("the directory a hold needs was not created: %v", err)
+	}
+	if !info.IsDir() {
+		t.Fatalf("etc/systemd/system.control is not a directory")
+	}
+	if perm := info.Mode().Perm(); perm != 0o755 {
+		t.Errorf("mode 0%03o; systemd makes this one 0755", perm)
 	}
 }
 

@@ -236,14 +236,21 @@ before anybody relies on the host.
 declaration: /etc/kloudview/actions.json
 state: read
 digest: 9b1d4e2f7a0c8351
-service: core-banking-api.service [restart start fence] ports=8443,9100
+service: core-banking-api.service [restart start fence] ports=8443,9100 hold=mask, and control-mask if systemd does not act on it
+service: ledger-db.service [restart fence] ports=5432 hold=control-mask, a symlink to /dev/null at /etc/systemd/system.control/ledger-db.service, because its own unit file /etc/systemd/system/ledger-db.service is where an ordinary mask would go
 service: nginx.service [restart]
 postgres: ledger systemIdentifier=7312345678901234567
 vip: ledger-service 192.0.2.50/24 on eth0
 ```
 
+Every unit declared for fencing carries a `hold=` saying which of the two holds
+it would get, because the two are not released the same way: one comes off with
+`systemctl unmask` and the other is a file this helper removes. A unit that
+cannot be held at all is marked `CANNOT BE HELD` with the reason and the
+remedy, and the check repeats all of them at the end.
+
 A host that is holding a unit stopped says so on a `held:` line, with the time
-the hold went on and whether the actuator is what masked it.
+the hold went on and which hold it is.
 
 The actuator reads the declaration again for every request. An operator who
 narrows the file has narrowed it from the next request, with nothing to restart.
@@ -291,45 +298,148 @@ A fence holds a service down so it cannot write. Stopping a service proves
 nothing on its own, because systemd will restart it, a dependency will pull it
 back, a timer will fire, and a reboot will start it.
 
-So the fence masks the unit first and then stops it, in that order. Between a
-stop and a mask there is a window in which `Restart=`, a dependency or a timer
+So the fence holds the unit first and then stops it, in that order. Between a
+stop and a hold there is a window in which `Restart=`, a dependency or a timer
 brings the service straight back.
 
-Before it masks anything it writes down what the unit's state was, so an unfence
-can put back exactly what the fence changed and nothing else.
+Before it holds anything it writes down what the unit's state was, synced to
+disk, so an unfence can put back exactly what the fence changed and nothing
+else. A fence is often followed within seconds, on purpose, by the power to
+that server being cut, so the record and the journal's `begin` line are both on
+disk, directory entries included, before the unit is touched.
 
-#### A unit this cannot hold
+#### The two holds
 
-A mask is a symlink at `/etc/systemd/system/<unit>`. When the unit's own file is
-already at that path, systemd will not put the symlink over it, and there is no
-second place to put one: `/etc/systemd/system` outranks `/run/systemd/system`, so
-a runtime mask of such a unit has no effect at all. Both were measured on a live
-host running systemd 255.
+A hold is a symlink to `/dev/null` where systemd will load it instead of the
+unit. There are two places to put one, and which one a unit gets depends on
+where the unit's own file is.
 
-So a unit whose own file is in `/etc/systemd/system` cannot be held down, and the
-fence refuses it and leaves the host exactly as it found it. The refusal names
-the file that is in the way and what to do about it: move the unit to
-`/usr/lib/systemd/system` and keep only a drop-in in
-`/etc/systemd/system/<unit>.d/`.
+| Hold | The file it is | When it is used |
+|---|---|---|
+| `mask` | `/etc/systemd/system/<unit>`, written by PID 1 at this helper's request (`systemctl mask`) | Whenever systemd will take it, which is every unit a package installed. |
+| `control-mask` | `/etc/systemd/system.control/<unit>`, written by the actuator | When the unit's own file is already at `/etc/systemd/system/<unit>`, or when an ordinary mask was accepted and systemd is not acting on it. |
 
-Stopping the service anyway would be worse than refusing. A timer, a dependency
-or `Restart=` brings it back seconds later while the procedure carries on
-believing it is down, and a failover that believes the old primary cannot write
-is the failure this helper exists to prevent.
+**Why there has to be a second one.** An ordinary mask is a symlink at exactly
+`/etc/systemd/system/<unit>`, and systemd will not put one over a file already
+at that path: `Failed to mask unit: File /etc/systemd/system/<unit> already
+exists.` That is every unit an operator wrote by hand and every unit a product
+installed there, which includes databases, and refusing all of them would make
+this product useless at the sites that need it most.
 
-This affects units an operator wrote by hand and units a product installed into
-`/etc/systemd/system`. A unit a package installed, which is where a bank's
-database, web server and application servers normally live, masks normally. Run
-`kloudview-actuator actuator check` after writing the declaration and before the
-first failover: it reads each declared unit and says which of them cannot be
-held, so this is found at install time rather than during a recovery.
+**Why `/etc/systemd/system.control`.** It is the first entry in systemd's own
+unit load path, above `/etc/systemd/system`, and it is on disk under `/etc`, so
+a reboot keeps it. `/run/systemd/system.control` is second in that path and
+would do everything this one does except survive a reboot, which is the one
+thing a fence cannot do without.
+
+Checked against systemd's documentation and source for 239, 249, 252 and 255,
+which are the releases in the field:
+
+| Checked | 239 | 249 | 252 | 255 |
+|---|---|---|---|---|
+| `systemd.unit(5)` Table 1 lists `/etc/systemd/system.control` first | yes | yes | yes | yes |
+| `path-lookup.c` orders `persistent_control` before `/etc/systemd/system` | yes | yes | yes | yes |
+| `unit_load_fragment` decides "masked" by `fstat` of the opened fragment against `/dev/null`, with no directory special-cased | yes | yes | yes | yes |
+| `systemctl unmask` operates on the config directories only, never this one | yes | — | — | yes |
+| `systemctl revert` removes drop-in directories from it but not a unit file in it | yes | — | — | yes |
+
+A dash is a version whose source was not read for that line. On systemd 255 the
+whole of it was also measured on a live host: with a unit file at
+`/etc/systemd/system/<unit>`, the symlink in place and a `daemon-reload` done,
+`LoadState=masked`, `UnitFileState=masked`,
+`FragmentPath=/etc/systemd/system.control/<unit>`, a manual start is refused
+with `Unit <unit> is masked`, `Restart=always` does not fire, a timer whose
+`Unit=` names it fails its own start job, and a `Requires=` dependent fails with
+`Unit <unit> is masked`. The hold survived `daemon-reload` and
+`daemon-reexec`.
+
+**What it changes, and what it does not.** It writes one file, at a path no unit
+file is ever at: `/etc/systemd/system.control` is where `systemctl
+set-property` keeps what it writes, and that is `<unit>.d/` directories, never
+`<unit>`. No file the customer wrote is read or changed, and the actuator's own
+unit leaves the rest of `/etc`, their unit files included, read-only to it.
+A fence of a unit in a template puts the hold at the instance's path, which is
+where systemd looks for it; the template's own file is not touched.
+
+**`systemctl unmask` does not release a control-mask.** It exits 0 and removes
+nothing, because it only ever looks in `/etc/systemd/system` and
+`/run/systemd/system`; `systemctl is-enabled` still answers `masked`
+afterwards. That is on purpose as far as the hold goes — a well-meant unmask
+during a failover does not let the old primary write — but it means
+`service.unfence`, `kloudview-actuator actuator release` and the uninstaller
+are what release it, or `rm /etc/systemd/system.control/<unit> && systemctl
+daemon-reload` by hand. Every answer that reports such a hold names the file.
+
+#### A unit this still cannot hold
+
+Three cases are refused before anything is written and anything is touched.
+Stopping a service with nothing holding it would be worse: a timer, a
+dependency or `Restart=` brings it back seconds later while the procedure
+carries on believing it is down, and a failover that believes the old primary
+cannot write is the failure this helper exists to prevent.
+
+| Case | What the refusal says |
+|---|---|
+| systemd does not know the unit | It is not a unit on this host. |
+| The declaration names one of the unit's other names | systemd calls the unit something else, a hold on this name would leave the real one startable, and the real name is the one to declare. Measured: a control-mask under an alias leaves `systemctl start <real name>` working. |
+| The unit's own file is where a mask would go **and** `/etc/systemd/system.control` is not a usable directory | Which file is in the way, and to run the agent installer again with `--actuator`, which creates the directory. |
+
+A fourth case is a failure rather than a refusal, because by then the hold is
+on: neither hold took, which systemd's own `LoadState` is what decides. The
+answer names what systemd reports and the hold is left in place.
+
+`kloudview-actuator actuator check` reads each declared unit and says which
+hold it would get or why it cannot be held, so all of this is found at install
+time rather than during a recovery.
+
+#### Fencing twice, and a person working the same host
+
+A fence of a unit this actuator already holds keeps the record it finds. The
+state an unfence puts back is the state from before the **first** fence; a
+later fence adds its own time and a count, and reports `alreadyHeld=true` so a
+procedure can tell that its first fence took effect.
+
+Whether the unit is held is read from systemd each time rather than from the
+record, because a person working the same host by hand is part of every
+incident. These are the orders that can happen and what each one does.
+
+| Order | What happens |
+|---|---|
+| fence, unfence | Held, then released. The unit is left not masked and still stopped. |
+| fence, fence, unfence | The second fence keeps the record, finds the hold in force, stops and proves again, and answers `alreadyHeld`. One unfence releases. |
+| person masks, fence, unfence | The fence puts nothing on and records that. The unfence takes nothing off, and the person's mask is exactly where they left it. |
+| person masks, fence (their mask holds nothing), unfence | Their mask is shadowed, so the fence adds a control-mask on top and records only that. The unfence takes off the control-mask and leaves their symlink alone. |
+| fence, person unmasks, fence, unfence | The second fence sees the unit is startable again and puts the hold back, keeping `wasUnitFileState` from before the first fence. The unfence releases. |
+| person masks, fence, person unmasks, fence, unfence | The second fence finds nothing holding it and puts a hold of its own on, recording it. The unfence takes that off, leaving the unit unmasked, which is where the person left it. |
+| fence killed before the record is written | Nothing was held and nothing was stopped. Nothing to undo. |
+| fence killed between the record and the hold | The record names a hold that is not there. The unfence runs the release anyway, which is a no-op, and reports released. The next fence puts the hold on. |
+| fence killed between the hold and the reload (control-mask) | The symlink is there and holds nothing yet. The next fence finds it, asks for the reload and proves the hold. |
+| fence killed between the hold and the stop | The unit is held and still running. The fence answers `not-fenced`. The next fence stops it and proves it. |
+| unfence, unfence | The second answers `not-fenced`: there was nothing to release. |
+| record lost or unreadable while the unit is held | `held-unknown-origin`. See below. |
+
+**A unit that is held is never answered `not-fenced`.** A record that is
+missing or does not parse used to read as "this actuator is not holding this
+unit down", and an operator told that about a unit that cannot be started is
+the one who brings a second primary up beside it. Such a unit is now reported
+as `held-unknown-origin`, left exactly as it was found, and the answer names
+the journal to read and the command that releases each kind of hold. A record
+that does not parse is never taken as permission to unmask: whose mask it is
+has become a person's decision, and the answer says so and how to settle it.
+
+There is one hold that is released without a record. A symlink to `/dev/null`
+at `/etc/systemd/system.control/<unit>` is written by this helper and by
+nothing else on a host, so finding one is proof the hold is this actuator's,
+and an unfence takes it off whatever became of the record.
+
+#### The proofs
 
 Then it proves it. Four proofs, each a fact in the answer whether it holds or not.
 
 | Proof | Fact | What it reads |
 |---|---|---|
 | The unit is down | `proofInactive` | `ActiveState` is `inactive` or `failed`. |
-| The hold is in force | `proofHeld` | `LoadState` is `masked`. That is systemd's own answer to "what would I load for this unit", so it reads `masked` only when the unit it would load is the mask. The exit code of the mask is not the test, and neither is `FragmentPath`: on systemd 255 that is the symlink's own path and never `/dev/null`, which a live host settled. |
+| The hold is in force | `proofHeld` | `LoadState` is `masked`. That is systemd's own answer to "what would I load for this unit", so it reads `masked` only when the unit it would load is the mask, whichever of the two directories the mask is in. The exit code of the mask is not the test, and neither is `FragmentPath`: on systemd 255 that is the symlink's own path and never `/dev/null`, which a live host settled. |
 | Nothing of it is still running | `proofNoProcesses` | Every process in the unit's control group, the group itself and anything below it. systemd removes the directory when the last process goes, so this asks the kernel rather than a pid file. |
 | The declared ports have no listener | `proofPortsClosed` | `/proc/net/tcp`, `tcp6`, `udp` and `udp6`. For TCP only a socket in the listen state counts. A UDP socket has no listen state, so a bound one counts. Read from the kernel's own table, so there is nothing to install. |
 
@@ -345,6 +455,49 @@ Where the ports could not be read at all, `proofPortsClosed` is `unknown` and
 the action fails. Nothing proves they are closed, and for a fence that is the
 same as knowing they are open.
 
+**Nothing here tries to start the unit.** A start attempt that a hold failed to
+stop is the exact harm the fence exists to prevent, so the question "can this
+be started" is answered from systemd's own state and never by taking the
+chance. `LoadState=masked` is that answer, and it is the same answer for both
+holds.
+
+The answer also names the hold: `hold` is `mask`, `control-mask`, both, or
+`none (a person had already masked it)`, and `holdPath` is the file the hold
+is, which is what an unfence removes and what an operator looks at.
+
+#### What the proofs do not cover
+
+An operator deciding whether it is safe to bring the service up elsewhere needs
+to know where these four stop.
+
+- **Anything the service left outside its control group.** The process proof
+  asks the kernel which processes are in the unit's cgroup. A process the
+  service started that left it — a double fork into another cgroup, a
+  `systemd-run --scope`, a child a container runtime adopted, a job handed to
+  another unit — is not in that answer and is not stopped by the hold.
+- **A data directory that is mounted or used somewhere else.** This is the big
+  one. The fence says the service on *this host* is down and cannot be started.
+  It says nothing about NFS, a shared block device, a second instance on another
+  host writing the same files, or replication still running from elsewhere. A
+  fenced primary whose data directory is also mounted on the new primary is
+  still a split brain, and nothing in this answer will tell you so.
+- **Ports that are not declared, and the moment after the read.** The port
+  proof covers the declared ports on this host at the moment it was read.
+  Anything that binds a moment later is not covered, and a service that writes
+  without listening — a batch job, a cron entry, a replication client — is not
+  covered at all.
+- **Another network namespace.** `/proc/net` is this host's namespace. A
+  listener inside a container is not in it.
+- **A person.** Root can take either hold off and start the service. The hold
+  stops systemd, not an operator, and it is meant to.
+- **Anything that is not systemd.** A hold stops every start path systemd owns.
+  A binary run by hand, an init script, a container, a cron line calling the
+  daemon directly: none of those go through systemd and none of those are
+  stopped.
+- **Afterwards.** The proofs describe the moment they were read. The hold is a
+  file, so it keeps holding, but a file somebody later puts higher in the load
+  path, or a `systemctl revert`, changes that without telling anybody.
+
 ### service.unfence
 
 `service.unfence` releases the hold. **It does not start the service.** A fence
@@ -352,14 +505,27 @@ is asked for when a service must not write, and letting it go and starting it
 are two decisions. A procedure that wants both says `service.unfence` and then
 `service.start`.
 
-It puts back only what the fence changed. A unit a person had already masked
-before the fence keeps its mask, because the record says the fence did not put
-it there. A unit that was disabled keeps that too. An operator who masked a
-service last week has said something, and a recovery that quietly unmasked it
-would have overruled them.
+It puts back only what the fence changed, and all of it. The record names every
+hold the fence put on, in order, and the unfence takes each of them off: one
+that had to put on both is undone by one unfence. A unit a person had already
+masked before the fence keeps its mask, because the record says the fence did
+not put it there. A unit that was disabled keeps that too. An operator who
+masked a service last week has said something, and a recovery that quietly
+unmasked it would have overruled them.
 
-A unit this actuator is not holding is answered, not refused. The answer says
-there was nothing to release.
+Each release is written so that running it twice, or running it on a hold
+somebody already took off, is a success. An unfence has to work whatever
+happened in between.
+
+A unit this actuator is not holding **and that is not masked** is answered, not
+refused. The answer says there was nothing to release. A unit that is masked
+with no readable record behind it is a different answer:
+`held-unknown-origin`, described under `service.fence` above.
+
+Afterwards the answer says what the service is actually doing, read and not
+assumed. A fence that never managed to stop it leaves it running, and "the
+service is still stopped" is the one sentence an operator must not be handed
+then.
 
 The same declaration entry allows both. A host whose declaration was narrowed
 after a fence must still be able to let the service go, so the verb an unfence
@@ -616,16 +782,27 @@ Those two are the whole set. `CAP_NET_ADMIN` adds and removes the address, and
 one interface or one address by the kernel. The only thing that stops the
 actuator touching another address is the declaration.
 
-**`systemctl mask` is carried out by PID 1, not by this process.**
-`ProtectSystem=strict` makes the whole filesystem read-only to the actuator with
-one exception, and it still does not limit which unit can be masked, because the
-actuator asks systemd and systemd writes the symbolic link. Again, only the
-declaration limits that.
+**`systemctl mask` is carried out by PID 1, not by this process**, and the
+second hold is not. `ProtectSystem=strict` makes the whole filesystem read-only
+to the actuator with two exceptions, and neither limits which unit can be held,
+because the declaration is what limits that.
 
 ```
 ProtectSystem=strict
 ReadWritePaths=/var/lib/kloudview-actuator
+ReadWritePaths=-/etc/systemd/system.control
 ```
+
+The second line is what a control-mask needs: `systemctl` has no verb that
+writes into that directory, so the actuator writes the symlink itself. It is
+the only path under `/etc` it may write. **The customer's own unit files, in
+`/etc/systemd/system`, stay read-only to it**, which is the reason the hold is
+a file one directory higher rather than a drop-in beside their unit. The
+leading dash means a host whose directory was removed still runs every other
+action and refuses only a fence that would need it. Measured on systemd 255: a
+process under exactly these settings writes
+`/etc/systemd/system.control/<unit>`, the symlink is there outside the mount
+namespace, and `/etc/systemd/system` and `/etc` are both read-only to it.
 
 **`IPAddressDeny` is not set.** A declared cluster may be on another host, so the
 unit cannot refuse outbound addresses without refusing a legitimate promote.
@@ -676,7 +853,7 @@ without either trusting the other.
 
 ```json
 {"at":"2026-12-29T02:14:07.918233471Z","phase":"begin","action":"service.fence","key":"4f2a9c7d1b6e38054a1c7f93d2b6e081","runId":"run-1767056047918233471","stepId":"operation-run-1767056047918233471-4","declarationDigest":"9b1d4e2f7a0c8351"}
-{"at":"2026-12-29T02:14:11.204881027Z","phase":"end","action":"service.fence","key":"4f2a9c7d1b6e38054a1c7f93d2b6e081","runId":"run-1767056047918233471","stepId":"operation-run-1767056047918233471-4","declarationDigest":"9b1d4e2f7a0c8351","status":"succeeded","outcome":"fenced","facts":{"activeState":"inactive","loadState":"masked","maskedByActuator":"true","outcome":"fenced","portsChecked":"8443,9100","proofHeld":"true","proofInactive":"true","proofNoProcesses":"true","proofPortsClosed":"true","result":"success","subState":"dead","unit":"core-banking-api.service","unitFileState":"masked","wasUnitFileState":"enabled"}}
+{"at":"2026-12-29T02:14:11.204881027Z","phase":"end","action":"service.fence","key":"4f2a9c7d1b6e38054a1c7f93d2b6e081","runId":"run-1767056047918233471","stepId":"operation-run-1767056047918233471-4","declarationDigest":"9b1d4e2f7a0c8351","status":"succeeded","outcome":"fenced","facts":{"activeState":"inactive","fences":"1","fragmentPath":"/etc/systemd/system/core-banking-api.service","hold":"mask","holdPath":"/etc/systemd/system/core-banking-api.service","loadState":"masked","maskedByActuator":"true","outcome":"fenced","portsChecked":"8443,9100","proofHeld":"true","proofInactive":"true","proofNoProcesses":"true","proofPortsClosed":"true","result":"success","subState":"dead","unit":"core-banking-api.service","unitFileState":"masked","wasUnitFileState":"enabled"}}
 ```
 
 **A journal that cannot be written refuses the action.** On a full disk this
@@ -688,9 +865,23 @@ the disk problem it is.
 Beside the journal are two more things, in the same root-owned 0700 directory.
 `ledger` holds what the actuator started and finished under each key, which is
 what makes a redelivered step safe. `fenced` holds one file per held unit,
-recording what that fence changed, which is what makes an unfence exact. The
-actuator will not start if it cannot open that directory. A helper that cannot
-record what it is about to do must not do it.
+recording the unit's state before the first fence and every hold this actuator
+put on since, which is what makes an unfence exact. The actuator will not start
+if it cannot open that directory. A helper that cannot record what it is about
+to do must not do it.
+
+```json
+{"unit":"ledger-db.service","at":"2026-12-29T02:14:07Z","lastAt":"2026-12-29T02:19:31Z","fences":2,"wasUnitFileState":"enabled","wasMasked":false,"holds":["control-mask"],"maskedByUs":true,"wasFragmentPath":"/etc/systemd/system/ledger-db.service"}
+```
+
+Each of these is written to a temporary name, synced, renamed, and the
+directory synced after the rename, and all of that happens before the unit is
+touched. A fence is often followed within seconds, on purpose, by the power to
+that server being cut, and a record that reached no further than the page cache
+is a unit held down by a mask with nothing to say who put it there. The journal
+line is written the same way, directory included: `O_CREAT` on a host's first
+line makes a directory entry, and an unsynced directory entry is a journal the
+same cut takes away whole.
 
 The actuator also writes to the system journal under its own unit. The startup
 line says which declaration it read, its state, its digest and how many entries
@@ -759,11 +950,18 @@ for twice. `--no-actuator` says the same thing explicitly.
 curl -fsSL https://kloudview.example.com/api/v1/agent-install.sh | sudo sh -s -- <token> --no-actuator
 ```
 
-First it lets go of every unit it is holding down, and prints each one.
+First it lets go of every unit it is holding down, whichever hold each one has,
+and prints each one.
 
 ```text
-core-banking-api.service: the hold is gone and the service is still stopped (released). Start it with: systemctl start core-banking-api.service
+core-banking-api.service: the mask is gone and the service is still stopped (released). Start it with: systemctl start core-banking-api.service
+ledger-db.service: the control-mask is gone and the service is still stopped (released). Start it with: systemctl start ledger-db.service
 ```
+
+A hold whose record does not read back is **not** taken off, because nothing
+says whether that mask is this actuator's or a person's. The line says so, the
+removal reports a failure, and the warning names the journal to read and the
+command to run once that is settled.
 
 **Released is not started.** A removal does not start services. A host left with
 a unit masked and nobody told is the worst thing an uninstall can leave behind,
@@ -778,6 +976,7 @@ What it keeps, and where:
 |---|---|
 | `/var/lib/kloudview-actuator` | This host's account of what it was told to do and by which run. An uninstall is not a reason to destroy it. |
 | `/etc/kloudview/actions.json` | An operator wrote it. It is not the installer's to delete. |
+| `/etc/systemd/system.control` | systemd's own directory, which it creates itself for `systemctl set-property`. The installer makes sure it is there; it does not own it, and removes only the holds it put in it. |
 
 Nothing reads either of them once the actuator is gone. Delete them by hand if
 the host is being decommissioned, or use Ansible's `absent` state, which does
@@ -810,7 +1009,9 @@ all equally well tested.
 | Action | Proven against |
 |---|---|
 | The declaration, every rule and every refusal | Real files and real directories, refused and accepted, in the test suite. |
-| `service.restart`, `service.start`, `service.fence`, `service.unfence` | The proofs, the mask precedence case, the port reads and the fence record, against a substituted `systemctl` and a substituted `/proc/net`. The tests assert which verb was run on which unit and in which order, including that a unit a person had already masked is never masked or unmasked by this. No real `systemctl` has been driven by the test suite. |
+| `service.restart`, `service.start`, `service.fence`, `service.unfence` | The proofs, both holds, every order of fence, unfence and a person's own mask, the port reads and the fence record, against a substituted `systemctl` and a substituted `/proc/net`. The control-mask's own symlink is written by the real code into a real directory, and the fake models the load path over it. The tests assert which verb was run on which unit and in which order, including that a unit a person had already masked is never masked or unmasked by this. |
+| The `control-mask` hold itself | Measured on a live host, systemd 255, with a unit file in `/etc/systemd/system`: it holds against a manual start, `Restart=always`, a timer and a `Requires=` dependent, and survives `daemon-reload` and `daemon-reexec`. Read in systemd's documentation and source for 239, 249, 252 and 255. **Not proven across a real reboot**, which no test on a shared host can do; what a reboot needs is that the hold is a file under `/etc`, and that is asserted. |
+| The record surviving a power cut | The syncs and their order, in the test suite. **No real power cut.** |
 | The installer's actuator half | Run against a scratch root, including a rerun that keeps an operator's declaration and a removal that reports what it let go of. |
 | `postgres.promote` | **A substituted database session only.** The refusals, the waiting and the facts are each a test; no promote in this build has been run against a real PostgreSQL cluster. The first site to promote is the first to run one. |
 | `vip.add`, `vip.remove` | The ordering, the probe refusal, the read-back and the persistent-configuration report, against a substituted `ip` and a substituted ARP prober. No real packet socket, and no real segment. |

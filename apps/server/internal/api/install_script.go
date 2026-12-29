@@ -637,6 +637,15 @@ install_actuator() { # root
   # write it, which is the point.
   install -d -m 0700 "$1/var/lib/kloudview-actuator"
 
+  # The one directory under /etc the actuator is allowed to write, and the
+  # only place a mask can be put for a unit whose own file is already at
+  # /etc/systemd/system/<unit>. It is the first entry in systemd's unit load
+  # path and systemd creates it itself for systemctl set-property; this makes
+  # sure it is there before a failover needs it, because the actuator's own
+  # unit leaves the rest of /etc read-only and cannot create it. 0755 root, as
+  # systemd makes it.
+  install -d -m 0755 "$1/etc/systemd/system.control"
+
   # Nothing is allowed by default, and that is what an empty declaration says.
   # Created only when there is none, so a rerun never widens or narrows what
   # an operator wrote. 0600 root: the agent cannot read it either, so a
@@ -746,6 +755,14 @@ NoNewPrivileges=true
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 ProtectSystem=strict
 ReadWritePaths=/var/lib/kloudview-actuator
+# The hold for a unit whose own file is at /etc/systemd/system/<unit>, which
+# systemd will not mask over, is a symlink to /dev/null one directory higher in
+# systemd's load path. systemctl has no verb that writes there, so this is the
+# one path under /etc the actuator may write, and the rest of /etc, the
+# customer's own unit files included, stays read-only to it. The leading dash
+# is so a host whose directory was removed still runs every other action and
+# refuses only a fence that would need it.
+ReadWritePaths=-/etc/systemd/system.control
 ProtectHome=true
 PrivateTmp=true
 ProtectKernelTunables=true
