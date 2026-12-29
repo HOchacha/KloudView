@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -305,6 +306,11 @@ type ReadinessInput struct {
 	Nodes map[string]ReadinessNode
 	// Evidence is each node's protection evidence, by node id.
 	Evidence map[string]ReadinessNodeEvidence
+	// Previous is the group's last stored answer, or nil for a group nothing
+	// has judged yet. The stability rule is the only thing that reads it, and
+	// it reads nothing else, so this stays a function of its input: the same
+	// evidence with the same previous answer is the same verdict every time.
+	Previous *GroupReadiness
 	Now      time.Time
 }
 
@@ -408,6 +414,22 @@ const (
 	// nobody here had to invent, so it is visibly taken from the document
 	// rather than dressed up as this product's judgement.
 	ReadinessVerificationMaxAge = 365 * 24 * time.Hour
+
+	// ReadinessRecoveryPointMargin is how far back inside its objective a
+	// member's recovery point must come before a missed objective is withdrawn.
+	//
+	// Derived, not chosen: it is one agent round interval, which is the shortest
+	// time any figure in this engine can move at all. A recovery point that has
+	// come back inside the objective by less than one round has not
+	// demonstrably moved, it has jittered, and a verdict that moves on jitter
+	// sends an alert an operator learns to ignore.
+	//
+	// It never exceeds half the objective, so that a tight objective can still
+	// be met again: a group with a five minute objective would otherwise have to
+	// reach a recovery point of three minutes to clear a margin fixed at two.
+	// Nothing here delays bad news -- a missed objective is reported on the first
+	// evaluation where the point is past it -- so the hold is one-directional.
+	ReadinessRecoveryPointMargin = ProtectionRoundInterval
 
 	// MaxReadinessHistory is how many verdict changes are kept per group, as
 	// MaxProtectionHistory bounds a node's. A change is written only when the
@@ -629,6 +651,13 @@ var ReadinessRules = []ReadinessRule{
 		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
 	},
 	{
+		Code: "freshness.rpo-zero-asynchronous", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessMissesTarget,
+		Summary:  "the group allows no data loss at all and its standby replicates asynchronously, which can never promise that however small the delay happens to be now",
+		NextStep: "Make this standby synchronous, or set a recovery point the group can actually meet. An asynchronous standby loses whatever was in flight when the primary stopped, and nothing makes that nothing.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
+	},
+	{
 		Code: "freshness.result-file-stale", Item: ItemFreshness, Verdict: ReadinessNeedsWork,
 		Summary:  "a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
 		NextStep: "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
@@ -784,6 +813,13 @@ var ReadinessRules = []ReadinessRule{
 		Summary:  "a standby's system identifier is not its primary's, so it is a copy of a different cluster",
 		NextStep: "Rebuild this standby from the primary it is meant to protect. It is not behind; it is not this cluster.",
 		Basis:    []ReadinessBasis{productRule()},
+	},
+	{
+		Code: "replica.point-unknown", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
+		Item: ItemFreshness, Verdict: ReadinessUnknown,
+		Summary:  "nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known",
+		NextStep: "Read the primary's own replay lag for this standby: it is the one reading that turns a byte distance into a recovery point. A standby's own figures cannot show that it is receiving late, because it has applied everything it received either way.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R6")},
 	},
 	{
 		Code: "replica.absent", Events: []RecoveryEvent{EventServerFailure, EventSiteDisaster},
@@ -1284,16 +1320,59 @@ type readinessSource struct {
 	replica *readinessReplica
 }
 
-// readinessReplica is a standby as the evidence describes it: whether it is
-// connected and whether it is current, with "cannot tell" kept apart from "no".
+// readinessReplica is a standby as the evidence describes it: whether it is a
+// candidate for a recovery at all, and where in time its recovery point is,
+// with "cannot tell" kept apart from "behind".
 type readinessReplica struct {
-	nodeID  string
-	siteID  string
-	usable  bool
-	current bool
-	// unknown is a replica whose position nothing reported, which is neither
-	// current nor behind.
-	unknown bool
+	nodeID string
+	siteID string
+	// usable is a standby that is connected and streaming. A cut-off standby, or
+	// one the primary says is still catching up, is not a recovery point
+	// whatever its byte counts say.
+	usable bool
+	// at is the newest moment this standby could be recovered to, and atKnown
+	// says whether anything placed it there. A standby demonstrably behind with
+	// nothing in the evidence to say how far behind in time has no point, which
+	// is a different answer from having none at all.
+	at      time.Time
+	atKnown bool
+	// behindBytes is the worst byte distance any reading gives. It is reported
+	// and never converted: nothing here knows how fast the primary writes.
+	behindBytes int64
+	bytesKnown  bool
+	// syncState is what the primary calls this standby, which is the only thing
+	// that can promise a recovery point of zero. It is empty where no primary
+	// view was read, because a standby does not know.
+	syncState string
+}
+
+// positionUnknown is a standby that is a candidate for a recovery and that
+// nothing places in time. It is what blocks the questions a replica answers, and
+// what replica.point-unknown reports.
+func (r *readinessReplica) positionUnknown() bool { return r != nil && r.usable && !r.atKnown }
+
+// synchronous is a standby the primary says the commit waits for. "quorum" is
+// synchronous too: it is the same promise made by a group rather than by one.
+func (r *readinessReplica) synchronous() bool {
+	switch strings.ToLower(strings.TrimSpace(r.syncState)) {
+	case "sync", "quorum":
+		return true
+	}
+	return false
+}
+
+// asynchronous is a standby the primary says the commit does not wait for,
+// which is a different statement from not knowing what it is.
+func (r *readinessReplica) asynchronous() bool {
+	return strings.EqualFold(strings.TrimSpace(r.syncState), "async")
+}
+
+// place keeps the earliest moment any channel pins the recovery point at, which
+// is the worst of what is known.
+func (r *readinessReplica) place(at time.Time) {
+	if !r.atKnown || at.Before(r.at) {
+		r.at, r.atKnown = at, true
+	}
 }
 
 func (s readinessSource) subject() string {
@@ -1749,20 +1828,98 @@ func (e *readinessEval) readReplicationSource(read readinessSource, state readin
 	read.read = true
 	switch found.Cluster.Role {
 	case ProtectionRoleStandby:
-		read.replica = e.judgeStandby(read, state, found.Cluster, primaryID, evidence)
+		read.replica = e.judgeStandby(read, state, found, primaryID, evidence)
 	case ProtectionRolePrimary:
-		read.replica = e.judgePrimarysView(read, state, found.Cluster, standbySeen, evidence)
+		read.replica = e.judgePrimarysView(read, state, found, standbySeen, evidence)
 	}
 	return read
 }
 
-// judgeStandby reads a standby's own view of itself. The three facts have to be
-// read together, which is why they are reported side by side: an idle primary
-// writes no transactions, so a byte-for-byte current standby reports an age
-// that climbs without bound, and a standby cut off from its primary reports
-// nothing waiting to be replayed exactly as a current one does.
+// readinessPrimaryView is what a readable primary of one cluster says about one
+// standby, and the moment it said it. The moment travels with the figures
+// because the two nodes report at different times: a delay measured a minute ago
+// places the recovery point a minute ago and not now.
+type readinessPrimaryView struct {
+	found      bool
+	observedAt time.Time
+	nodeID     string
+	nodeName   string
+	currentLSN string
+	replica    ProtectionReplica
+}
+
+// primaryViewOf is the primary's own view of one standby, found among the nodes
+// this group touches.
+//
+// A primary is matched to the standby by system identifier where both report
+// one, because a group can hold more than one cluster. The standby inside it is
+// matched by the name the group gave the source, and failing that by being the
+// only standby the primary has: application_name is set in primary_conninfo and
+// is under no obligation to match the declaration, so a primary with exactly one
+// standby is talking about this one whatever it calls it.
+func (e *readinessEval) primaryViewOf(sourceName, systemIdentifier string) readinessPrimaryView {
+	for _, id := range e.nodeIDs() {
+		state := e.nodeStateFor(id)
+		report := state.report()
+		if report == nil {
+			continue
+		}
+		for _, database := range report.Databases {
+			cluster := database.Cluster
+			if database.State != ProtectionRead || cluster == nil ||
+				cluster.Role != ProtectionRolePrimary || cluster.Primary == nil {
+				continue
+			}
+			if systemIdentifier != "" && cluster.SystemIdentifier != "" &&
+				cluster.SystemIdentifier != systemIdentifier {
+				continue
+			}
+			standbys := cluster.Primary.Standbys
+			for index := range standbys {
+				if standbys[index].ApplicationName != sourceName {
+					continue
+				}
+				return readinessPrimaryView{
+					found: true, observedAt: database.ObservedAt, nodeID: id,
+					nodeName: state.subject(), currentLSN: cluster.Primary.CurrentLSN,
+					replica: standbys[index],
+				}
+			}
+			if len(standbys) == 1 {
+				return readinessPrimaryView{
+					found: true, observedAt: database.ObservedAt, nodeID: id,
+					nodeName: state.subject(), currentLSN: cluster.Primary.CurrentLSN,
+					replica: standbys[0],
+				}
+			}
+		}
+	}
+	return readinessPrimaryView{}
+}
+
+// judgeStandby works out where in time a standby's recovery point is, from every
+// reading that says anything about it.
+//
+// The distinction the whole function turns on is between a reading that **pins**
+// the point and one that only **bounds** it. The primary's own measurement of the
+// delay pins it: at that primary's observation, this standby had replayed the
+// write-ahead log the primary flushed that long before. Everything the standby
+// says about itself bounds it at best, because a standby has applied everything
+// it received either way -- over a slow link it reports nothing waiting while
+// holding none of the recent data, exactly as a cut-off one does, and an idle
+// primary writes no transactions so the last replayed transaction climbs on a
+// standby that is byte-for-byte current.
+//
+// So the primary is the authority on distance. Where it says this standby is
+// behind and nothing measures that in time, the point is unknown, whatever the
+// standby's own figures would otherwise have placed it at. Where no primary could
+// be read, a connected standby with nothing waiting to be replayed is placed at
+// the moment its receiver last heard from its primary -- which keeps an idle,
+// caught-up standby current, and places a standby whose link has gone quiet back
+// where it really is.
 func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeState,
-	cluster *ProtectionCluster, primaryID string, evidence []ReadinessEvidence) *readinessReplica {
+	database *ProtectionDatabase, primaryID string, evidence []ReadinessEvidence) *readinessReplica {
+	cluster := database.Cluster
 	replica := &readinessReplica{nodeID: read.nodeID, siteID: state.node.SiteID}
 	standby := cluster.Standby
 	if standby == nil {
@@ -1783,33 +1940,186 @@ func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeSt
 		return replica
 	}
 	replica.usable = true
-	if standby.PendingReplayBytes == nil {
-		// Connected, and nothing said how far behind. That is neither current
-		// nor behind, and the difference matters too much to guess at.
-		replica.unknown = true
-		return replica
+	// What the standby says about itself first, because it is what the primary's
+	// figures have to be read against. The figure can be negative for a moment
+	// after a standby starts, which is still nothing waiting.
+	waiting := standby.PendingReplayBytes != nil && *standby.PendingReplayBytes > 0
+	if waiting {
+		replica.behindBytes, replica.bytesKnown = *standby.PendingReplayBytes, true
 	}
-	if standby.ReplayPaused {
+	view := e.primaryViewOf(read.source.Name, cluster.SystemIdentifier)
+	pinned, behindUnplaced := e.readPrimarysDistance(replica, view, standby, database.ObservedAt, waiting)
+	switch {
+	case standby.ReplayPaused:
 		// A standby with replay paused is deliberately not applying what it
-		// receives, so "everything received has been applied" is not true of
-		// it however few bytes are waiting. Pause an idle primary's standby
-		// and it reports zero pending for as long as the primary stays idle,
-		// which is the same reading as a byte-for-byte current one.
-		replica.unknown = true
-		return replica
+		// receives, so "everything received has been applied" is not true of it
+		// however few bytes are waiting. Pause an idle primary's standby and it
+		// reports zero pending for as long as the primary stays idle, which is
+		// the same reading as a byte-for-byte current one.
+		replica.at, replica.atKnown = time.Time{}, false
+	case behindUnplaced:
+		// The one node that can see the distance says there is one, and nothing
+		// measures it in time. Anything the standby reports about itself would
+		// place the point nearer than it is.
+		replica.at, replica.atKnown = time.Time{}, false
+	case pinned:
+		// Nothing newer than the last message the receiver took can be here,
+		// whatever the primary measured before it.
+		if at := standby.Upstream.LastMessageReceiptAt; at != nil {
+			replica.place(*at)
+		}
+	case waiting || standby.PendingReplayBytes == nil:
+		// Something waiting to be replayed, or nothing said at all, and no
+		// primary to measure it. That is neither current nor behind by any
+		// amount, and the difference matters too much to guess at.
+	case standby.Upstream.LastMessageReceiptAt != nil:
+		// Nothing waiting to be replayed, and the receiver is still being
+		// spoken to. Whatever is on this standby arrived in a message, and the
+		// last one arrived then, so that is the moment it is current as of.
+		replica.place(*standby.Upstream.LastMessageReceiptAt)
 	}
-	// Caught up is zero bytes waiting with a receiver running, whatever the
-	// last transaction replay age says. The figure can be negative for a
-	// moment after a standby starts, which is still nothing waiting.
-	replica.current = *standby.PendingReplayBytes <= 0
+	if replica.positionUnknown() {
+		e.add("replica.point-unknown", read.subject(),
+			e.replicaPointWords(read, state, replica, standby, view),
+			replica.pointFigures(), e.replicaPointEvidence(evidence, view))
+	}
 	return replica
+}
+
+// replicaPointEvidence carries the primary's node into the finding beside the
+// standby's, where the primary was read. Every finding names the nodes its
+// sentence does, which is what the API filters a reader's scope on.
+func (e *readinessEval) replicaPointEvidence(evidence []ReadinessEvidence,
+	view readinessPrimaryView) []ReadinessEvidence {
+	if !view.found || view.nodeID == "" {
+		return evidence
+	}
+	return append(append([]ReadinessEvidence{}, evidence...), ReadinessEvidence{
+		Kind: EvidenceReplica, NodeID: view.nodeID, Name: view.replica.ApplicationName,
+		ObservedAt: timePointer(view.observedAt),
+		Detail:     "the primary's own view of this standby",
+	})
+}
+
+// readPrimarysDistance reads the primary's view of one standby into the replica,
+// and reports whether it placed the recovery point and whether it said the
+// standby is behind without placing it.
+func (e *readinessEval) readPrimarysDistance(replica *readinessReplica, view readinessPrimaryView,
+	standby *ProtectionStandby, standbyObservedAt time.Time, waiting bool) (pinned, behindUnplaced bool) {
+	if !view.found {
+		return false, false
+	}
+	replica.syncState = view.replica.SyncState
+	// The delay in time, measured by the node that can measure it, placed at the
+	// moment it was measured. It measures the same thing the standby's own
+	// pending count does, so a small amount in flight beside a delay of
+	// milliseconds is one healthy pair described twice and not a contradiction.
+	if lag := view.replica.ReplayLagMS; lag != nil && *lag >= 0 {
+		replica.place(view.observedAt.Add(-time.Duration(*lag) * time.Millisecond))
+		pinned = true
+	}
+	if behind := view.replica.ReplayBehindBytes; behind != nil {
+		switch {
+		case *behind > 0:
+			replica.behindBytes, replica.bytesKnown = max(replica.behindBytes, *behind), true
+			behindUnplaced = behindUnplaced || !pinned
+		case pinned:
+		case waiting:
+			// The primary says nothing is behind and the standby says gigabytes
+			// are waiting to be replayed. One of the two readings is stale and
+			// nothing here says which, so the worse of them stands: a standby
+			// that reports something unapplied is not caught up, whatever the
+			// other end says about it.
+			behindUnplaced = true
+		default:
+			replica.place(view.observedAt)
+			pinned = true
+		}
+	}
+	// What the primary already held against what the standby says it received.
+	// Only where the primary's reading is no newer than the standby's: the other
+	// way round the standby had the time between the two readings to catch up,
+	// and a gap read across that order is evidence of nothing.
+	if !view.observedAt.After(standbyObservedAt) {
+		if gap, ok := walBytesBetween(view.currentLSN, standby.ReceiveLSN); ok && gap > 0 {
+			replica.behindBytes, replica.bytesKnown = max(replica.behindBytes, gap), true
+			behindUnplaced = behindUnplaced || !pinned
+		}
+	}
+	return pinned, behindUnplaced
+}
+
+// pointFigures are the numbers replica.point-unknown's sentence names.
+func (r *readinessReplica) pointFigures() map[string]int64 {
+	if !r.bytesKnown {
+		return nil
+	}
+	return map[string]int64{"behindBytes": r.behindBytes}
+}
+
+// replicaPointWords says which of the two ways a standby goes unplaced this one
+// went, because the operator's next move differs: one is a figure nobody
+// collected, the other is a distance nobody measured in time.
+func (e *readinessEval) replicaPointWords(read readinessSource, state readinessNodeState,
+	replica *readinessReplica, standby *ProtectionStandby, view readinessPrimaryView) string {
+	if standby != nil && standby.ReplayPaused {
+		return fmt.Sprintf("replay is paused on the standby %s on %s, so nothing it has received is being applied and nothing places its recovery point in time",
+			read.source.Name, state.subject())
+	}
+	if replica.bytesKnown {
+		return fmt.Sprintf("the standby %s on %s is %d bytes behind its primary and nothing reports that distance in time, so nothing here says how much a failover would lose",
+			read.source.Name, state.subject(), replica.behindBytes)
+	}
+	if !view.found {
+		return fmt.Sprintf("the standby %s on %s reports no position this product can place in time, and no primary of this cluster could be read to ask",
+			read.source.Name, state.subject())
+	}
+	return fmt.Sprintf("neither the standby %s on %s nor the primary on %s reports anything that places its recovery point in time",
+		read.source.Name, state.subject(), view.nodeName)
+}
+
+// walBytesBetween is how far one write-ahead log position is ahead of another,
+// as PostgreSQL writes them: two hexadecimal numbers either side of a slash, the
+// first the log file and the second the offset in it. It reports false for
+// anything it cannot read, because a position that will not parse is not a
+// distance of zero.
+func walBytesBetween(ahead, behind string) (int64, bool) {
+	first, ok := walPosition(ahead)
+	if !ok {
+		return 0, false
+	}
+	second, ok := walPosition(behind)
+	if !ok {
+		return 0, false
+	}
+	if second > first {
+		return 0, true
+	}
+	return int64(first - second), true
+}
+
+func walPosition(lsn string) (uint64, bool) {
+	high, low, found := strings.Cut(strings.TrimSpace(lsn), "/")
+	if !found {
+		return 0, false
+	}
+	file, err := strconv.ParseUint(high, 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	offset, err := strconv.ParseUint(low, 16, 32)
+	if err != nil {
+		return 0, false
+	}
+	return file<<32 | offset, true
 }
 
 // judgePrimarysView reads a replica as its primary sees it. A standby in
 // pg_stat_replication is connected by definition; what the primary cannot say
 // is which node it is on, so a replica read this way places nothing.
 func (e *readinessEval) judgePrimarysView(read readinessSource, state readinessNodeState,
-	cluster *ProtectionCluster, standbySeen []string, evidence []ReadinessEvidence) *readinessReplica {
+	database *ProtectionDatabase, standbySeen []string, evidence []ReadinessEvidence) *readinessReplica {
+	cluster := database.Cluster
 	replica := &readinessReplica{}
 	var seen *ProtectionReplica
 	for index := range cluster.Primary.Standbys {
@@ -1830,7 +2140,6 @@ func (e *readinessEval) judgePrimarysView(read readinessSource, state readinessN
 			nil, evidence)
 		return replica
 	}
-	replica.usable = true
 	// Being in pg_stat_replication is being connected, and it is not being
 	// caught up. A standby in startup or catchup can report nothing behind
 	// while holding none of the recent data, which is the byte count lying in
@@ -1842,11 +2151,26 @@ func (e *readinessEval) judgePrimarysView(read readinessSource, state readinessN
 			nil, evidence)
 		return replica
 	}
-	if seen.ReplayBehindBytes == nil {
-		replica.unknown = true
-		return replica
+	replica.usable = true
+	replica.syncState = seen.SyncState
+	// Read the same way round as on the standby's own node: the delay in time
+	// places the point, a byte distance says there is one and places nothing.
+	if lag := seen.ReplayLagMS; lag != nil && *lag >= 0 {
+		replica.place(database.ObservedAt.Add(-time.Duration(*lag) * time.Millisecond))
 	}
-	replica.current = *seen.ReplayBehindBytes <= 0
+	if behind := seen.ReplayBehindBytes; behind != nil {
+		if *behind <= 0 && !replica.atKnown {
+			replica.place(database.ObservedAt)
+		}
+		if *behind > 0 {
+			replica.behindBytes, replica.bytesKnown = *behind, true
+		}
+	}
+	if replica.positionUnknown() {
+		e.add("replica.point-unknown", read.subject(),
+			e.replicaPointWords(read, state, replica, nil, readinessPrimaryView{found: true, nodeName: state.subject()}),
+			replica.pointFigures(), evidence)
+	}
 	return replica
 }
 
@@ -2281,6 +2605,10 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 	if e.in.Group.RPOMinutes == nil {
 		return
 	}
+	limit := time.Duration(*e.in.Group.RPOMinutes) * time.Minute
+	if limit == 0 && e.judgeZeroRecoveryPoint(member, covering, event) {
+		return
+	}
 	// Exactly, not in whole minutes: truncating let a recovery point up to 59
 	// seconds past the objective read as inside it, and the objective is a
 	// number this product is sold on.
@@ -2289,8 +2617,7 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 	// recovery point at all. The copy filter should have excluded it, and this
 	// is the second lock on the same door rather than the first.
 	elapsed := e.in.Now.Sub(point.at)
-	limit := time.Duration(*e.in.Group.RPOMinutes) * time.Minute
-	if elapsed >= 0 && elapsed <= limit {
+	if elapsed >= 0 && !e.pastObjective(member, event, elapsed, limit) {
 		return
 	}
 	age := int64(elapsed / time.Minute)
@@ -2310,6 +2637,122 @@ func (e *readinessEval) judgeMemberFreshness(member readinessMember, covering []
 			member.subject(), readinessEventWords(event), Duration(int(age)), Duration(int(limit/time.Minute))),
 		map[string]int64{"ageMinutes": age, "rpoMinutes": int64(limit / time.Minute)},
 		append(evidence, member.evidence()...))
+}
+
+// judgeZeroRecoveryPoint answers an objective of zero, which is the one figure
+// no arithmetic can meet: a copy is always in the past and a replica always has
+// something in flight. Only synchronous replication promises no loss at all,
+// because only there does the primary wait for the standby before telling the
+// client the commit happened.
+//
+// It reports whether it answered. A standby the primary calls synchronous meets
+// the objective, one it calls asynchronous raises the rule that says why it
+// never can, and a standby whose kind nobody reported falls through to the
+// ordinary comparison, which misses zero by whatever the point is old. Only the
+// events a replica answers reach this at all: a replica is no recovery point for
+// data damage, so an objective of zero against a deletion is a figure the copies
+// miss and the ordinary comparison says so.
+func (e *readinessEval) judgeZeroRecoveryPoint(member readinessMember,
+	covering []readinessSource, event RecoveryEvent) bool {
+	if event == EventDataDamage {
+		return false
+	}
+	asynchronous := []readinessSource{}
+	for _, source := range covering {
+		replica := source.replica
+		if replica == nil || !replica.usable {
+			continue
+		}
+		if replica.synchronous() && replica.atKnown &&
+			e.replicaSurvivesEvent(member, replica, event) {
+			return true
+		}
+		if replica.asynchronous() {
+			asynchronous = append(asynchronous, source)
+		}
+	}
+	if len(asynchronous) == 0 {
+		return false
+	}
+	for _, source := range asynchronous {
+		e.addForEvent(event, "freshness.rpo-zero-asynchronous", member.subject(),
+			fmt.Sprintf("%s allows no data loss at all and the standby %s is asynchronous, so a failover loses whatever the primary had not yet sent, which nothing here can make nothing",
+				e.groupSubject(), source.source.Name),
+			map[string]int64{"rpoMinutes": 0},
+			append([]ReadinessEvidence{{
+				Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
+				ObservedAt: timePointer(source.replica.at),
+				Detail:     "the primary reports this standby as asynchronous",
+			}}, member.evidence()...))
+	}
+	return true
+}
+
+// replicaSurvivesEvent is whether this standby is still there after the event
+// being judged. A standby on the member's own server does not survive losing it,
+// and one at the member's own site does not survive losing that.
+func (e *readinessEval) replicaSurvivesEvent(member readinessMember,
+	replica *readinessReplica, event RecoveryEvent) bool {
+	switch event {
+	case EventServerFailure:
+		return replica.nodeID != "" && replica.nodeID != member.member.NodeID
+	case EventSiteDisaster:
+		site := member.node.SiteID
+		if site == "" {
+			site = e.in.Group.PrimarySiteID
+		}
+		return site != "" && replica.siteID != "" && replica.siteID != site
+	}
+	return false
+}
+
+// pastObjective is whether a recovery point this old is reported as missing the
+// objective, which is the stability rule in one place.
+//
+// Bad news is never delayed: a point past the objective is reported on the first
+// evaluation where it is. Good news waits for proof: a missed objective already
+// on the group is withdrawn only once the point has come back inside the
+// objective by more than ReadinessRecoveryPointMargin, because a point that has
+// crossed back by less than one agent round has jittered rather than moved, and
+// a verdict that moves on jitter sends an alert nobody keeps reading.
+//
+// Nothing is hidden by it. The margin is bounded by half the objective, the
+// finding keeps its own figures, and a group with no previous answer reads the
+// evidence in front of it.
+func (e *readinessEval) pastObjective(member readinessMember, event RecoveryEvent,
+	elapsed, limit time.Duration) bool {
+	if elapsed > limit {
+		return true
+	}
+	if !e.wasPastObjective(event, member.subject()) {
+		return false
+	}
+	margin := ReadinessRecoveryPointMargin
+	if half := limit / 2; half < margin {
+		margin = half
+	}
+	return elapsed > limit-margin
+}
+
+// wasPastObjective is whether the group's last stored answer already said this
+// member missed the objective for this event.
+func (e *readinessEval) wasPastObjective(event RecoveryEvent, subject string) bool {
+	if e.in.Previous == nil {
+		return false
+	}
+	for _, judged := range e.in.Previous.Events {
+		if judged.Event != event {
+			continue
+		}
+		for _, item := range judged.Items {
+			for _, finding := range item.Findings {
+				if finding.Code == "freshness.over-rpo" && finding.Subject == subject {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 // readinessPoint is the newest moment one member could be recovered to for one
@@ -2365,13 +2808,13 @@ func (e *readinessEval) recoveryPoint(member readinessMember, covering []readine
 		if event == EventDataDamage || source.replica == nil {
 			continue
 		}
-		if source.replica.usable && source.replica.current {
+		if source.replica.usable && source.replica.atKnown {
 			point.take(readinessPoint{
-				at: e.in.Now, found: true, subject: source.subject(),
+				at: source.replica.at, found: true, subject: source.subject(),
 				evidence: []ReadinessEvidence{{
 					Kind: EvidenceReplica, NodeID: source.nodeID, Name: source.source.Name,
-					ObservedAt: timePointer(e.in.Now),
-					Detail:     "a standby with a running receiver and nothing waiting to be replayed",
+					ObservedAt: timePointer(source.replica.at),
+					Detail:     replicaPlacedWords(source.replica),
 				}},
 			})
 		}
@@ -2421,7 +2864,7 @@ func (e *readinessEval) coverIncomplete(covering []readinessSource, event Recove
 		if !source.read {
 			return true
 		}
-		if source.replica != nil && source.replica.unknown {
+		if source.replica.positionUnknown() {
 			return true
 		}
 	}
@@ -2906,7 +3349,7 @@ func (e *readinessEval) judgeOffServer(member readinessMember, covering []readin
 	ownNode := member.member.NodeID
 	ownSite := member.node.SiteID
 	for _, source := range covering {
-		if source.replica != nil && source.replica.usable && source.replica.current &&
+		if source.replica != nil && source.replica.usable && source.replica.atKnown &&
 			source.replica.nodeID != "" && source.replica.nodeID != ownNode {
 			return
 		}
@@ -2951,7 +3394,7 @@ func (e *readinessEval) judgeOffSite(member readinessMember, covering []readines
 	}
 	placed := false
 	for _, source := range covering {
-		if source.replica != nil && source.replica.usable && source.replica.current &&
+		if source.replica != nil && source.replica.usable && source.replica.atKnown &&
 			source.replica.siteID != "" && ownSite != "" && source.replica.siteID != ownSite {
 			return
 		}
@@ -3056,4 +3499,14 @@ func (e *readinessEval) nodeStateFor(id string) readinessNodeState {
 		!report.ObservedAt.After(e.in.Now.Add(ReadinessClockSkewLimit)) &&
 		e.in.Now.Sub(report.ObservedAt) <= ReadinessEvidenceMaxAge
 	return state
+}
+
+// replicaPlacedWords says what placed a standby's recovery point, so a reader
+// checking the verdict knows which reading to look at.
+func replicaPlacedWords(replica *readinessReplica) string {
+	if replica.bytesKnown {
+		return fmt.Sprintf("a streaming standby, %d bytes behind its primary at the moment this was measured",
+			replica.behindBytes)
+	}
+	return "a streaming standby with a running receiver and nothing waiting to be replayed"
 }

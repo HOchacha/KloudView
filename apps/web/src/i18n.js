@@ -2331,6 +2331,14 @@ export const ko = {
     "이 보호 수단에서 가장 최근에 검증된 사본의 검증 시점이, 사본을 검증하지 않고 두어도 되는 기간보다 오래되었습니다",
   "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running":
     "백업이 마지막 결과를 기록한 시점이 운영자가 직접 선언한 주기보다 오래되었으며, 이는 백업이 중단되었다는 증거입니다",
+  "This group allows no data loss at all, and its standby replicates asynchronously, which can never promise that however small the delay is now":
+    "이 그룹은 데이터 손실을 전혀 허용하지 않으나 대기 서버가 비동기 복제이므로, 지금의 지연이 아무리 작더라도 그 목표를 약속할 수 없습니다",
+  "Make this standby synchronous, or set a recovery point this group can meet. An asynchronous standby loses whatever the primary had not yet sent, and nothing makes that nothing.":
+    "이 대기 서버를 동기 복제로 바꾸거나, 이 그룹이 지킬 수 있는 복구 시점을 지정하십시오. 비동기 대기 서버는 주 서버가 아직 보내지 못한 분량을 잃으며, 그 분량을 0으로 만들 방법은 없습니다.",
+  "Nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known":
+    "증거 가운데 이 대기 서버의 복구 시점을 시간으로 특정하는 것이 없어, 전환 시 얼마나 잃을지 알 수 없습니다",
+  "Read the primary's own replay lag for this standby. A byte distance is not a recovery point, and a standby's own figures cannot show it is receiving late: it has applied everything it received either way.":
+    "이 대기 서버에 대해 주 서버가 보고하는 재생 지연(replay lag)을 확인하십시오. 바이트 거리는 복구 시점이 아니며, 대기 서버 자신의 수치로는 수신이 늦다는 것을 알 수 없습니다. 어느 쪽이든 받은 것은 모두 적용했기 때문입니다.",
   "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown":
     "이 사본에는 끝난 시각만 기록되어 있고, 이 도구는 파일이 바뀌는 동안 복사하므로, 복구가 도달하는 시점은 표시된 시각보다 이릅니다",
   "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.":

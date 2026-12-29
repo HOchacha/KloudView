@@ -55,9 +55,12 @@ func (f *webhookFixture) delivered(wait time.Duration) []string {
 func TestAGroupInTroubleRaisesOneAlertThatDoesNotRepeatWhileNothingChanges(t *testing.T) {
 	f := newWebhookFixture(t)
 	group := f.create(f.coreGroup())
-	f.judge()
-	f.judge()
-	f.judge()
+	// Ten passes, as the job makes ten in ten minutes. A verdict that moved on
+	// the normal movement between readings would send ten notifications, and an
+	// operator alerted ten times for one unchanged group stops reading them.
+	for pass := 0; pass < 10; pass++ {
+		f.judge()
+	}
 
 	alert, open := f.server.openReadinessAlert(group.ID)
 	if !open {
@@ -85,7 +88,7 @@ func TestAGroupInTroubleRaisesOneAlertThatDoesNotRepeatWhileNothingChanges(t *te
 		}
 	}
 	if raised != 1 {
-		t.Fatalf("%d readiness alerts after three passes, want one", raised)
+		t.Fatalf("%d readiness alerts after ten passes, want one", raised)
 	}
 	if bodies := f.delivered(500 * time.Millisecond); len(bodies) != 1 {
 		t.Fatalf("%d notifications for one unchanged group, want one: %v", len(bodies), bodies)

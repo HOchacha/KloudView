@@ -3992,6 +3992,8 @@ const READINESS_REASONS = {
     "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to",
   "freshness.point-approximate":
     "This copy records only when it finished, and its tool copies files while they are changing, so the moment a recovery would land on is earlier than the time shown",
+  "freshness.rpo-zero-asynchronous":
+    "This group allows no data loss at all, and its standby replicates asynchronously, which can never promise that however small the delay is now",
   "freshness.result-file-stale":
     "A backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running",
   "integrity.none-verified": "No copy of this source has been checked against what it holds",
@@ -4028,6 +4030,8 @@ const READINESS_REASONS = {
   "replica.identity-mismatch":
     "This standby is a copy of a different database from the one it is meant to protect",
   "replica.absent": "The primary reports no standby by this name",
+  "replica.point-unknown":
+    "Nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known",
   "location.off-server-unknown":
     "Every usable copy of this service is on the server that runs it, and nothing says a copy is kept anywhere else",
   "location.member-site-unknown":
@@ -4094,6 +4098,8 @@ const READINESS_NEXT_STEPS = {
     "Check write-ahead log archiving is working on this database and is reported here.",
   "freshness.point-approximate":
     "Record when this copy started. A tool that copies files copies them as they were when it began, so that is the moment a recovery lands on, and nothing here says how long the run took.",
+  "freshness.rpo-zero-asynchronous":
+    "Make this standby synchronous, or set a recovery point this group can meet. An asynchronous standby loses whatever the primary had not yet sent, and nothing makes that nothing.",
   "freshness.result-file-stale":
     "Check whether this backup is still running. Its own declaration says how often it should write a result, and it has not written one inside that window.",
   "integrity.none-verified": "Verify a copy of this source, and keep the record of it.",
@@ -4129,6 +4135,8 @@ const READINESS_NEXT_STEPS = {
     "Rebuild this standby from the primary it is meant to protect.",
   "replica.absent":
     "Check this standby's name on the primary, and record it as the primary names it.",
+  "replica.point-unknown":
+    "Read the primary's own replay lag for this standby. A byte distance is not a recovery point, and a standby's own figures cannot show it is receiving late: it has applied everything it received either way.",
   "location.off-server-unknown": "Keep a copy off this server, and record where it is kept.",
   "location.member-site-unknown":
     "Record the site of this member's node, and the group's primary site. Until one of them is known, a copy that names its own site cannot be compared against anything.",

@@ -43,11 +43,16 @@ func (s *Server) evaluateReadinessOnce(ctx context.Context, now time.Time) {
 	groups := s.store.ListProtectionGroups()
 	if len(groups) > 0 {
 		fleet := s.readinessFleet(ctx, now)
+		// The answers this pass is replacing, read once for the whole fleet.
+		// The stability rule is the only thing that wants them: a missed
+		// recovery point is withdrawn when the point has come back inside the
+		// objective by more than a margin, and nothing else here looks back.
+		previous := s.storedReadiness(ctx, groups)
 		for _, group := range groups {
 			if ctx.Err() != nil {
 				return
 			}
-			s.evaluateGroupReadiness(ctx, group, fleet, now)
+			s.evaluateGroupReadiness(ctx, group, fleet, previous[group.ID], now)
 		}
 	}
 	s.takeDRSheetIfDue(ctx, now)
@@ -55,9 +60,10 @@ func (s *Server) evaluateReadinessOnce(ctx context.Context, now time.Time) {
 
 // evaluateGroupReadiness judges one group, stores the verdict, and tells
 // whoever is on call if it moved.
-func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.ProtectionGroup, fleet readinessFleet, now time.Time) {
+func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.ProtectionGroup,
+	fleet readinessFleet, previous *domain.GroupReadiness, now time.Time) {
 	members := s.store.ProtectionMembers(group.ID)
-	judged := domain.EvaluateReadiness(s.readinessInput(group, members, fleet, now))
+	judged := domain.EvaluateReadiness(s.readinessInput(group, members, fleet, previous, now))
 	saved, err := s.readiness.SaveGroupReadiness(ctx, judged)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -66,6 +72,33 @@ func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.Protec
 		return
 	}
 	s.readinessAlert(group, members, saved, now)
+}
+
+// storedReadiness is each group's last answer, by group id. A group nothing has
+// judged is absent, and the engine reads that as a group whose evidence it has
+// nothing to hold against: the stability rule holds nothing over from an answer
+// that does not exist.
+//
+// A read that fails is no answers at all rather than a pass skipped. The rule it
+// feeds only ever holds a missed objective open, so losing it reports the
+// evidence in front of the job, which is the safe direction.
+func (s *Server) storedReadiness(ctx context.Context, groups []domain.ProtectionGroup) map[string]*domain.GroupReadiness {
+	previous := map[string]*domain.GroupReadiness{}
+	ids := make([]string, 0, len(groups))
+	for _, group := range groups {
+		ids = append(ids, group.ID)
+	}
+	rows, err := s.readiness.GroupReadinessRows(ctx, ids)
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("the fleet's stored recovery verdicts could not be read", "error", err)
+		}
+		return previous
+	}
+	for index := range rows {
+		previous[rows[index].GroupID] = &rows[index]
+	}
+	return previous
 }
 
 // readinessFleet is everything the engine reads about the fleet, gathered once
@@ -145,10 +178,12 @@ func (s *Server) readinessFleet(ctx context.Context, now time.Time) readinessFle
 // readinessInput is one group's evidence, taken from the fleet's. Only the
 // nodes this group names travel, so a finding can never be about a node the
 // group does not hold.
-func (s *Server) readinessInput(group domain.ProtectionGroup, members []domain.ProtectionMember, fleet readinessFleet, now time.Time) domain.ReadinessInput {
+func (s *Server) readinessInput(group domain.ProtectionGroup, members []domain.ProtectionMember,
+	fleet readinessFleet, previous *domain.GroupReadiness, now time.Time) domain.ReadinessInput {
 	profile, known := domain.Profile(group.ProfileID, group.ProfileVersion)
 	input := domain.ReadinessInput{
 		Group: group, Members: members, Profile: profile, ProfileKnown: known,
+		Previous: previous,
 		Services: map[string]domain.NodeService{},
 		Nodes:    map[string]domain.ReadinessNode{},
 		Evidence: map[string]domain.ReadinessNodeEvidence{},

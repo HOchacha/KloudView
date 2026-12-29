@@ -1791,6 +1791,13 @@ func TestReadinessAnIdleCaughtUpStandbyIsCurrentAndADisconnectedOneIsNot(t *test
 	}
 
 	// A standby that is connected and behind is behind, and says by how much.
+	//
+	// The primary in this fixture reports it as nothing behind, which is the
+	// contradiction: one of the two readings is stale and nothing says which, so
+	// the worse of them stands. The answer is that nothing places this standby's
+	// recovery point, not that there is no recovery point -- the standby is
+	// there and holds data, and "nothing usable covers this member" would be a
+	// sentence about a standby that exists.
 	behind := in
 	standby = readyBackupReport(behind.Now)
 	standby.Report.Databases[0].Cluster.Standby.PendingReplayBytes = bytesOf(4 << 30)
@@ -1798,8 +1805,14 @@ func TestReadinessAnIdleCaughtUpStandbyIsCurrentAndADisconnectedOneIsNot(t *test
 		readyPrimary: behind.Evidence[readyPrimary],
 		readyBackup:  {Status: "ok", Online: true, Report: standby},
 	}
-	if !readinessHas(EvaluateReadiness(behind), EventServerFailure, "freshness.no-usable-copy") {
-		t.Fatal("a standby with four gigabytes waiting to be replayed was called current")
+	waiting := EvaluateReadiness(behind)
+	unplaced := readinessFindingOf(t, waiting, EventServerFailure, "replica.point-unknown")
+	if unplaced.Figures["behindBytes"] != 4<<30 {
+		t.Fatalf("the finding carries %v, want the four gigabytes the standby reported waiting", unplaced.Figures)
+	}
+	if got := readinessItemOf(t, waiting, EventServerFailure, ItemFreshness).Verdict; got != ReadinessUnknown {
+		t.Fatalf("freshness reads %q for a standby with four gigabytes waiting to be replayed, want unknown\n%s",
+			got, strings.Join(readinessCodes(waiting), "\n"))
 	}
 }
 
@@ -3095,5 +3108,374 @@ func TestReadinessACopyThatStartedAfterTheReadingThatFoundItIsNotEvidence(t *tes
 	if !readinessHas(result, EventDataDamage, "copy.future-dated") {
 		t.Fatalf("a copy that started ten days from now was read as evidence\n%s",
 			strings.Join(readinessCodes(result), "\n"))
+	}
+}
+
+// ---------------------------------------------------------------------------
+// How far behind a standby really is.
+// ---------------------------------------------------------------------------
+
+// replicaReadiness is the healthy group with the member's data covered by
+// replication alone, so the standby's own position is what decides how far back
+// a recovery would have to go. The copies are gone on purpose: a backup would
+// answer the freshness question before the replica got the chance.
+func replicaReadiness() ReadinessInput {
+	in := healthyReadiness()
+	in.Group.Sources = []ProtectionSource{
+		{ID: "src-standby", Kind: SourcePostgreSQLReplication, NodeID: readyBackup, Name: "ledger",
+			Paths: []string{readyDataPath}},
+		{ID: "src-files", Kind: SourceRestic, NodeID: readyPrimary, Name: "files",
+			Paths: []string{"/etc/postgresql"}},
+	}
+	backup := in.Evidence[readyBackup].Report
+	backup.Report.Backups = nil
+	return in
+}
+
+// standbyView is the standby's own report of itself, to be written in place.
+func standbyView(in ReadinessInput) *ProtectionStandby {
+	return in.Evidence[readyBackup].Report.Report.Databases[0].Cluster.Standby
+}
+
+// primaryView is the primary's report of that standby, to be written in place.
+func primaryView(in ReadinessInput) *ProtectionReplica {
+	return &in.Evidence[readyPrimary].Report.Report.Databases[0].Cluster.Primary.Standbys[0]
+}
+
+// observedAtOf dates one node's whole reading, report and observations together,
+// because the two nodes report at different moments and the gap is evidence.
+func observedAtOf(in ReadinessInput, nodeID string, at time.Time) {
+	report := in.Evidence[nodeID].Report
+	report.ObservedAt, report.Report.ObservedAt = at, at
+	for index := range report.Report.Databases {
+		report.Report.Databases[index].ObservedAt = at
+	}
+	for index := range report.Report.Backups {
+		report.Report.Backups[index].ObservedAt = at
+	}
+}
+
+// unreadablePrimary is a primary whose cluster could not be read: the standby is
+// up and reporting, and the node that would say how far behind it is says
+// nothing. It is the commonest shape of "the primary is down".
+func unreadablePrimary(in ReadinessInput) {
+	database := &in.Evidence[readyPrimary].Report.Report.Databases[0]
+	database.State, database.Reason, database.Cluster = ProtectionUnreadable, "unreachable", nil
+}
+
+// A standby over a slow link replays everything it receives and receives almost
+// nothing, so its own figures read exactly like a current standby's. Only the
+// primary can see the distance, and a byte distance is not a time: nothing here
+// turns one into the other, and the answer says so rather than guessing.
+func TestReadinessAStandbyBehindOnASlowLinkIsNotCurrent(t *testing.T) {
+	in := replicaReadiness()
+	standby := standbyView(in)
+	standby.PendingReplayBytes = bytesOf(0)
+	standby.Upstream.LastMessageReceiptAt = timeOf(in.Now.Add(-5 * time.Second))
+	view := primaryView(in)
+	view.ReplayBehindBytes, view.ReplayLagMS = bytesOf(1<<30), nil
+
+	result := EvaluateReadiness(in)
+	finding := readinessFindingOf(t, result, EventServerFailure, "replica.point-unknown")
+	if finding.Verdict != ReadinessUnknown {
+		t.Fatalf("a standby a gigabyte behind reads %q, want unknown", finding.Verdict)
+	}
+	if finding.Figures["behindBytes"] != 1<<30 {
+		t.Fatalf("the finding carries %v, want the byte distance the primary reported", finding.Figures)
+	}
+	if got := readinessItemOf(t, result, EventServerFailure, ItemFreshness).Verdict; got != ReadinessUnknown {
+		t.Fatalf("freshness reads %q for a standby nothing places in time, want unknown\n%s",
+			got, strings.Join(readinessCodes(result), "\n"))
+	}
+
+	// With the primary's own measurement of the delay in time, the standby is
+	// placed and judged like any other recovery point.
+	view.ReplayLagMS = millisOf(90 * 60 * 1000)
+	timed := EvaluateReadiness(in)
+	over := readinessFindingOf(t, timed, EventServerFailure, "freshness.over-rpo")
+	if over.Figures["ageMinutes"] != 91 {
+		t.Fatalf("the recovery point is %d minutes old, want 91: ninety minutes of lag measured a minute ago\n%s",
+			over.Figures["ageMinutes"], strings.Join(readinessCodes(timed), "\n"))
+	}
+	if readinessHas(timed, EventServerFailure, "replica.point-unknown") {
+		t.Fatal("a standby whose lag the primary measured was still reported as unplaced")
+	}
+}
+
+// With no primary to ask, a standby that has applied everything it received and
+// is still hearing from its primary is current, however long ago its last
+// transaction was: an idle primary writes none. A standby with something still
+// waiting to be replayed is not current, and nothing on the standby says how far
+// behind in time that leaves it.
+func TestReadinessAStandbyAloneIsJudgedOnWhatItCanActuallyShow(t *testing.T) {
+	idle := replicaReadiness()
+	unreadablePrimary(idle)
+	standby := standbyView(idle)
+	standby.PendingReplayBytes = bytesOf(0)
+	standby.LastTransactionReplayAt = timeOf(idle.Now.Add(-40 * time.Minute))
+	standby.Upstream.LastMessageReceiptAt = timeOf(idle.Now.Add(-5 * time.Second))
+
+	result := EvaluateReadiness(idle)
+	if readinessHas(result, EventServerFailure, "freshness.over-rpo") ||
+		readinessHas(result, EventServerFailure, "replica.point-unknown") {
+		t.Fatalf("an idle, caught-up standby was not read as current\n%s", strings.Join(readinessCodes(result), "\n"))
+	}
+
+	busy := replicaReadiness()
+	unreadablePrimary(busy)
+	behind := standbyView(busy)
+	behind.PendingReplayBytes = bytesOf(4 << 20)
+	behind.Upstream.LastMessageReceiptAt = timeOf(busy.Now.Add(-5 * time.Second))
+
+	waiting := EvaluateReadiness(busy)
+	if !readinessHas(waiting, EventServerFailure, "replica.point-unknown") {
+		t.Fatalf("a standby with four megabytes waiting to be replayed, and no primary to ask, was placed in time anyway\n%s",
+			strings.Join(readinessCodes(waiting), "\n"))
+	}
+
+	// And a connected standby that says nothing about when it last heard from
+	// its primary is not claimed to be current either.
+	silent := replicaReadiness()
+	unreadablePrimary(silent)
+	quiet := standbyView(silent)
+	quiet.PendingReplayBytes = bytesOf(0)
+	quiet.Upstream.LastMessageReceiptAt = nil
+
+	if !readinessHas(EvaluateReadiness(silent), EventServerFailure, "replica.point-unknown") {
+		t.Fatal("a standby that never said when it last heard from its primary was read as current")
+	}
+}
+
+// The two nodes report at different moments, and the gap is part of the answer.
+// A lag measured three minutes ago places the recovery point three minutes ago,
+// and a primary position read after the standby's own reading proves nothing:
+// the standby may have caught up in between.
+func TestReadinessTheTwoNodesReportAtDifferentMoments(t *testing.T) {
+	apart := replicaReadiness()
+	apart.Group.RPOMinutes = minutes(1)
+	observedAtOf(apart, readyPrimary, apart.Now.Add(-3*time.Minute))
+	observedAtOf(apart, readyBackup, apart.Now.Add(-1*time.Minute))
+	view := primaryView(apart)
+	view.ReplayBehindBytes, view.ReplayLagMS = bytesOf(0), millisOf(0)
+	standby := standbyView(apart)
+	standby.PendingReplayBytes = bytesOf(0)
+	standby.Upstream.LastMessageReceiptAt = timeOf(apart.Now.Add(-1 * time.Minute))
+
+	result := EvaluateReadiness(apart)
+	over := readinessFindingOf(t, result, EventServerFailure, "freshness.over-rpo")
+	if over.Figures["ageMinutes"] != 3 {
+		t.Fatalf("the recovery point is %d minutes old, want the 3 minutes since the primary last reported\n%s",
+			over.Figures["ageMinutes"], strings.Join(readinessCodes(result), "\n"))
+	}
+
+	// The primary read after the standby: its position being ahead says nothing
+	// about the standby, which had two more minutes to catch up.
+	later := replicaReadiness()
+	observedAtOf(later, readyPrimary, later.Now.Add(-1*time.Minute))
+	observedAtOf(later, readyBackup, later.Now.Add(-3*time.Minute))
+	ahead := primaryView(later)
+	ahead.ReplayBehindBytes, ahead.ReplayLagMS = nil, nil
+	later.Evidence[readyPrimary].Report.Report.Databases[0].Cluster.Primary.CurrentLSN = "0/50000000"
+	caught := standbyView(later)
+	caught.ReceiveLSN, caught.ReplayLSN = "0/42000000", "0/42000000"
+	caught.PendingReplayBytes = bytesOf(0)
+	caught.Upstream.LastMessageReceiptAt = timeOf(later.Now.Add(-3 * time.Minute))
+
+	if readinessHas(EvaluateReadiness(later), EventServerFailure, "replica.point-unknown") {
+		t.Fatal("a primary position read after the standby's own reading was treated as a gap the standby still had")
+	}
+
+	// The same positions the other way round: the primary already held write-ahead
+	// log the standby had not received as of the standby's own, later, reading.
+	earlier := replicaReadiness()
+	observedAtOf(earlier, readyPrimary, earlier.Now.Add(-3*time.Minute))
+	observedAtOf(earlier, readyBackup, earlier.Now.Add(-1*time.Minute))
+	gap := primaryView(earlier)
+	gap.ReplayBehindBytes, gap.ReplayLagMS = nil, nil
+	earlier.Evidence[readyPrimary].Report.Report.Databases[0].Cluster.Primary.CurrentLSN = "0/50000000"
+	missing := standbyView(earlier)
+	missing.ReceiveLSN, missing.ReplayLSN = "0/42000000", "0/42000000"
+	missing.PendingReplayBytes = bytesOf(0)
+	missing.Upstream.LastMessageReceiptAt = timeOf(earlier.Now.Add(-1 * time.Minute))
+
+	behind := EvaluateReadiness(earlier)
+	finding := readinessFindingOf(t, behind, EventServerFailure, "replica.point-unknown")
+	if finding.Figures["behindBytes"] != 0xE000000 {
+		t.Fatalf("the finding carries %v, want the distance between 0/50000000 and 0/42000000\n%s",
+			finding.Figures, strings.Join(readinessCodes(behind), "\n"))
+	}
+}
+
+// busyPairReadiness is the healthy group with its primary under write load: a
+// little always in flight, the delay measured in milliseconds, and both nodes
+// read twenty seconds ago. It is the shape of every real site, and it used to
+// read as a group with no usable recovery point at all.
+func busyPairReadiness(syncState string) ReadinessInput {
+	in := healthyReadiness()
+	observedAtOf(in, readyPrimary, in.Now.Add(-20*time.Second))
+	observedAtOf(in, readyBackup, in.Now.Add(-20*time.Second))
+	view := primaryView(in)
+	view.State, view.SyncState = "streaming", syncState
+	view.SentBehindBytes, view.WriteBehindBytes = bytesOf(12<<20), bytesOf(9<<20)
+	view.FlushBehindBytes, view.ReplayBehindBytes = bytesOf(8<<20), bytesOf(8<<20)
+	view.ReplayLagMS = millisOf(200)
+	standby := standbyView(in)
+	standby.PendingReplayBytes = bytesOf(1 << 20)
+	standby.LastTransactionReplayAt = timeOf(in.Now.Add(-21 * time.Second))
+	standby.Upstream.LastMessageReceiptAt = timeOf(in.Now.Add(-2 * time.Second))
+	return in
+}
+
+// A busy primary nearly always has bytes in flight. The group's recovery point
+// is now minus the real delay, and a recovery point of zero is the one figure
+// that cannot be met by arithmetic: only synchronous replication promises it.
+func TestReadinessABusyReplicaIsJudgedOnItsRealLag(t *testing.T) {
+	for _, syncState := range []string{"async", "sync"} {
+		for _, rpo := range []int{1, 60} {
+			in := busyPairReadiness(syncState)
+			in.Group.RPOMinutes = minutes(rpo)
+			result := EvaluateReadiness(in)
+			if readinessHas(result, EventServerFailure, "freshness.over-rpo") ||
+				readinessHas(result, EventServerFailure, "replica.point-unknown") ||
+				readinessHas(result, EventServerFailure, "freshness.no-usable-copy") {
+				t.Fatalf("a healthy %s pair missed a %d minute recovery point\n%s",
+					syncState, rpo, strings.Join(readinessCodes(result), "\n"))
+			}
+		}
+	}
+
+	// Zero means no loss at all, and an asynchronous standby cannot promise it
+	// however small the delay happens to be right now.
+	async := busyPairReadiness("async")
+	async.Group.RPOMinutes = minutes(0)
+	result := EvaluateReadiness(async)
+	finding := readinessFindingOf(t, result, EventServerFailure, "freshness.rpo-zero-asynchronous")
+	if finding.Verdict != ReadinessMissesTarget {
+		t.Fatalf("an asynchronous standby against a zero recovery point reads %q, want misses-target", finding.Verdict)
+	}
+	if readinessHas(result, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("the zero rule and the arithmetic both fired, which tells an operator the same thing twice\n%s",
+			strings.Join(readinessCodes(result), "\n"))
+	}
+
+	// And synchronous replication does promise it.
+	sync := busyPairReadiness("sync")
+	sync.Group.RPOMinutes = minutes(0)
+	synchronous := EvaluateReadiness(sync)
+	for _, code := range []string{"freshness.rpo-zero-asynchronous", "freshness.over-rpo", "replica.point-unknown"} {
+		if readinessHas(synchronous, EventServerFailure, code) {
+			t.Fatalf("a synchronous standby against a zero recovery point raised %s\n%s",
+				code, strings.Join(readinessCodes(synchronous), "\n"))
+		}
+	}
+}
+
+// readinessChangeKey is the part of an answer a person would call a change:
+// every verdict and every finding, by code and subject. It is what
+// store.ReadinessSignature hashes, and the store writes a change row -- and the
+// alert layer sends a notification -- exactly when it moves.
+func readinessChangeKey(result GroupReadiness) string {
+	lines := []string{"group " + string(result.Verdict)}
+	for _, event := range result.Events {
+		lines = append(lines, fmt.Sprintf("%s %s", event.Event, event.Verdict))
+		for _, item := range event.Items {
+			lines = append(lines, fmt.Sprintf("%s %s %s", event.Event, item.Item, item.Verdict))
+			for _, finding := range item.Findings {
+				lines = append(lines, fmt.Sprintf("%s %s %s", event.Event, finding.Code, finding.Subject))
+			}
+		}
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n")
+}
+
+// Ten readings of a healthy busy pair, each one a little different from the
+// last, are one verdict and one piece of news. A verdict that moved on normal
+// traffic would send an alert every time, and an operator who is alerted for
+// nothing stops reading the alerts.
+func TestReadinessAHealthyBusyPairIsOneVerdictOverTenEvaluations(t *testing.T) {
+	in := busyPairReadiness("async")
+	var previous *GroupReadiness
+	first := ""
+	changes := 0
+	for pass := 0; pass < 10; pass++ {
+		reading := busyPairReadiness("async")
+		reading.Now = in.Now.Add(time.Duration(pass) * time.Minute)
+		// The agent reports every two minutes, so half these passes judge the
+		// same reading again and half judge a new one, with the byte counts and
+		// the delay moving the way a busy pair's do.
+		round := reading.Now.Add(-time.Duration(pass%2) * time.Minute).Add(-20 * time.Second)
+		observedAtOf(reading, readyPrimary, round)
+		observedAtOf(reading, readyBackup, round)
+		view := primaryView(reading)
+		view.ReplayBehindBytes = bytesOf(int64(4<<20) + int64(pass)*(1<<20))
+		view.ReplayLagMS = millisOf(120 + int64(pass)*37)
+		standby := standbyView(reading)
+		standby.PendingReplayBytes = bytesOf(int64(pass) * (256 << 10))
+		standby.Upstream.LastMessageReceiptAt = timeOf(round.Add(18 * time.Second))
+		reading.Previous = previous
+
+		result := EvaluateReadiness(reading)
+		key := readinessChangeKey(result)
+		if pass == 0 {
+			first = key
+		} else if key != first {
+			changes++
+			t.Errorf("pass %d read differently:\n%s\n--- first ---\n%s", pass, key, first)
+		}
+		if result.Verdict != ReadinessNeedsWork {
+			t.Fatalf("pass %d reads %q, want the fence's needs-work and nothing worse\n%s",
+				pass, result.Verdict, strings.Join(readinessCodes(result), "\n"))
+		}
+		copied := result
+		previous = &copied
+	}
+	if changes != 0 {
+		t.Fatalf("a healthy busy pair was news %d times over ten readings, want once", changes+1)
+	}
+}
+
+// Getting worse is never delayed, and getting better is not believed on the
+// first reading that crosses back: a recovery point that has come back inside
+// the objective by less than one agent round has not demonstrably moved.
+func TestReadinessAPairThatGetsWorseIsReportedAtOnceAndWithdrawnOnlyOnceClear(t *testing.T) {
+	lagging := func(previous *GroupReadiness, lag time.Duration) GroupReadiness {
+		in := busyPairReadiness("async")
+		in.Group.RPOMinutes = minutes(10)
+		in.Previous = previous
+		primaryView(in).ReplayLagMS = millisOf(lag.Milliseconds())
+		return EvaluateReadiness(in)
+	}
+
+	healthy := lagging(nil, 200*time.Millisecond)
+	if readinessHas(healthy, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("a pair 200ms behind missed a ten minute objective\n%s", strings.Join(readinessCodes(healthy), "\n"))
+	}
+
+	// Worse, and reported on the very next evaluation.
+	worse := lagging(&healthy, 30*time.Minute)
+	if !readinessHas(worse, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("a pair that fell half an hour behind was not reported at once\n%s",
+			strings.Join(readinessCodes(worse), "\n"))
+	}
+
+	// Back inside the objective, but by less than one agent round: still
+	// reported, because that much movement is what a reading jitters by.
+	edge := lagging(&worse, 9*time.Minute)
+	if !readinessHas(edge, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("a missed objective was withdrawn on a point nine minutes inside a ten minute objective\n%s",
+			strings.Join(readinessCodes(edge), "\n"))
+	}
+
+	// Clear of it, and withdrawn.
+	clear := lagging(&edge, 2*time.Minute)
+	if readinessHas(clear, EventServerFailure, "freshness.over-rpo") {
+		t.Fatalf("a pair two minutes behind a ten minute objective is still reported as missing it\n%s",
+			strings.Join(readinessCodes(clear), "\n"))
+	}
+	// And the hold is not a latch: a group with no previous answer reads the
+	// evidence in front of it.
+	if readinessHas(lagging(nil, 9*time.Minute), EventServerFailure, "freshness.over-rpo") {
+		t.Fatal("a point inside the objective was reported as missing it with nothing held over from before")
 	}
 }
