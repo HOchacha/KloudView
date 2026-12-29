@@ -25,8 +25,18 @@ check "old-style release: raw compose, digest from notes, pulled by digest" 0 "$
 
 STYLE=new setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
 grep -q "from release" "$M/kv/releases/v0.3.1/compose.yml"; c1=$?
-ls "$M/kv/releases/v0.3.1/agent" | tr '\n' ' ' | grep -qx 'SHA256SUMS VERSION kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 '; c2=$?
-check "new-style release: compose and IMAGE from the checksummed assets; agent dir holds builds only" 0 "$rc" $((c1 + c2))
+ls "$M/kv/releases/v0.3.1/agent" | tr '\n' ' ' | grep -qx 'SHA256SUMS VERSION kloudview-agent-linux-amd64 kloudview-agent-linux-amd64.sig kloudview-agent-linux-arm64 kloudview-agent-linux-arm64.sig '; c2=$?
+check "new-style release: compose and IMAGE from the checksummed assets; agent dir holds builds and signatures only" 0 "$rc" $((c1 + c2))
+# A signature is relayed to agents, not run. The copy globs the builds, and
+# that glob matches the signatures too.
+m1=$(stat -c %a "$M/kv/releases/v0.3.1/agent/kloudview-agent-linux-amd64.sig")
+m2=$(stat -c %a "$M/kv/releases/v0.3.1/agent/kloudview-agent-linux-amd64")
+c1=0; [[ $m1 == 644 && $m2 == 755 ]] || c1=1
+check "signatures land 0644 and the builds 0755" 0 "$rc" $c1
+
+STYLE=new SIGNED=no setup; rc=$(KV_YES=1 run "$S" deploy v0.3.1)
+grep -q "publishes no signature for amd64" "$M/out"; c1=$?
+check "a release with no signatures deploys and says agents will refuse the build" 0 "$rc" $c1
 grep -q -- " up -d --timeout 120" "$M/calls"; c1=$?
 check "deploy gives replaced containers 120s to stop, not the old container's 10s" 0 "$rc" $c1
 

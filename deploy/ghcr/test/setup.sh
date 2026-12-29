@@ -9,7 +9,15 @@ D=sha256:$(printf 'a%.0s' $(seq 1 64))
 cd "$M/fix"
 printf 'amd' > kloudview-agent-linux-amd64
 printf 'arm' > kloudview-agent-linux-arm64
-sha256sum kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 | sed 's#  #  dist/#' > SHA256SUMS
+# SIGNED=no makes a release from before the builds were signed.
+if [ "${SIGNED:-yes}" = yes ]; then
+  echo sig-amd > kloudview-agent-linux-amd64.sig
+  echo sig-arm > kloudview-agent-linux-arm64.sig
+  sha256sum kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 \
+    kloudview-agent-linux-amd64.sig kloudview-agent-linux-arm64.sig | sed 's#  #  dist/#' > SHA256SUMS
+else
+  sha256sum kloudview-agent-linux-amd64 kloudview-agent-linux-arm64 | sed 's#  #  dist/#' > SHA256SUMS
+fi
 echo v0.3.1 > VERSION
 if [ "${STYLE:-old}" = new ]; then
   echo 'services: {} # from release' > compose.yml
