@@ -7,6 +7,7 @@ import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, a
 import { attestFields, controllerFields, declarersView, deleteControllerConfirm, fenceAttemptsView, fencePowerConfirm, powerFencingPage, powerOnConfirm, powerReadView, fenceAttemptView } from "./power-fencing.js";
 import { deleteTrafficSwitchConfirm, switchTrafficConfirm, trafficAttemptView, trafficInFlightView, trafficSwitchFields, trafficSwitchView } from "./traffic-switch.js";
 import { checkResultView, deleteServiceCheckConfirm, serviceCheckFields, serviceChecksView } from "./service-checks.js";
+import { approvalFields, approvalLoss, byHandFilename, byHandText, declarationFields, failoverPlanView, failoverRunView, nextStep, startFailoverConfirm, withdrawalFields } from "./dr-failover.js";
 import {
   formatClock,
   formatDate,
@@ -3857,7 +3858,7 @@ function protectionGroupsTable(data) {
   const row = (g) => {
     const profile = criteriaProfile(g.profileId, g.profileVersion);
     const tier = tierLabel(profile, g.tier);
-    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="group-declarers" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Who may declare</button> <button class="btn btn-sm" data-action="group-traffic-switch" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Traffic switch</button> <button class="btn btn-sm" data-action="group-service-checks" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Service checks</button> <button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
+    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="group-declarers" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Who may declare</button> <button class="btn btn-sm" data-action="failover-plan" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Failover plan</button> <button class="btn btn-sm" data-action="group-traffic-switch" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Traffic switch</button> <button class="btn btn-sm" data-action="group-service-checks" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Service checks</button> <button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
   };
   return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
     data.length
@@ -4943,6 +4944,80 @@ function drSheetsPage() {
 
 // One snapshot day, frozen as the groups stood. A sheet is a snapshot and not a
 // period, so it carries the date and the moment it was taken and nothing else.
+// The one button the next step offers. At most one: the page says the single
+// thing to do now, and a second button beside it would be a choice this screen
+// is here to have already made.
+//
+// Starting is not gated here at all. The server answers it on the plan, as
+// mayStart, having asked every question the start itself asks -- the grant on
+// every node, the grant for every server step the procedure carries, the
+// declaration, its window, its kind. The next step only reaches "start" when
+// that answer was yes, and where it was no the card already carries the
+// server's own sentence in place of the button. A console that re-derived any
+// of that would be a second copy of the rules, and a weaker one.
+//
+// Declaring is gated on the console's own permission map, because the plan has
+// no per-reader answer for it until a declaration exists. Unknown reads as
+// denied, so the button is absent before the first permission sync as well.
+function failoverStepButton(plan) {
+  const step = nextStep(plan);
+  const buttons = {
+    "declare-disaster": `<button class="btn btn-primary" data-action="declare-disaster">Declare a disaster</button>`,
+    "approve-declaration": `<button class="btn btn-primary" data-action="approve-declaration">Approve this declaration</button>`,
+    "start-failover": `<button class="btn btn-danger" data-action="start-failover">Start the failover</button>`,
+    "open-failover-run": plan.declaration?.runId
+      ? `<button class="btn" data-runbook-run="${escapeHTML(plan.declaration.runId)}">Open the run</button>`
+      : "",
+  };
+  if (!step.action || !buttons[step.action]) return "";
+  if (step.action === "start-failover") return buttons[step.action];
+  const [resource, action] = actionPermissions[step.action] || [];
+  if (resource && !can(resource, action)) {
+    return `<div class="field-hint">You do not hold the grant for this step. Somebody who holds it has to do it.</div>`;
+  }
+  return buttons[step.action];
+}
+
+// One group's failover, as the page somebody reads at three in the morning.
+//
+// Plan and run are one reading. While the failover is running, the steps come
+// from the run and what each leaves behind comes from the plan; before it
+// starts, the plan is the whole of it.
+function failoverPlanPage() {
+  const groupId = state.failoverGroupId;
+  const body = state.failoverPlan;
+  const crumb = `<div class="breadcrumb"><button class="link" data-page="protection-groups">Protection groups</button> / <span data-i18n-skip>${escapeHTML(
+    body?.groupName || groupId || "",
+  )}</span></div>`;
+  if (!body || body.groupId !== groupId)
+    return (
+      crumb +
+      pageHead(escapeHTML(groupId || ""), "Reading this group's plan", "", true) +
+      card("Failover plan", `<div class="card-body"><div class="empty">Reading this group's plan…</div></div>`)
+    );
+  const declaration = body.declaration || null;
+  const run = state.failoverRun;
+  // The by-hand copy is offered whether or not the plan can be run: a group that
+  // cannot be fenced is exactly the group somebody needs the reason for on paper.
+  const head = pageHead(
+    escapeHTML(body.groupName || groupId || ""),
+    `<span data-i18n-skip>${escapeHTML(body.groupId || "")}</span>`,
+    `<button class="btn" data-action="export-failover-plan">${icon("download")}Download the by-hand steps</button>${
+      declaration?.mayWithdraw
+        ? `<button class="btn" data-action="withdraw-declaration">Withdraw the declaration</button>`
+        : ""
+    }`,
+    true,
+  );
+  return (
+    crumb +
+    head +
+    (run
+      ? failoverRunView(body, run, declaration)
+      : failoverPlanView(body, body.steps || [], failoverStepButton(body)))
+  );
+}
+
 function drSheetPage() {
   const date = state.drSheetDate;
   const loaded = state.drSheet;
@@ -5289,6 +5364,10 @@ const ROUTE_FIELDS = [
   "selectedRunbookRunId",
   "selectedRunbookRun",
   "selectedRunbookRecord",
+  "failoverGroupId",
+  "failoverPlan",
+  "failoverRun",
+  "failoverKind",
   "detailTab",
   "query",
   "searchDraft",
@@ -5343,6 +5422,11 @@ function routeURL() {
     return `/judgement-sheets/${encodeURIComponent(state.judgementSheetDate)}${narrowed}`;
   }
   if (state.drSheetDate) return `/dr-sheets/${encodeURIComponent(state.drSheetDate)}`;
+  // A failover plan is a page and never a dialog: it is read in full, it is
+  // printed, and a dialog a stray Escape closes is the wrong place for the one
+  // procedure nobody may half-read.
+  if (state.failoverGroupId)
+    return `/failover-plan/${encodeURIComponent(state.failoverGroupId)}`;
   // A live run is a page, not a dialog: a dialog is frozen, because the
   // periodic refresh is skipped while one is open.
   if (state.selectedRunbookRunId)
@@ -5386,7 +5470,8 @@ function pageSortTable() {
     state.selectedAgentId ||
     state.selectedIncidentId ||
     state.judgementSheetDate ||
-    state.drSheetDate
+    state.drSheetDate ||
+    state.failoverGroupId
   )
     return "";
   const util = { nodes: "utilNodes", workloads: "utilWorkloads", groups: "utilGroups" };
@@ -5440,6 +5525,9 @@ async function applyRouteLocation() {
   state.selectedRunbookRunId = null;
   state.selectedRunbookRun = null;
   state.selectedRunbookRecord = null;
+  state.failoverGroupId = null;
+  state.failoverPlan = null;
+  state.failoverRun = null;
   if (!section) {
     state.page = "overview";
     return;
@@ -5509,6 +5597,19 @@ async function applyRouteLocation() {
   if (section === "dr-sheets") {
     state.page = "dr-sheets";
     loadDrSheets().then(render);
+    return;
+  }
+  // A plan reached by its address. Fetched rather than looked up among the
+  // groups already listed: the link to a plan is pasted to a colleague
+  // mid-incident, before any list of theirs has loaded.
+  if (section === "failover-plan" && id) {
+    state.page = "protection-groups";
+    try {
+      await loadFailoverPlan(id, state.failoverKind);
+      state.failoverGroupId = id;
+    } catch (error) {
+      missingRecord("failover plan", error);
+    }
     return;
   }
   if (section === "runbook-runs" && id) {
@@ -5610,6 +5711,8 @@ function pageContent() {
           ? judgementSheetPage()
         : state.drSheetDate
           ? drSheetPage()
+        : state.failoverGroupId
+          ? failoverPlanPage()
         : state.selectedRunbookRunId
           ? runbookRunPage(
               state.selectedRunbookRun,
@@ -8208,6 +8311,118 @@ async function action(a, el) {
       async () => {
         await api(trafficPath(groupId), { method: "DELETE" });
       },
+    );
+  } else if (a === "failover-plan") {
+    openFailoverPlan(el.dataset.groupId, el.dataset.planKind || "failover");
+  } else if (a === "export-failover-plan") {
+    // The by-hand copy is written here from what is already on screen, not
+    // asked of the server: KloudView may be on the site that was lost, and a
+    // download that needed a round trip would be a download nobody gets on the
+    // night they need it.
+    const plan = state.failoverPlan;
+    if (!plan) return;
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(
+      new Blob([byHandText(plan)], { type: "text/plain;charset=utf-8" }),
+    );
+    link.download = byHandFilename(plan);
+    link.click();
+    URL.revokeObjectURL(link.href);
+  } else if (a === "declare-disaster") {
+    const plan = state.failoverPlan;
+    const groupId = el.dataset.groupId || plan?.groupId;
+    if (!groupId) return;
+    modal(
+      "Declare a disaster",
+      declarationFields({ id: groupId, name: plan?.groupName || el.dataset.targetName || "" }),
+      "Declare it",
+      true,
+      async () => {
+        const observed = $("#declaration-observed").value.trim();
+        const why = $("#declaration-why").value.trim();
+        if (!observed || !why)
+          throw new Error("Say what you saw and why you are declaring it. Both are read by the second person.");
+        await api(`/api/v1/protection-groups/${encodeURIComponent(groupId)}/declarations`, {
+          method: "POST",
+          body: JSON.stringify({
+            event: $("#declaration-event").value,
+            observed,
+            why,
+            drill: $("#declaration-drill").checked,
+          }),
+        });
+        closeModal();
+        await refreshFailoverPlan();
+        return true;
+      },
+      { wide: true },
+    );
+  } else if (a === "approve-declaration") {
+    const declaration = state.failoverPlan?.declaration;
+    if (!declaration) return;
+    modal(
+      "Approve this declaration",
+      approvalFields(declaration),
+      "Approve it",
+      true,
+      async () => {
+        const why = $("#approval-why").value.trim();
+        if (!why)
+          throw new Error("Say why you agree. An approval with no words is a second button press and not a second judgement.");
+        // The figure the page showed, named by the person rather than filled in
+        // behind them. Nothing chosen is refused here: an approval that did not
+        // name the loss is not an approval of it, and guessing which of the two
+        // they meant is exactly the guess this screen exists to prevent.
+        const chose = document.querySelector('input[name="loss-ack"]:checked')?.value || "";
+        const acknowledged = approvalLoss(declaration, chose);
+        if (acknowledged === null)
+          throw new Error("Read what would be lost and say that you are approving it.");
+        await api(`/api/v1/disaster-declarations/${encodeURIComponent(declaration.id)}/approve`, {
+          method: "POST",
+          body: JSON.stringify({ why, acknowledgedLossSeconds: acknowledged }),
+        });
+        closeModal();
+        await refreshFailoverPlan();
+        return true;
+      },
+      { wide: true },
+    );
+  } else if (a === "withdraw-declaration") {
+    const declaration = state.failoverPlan?.declaration;
+    if (!declaration) return;
+    modal(
+      "Withdraw this declaration",
+      withdrawalFields(declaration),
+      "Withdraw it",
+      true,
+      async () => {
+        const why = $("#withdrawal-why").value.trim();
+        if (!why) throw new Error("Say why you are taking it back.");
+        await api(`/api/v1/disaster-declarations/${encodeURIComponent(declaration.id)}/withdraw`, {
+          method: "POST",
+          body: JSON.stringify({ why }),
+        });
+        closeModal();
+        await refreshFailoverPlan();
+        return true;
+      },
+    );
+  } else if (a === "start-failover") {
+    const plan = state.failoverPlan;
+    const declaration = plan?.declaration;
+    if (!plan || !declaration) return;
+    modal(
+      "Start the failover",
+      startFailoverConfirm(plan, declaration),
+      "Start it",
+      true,
+      async () => {
+        await stepFailoverStart(plan, declaration);
+        closeModal();
+        await refreshFailoverPlan();
+        return true;
+      },
+      { wide: true },
     );
   } else if (a === "group-service-checks") {
     await openServiceChecks(el.dataset.groupId, el.dataset.targetName || "");
@@ -11819,6 +12034,122 @@ async function stepDrSheetConfirm(date, generatedAt, note) {
     await loadDrSheet(date);
     return { changed: true };
   }
+}
+
+// One group's plan, and the live declaration that goes with it. Only the group
+// asked for last may land: a reader moving between groups must not have an
+// earlier group's procedure arrive over a later one.
+let failoverPlanAsked = 0;
+async function loadFailoverPlan(groupId, kind) {
+  const ticket = ++failoverPlanAsked;
+  try {
+    const result = await api(
+      `/api/v1/protection-groups/${encodeURIComponent(groupId)}/failover-plan?kind=${encodeURIComponent(
+        kind || "failover",
+      )}`,
+    );
+    if (ticket !== failoverPlanAsked) return;
+    state.failoverPlan = result;
+    // The run the declaration went to, where it has one. It is read beside the
+    // plan rather than on a poll of its own, because the failover and the plan
+    // it is running are one reading: the steps come from the run and what each
+    // one leaves behind comes from the plan, and a page holding one without the
+    // other would be half an answer.
+    const runId = result?.declaration?.runId;
+    state.failoverRun = null;
+    if (runId) {
+      try {
+        const run = await api(`/api/v1/runbook-runs/${encodeURIComponent(runId)}`);
+        if (ticket === failoverPlanAsked) state.failoverRun = run;
+      } catch (error) {
+        // The plan is on screen and is what the reader came for. A run that
+        // could not be read is said in a toast rather than taking the page
+        // down with it.
+        toast("The failover run could not be read", error.message);
+      }
+    }
+  } catch (error) {
+    if (ticket === failoverPlanAsked) state.failoverPlan = null;
+    throw error;
+  }
+}
+
+// Reading the plan again, after anything that could have changed it. The server
+// refuses a start whose procedure no longer matches the one that was shown, so
+// what is on screen after this is what a start would run.
+async function refreshFailoverPlan() {
+  if (!state.failoverGroupId) return;
+  try {
+    await loadFailoverPlan(state.failoverGroupId, state.failoverKind);
+  } catch (error) {
+    toast("Failover plan refresh failed", error.message);
+  }
+  render();
+}
+
+// Starting the failover a declaration authorises.
+//
+// The declaration is named rather than looked up, so that whoever starts a
+// failover is starting the one they read. planFingerprint is the procedure they
+// were shown, as the plan route answered it: the server compares it with the
+// steps it is about to run and refuses where the two have parted, which is the
+// one mistake that route will not make for somebody.
+//
+// A refused start is shown to the person and never swallowed. The plan is read
+// again first, so that what is on screen when they read the refusal is the
+// procedure a second press would run -- and then the error is rethrown, because
+// a dialog that closed quietly on a plan that had changed would be the console
+// deciding on its own that the change did not matter.
+//
+// The reread is a courtesy and may never replace the refusal. It redraws the
+// page, and anything that throws while redrawing would otherwise surface in
+// place of the reason the start was refused, leaving somebody looking at a
+// rendering error where the words "the plan has changed" should have been. So
+// it is allowed to fail and the original refusal is what is raised.
+async function stepFailoverStart(plan, declaration) {
+  try {
+    return await api(`/api/v1/protection-groups/${encodeURIComponent(plan.groupId)}/failover`, {
+      method: "POST",
+      body: JSON.stringify({
+        declarationId: declaration.id,
+        kind: plan.kind,
+        planFingerprint: plan.planFingerprint || "",
+      }),
+    });
+  } catch (error) {
+    if (error.code === "plan_changed") {
+      try {
+        await refreshFailoverPlan();
+      } catch {
+        // Said by the refusal itself, which is the thing worth reading.
+      }
+    }
+    throw error;
+  }
+}
+
+// Opening one group's plan.
+function openFailoverPlan(groupId, kind) {
+  navTo(() => {
+    state.failoverGroupId = groupId;
+    state.failoverPlan = null;
+    state.failoverRun = null;
+    state.failoverKind = kind || "failover";
+    state.selectedResourceId = null;
+    state.selectedResource = null;
+    state.selectedAgentId = null;
+    state.selectedIncidentId = null;
+    state.judgementSheetDate = null;
+    state.judgementSheet = null;
+    state.drSheetDate = null;
+    state.drSheet = null;
+  });
+  loadFailoverPlan(groupId, kind || "failover")
+    .catch((error) => {
+      state.failoverGroupId = null;
+      missingRecord("failover plan", error);
+    })
+    .finally(render);
 }
 
 // Opening a day from the list. Each day opens with nothing unfolded, so a group

@@ -179,34 +179,87 @@ func (v DeclaredVIP) Prefix() netip.Prefix {
 	return prefix
 }
 
-// Summary is what the agent account is allowed to learn about the declaration:
-// which units may be acted on with which verbs, and the names of the clusters
-// and addresses. Never a path, a system identifier, a port or an address --
-// those are the contents of a file the agent is deliberately unable to read.
+// Summary is what the agent account is allowed to learn about the declaration,
+// and so what the server is allowed to learn: which units may be acted on with
+// which verbs, which of the two holds a fence of each would get, whether a unit
+// cannot be held at all, and the names of the clusters and addresses. Never a
+// path, a system identifier, a port or an address -- those are the contents of
+// a file the agent is deliberately unable to read, and a reader of this must
+// not be able to rebuild the file from it.
+//
+// The field names are the report's and not this package's, because the agent
+// posts this answer to the server unchanged: addresses is the report's word for
+// what the rest of this package calls vips.
 type Summary struct {
-	State    string              `json:"state"`
-	Digest   string              `json:"digest,omitempty"`
-	Services map[string][]string `json:"services,omitempty"`
-	Clusters []string            `json:"clusters,omitempty"`
-	VIPs     []string            `json:"vips,omitempty"`
+	State string `json:"state"`
+	// Reason is why, where the state is not read. It is the one sentence per
+	// state and never the loader's own, which quotes the file.
+	Reason    string           `json:"reason,omitempty"`
+	Digest    string           `json:"digest,omitempty"`
+	Services  []SummaryService `json:"services"`
+	Clusters  []string         `json:"clusters"`
+	Addresses []string         `json:"addresses"`
 }
 
-// Summary builds the agent's view of this declaration.
+// SummaryService is one declared unit as the answer carries it. Hold, Reason
+// and Remedy are filled in from what systemd says now, by the one caller that
+// has a host to ask; the rest comes from the file.
+type SummaryService struct {
+	Unit       string   `json:"unit"`
+	Verbs      []string `json:"verbs"`
+	Hold       string   `json:"hold,omitempty"`
+	CannotHold bool     `json:"cannotHold,omitempty"`
+	Reason     string   `json:"reason,omitempty"`
+	Remedy     string   `json:"remedy,omitempty"`
+	Held       bool     `json:"held,omitempty"`
+}
+
+// Allows reports whether this unit allows one verb.
+func (s SummaryService) Allows(verb string) bool { return slices.Contains(s.Verbs, verb) }
+
+// Summary builds the agent's view of this declaration: the names and the verbs
+// in the file, and nothing else in it. The lists are empty and not nil, because
+// a declaration that names no cluster has to read as one that names no cluster
+// rather than as one nobody asked about.
 func (d Declared) Summary() Summary {
-	summary := Summary{State: d.State, Digest: d.Digest}
-	if len(d.Services) > 0 {
-		summary.Services = map[string][]string{}
-		for _, service := range d.Services {
-			summary.Services[service.Unit] = service.Verbs()
-		}
+	summary := Summary{
+		State: d.State, Reason: declarationStateReason(d.State), Digest: d.Digest,
+		Services: []SummaryService{}, Clusters: []string{}, Addresses: []string{},
+	}
+	for _, service := range d.Services {
+		summary.Services = append(summary.Services, SummaryService{Unit: service.Unit, Verbs: service.Verbs()})
 	}
 	for _, cluster := range d.Postgres {
 		summary.Clusters = append(summary.Clusters, cluster.Cluster)
 	}
 	for _, vip := range d.VIPs {
-		summary.VIPs = append(summary.VIPs, vip.Name)
+		summary.Addresses = append(summary.Addresses, vip.Name)
 	}
 	return summary
+}
+
+// declarationStateReason is why a declaration allows nothing, in the one
+// sentence per state that says nothing about the file or the host.
+//
+// The loader's own reason is deliberately not used. It quotes both -- the path
+// it would not follow, the mode it found, the address it could not parse -- and
+// the whole point of this answer is that it cannot be used to rebuild either.
+// The detail stays on the host, where `actuator check` prints it to the one
+// person who can already read the file.
+func declarationStateReason(state string) string {
+	switch state {
+	case DeclarationMissing:
+		return "this host has no declaration, so it allows nothing; write one to say what it allows"
+	case DeclarationUnsafe:
+		return "this host's declaration, or a directory above it, is not owned by root or can be written by " +
+			"someone else, so it was refused unread; the actuator's own check on the host says which"
+	case DeclarationMalformed:
+		return "this host's declaration did not pass the actuator's own rules and was refused whole; " +
+			"the actuator's own check on the host says which rule"
+	case DeclarationTooLarge:
+		return "this host's declaration is larger than the actuator reads"
+	}
+	return ""
 }
 
 // notDeclared is the refusal every lookup gives when the declaration does not

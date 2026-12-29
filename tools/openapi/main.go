@@ -289,6 +289,17 @@ var documentedResponses = map[string]map[string]any{
 		"404": map[string]any{"description": "not_found: nodeId names no node of this fleet"},
 		"502": map[string]any{"description": "protection_unreadable: the fleet's evidence could not be read"},
 	},
+	"post /api/v1/agents/{id}/actuator-declaration": {
+		"400": map[string]any{"description": "invalid_request: the body or the declaration is not one this server reads -- a state that is not one of read, missing, unsafe-permissions, malformed or too-large, a verb no declaration grants, a unit named twice, or more than 64 entries of a kind. A declaration is refused whole, and the message names what is wrong"},
+		"403": map[string]any{"description": "resource_ownership_mismatch: another agent manages that node, and an agent may say only what its own host allows"},
+		"404": map[string]any{"description": "resource_not_found: the node is not registered"},
+		"502": map[string]any{"description": "actuator_declaration_not_saved: the host's declaration could not be stored"},
+	},
+	"get /api/v1/actuator-declarations": {
+		"403": map[string]any{"description": "access_denied: the node nodeId names is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: nodeId names no node of this fleet"},
+		"502": map[string]any{"description": "actuator_declarations_unreadable: the fleet's declarations could not be read"},
+	},
 	"post /api/v1/runbook-runs": {
 		"400": map[string]any{"description": "fields_required, invalid_reason, invalid_target or invalid_request: no runbook, no targets, no reason, or a target no agent manages"},
 		"403": map[string]any{"description": "access_denied: a node this execution would touch is outside the caller's scope, or the procedure carries a power.fence step and the caller does not hold power-fencing:fence on every target -- a procedure is not a way round a grant"},

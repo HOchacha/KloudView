@@ -43,6 +43,19 @@ type Unknown struct{ Detail string }
 
 func (u Unknown) Error() string { return u.Detail }
 
+// NotAnswered is a helper that did not say what its declaration allows: one
+// built before the read existed refuses it by name, and one that is not there
+// or will not answer says nothing at all.
+//
+// It is a type and not a string because the one thing a caller must not lose is
+// that nobody has said. A helper that has not answered is not a host that
+// allows nothing: the first is a helper to update, the second a file to write,
+// and a plan that confused them would send an operator to the wrong place. The
+// caller reports nothing rather than an empty declaration.
+type NotAnswered struct{ Detail string }
+
+func (n NotAnswered) Error() string { return n.Detail }
+
 // Client asks one host's actuator to do something.
 type Client struct {
 	socket string
@@ -98,6 +111,28 @@ func (c *Client) Act(ctx context.Context, request Request) (string, error) {
 	default:
 		return result, fmt.Errorf("the actuator answered with a status this agent does not read: %q", clip(answer.Status))
 	}
+}
+
+// Declaration asks the actuator what its declaration allows. Nothing on the
+// host moves, so it carries no idempotency key and may be asked on a cycle.
+//
+// Every way of not getting an answer comes back as NotAnswered and never as a
+// declaration: a helper too old to know the read, one that is not installed,
+// one that answered a status this build does not read. Each of those means
+// nobody has said what this host allows.
+func (c *Client) Declaration(ctx context.Context) (Summary, error) {
+	answer, err := c.send(ctx, Request{Protocol: Protocol, Action: ActionDeclarationRead})
+	if err != nil {
+		return Summary{}, NotAnswered{Detail: fmt.Sprintf(
+			"the actuator on this host was not able to say what it allows, so nothing is known about it: %v", err)}
+	}
+	if answer.Status != StatusSucceeded || answer.Declared == nil {
+		return Summary{}, NotAnswered{Detail: fmt.Sprintf(
+			"the actuator on this host did not say what it allows (%s: %s), so nothing is known about it. "+
+				"An actuator installed before this read existed refuses it; reinstall it with the agent installer and --actuator",
+			clip(answer.Status), clip(answer.Reason))}
+	}
+	return *answer.Declared, nil
 }
 
 func (c *Client) send(ctx context.Context, request Request) (Response, error) {

@@ -217,6 +217,18 @@ export const state = {
   liveDrSheets: [],
   drSheetDate: null,
   drSheet: null,
+  // One group's failover: the group whose plan is open, the plan the server
+  // answered, and which of the three procedures was asked for. The plan is read
+  // when the page opens and again after anything that could have changed it,
+  // never on the periodic refresh: a procedure that rewrote itself under
+  // somebody reading it is the one thing this page must not do.
+  failoverGroupId: null,
+  failoverPlan: null,
+  failoverKind: "failover",
+  // The run the live declaration went to, where it has one. Read beside the
+  // plan: the steps come from the run and what each leaves behind from the
+  // plan, and one without the other is half an answer.
+  failoverRun: null,
   // The management controller beside each server, as an operator recorded it.
   // It needs the power-fencing read permission, so an identity without it sees
   // none rather than an error. Never a secret: each record names the files its

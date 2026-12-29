@@ -2511,6 +2511,116 @@ td.num,
   border-style: groove;
   border-radius: 999px;
 }
+/* A drill and the real thing. These two may never share a border shape, and
+   they are the one pair on this stylesheet where that is not a readability
+   nicety: a drill mistaken for a real failover, or a real one mistaken for a
+   drill, is the worst thing these screens could do. DRILL is ruled on both
+   edges and squared off; REAL is double-ruled and round-cornered, which is the
+   shape a proven fence already carries on these same screens. */
+.fence-mark.drill {
+  border-style: dashed double;
+  border-radius: 0;
+}
+.fence-mark.real {
+  border-style: double;
+  border-radius: 999px;
+}
+/* The step there is no way back from. Its own shape, because it is read on a
+   printout at a rack as often as on a screen. */
+.fence-mark.no-way-back {
+  border-style: outset;
+  border-width: 3px;
+  border-radius: 0;
+}
+/* The drill or real banner, which sits above everything on every screen that
+   has a declaration behind it. */
+.dr-drill-banner {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+}
+/* The one next step. It is first on the page and it says one thing. */
+.dr-next-step {
+  border-width: 2px;
+}
+.dr-next-heading {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.45;
+}
+.dr-next-detail {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.dr-next-action {
+  margin-top: 10px;
+}
+/* The warning that sits ahead of the step there is no way back from. It is
+   drawn before that step in the page, never beside it and never after. */
+.dr-no-undo-warning {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 2px dashed var(--red);
+  border-radius: 6px;
+}
+.dr-no-undo-warning p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.dr-no-undo-row > td {
+  padding: 0 8px;
+}
+/* Every step from the one there is no way back from onwards. A rule down the
+   side, so the boundary is visible as a shape and not only as a marker. */
+.dr-past-no-undo > td:first-child {
+  border-left: 3px solid var(--red);
+}
+/* How much would be lost, as the figure an approver is made to read. */
+.dr-loss-figure {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 18px;
+  font-weight: 650;
+}
+.dr-loss-figure > span:last-child {
+  font-size: 12px;
+  font-weight: 400;
+}
+/* A block of labelled lines. */
+.dr-facts {
+  margin: 4px 0 8px;
+}
+/* The two answers an approver chooses between, neither of them pre-selected. */
+.dr-ack-choice {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+/* What to do about a gap. The column a reader goes to first. */
+.dr-gap-close {
+  font-weight: 600;
+}
+.dr-procedure td {
+  vertical-align: top;
+}
+.dr-no-plan {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
 /* The sentences a fence proved and did not prove, in the server's own words. */
 .fence-sentences {
   margin: 0 0 8px 18px;

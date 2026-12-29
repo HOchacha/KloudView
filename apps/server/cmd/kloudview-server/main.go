@@ -157,7 +157,7 @@ func main() {
 		WithCredentialDirectory(getenv("KLOUDVIEW_CREDENTIAL_DIR", "/etc/kloudview/credentials")).
 		WithSiteTimezone(siteTimezone)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets()).WithRunbookRuns(database.Runs())
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets()).WithRunbookRuns(database.Runs()).WithActuatorDeclarations(database.ActuatorDeclarations()).WithDeclarations(database.Declarations())
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}

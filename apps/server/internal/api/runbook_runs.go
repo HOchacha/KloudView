@@ -177,6 +177,11 @@ type runRequest struct {
 	// Service is the unit a built-in procedure is about. A diagnosis is about
 	// one service on one node, so a built-in request without it is refused.
 	Service string `json:"service"`
+	// GroupID is the protection group a failover, a failback or a planned
+	// switch is of. It is not accepted here: a run about a group is started
+	// from the group's own route, where the declaration that authorises it is
+	// read. It is on this struct so that route and this one build the same run.
+	GroupID string `json:"-"`
 }
 
 // resolveRunRequest validates a request and answers with the procedure it
@@ -196,7 +201,20 @@ func (s *Server) resolveRunRequest(w http.ResponseWriter, r *http.Request, needR
 		writeError(w, http.StatusBadRequest, "invalid_reason", fmt.Sprintf("the reason is longer than %d characters", ruleReasonLimit))
 		return domain.Runbook{}, input, false
 	}
-	if err := s.validateExecutionTarget(input.TargetIDs); err != nil {
+	// A built-in is about one service on one node, which is what a diagnosis is.
+	// A run over a group of nodes exists -- a failover is one -- and its
+	// procedure names a node per step; a built-in's does not, so every step of
+	// it would go to every node named here. The count is checked before
+	// validateRunTargets, which a group's run shares and which has to allow
+	// more than one: otherwise the refusal an operator reads is about a node
+	// that does not exist rather than about naming two in the first place.
+	if strings.HasPrefix(input.RunbookID, domain.BuiltinPrefix) && len(input.TargetIDs) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid_target",
+			fmt.Sprintf("a built-in procedure runs on exactly one node and this names %d: a diagnosis is about one "+
+				"service on one node", len(input.TargetIDs)))
+		return domain.Runbook{}, input, false
+	}
+	if err := s.validateRunTargets(input.TargetIDs); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
 		return domain.Runbook{}, input, false
 	}
@@ -237,8 +255,7 @@ func (s *Server) resolveBuiltin(w http.ResponseWriter, input runRequest) (domain
 		writeError(w, http.StatusBadRequest, "invalid_service", "that is not a service name")
 		return domain.Runbook{}, input, false
 	}
-	// validateExecutionTarget has already held this to exactly one target,
-	// which is also what a diagnosis is about: one service on one node.
+	// resolveRunRequest has already held a built-in to exactly one node.
 	resource, ok := s.store.Resource(input.TargetIDs[0])
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_target", "target must be managed by an agent")
@@ -292,7 +309,22 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	limits := s.runLimitsOf()
-	refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, now)
+	refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, input.GroupID, now)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
+		"steps":    s.planSteps(runbook, input.TargetIDs),
+		"refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
+	})
+}
+
+// planSteps is each step of a procedure as a dry run reports it: what it would
+// do, where, what it would check and how long it has.
+//
+// It is one function because a group's failover plan is read through the same
+// screens a hand-written procedure is, and a second copy of this loop would be
+// a second answer to "what would this do".
+func (s *Server) planSteps(runbook domain.Runbook, targetIDs []string) []runPlanStep {
+	limits := s.runLimitsOf()
 	steps := make([]runPlanStep, 0, len(runbook.Steps))
 	for index, step := range runbook.Steps {
 		timeout := int(limits.StepTimeout.Seconds())
@@ -301,7 +333,12 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		}
 		plan := runPlanStep{
 			Index: index, Name: step.Name, Kind: domain.RunStepKind(step), Operation: step.Operation,
-			TargetIDs: input.TargetIDs, OnFailure: domain.RunStepFailurePolicy(step), TimeoutSeconds: timeout,
+			// The nodes this step would act on, which is the step's own node
+			// where it names one. A failover fences one server and promotes
+			// another, so a dry run that reported every step against every node
+			// would be describing a procedure nobody wrote.
+			TargetIDs: domain.StepTargets(step, targetIDs),
+			OnFailure: domain.RunStepFailurePolicy(step), TimeoutSeconds: timeout,
 		}
 		switch plan.Kind {
 		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
@@ -314,10 +351,7 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		}
 		steps = append(steps, plan)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
-		"steps": steps, "refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
-	})
+	return steps
 }
 
 // actionBefore reports whether any step before this one touches the host. A
@@ -353,12 +387,12 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A procedure is not a way round a grant. See runbook_server_steps.go.
-	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs); refusal != "" {
+	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs, domain.ProtectionGroup{}); refusal != "" {
 		writeError(w, http.StatusForbidden, "access_denied", refusal)
 		return
 	}
 	now := time.Now().UTC()
-	if refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, now); len(refusals) > 0 {
+	if refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, input.GroupID, now); len(refusals) > 0 {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":    map[string]string{"code": "run_refused", "message": refusals[0].Reason},
 			"refusals": refusals,

@@ -16,6 +16,7 @@ binary, runs on each managed host and reports to it.
 | [Agent installation](docs/agent-installation.md) | Putting an agent on a host, and taking it off |
 | [Recovering a service](docs/service-recovery.md) | What the product says is wrong, what it will do about it, and what it cannot know |
 | [Declaring a disaster](docs/disaster-switch.md) · [한국어](docs/disaster-switch.ko.md) | Cutting a server's power, recording a person's word that it is dead, moving traffic, and who may declare |
+| [Failing over a protection group](docs/dr-failover.md) · [한국어](docs/dr-failover.ko.md) | Declaring it, stopping every server that could still be writing, promoting and starting in order, and what the record has to say |
 | [HTTP API](docs/api.md) · [OpenAPI](docs/openapi.json) | The API, and its generated reference |
 | [Alert routing](docs/alert-routing.md) · [Terminal security](docs/terminal-security.md) · [PostgreSQL](docs/postgresql.md) · [Recovery evidence](docs/dr-protection.md) | One subsystem each |
 | [Roadmap](docs/roadmap.md) · [Open decisions](docs/open-decisions.md) | What is not built, and what is waiting on a call |

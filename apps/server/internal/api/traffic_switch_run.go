@@ -146,7 +146,12 @@ func canonicalDNSName(name string) string {
 
 // carryOutTrafficSwitch is one switch, from reading the credentials to looking
 // from outside. It returns the attempt as it was recorded.
-func (s *Server) carryOutTrafficSwitch(ctx context.Context, group domain.ProtectionGroup, record domain.TrafficSwitch, exchange dnsExchange, subject string) (domain.TrafficSwitchAttempt, error) {
+//
+// runID names the procedure run that asked for it, empty where a person asked
+// from the group's own screen. It goes into the attempt before the attempt is
+// opened, so a run that comes back after a restart finds the switch it already
+// sent rather than sending another.
+func (s *Server) carryOutTrafficSwitch(ctx context.Context, group domain.ProtectionGroup, record domain.TrafficSwitch, exchange dnsExchange, subject, runID string) (domain.TrafficSwitchAttempt, error) {
 	started := time.Now().UTC()
 	plan, err := s.prepareTrafficSwitch(group, record, started)
 	if err != nil {
@@ -163,7 +168,7 @@ func (s *Server) carryOutTrafficSwitch(ctx context.Context, group domain.Protect
 	sentAt := time.Now().UTC()
 	attempt := domain.TrafficSwitchAttempt{
 		ID: fmt.Sprintf("ts-%d", time.Now().UnixNano()), GroupID: group.ID,
-		StartedAt: started, SentAt: &sentAt, Outcome: domain.TrafficUnknown, StartedBy: subject,
+		StartedAt: started, SentAt: &sentAt, Outcome: domain.TrafficUnknown, StartedBy: subject, RunID: runID,
 		Summary: "this switch was started and has not reported; look from outside to settle it",
 	}
 	if record.DNS != nil {

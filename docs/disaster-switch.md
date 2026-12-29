@@ -4,7 +4,9 @@
 
 This page is for the night a server does not answer and its replacement has to start somewhere else. Read it once before you are on call, and set up [what it needs](#before-the-day) before then.
 
-KloudView does not decide that a disaster has happened, and it does not yet record that somebody decided it. People decide that. What it does is cut the failed server's power, record what two people saw, move the traffic, and ask the service whether it answers. After each one it tells you what that proved and what it did not.
+KloudView does not decide that a disaster has happened. People decide that. What it does is cut the failed server's power, record what two people saw, move the traffic, and ask the service whether it answers. After each one it tells you what that proved and what it did not.
+
+This page is the one-server version, where each action is asked for on its own. Recording that somebody declared a disaster, and carrying a whole protection group over in order behind one declaration and one approval, is [failing a protection group over](dr-failover.md). The two pages share this one's vocabulary.
 
 Each step below names its API route. The [API reference](api.md#power-fencing) has every field, and [the console reference](console.md) has the screens.
 

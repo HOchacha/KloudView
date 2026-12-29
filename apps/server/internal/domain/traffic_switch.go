@@ -177,6 +177,13 @@ type TrafficSwitchAttempt struct {
 	SettledFromOutside bool `json:"settledFromOutside"`
 	// StartedBy is who asked for it.
 	StartedBy string `json:"startedBy,omitempty"`
+	// RunID is the procedure run that sent it, empty where a person sent it
+	// from the group's own screen. It is what lets a traffic.switch step find
+	// the switch its own run already sent and read that instead of sending a
+	// second one -- after a person sends the run on past an unknown, and after
+	// a server that died between sending the switch and recording what came
+	// back. By then the far end may already have moved the traffic.
+	RunID string `json:"runId,omitempty"`
 }
 
 // Open reports whether this attempt is still waiting for an answer.
