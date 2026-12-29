@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"sort"
 	"time"
 
@@ -158,6 +159,10 @@ func (s *Memory) TrafficSwitchAttempts(groupID string) []domain.TrafficSwitchAtt
 	})
 	return attempts
 }
+
+// ErrTrafficInFlight refuses to delete a group while an attempt to move its
+// traffic is still open.
+var ErrTrafficInFlight = errors.New("an attempt to move this group's traffic is still open")
 
 // OpenTrafficSwitchAttempt is the group's attempt that never heard an answer,
 // oldest first, if there is one. A server that restarts mid-switch finds it

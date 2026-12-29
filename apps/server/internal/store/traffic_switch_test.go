@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -77,7 +78,18 @@ func TestDeletingAGroupTakesItsTrafficSwitchWithIt(t *testing.T) {
 	memory := NewMemory()
 	memory.PutProtectionGroup(domain.ProtectionGroup{ID: "pg-1", Name: "Core banking"})
 	memory.PutTrafficSwitch(trafficRecord("pg-1"))
-	memory.PutTrafficSwitchAttempt(domain.TrafficSwitchAttempt{ID: "ts-1", GroupID: "pg-1", StartedAt: time.Now().UTC()})
+	attempt := domain.TrafficSwitchAttempt{ID: "ts-1", GroupID: "pg-1", StartedAt: time.Now().UTC()}
+	memory.PutTrafficSwitchAttempt(attempt)
+	// Open, it is the only record that traffic may be moving, so nothing goes.
+	if err := memory.DeleteProtectionGroup("pg-1", nil); !errors.Is(err, ErrTrafficInFlight) {
+		t.Fatalf("deleting over an open attempt = %v, want ErrTrafficInFlight", err)
+	}
+	if _, ok := memory.TrafficSwitch("pg-1"); !ok {
+		t.Fatal("the refused delete took the traffic switch")
+	}
+	finished := time.Now().UTC()
+	attempt.FinishedAt = &finished
+	memory.PutTrafficSwitchAttempt(attempt)
 	if err := memory.DeleteProtectionGroup("pg-1", nil); err != nil {
 		t.Fatal(err)
 	}

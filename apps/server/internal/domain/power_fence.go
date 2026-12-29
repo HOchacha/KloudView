@@ -201,6 +201,19 @@ func CheckPowerControllerIdentity(controller ControllerIdentity, node NodeIdenti
 		writeMACs(fromController), nodeName, says)}
 }
 
+// ReportsMAC is whether a node reported this address, written any way.
+func (n NodeIdentity) ReportsMAC(mac string) bool {
+	return slices.Contains(usableMACs(n.MACAddresses), normaliseMAC(mac))
+}
+
+// SharedWith takes the proof away. An address two servers report says which
+// pair the controller belongs to and not which one, and cutting the power of
+// the wrong one is the outage this check exists to prevent.
+func (c IdentityCheck) SharedWith(other string) IdentityCheck {
+	return IdentityCheck{Evidence: fmt.Sprintf(
+		"the only thing tying the controller to this server is %s, and %s reports the same address, so the controller may be either one's", writeMAC(c.Matched), other)}
+}
+
 // controllerSays is what the controller claims about itself, recorded beside
 // the proof for a person to check against an asset register. It is never part
 // of the decision: nothing on the server's side has ever carried either value.

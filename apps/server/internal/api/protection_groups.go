@@ -377,6 +377,8 @@ func changedMemberNodes(held, wanted []domain.ProtectionMember) []string {
 func (s *Server) writeProtectionWriteError(w http.ResponseWriter, err error, conflict store.MemberConflict) {
 	var use *store.ProtectionUse
 	switch {
+	case errors.Is(err, store.ErrTrafficInFlight):
+		writeError(w, http.StatusConflict, "traffic_switch_in_flight", "an attempt to move this group's traffic is still open; settle it by looking from outside, then delete the group")
 	case errors.Is(err, store.ErrChanged):
 		writeError(w, http.StatusConflict, "protection_group_changed", "this group changed since it was read; read it again and retry")
 	case errors.Is(err, store.ErrMemberConflict):

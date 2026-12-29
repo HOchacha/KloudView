@@ -246,6 +246,29 @@ func TestAControllerThatBelongsToAnotherServerIsNeverSentAnything(t *testing.T) 
 	}
 }
 
+// Two servers report the address that ties the controller to this one: a cloned
+// machine, or a card moved between chassis. The controller may be either's, so
+// nothing is sent to it.
+func TestAControllerTwoServersCouldOwnIsNeverSentAnything(t *testing.T) {
+	f := newFenceFixture(t)
+	other := f.enrol("node-02")
+	f.memory.PutInventory(domain.AgentInventory{
+		AgentID: other.Agent.ID, NodeID: other.Agent.NodeID, ObservedAt: time.Now().UTC(),
+		Data: map[string]any{"interfaces": []any{map[string]any{"name": "eno1", "mac": strings.ToUpper(nodeMAC)}}},
+	})
+	f.silent(2 * time.Minute)
+	code, attempt := f.fence()
+	if code != http.StatusConflict || attempt.Outcome != domain.FenceRefused {
+		t.Fatalf("fence = %d, outcome %s", code, attempt.Outcome)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v; it may belong to the other server", resets)
+	}
+	if !mentionsAny(attempt.Unproven, "node-02 reports the same address") {
+		t.Fatalf("unproven = %v", attempt.Unproven)
+	}
+}
+
 // A node that has never reported an interface cannot be tied to any
 // controller, and the refusal says what to do about it rather than leaving the
 // operator to guess.

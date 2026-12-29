@@ -883,6 +883,7 @@ The alternative — deleting anyway and marking the group — was not taken. A g
 | `403 access_denied` | the group's tags are outside the caller's scope, or a node the write names, adds or releases is |
 | `403 declare_authority_required` | the write changes `declarers` and the caller does not hold `protection-groups:declare-authority`. It is also the refusal for [adding yourself](#who-may-declare-a-disaster) |
 | `409 service_in_other_group` | another group holds that service; the message names that group, the service and the node by name |
+| `409 traffic_switch_in_flight` | on `DELETE`, an attempt to move this group's traffic is still open; settle it with `observe` first |
 | `409 protection_group_changed` | the group changed since it was read: its record, its sources or its services; read it again and retry |
 
 ### Audit

@@ -240,6 +240,20 @@ func (s *Server) nodeIdentity(resource domain.Resource) domain.NodeIdentity {
 	return identity
 }
 
+// alsoReports names another server that reported this address. Cloned machines
+// and a card moved between two chassis both leave one address on two servers.
+func (s *Server) alsoReports(resource domain.Resource, mac string) (string, bool) {
+	for _, other := range s.store.ListResources() {
+		if other.ID == resource.ID || other.AgentID == "" || other.AgentID == resource.AgentID || !runsServices(other) {
+			continue
+		}
+		if s.nodeIdentity(other).ReportsMAC(mac) {
+			return other.DisplayName(), true
+		}
+	}
+	return "", false
+}
+
 // powerAttempt carries out one of the three things a controller may be asked,
 // and records what it proved.
 //
@@ -280,6 +294,9 @@ func (s *Server) powerAttempt(ctx context.Context, resource domain.Resource, con
 	}
 	identity := client.identity(exchange, system)
 	attempt.Identity = domain.CheckPowerControllerIdentity(identity, s.nodeIdentity(resource), resource.DisplayName())
+	if other, shared := s.alsoReports(resource, attempt.Identity.Matched); attempt.Identity.Proven && shared {
+		attempt.Identity = attempt.Identity.SharedWith(other)
+	}
 	if !attempt.Identity.Proven {
 		attempt.Outcome = domain.FenceRefused
 		attempt.Unproven = append(attempt.Unproven,
