@@ -28,7 +28,7 @@ func TestEnrollmentIncludesProtocolVersion(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, "test-token", "0.1.0", false, false)
+	client := New(server.URL, "test-token", "0.1.0", false, false, Trust{})
 	agentID, nodeID, err := client.Enroll(inventory.Host{Hostname: "node-01"})
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestCapabilitiesNameEveryRunningCollection(t *testing.T) {
 		{false, true, []string{"inventory", "metrics", "logs"}},
 		{true, true, []string{"inventory", "metrics", "terminal", "logs"}},
 	} {
-		got := New("http://localhost", "token", "0.1.0", want.terminal, want.logs).capabilities()
+		got := New("http://localhost", "token", "0.1.0", want.terminal, want.logs, Trust{}).capabilities()
 		if len(got) != len(want.capabilities) {
 			t.Fatalf("terminal=%v logs=%v: capabilities = %v, want %v", want.terminal, want.logs, got, want.capabilities)
 		}
@@ -103,7 +103,7 @@ func TestHeartbeatPastTheLimitKeepsThePreviousConfig(t *testing.T) {
 
 	// The agent's loop applies a config only from a heartbeat that succeeded.
 	beat := func(body string) error {
-		response, err := New(serve(t, body).URL, "", "0.1.0", false, false).Heartbeat("agent-1", "node-1", inventory.Host{Hostname: "node-1"})
+		response, err := New(serve(t, body).URL, "", "0.1.0", false, false, Trust{}).Heartbeat("agent-1", "node-1", inventory.Host{Hostname: "node-1"})
 		if err != nil {
 			if len(response.Config) > 0 {
 				t.Fatal("a failed heartbeat returned a config")
@@ -157,10 +157,10 @@ func TestEveryResponseIsReadUpToItsLimit(t *testing.T) {
 			return err
 		}},
 	} {
-		if err := endpoint.call(New(serve(t, paddedBody(endpoint.fields, endpoint.limit)).URL, "token", "0.1.0", false, false)); err != nil {
+		if err := endpoint.call(New(serve(t, paddedBody(endpoint.fields, endpoint.limit)).URL, "token", "0.1.0", false, false, Trust{})); err != nil {
 			t.Fatalf("%s at the limit: %v", endpoint.name, err)
 		}
-		if err := endpoint.call(New(serve(t, paddedBody(endpoint.fields, endpoint.limit+1)).URL, "token", "0.1.0", false, false)); err == nil {
+		if err := endpoint.call(New(serve(t, paddedBody(endpoint.fields, endpoint.limit+1)).URL, "token", "0.1.0", false, false, Trust{})); err == nil {
 			t.Fatalf("%s one byte past the limit was accepted", endpoint.name)
 		}
 	}
@@ -186,7 +186,7 @@ func TestAKeptMetricRequestCarriesItsReadingTime(t *testing.T) {
 	}))
 	defer server.Close()
 	request := MetricRequest("node-node-01", taken, metrics.Sample{CPU: 42})
-	if err := New(server.URL, "", "0.1.0", false, false).Send("agent-new", request); err != nil {
+	if err := New(server.URL, "", "0.1.0", false, false, Trust{}).Send("agent-new", request); err != nil {
 		t.Fatal(err)
 	}
 	if path != "/api/v1/agents/agent-new/metrics" || payload.ResourceID != "node-node-01" || !payload.Timestamp.Equal(taken) || payload.CPU != 42 {
@@ -206,7 +206,7 @@ func TestRetryableSeparatesAnAbsentServerFromARefusal(t *testing.T) {
 		{http.StatusBadRequest, false}, {http.StatusForbidden, false}, {http.StatusNotFound, false}, {http.StatusRequestEntityTooLarge, false},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(c.status) }))
-		err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{}))
+		err := New(server.URL, "", "0.1.0", false, false, Trust{}).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{}))
 		server.Close()
 		if got := Retryable(err); got != c.want {
 			t.Errorf("status %d: retryable = %v, want %v", c.status, got, c.want)
@@ -214,7 +214,7 @@ func TestRetryableSeparatesAnAbsentServerFromARefusal(t *testing.T) {
 	}
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
-	if err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{})); !Retryable(err) {
+	if err := New(server.URL, "", "0.1.0", false, false, Trust{}).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{})); !Retryable(err) {
 		t.Errorf("an unreachable server is not retryable: %v", err)
 	}
 }
