@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -673,6 +674,50 @@ func drillToolError(err error) error {
 	return err
 }
 
+// drillLogFault is what the tool wrote in its own log about why it stopped,
+// for the one case the record most needs it in: pgBackRest answers a repository
+// whose stored files no longer match their checksums with an exit status and
+// nothing on the console, and the log it wrote it to is inside the drill
+// directory and is removed with it. So it is read here, while it is still
+// there, and reduced to the fault.
+//
+// Every absolute path is taken out of it. The log names files inside the
+// repository and the data directory, and the record travels to the server and
+// onto a screen: what a reader needs is "invalid checksum", not where a bank
+// keeps its backups.
+func drillLogFault(drill DeclaredDrill) string {
+	entries, err := os.ReadDir(drill.LogDir())
+	if err != nil {
+		return ""
+	}
+	var fault string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		body, err := os.ReadFile(filepath.Join(drill.LogDir(), entry.Name()))
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(body), "\n") {
+			if index := strings.Index(line, "ERROR:"); index >= 0 {
+				fault = strings.TrimSpace(line[index:])
+			}
+		}
+	}
+	if fault == "" {
+		return ""
+	}
+	return ", and its log says: " + clip(withoutPaths(fault))
+}
+
+// withoutPaths replaces every absolute path in a line with <path>.
+var absolutePath = regexp.MustCompile(`/[^\s'"]+`)
+
+func withoutPaths(line string) string {
+	return absolutePath.ReplaceAllString(line, "<path>")
+}
+
 // drillScopeUnit is the transient scope a stage of a drill runs in, which is
 // also what stops it.
 func (h *hostOps) drillScopeUnit(drill DeclaredDrill, stage string) string {
@@ -716,7 +761,7 @@ func (h *hostOps) restorePgBackRest(ctx context.Context, drill DeclaredDrill, re
 	}
 	restore := append(slices.Clone(args), "--pg1-path="+drill.DataDir(), "restore")
 	if _, err := h.scoped(ctx, drill, "restore", h.drills.pgBackRest, restore...); err != nil {
-		return fmt.Errorf("the restore of %s failed: %v", drill.Stanza, err)
+		return fmt.Errorf("the restore of %s failed: %v%s", drill.Stanza, err, drillLogFault(drill))
 	}
 	record.DataBytes = directoryBytes(drill.DataDir())
 	record.Checks = append(record.Checks, DrillCheckOutcome{

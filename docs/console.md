@@ -32,13 +32,28 @@ the most trouble. Every verdict is a word and never a colour alone: *Not recover
 judged yet is not a group with nothing wrong, so it reads as *Cannot tell* and sorts with
 the ones nobody can answer for.
 
-Above the list, in a box nobody can miss: nothing records recovery drills yet, so no
-group can be ready and no recovery time is confirmed. Under it, on this page and on a
-frozen day: these five labels, their order and the drill rule are KloudView's own rules
-and not an official standard.
+Above the list, in a box nobody can miss, and on every other screen that shows a drill:
+a restore drill reads one backup back on a host and measures it, and **it is not a
+recovery switchover drill** — nothing is failed over, no address moves and nobody is
+rehearsed, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or
+행정안전부고시 제20조. Under it, on this page and on a frozen day: these five labels and
+their order are KloudView's own and not an official standard.
+
+**What *Ready* means here, in these words: every check this product makes passes.** It
+does not mean the group will recover. The five questions this product cannot answer at
+all are listed under *Not checked yet* on every group, including whether the failover
+itself works, and none is ever counted as a pass.
 
 **Opening a group** unfolds what its verdict was read from, in place rather than in a
-modal: each event with its verdict, under it each item — what is covered, how recent,
+modal. First its **restore drills**, read when the group is opened rather than with the
+page: newest first, each with the stages it timed, the point it restored to, the host and
+whether that host is at the recovery site, every check with the host's own sentence about
+what that answer proves and what it does not, and — on its own, never folded into the
+result — what the drill left behind. An operator deciding whether a restore meets a
+target reads the numbers, not a pill. A group whose drills have not been read yet, one
+whose records could not be read, and one with no drill recorded say three different
+things, because only the third is evidence about the backups. Then each event with its
+verdict, under it each item — what is covered, how recent,
 whether the copy is sound, where the copy is, restore test — with its own verdict, and
 under each item every finding that fired. A finding carries the reason with its figures,
 the evidence with its time and where it came from, the basis (the document and article,

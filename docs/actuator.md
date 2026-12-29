@@ -180,6 +180,29 @@ allows nothing, and it is what the installer writes.
 | `vips[].name` | The name a procedure names this address by. Same shape as a cluster name. |
 | `vips[].address` | The address with its prefix length, such as `192.0.2.50/24`. IPv4 only. |
 | `vips[].interface` | The interface it goes on. At most 15 characters. |
+| `drills[].name` | The name a procedure names this drill by. Same shape as a cluster name. |
+| `drills[].tool` | `pgbackrest` or `restic`. Nothing else. |
+| `drills[].directory` | Absolute path of the drill's own directory. Root-owned, empty, and not inside or above any data directory a database on this host is running out of. |
+| `drills[].account` | The unprivileged account the restore and the restored database run as. It must exist. |
+| `drills[].maxBytes` | How much the restore may write. Checked against the free space on the drill directory's own filesystem before anything runs. |
+| `drills[].maxSeconds` | How long the drill may take in all. At most 12 hours. |
+| `drills[].limits.cpuPercent` | 1 to 100. Becomes `CPUQuota=` on every scope the drill runs in. |
+| `drills[].limits.ioWeight` | 1 to 10000. Becomes `IOWeight=`. |
+| `drills[].limits.memoryMaxBytes` | Becomes `MemoryMax=`. |
+| `drills[].stanza` | pgBackRest only. The stanza to restore. Required for `pgbackrest`. |
+| `drills[].configPath` | pgBackRest only. Absolute path of the pgBackRest configuration to use. It must set `lock-path` and `log-path` to directories the drill account can write; the defaults are shared and the account would be refused them. |
+| `drills[].binDir` | pgBackRest only. Absolute path of the directory holding `postgres`. The restored cluster is started from `<binDir>/postgres` and nothing else. |
+| `drills[].port` | The port the restored cluster is told to use. It never listens on it: `listen_addresses` is empty, so the port only names the socket file. 55432 by default. |
+| `drills[].database` | The database the checks are asked of. `postgres` by default. |
+| `drills[].role` | The role to connect to the restored cluster as. Required for `pgbackrest`. |
+| `drills[].systemIdentifier` | The cluster this drill is a drill of, as `pg_control_system()` reports it. Digits only. Required for `pgbackrest`, and the restored cluster is refused if it does not match. |
+| `drills[].repositoryFile` | restic only. Absolute path of a file holding the repository to restore from. Required for `restic`. |
+| `drills[].passwordFile` | restic only. Absolute path of a file holding the repository key. Required for `restic`. |
+| `drills[].paths` | restic only. Which paths of the snapshot to restore. Empty restores the snapshot. At most 32. |
+| `drills[].sample` | restic only. The paths compared against the repository's own record of them. At most 32. |
+| `drills[].checks[].schema`, `.table` | A table that has to exist in the restored database. |
+| `drills[].checks[].notEmpty` | That table has to hold at least one row. |
+| `drills[].checks[].newestColumn`, `.newestWithinSeconds` | The newest value of that column has to be no older than this. |
 
 Omitting `restart`, `start` and `fence` is how a verb is withheld. An entry that
 grants a `restart` has not thereby granted a fence.
@@ -207,6 +230,27 @@ host where some of the limits hold and nobody can say which.
 | An IPv6 address in `vips` | Refused. This build announces a move by ARP and sends nothing else, so an IPv6 entry would be added and never announced. That is an address that silently does not move. |
 | An address without a prefix length | Refused. Write `192.0.2.50/24`, not `192.0.2.50`. |
 | More than 64 services, clusters or addresses | Refused. A host declares a handful, not a fleet's worth. |
+| A drill with a `tool` that is not `pgbackrest` or `restic` | Refused. A restore program is a program run as root's choice of account on a bank's data; only the two this build has restored with are allowed. |
+| A relative `directory`, `configPath`, `binDir`, `repositoryFile`, `passwordFile`, `sample` or `paths` entry | Refused. |
+| A `directory` fewer than two levels down from the root | Refused. A drill removes everything under its directory. |
+| A `directory` a declared cluster uses as its socket directory | Refused. A drill restores into a directory nothing live uses. |
+| A `directory` inside another drill's | Refused. A drill removes everything under its own. |
+| The same `directory` for two drills | Refused. Two drills emptying one directory is the state that loses a drill's data into another's. |
+| A `directory` whose socket path would be over 107 characters | Refused. A longer one is a cluster that cannot open its own socket, which would read as a failed restore rather than a bad declaration. |
+| A drill with no `account`, or an account name that is not one | Refused. |
+| A `pgbackrest` drill with no `stanza`, `configPath`, `binDir`, `role` or `systemIdentifier` | Refused. |
+| A `restic` drill with no `repositoryFile` or `passwordFile` | Refused. |
+| A `restic` drill carrying a pgBackRest key (`stanza`, `configPath`, `binDir`, `port`, `database`, `role`, `systemIdentifier`, `checks`), or a `pgbackrest` drill carrying a restic key (`repositoryFile`, `passwordFile`, `paths`, `sample`) | Refused. A key that does nothing reads as a limit that is being applied. |
+| A `restic` drill with no `sample` | Refused. A restore of nothing at all would otherwise pass. |
+| A `port` under 1024 | Refused. The restored cluster never listens on it, but a low number is one a live service is more likely to hold. |
+| A `database`, `role`, table or column name this build will not quote | Refused. The declared checks are typed fields and are built into SQL by this build; a name it cannot quote is one it will not build. |
+| `account` of root | Refused. A restore of customer data runs unprivileged. |
+| `maxBytes` or `maxSeconds` missing, zero or negative, or `maxSeconds` over 12 hours | Refused. |
+| `limits` missing, or any of its three outside its range (`cpuPercent` and `ioWeight` 1 to 10000, `memoryMaxBytes` above zero) | Refused. A drill with no limit on what it takes from the host is a drill that can take production down. |
+| More than 16 checks, or a check naming no table | Refused. |
+| A check with `newestColumn` and no `newestWithinSeconds`, or the reverse | Refused. |
+| A check that names a table and asks nothing of it | Refused. Remove it or say what it has to prove. |
+| More than 32 entries in `paths` or `sample` | Refused. |
 
 ### What each state means
 
@@ -624,6 +668,188 @@ and never writes. It is there to tell an operator that something else may be
 involved, not to understand every format, so it can be wrong about a file that
 names the address in a comment. Treat a hit as a thing to look at.
 
+### drill.start, drill.status and drill.release
+
+A restore drill reads one declared backup back, starts the database from it,
+checks what came back, measures every stage, removes it and records all of it.
+It is what lets a protection group reach `ready`, and a drill that reports
+success without a usable restore is the worst bug this product could have, so
+every claim below is read back from the host rather than inferred from a
+command exiting zero.
+
+**It is three actions and not one.** A restore of a bank's database takes
+minutes to hours. The actuator's own request deadline is 4 minutes, the agent's
+client timeout and the engine's step timeout are shorter still, and one action
+runs on a host at a time — so a drill held inside a single action would refuse
+every other action on that host for the length of a restore, an unfence
+included. `drill.start` therefore answers within a second with
+`outcome=started`, `drill.status` reads the record back, and `drill.release`
+ends the drill and removes what it restored whatever state it is in.
+`drill.release` is the declared undo of `drill.start`.
+
+Only one drill runs per host at a time, held by a claim on disk rather than in
+memory, so a killed actuator does not lose the fact that a drill is under way.
+
+#### Which tools a drill restores with, and which it does not
+
+`pgbackrest` and `restic`, and nothing else. Both have been run for real against
+real repositories by the live tests below: pgBackRest **2.60.2** and restic
+**0.20.0**, restoring a PostgreSQL **17.2** cluster.
+
+**XtraBackup and mariabackup are deliberately not offered, and this is not an
+oversight to be filled in later.** Percona's `xtrabackup` could not be had where
+this was built at all. `mariabackup` could, but a restore drill is not a
+restore: it has to *start the database from what it restored* and ask it
+whether the data came back, and that needs a MariaDB server of the matching
+version, its own socket, its own account and its own set of forced settings —
+every one of which is a second copy of the isolation argument that this
+document makes for PostgreSQL. None of that has been written, so nothing here
+claims it. A declaration naming either tool is refused by name rather than
+accepted and quietly skipped.
+
+The same goes for "a declared restore program for other products": it is not
+offered. A root-owned file with fixed arguments would be safe to *run*, but
+nothing generic can start what it restored, prove it isolated, read the point
+it reached out of it or check that the data came back — and a drill that only
+proves a program exited zero is the thing this feature exists to replace.
+
+#### How production is kept away from it
+
+Before anything is written, the drill is refused unless all of this holds:
+
+- The directory is the declared one, exists, is owned by root, and is **empty**,
+  read rather than assumed.
+- The directory is not inside or above any data directory a database on this
+  host is actually running out of, read from `/proc` rather than from the
+  declaration.
+- The directory's **filesystem** is not one a running database writes to. A
+  restore that filled production's disk would take production down. This is the
+  check that caught a real neighbour while this feature was being built.
+- There is enough free space on that filesystem for the drill's own `maxBytes`.
+- This host is not holding any unit fenced. A host in the middle of an incident
+  is not a host to start a restore on. Whether this group's copies are the only
+  surviving ones is the server's knowledge and is refused there, not here.
+- The host is not under pressure: `some avg10` in `/proc/pressure/{cpu,io,memory}`
+  is under 20%. That figure is this product's own and is not from any standard.
+  An unreadable reading does not refuse — a kernel without pressure accounting
+  is not a kernel under pressure.
+
+While it runs: every stage runs in a transient unit with the declared
+`CPUQuota`, `IOWeight` and `MemoryMax`, as the declared unprivileged account.
+The restore stages run as scopes, the restored cluster as a service — a service
+outlives the request that started it and can be stopped by a later process,
+which is what makes the clean-up possible after a crash.
+
+The restored cluster is started from `<binDir>/postgres` with every setting on
+the command line, which beats the `postgresql.conf` the restore brought with it
+from production:
+
+```
+listen_addresses=         ssl=off                unix_socket_directories=<dir>/sock
+unix_socket_group=        unix_socket_permissions=0700
+archive_mode=off          archive_command=       archive_cleanup_command=
+recovery_end_command=     primary_conninfo=      primary_slot_name=
+shared_preload_libraries= session_preload_libraries= local_preload_libraries=
+max_logical_replication_workers=0                autovacuum=off
+recovery_target=immediate recovery_target_action=pause
+hba_file=<dir>/pg_hba.conf                       ident_file=<dir>/pg_ident.conf
+```
+
+It is given its own `pg_hba.conf` holding one `local` line trusting the declared
+role, and an empty `ident_file`, so the production file's `host` lines reach
+nothing. Thirteen of those settings are then **read back out of the running
+cluster** and compared with what it was told; a cluster that is not what it was
+told to be fails the drill before a single declared check is counted.
+
+**What is disabled, and what cannot be.**
+
+| Reached from outside | How |
+|---|---|
+| Network listeners | `listen_addresses` empty and `ssl=off`. It has only a Unix socket in its own directory, mode 0700, owned by the drill account. |
+| Replication to a primary | `primary_conninfo` and `primary_slot_name` empty, and the restore is a normal recovery and not a standby, so no walreceiver starts. |
+| Archiving | `archive_mode=off`, `archive_command` empty. It cannot write into the repository it was restored from. |
+| Commands the cluster runs itself | `archive_cleanup_command` and `recovery_end_command` emptied. Production sets these, and the restore carries them in. |
+| Extensions with background workers | `shared_preload_libraries`, `session_preload_libraries` and `local_preload_libraries` emptied, so nothing production preloads is loaded here. |
+| Logical replication | `max_logical_replication_workers=0`. |
+| Autovacuum | `autovacuum=off`, so the drill does not rewrite the copy it is reading. |
+
+What **cannot** be disabled, and is a known limit:
+
+- **Extensions already installed in the restored databases.** An extension that
+  is not preloaded is still installed in the catalogue; a function in it runs if
+  something calls it. Nothing in a drill calls one — the declared checks are
+  typed fields built into fixed SQL and never free SQL — but a `CREATE
+  EXTENSION`'d `postgres_fdw` or `dblink` remains a thing that *could* reach
+  outward if somebody connected to the drill's socket and asked it to. The
+  socket is 0700 and owned by the drill account, which is the whole of the
+  protection there.
+- **Triggers in the restored data.** A trigger fires on a write. The drill makes
+  one write, in `drill.checks`, to prove the cluster came out of recovery, and
+  it writes a temporary table of its own rather than any restored table. No
+  restored table is written to by a drill.
+- **Scheduled jobs inside the database**, if any product puts them there
+  (pg_cron keeps its schedule in a table and needs preloading, so it does not
+  start here; something else might). Nothing proves the general case.
+- **The data itself is real customer data.** It is restored with the account's
+  own umask into a 0700 directory under a root-owned 0710 one, no copy is made
+  of it, and nothing of its content is in the record, the logs or the console:
+  a test reads a value that exists only in a row of the restored table and
+  insists it is nowhere in the record. But for the length of the drill, a copy
+  of a bank's ledger is on that host.
+
+#### What each check proves, and what it does not
+
+| Check | Proves | Does not prove |
+|---|---|---|
+| `restore-succeeded` | The tool exited zero and wrote the files. | That the files are a working database. |
+| `cluster-started` | The restored cluster opened its own socket and answered. | That an application works against it. |
+| `isolated-from-production` | Thirteen settings read back out of the running cluster are what it was told. | That nothing was reachable before it started. |
+| `answers-a-query` | The catalogue and the write-ahead log agree enough to answer. | That every table in it is sound. |
+| `system-identifier-matches` | This copy is of the cluster the drill is declared for. | That it is the newest copy of it. |
+| `recovery-finished` | Recovery reached its target and the cluster came out of it. | That no write-ahead log after that point exists. |
+| `point-reached` | The position the recovery stopped at, read from the database itself, and its commit time where the log held one. | The recovery point of a real recovery: a drill stops at the backup's own consistency point, not at the moment of a failure. |
+| `table-present` | That table exists in the restored database. | That it holds the right rows. |
+| `table-not-empty` | It holds at least one row. | That they are the right rows. |
+| `newest-row-recent-enough` | The newest value of the declared column is inside the declared window. | That nothing between that row and now is missing. |
+| `sample-matches` (restic) | Each declared sample file came back with the size and modification time the repository itself records for it. | That the bytes are right — only `restic check --read-data-subset` reads bytes, and it reads 5% of them. |
+| `repository-verified` (restic) | `restic check --read-data-subset=5%` found no fault. | The other 95%. |
+
+#### Cleaning up, and proving it
+
+The clean-up runs after a pass, after a failure, after the drill is cancelled,
+and on the next start of the actuator after a kill or a host restart
+(`SweepDrills`). In that order it: stops every unit the drill created and
+**reads each unit's `ActiveState` back**; empties the directory; checks `/proc`
+for any database still running out of anything under it; reads the directory
+back; and only then records `removed`. A clean-up that cannot prove all of that
+records `failed` with what it found, and the server reads such a drill as one
+that did not work however its checks went.
+
+This order is not an accident. The first version stopped the wrong unit name,
+and the directory read back *empty* while a PostgreSQL was still running out of
+it on its open inodes — a drill that would have reported success with a bank's
+data still live on the host.
+
+#### Proving a drill
+
+The live tests in `live_drill_test.go` are skipped unless `KV_DRILL_LIVE` names
+a fixture root and the test runs as root. The fixture is not product code. What
+it has to contain:
+
+| Path under the root | What it is |
+|---|---|
+| `tools/bin` | `pgbackrest`, `restic`, `postgres`, `initdb`, `pg_ctl`, world-readable, with `tools/lib` for any libraries they need. |
+| `src` | A source PostgreSQL cluster, owned by the drill account, whose `postgresql.conf` looks like production's: archiving on, a real `archive_command`, an `archive_cleanup_command`, a `recovery_end_command`, its own port and socket directory. |
+| `repo` | A pgBackRest repository with a full backup of `src`. |
+| `pgbackrest.conf` | Its configuration, with `lock-path`, `log-path` and `spool-path` the drill account can write, and `pg1-user=postgres`. |
+| `restic`, `restic-repository`, `restic-password`, `files` | A restic repository with a snapshot of `files`. |
+| `drill` | The drill directory, root-owned, 0700, **on a filesystem of its own** — a loop-mounted image stands in for the volume a real host gives it. |
+| `system-identifier` | What `pg_control_system()` said of `src`. |
+| `secrets` | A value that is in a row of the restored table and nowhere else, so a test can insist it is nowhere in the record. |
+
+The account the tests restore as is `kv-drdrill-acct`, created as a system
+account with no home and no shell.
+
 ## What the DBA grants
 
 The actuator needs one login role and one grant. It needs no superuser, no
@@ -1015,6 +1241,10 @@ all equally well tested.
 | The installer's actuator half | Run against a scratch root, including a rerun that keeps an operator's declaration and a removal that reports what it let go of. |
 | `postgres.promote` | **A substituted database session only.** The refusals, the waiting and the facts are each a test; no promote in this build has been run against a real PostgreSQL cluster. The first site to promote is the first to run one. |
 | `vip.add`, `vip.remove` | The ordering, the probe refusal, the read-back and the persistent-configuration report, against a substituted `ip` and a substituted ARP prober. No real packet socket, and no real segment. |
+| `drill.start`, `drill.status`, `drill.release` with **pgBackRest** | **Run for real**, as root, against pgBackRest 2.60.2 and PostgreSQL 17.2: a real repository restored, the cluster started on its own socket, every forced setting read back out of it, the point read from the database, the declared checks asked, the data removed and the directory read back. Also for real: a copy of another cluster refused, a repository whose stored files were altered (pgBackRest exit 29, invalid checksum), an archive missing the segments the copy needs, a directory that already holds something, a size limit larger than the free space, a cluster that never finishes recovery, a restored cluster carrying its production `primary_conninfo` and put in standby mode, and the sweep that cleans up after a killed process. |
+| `drill.start` with **restic** | **Run for real**, restic 0.20.0: a snapshot restored, `check --read-data-subset=5%` run, a declared sample compared against the repository's own record of it, a sample the snapshot does not hold failed, and a wrong key failed with the tool's own words and none of the declaration's paths. |
+| A drill with **XtraBackup or mariabackup** | **Not offered and not claimed.** See above. |
+| A drill across a real **host restart** | **Not proven.** The sweep is proven against the exact state a kill leaves on disk — a real restore's data, a cluster running out of it, a claim and a `running` record — and it removed all of it. A reboot was not performed on this shared host. |
 
 Before relying on a promote or an address move, run the procedure once as a dry
 run and then once for real on a host that is not carrying production, and

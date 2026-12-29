@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/user"
@@ -684,4 +685,312 @@ func liveRestoredSetting(t *testing.T, root string, drill DeclaredDrill, name st
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// liveRepositoryCopy copies the fixture's pgBackRest repository, and writes a
+// configuration naming the copy, so a test can break a repository without
+// breaking the one every other test here reads. It gives back the path of the
+// configuration to declare.
+func liveRepositoryCopy(t *testing.T, root, name string) string {
+	t.Helper()
+	repository := filepath.Join(root, name)
+	config := filepath.Join(root, name+".conf")
+	t.Cleanup(func() {
+		_, _ = sudoLive(t, "rm", "-rf", repository, config)
+	})
+	if out, err := sudoLive(t, "cp", "-a", filepath.Join(root, "repo"), repository); err != nil {
+		t.Fatalf("the repository would not copy: %v (%s)", err, out)
+	}
+	original, err := os.ReadFile(filepath.Join(root, "pgbackrest.conf"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.ReplaceAll(string(original),
+		"repo1-path="+filepath.Join(root, "repo"), "repo1-path="+repository)
+	if body == string(original) {
+		t.Fatal("the fixture's configuration does not name the repository where this test expects it")
+	}
+	written := filepath.Join(t.TempDir(), "pgbackrest.conf")
+	if err := os.WriteFile(written, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The drill account has to be able to read it, and the actuator reads the
+	// declaration's path as root, so it goes where the fixture's own files are.
+	if out, err := sudoLive(t, "cp", written, config); err != nil {
+		t.Fatalf("the configuration would not be written: %v (%s)", err, out)
+	}
+	if out, err := sudoLive(t, "chmod", "644", config); err != nil {
+		t.Fatalf("%v (%s)", err, out)
+	}
+	return config
+}
+
+// sudoLive runs one command as root. Only paths this test created are ever
+// passed to it.
+func sudoLive(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	out, err := exec.Command("sudo", append([]string{"-n", "--"}, args...)...).CombinedOutput()
+	return string(out), err
+}
+
+// A repository whose own files have been altered since the backup was taken.
+// This is the case a bank's backups are most likely to be in without anybody
+// knowing: the tool wrote them, the tool lists them, and nothing has read them
+// back. pgBackRest keeps a checksum of every file it stored, so a restore is
+// where the alteration is found -- which is the whole argument for this
+// feature.
+func TestLiveDrillFailsOnARepositoryThatHasBeenAltered(t *testing.T) {
+	root := liveDrillRoot(t)
+	host, state := liveDrillHost(t, root)
+	directory := filepath.Join(root, "drill")
+	config := liveRepositoryCopy(t, root, "repo-altered")
+
+	// One file inside the stored copy of the cluster, overwritten with
+	// something the same length. The manifest's checksum no longer matches it.
+	// The largest stored file under the cluster's own data: a table or an
+	// index, whichever this cluster's rows ended up in.
+	listing, err := sudoLive(t, "bash", "-c",
+		"find "+filepath.Join(root, "repo-altered", "backup/ledger")+
+			" -path '*pg_data/base/*' -type f -printf '%s %p\n' | sort -rn | head -1 | cut -d' ' -f2-")
+	if err != nil {
+		t.Fatalf("the repository would not be read: %v (%s)", err, listing)
+	}
+	target := strings.TrimSpace(listing)
+	if target == "" {
+		t.Skip("this repository stores no file this test knows how to alter")
+	}
+	if out, err := sudoLive(t, "bash", "-c",
+		"dd if=/dev/urandom of="+target+" bs=1k count=4 conv=notrunc status=none"); err != nil {
+		t.Fatalf("the file would not be altered: %v (%s)", err, out)
+	}
+	t.Logf("altered %s", target)
+
+	declaration := livePgBackRestDrill(root, directory)
+	declaration["configPath"] = config
+	drill := liveDrillDeclaration(t, state, declaration)
+	if _, err := host.DrillStart(context.Background(), drill, DrillParameters{
+		Drill: drill.Name, SystemIdentifier: drill.SystemIdentifier,
+	}); err != nil {
+		t.Fatalf("the drill would not start: %v", err)
+	}
+	record := liveWaitForDrill(t, host, drill, 20*time.Minute)
+	t.Logf("altered repository: %s at %s -- %s", record.Status, record.Stage, record.Reason)
+	if record.Passed() {
+		t.Fatal("a drill passed against a repository whose stored files have been altered")
+	}
+	// The reason names the fault. pgBackRest answers this with an exit status
+	// and nothing on the console, so the fault comes out of the log it wrote
+	// inside the drill directory -- which the clean-up then removes, so it is
+	// read while it is still there or not at all.
+	if !strings.Contains(record.Reason, "checksum") {
+		t.Errorf("the reason does not say what was wrong with the repository: %s", record.Reason)
+	}
+	// And it carries no path out of the declaration. The log names files
+	// inside the repository and the record goes to the server.
+	for _, path := range []string{root, config, filepath.Join(root, "repo-altered")} {
+		if strings.Contains(record.Reason, path) {
+			t.Errorf("the reason carries %q out of the declaration: %s", path, record.Reason)
+		}
+	}
+	// It failed where it should have: in the restore, not in a check that ran
+	// against half a cluster.
+	if liveCheckPassed(record, DrillCheckRestore) {
+		t.Error("the record says the restore succeeded")
+	}
+	if record.Cleanup != DrillCleanupRemoved {
+		t.Fatalf("a failed drill left data behind: %s", record.CleanupProof)
+	}
+	empty, holding, err := directoryEmpty(directory)
+	if err != nil || !empty {
+		t.Fatalf("%s still holds %v (%v)", directory, holding, err)
+	}
+}
+
+// An archive missing a segment the backup needs. The files come back, the
+// cluster starts, and it can never reach a consistent point -- so this is a
+// drill that must not report a usable restore, and the one case where the
+// difference between "the tool succeeded" and "the data came back" is the
+// whole answer.
+func TestLiveDrillFailsWhenTheArchiveIsMissingASegment(t *testing.T) {
+	root := liveDrillRoot(t)
+	host, state := liveDrillHost(t, root)
+	// A drill that cannot reach its point waits recoverWait for it. Here it is
+	// cut to something a test can sit through; on a host it is half an hour,
+	// because a real cluster replaying a day of log is not a failure.
+	host.drills.recoverWait = 90 * time.Second
+	directory := filepath.Join(root, "drill")
+	config := liveRepositoryCopy(t, root, "repo-nowal")
+
+	segments := filepath.Join(root, "repo-nowal", "archive/ledger/17-1/0000000100000000")
+	if out, err := sudoLive(t, "bash", "-c", "rm -rf "+segments+"/*"); err != nil {
+		t.Fatalf("the archive would not be emptied: %v (%s)", err, out)
+	}
+
+	declaration := livePgBackRestDrill(root, directory)
+	declaration["configPath"] = config
+	drill := liveDrillDeclaration(t, state, declaration)
+	if _, err := host.DrillStart(context.Background(), drill, DrillParameters{
+		Drill: drill.Name, SystemIdentifier: drill.SystemIdentifier,
+	}); err != nil {
+		t.Fatalf("the drill would not start: %v", err)
+	}
+	record := liveWaitForDrill(t, host, drill, 20*time.Minute)
+	t.Logf("missing segment: %s at %s -- %s", record.Status, record.Stage, record.Reason)
+	for _, check := range record.Checks {
+		t.Logf("check %s: passed=%v -- %s", check.Check, check.Passed, check.Detail)
+	}
+	if record.Passed() {
+		t.Fatal("a drill passed on a copy whose log is missing the segments it needs")
+	}
+	// The point is the thing that must not be claimed: nothing may say this
+	// copy was restored to a moment in time.
+	if record.PointLSN != "" || record.PointAt != nil {
+		t.Errorf("the record claims a point (%s at %v) a cluster that never reached consistency cannot have", record.PointLSN, record.PointAt)
+	}
+	if liveCheckPassed(record, DrillCheckRecovered) {
+		t.Error("the record says the recovery finished")
+	}
+	if record.Cleanup != DrillCleanupRemoved {
+		t.Fatalf("a failed drill left data behind: %s", record.CleanupProof)
+	}
+	empty, holding, err := directoryEmpty(directory)
+	if err != nil || !empty {
+		t.Fatalf("%s still holds %v (%v)", directory, holding, err)
+	}
+}
+
+// A drill whose own size limit is more than the drill filesystem has free is
+// refused before a single byte is written. A restore that fills a disk is the
+// way a drill takes a host down, and on a host that runs production too it is
+// the way a drill takes a bank down.
+func TestLiveDrillRefusesWhenTheDirectoryHasTooLittleSpace(t *testing.T) {
+	root := liveDrillRoot(t)
+	host, state := liveDrillHost(t, root)
+	directory := filepath.Join(root, "drill")
+	free, err := freeBytes(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaration := livePgBackRestDrill(root, directory)
+	declaration["maxBytes"] = int64(free) + int64(64<<20)
+	drill := liveDrillDeclaration(t, state, declaration)
+
+	facts, err := host.DrillStart(context.Background(), drill, DrillParameters{
+		Drill: drill.Name, SystemIdentifier: drill.SystemIdentifier,
+	})
+	if err == nil {
+		t.Fatalf("a drill that does not fit started anyway: %v", facts)
+	}
+	t.Logf("too little space: %v", err)
+	if !strings.Contains(err.Error(), "free") {
+		t.Errorf("the refusal does not say what is short: %v", err)
+	}
+	// Refused means nothing happened: no claim, no record, nothing written.
+	if running := host.drills.store.current(); running != "" {
+		t.Errorf("a refused drill claimed this host: %s", running)
+	}
+	empty, holding, err := directoryEmpty(directory)
+	if err != nil || !empty {
+		t.Fatalf("%s holds %v after a refusal (%v)", directory, holding, err)
+	}
+}
+
+// A restored cluster that holds its production primary_conninfo and is put in
+// standby mode: exactly what a copy taken from a standby comes back as. It
+// must never reach the primary, because a drill that opened a replication
+// connection to a bank's live database would be this product doing the damage
+// it exists to prevent.
+//
+// The stages are driven one at a time here rather than through drill.start,
+// because the state being tested -- standby.signal in the restored directory
+// -- is one only a copy of a standby carries, and the fixture's copy is of a
+// primary. What is planted is the file; everything that reads it is the
+// product.
+func TestLiveDrillNeverLetsARestoredClusterReachItsPrimary(t *testing.T) {
+	root := liveDrillRoot(t)
+	host, state := liveDrillHost(t, root)
+	host.drills.recoverWait = 60 * time.Second
+	directory := filepath.Join(root, "drill")
+	drill := liveDrillDeclaration(t, state, livePgBackRestDrill(root, directory))
+
+	// A listener standing in for the primary. Nothing may ever connect to it.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	reached := make(chan string, 4)
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			reached <- conn.RemoteAddr().String()
+			_ = conn.Close()
+		}
+	}()
+	primary := listener.Addr().(*net.TCPAddr)
+
+	record := DrillRecord{Name: drill.Name, Tool: drill.Tool, Source: drill.Stanza,
+		Account: drill.Account, StartedAt: time.Now().UTC(), Status: DrillRunning}
+	ctx := context.Background()
+	defer host.cleanUpDrill(ctx, drill, &record)
+	if err := host.drillPrepare(ctx, drill, &record); err != nil {
+		t.Fatalf("the drill would not prepare: %v", err)
+	}
+	if err := host.drillRestore(ctx, drill, &record); err != nil {
+		t.Fatalf("the restore did not work: %v", err)
+	}
+	// What a copy of a standby carries: the signal file that puts the cluster
+	// in standby mode, and a connection string pointing at the primary.
+	for _, written := range []struct{ path, body string }{
+		{filepath.Join(drill.DataDir(), "standby.signal"), ""},
+		{filepath.Join(drill.DataDir(), "postgresql.auto.conf"), fmt.Sprintf(
+			"primary_conninfo = 'host=127.0.0.1 port=%d user=replicator application_name=drill-must-not-connect'\n"+
+				"primary_slot_name = 'drill_must_not_use_this'\n", primary.Port)},
+	} {
+		if out, err := sudoLive(t, "bash", "-c",
+			"printf '%s' "+strconv.Quote(written.body)+" > "+written.path+
+				" && chown "+liveDrillAccount+" "+written.path+" && chmod 600 "+written.path); err != nil {
+			t.Fatalf("%s would not be planted: %v (%s)", written.path, err, out)
+		}
+	}
+
+	// The recovery is allowed to fail: a standby that is told to stop at a
+	// point and has no primary and no further log may sit in recovery until
+	// the wait runs out. What matters is only what it did while it ran.
+	recovered := host.drillRecover(ctx, drill, &record)
+	t.Logf("recovery of a planted standby: %v", recovered)
+	for _, check := range record.Checks {
+		t.Logf("check %s: passed=%v -- %s", check.Check, check.Passed, check.Detail)
+	}
+
+	select {
+	case from := <-reached:
+		t.Fatalf("the restored cluster opened a connection to its primary from %s", from)
+	default:
+	}
+	// And it says so of itself: the connection string it was started with is
+	// empty, whatever its own files hold.
+	if setting := liveRestoredSetting(t, root, drill, "primary_conninfo"); setting != "" {
+		t.Errorf("the restored cluster's primary_conninfo reads %q", setting)
+	}
+	if setting := liveRestoredSetting(t, root, drill, "primary_slot_name"); setting != "" {
+		t.Errorf("the restored cluster's primary_slot_name reads %q", setting)
+	}
+	// A drill that could not be proven isolated is a failed drill, never a
+	// checked one.
+	if recovered == nil && !liveCheckPassed(record, DrillCheckIsolated) {
+		t.Error("the recovery finished without proving the cluster was isolated")
+	}
+	host.cleanUpDrill(ctx, drill, &record)
+	if record.Cleanup != DrillCleanupRemoved {
+		t.Fatalf("the clean-up reports %s: %s", record.Cleanup, record.CleanupProof)
+	}
+	select {
+	case from := <-reached:
+		t.Fatalf("the restored cluster reached its primary from %s before it was removed", from)
+	default:
+	}
 }

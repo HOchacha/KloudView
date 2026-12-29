@@ -116,7 +116,7 @@ func (s *Server) ingestDrill(w http.ResponseWriter, r *http.Request) {
 		"accepted": true, "id": stored.ID, "passed": stored.Passed(),
 		// Said on every acceptance, because this is the sentence everything
 		// downstream depends on being understood.
-		"note": domain.DrillIsNotAFailoverDrill,
+		"note": domain.DrillIsNotAFailoverDrill, "noteKorean": domain.DrillIsNotAFailoverDrillKorean,
 	})
 }
 
@@ -156,7 +156,8 @@ func (s *Server) drillSiteOf(nodeID string) (string, string) {
 // listDrills is one group's drills, newest first.
 func (s *Server) listDrills(w http.ResponseWriter, r *http.Request) {
 	if s.drills == nil {
-		writeJSON(w, http.StatusOK, map[string]any{"items": []any{}, "note": domain.DrillIsNotAFailoverDrill})
+		writeJSON(w, http.StatusOK, map[string]any{"items": []any{},
+			"note": domain.DrillIsNotAFailoverDrill, "noteKorean": domain.DrillIsNotAFailoverDrillKorean})
 		return
 	}
 	groupID := strings.TrimSpace(r.URL.Query().Get("groupId"))
@@ -184,7 +185,9 @@ func (s *Server) listDrills(w http.ResponseWriter, r *http.Request) {
 		items = append(items, map[string]any{"drill": record, "passed": record.Passed()})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"items": items, "note": domain.DrillIsNotAFailoverDrill,
+		"items":      items,
+		"note":       domain.DrillIsNotAFailoverDrill,
+		"noteKorean": domain.DrillIsNotAFailoverDrillKorean,
 	})
 }
 
