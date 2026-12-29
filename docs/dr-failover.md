@@ -209,7 +209,9 @@ A unit no protection group names is one host's own service. Nothing here is abou
 
 ### One-off operations and batches
 
-`POST /api/v1/operations` and `POST /api/v1/operation-batches` carry no fence, no declaration and no record of what settled, so there is nothing to hold them to. They are held to the same derivation and refused with `409 write_refused` when it places the claim in a protection group, or names another host that could be writing. What is left through is the case the records can answer safely: data in no group that nothing else could be writing — an address on a standalone host, for instance.
+`POST /api/v1/operations` and `POST /api/v1/operation-batches` carry no fence, no declaration and no record of what settled, so there is nothing to hold them to. They are held to the same derivation and refused with `409 write_refused` when it places a **promote, an address move or a traffic switch** in a protection group, or when it names another host that could be writing. What is left through is the case the records can answer safely: data in no group that nothing else could be writing — an address on a standalone host, for instance.
+
+A **start or a restart is not held to the declaration here either**, for the reason it is not held to it inside a run: restarting a group's database on the host that holds its primary is service recovery, and it is the commonest thing anybody does with this route. It is held to the writers alone — the same rule — so a start on the side that does not hold the primary is still refused.
 
 If you find yourself wanting a one-off promote, what you want is the group's failover. It is one request and it carries the declaration, the approval, the fence and the record.
 

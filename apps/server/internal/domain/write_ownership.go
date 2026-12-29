@@ -266,7 +266,16 @@ func WriteRefusedWithNoRun(ownership WriteOwnership) string {
 		return fmt.Sprintf("%s is named by %s, and nothing says whose data this is",
 			claim.Words(), englishList(ownership.AmbiguousGroups))
 	}
-	if ownership.GroupID != "" {
+	// The declaration gate, and only for the three actions that are a
+	// failover. A start is not one, here as everywhere else: holding every
+	// one-off start of a protected unit behind a declaration would refuse the
+	// ordinary service recovery most of this product is for -- a group's
+	// database restarted on the side that holds its primary, which is the
+	// commonest thing anybody does with this route.
+	//
+	// A start is held to the writers below instead, which is the same rule it
+	// is held to inside a run.
+	if ownership.GroupID != "" && declarationGated(claim.Kind) {
 		return fmt.Sprintf("%s belongs to %s. One operation on one host carries no declaration, no approval and no "+
 			"fence, so there is nothing here to hold it to. Start this group's failover, failback or planned switch "+
 			"from the group itself, where a person declares it, a second person approves it and every server that "+

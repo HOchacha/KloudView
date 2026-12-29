@@ -370,3 +370,63 @@ func TestACopyOfABuiltinWithAPromoteAddedCannotBeStored(t *testing.T) {
 		t.Fatalf("the refusal does not say what it is about: %s", raw)
 	}
 }
+
+// oneOff posts one operation on one host through the ordinary route.
+func (f *ownershipFixture) oneOff(operation string, parameters map[string]string, node string) (int, string) {
+	f.t.Helper()
+	encoded, err := json.Marshal(parameters)
+	if err != nil {
+		f.t.Fatalf("encoding the parameters: %v", err)
+	}
+	body := fmt.Sprintf(`{"type":%q,"targetIds":[%q],"reason":"recover the service","parameters":%s}`,
+		operation, node, encoded)
+	return send(f.handler, asSubject(http.MethodPost, "/api/v1/operations", "alice", "", body))
+}
+
+// ---- the one-off route and ordinary service recovery ----
+
+// The commonest thing anybody does with the one-off route: restart a group's
+// database on the host that holds its primary. It is service recovery, it is
+// most of what this product is for, and it goes straight through.
+//
+// The first version of the one-off gate refused it. Every claim the records
+// placed in a protection group was refused there outright, and a group's own
+// unit is such a claim -- so the fix for "a promote must go through the
+// group's failover" had quietly made "restart the ledger" impossible on every
+// protected service in the fleet. No existing test did a one-off start of a
+// protected member, so the whole suite passed.
+func TestAOneOffRestartOfAGroupsUnitWhereItsPrimaryIsGoesThrough(t *testing.T) {
+	f := newOwnershipFixture(t)
+	// The fixture already has node-01 reporting the primary and node-02 the
+	// standby, which is the ordinary state of a protected group.
+	code, raw := f.oneOff("service.restart", map[string]string{"service": "ledger-db.service"}, engineNode)
+	if code != http.StatusCreated {
+		t.Fatalf("restarting a group's database where its primary is -> %d: %s", code, raw)
+	}
+}
+
+// And the side that does not hold the primary is still refused, by the writers
+// rule rather than the declaration rule: starting the unit there is a second
+// writer whatever route it comes in on.
+func TestAOneOffStartOfAGroupsUnitWhereItsPrimaryIsElsewhereIsRefused(t *testing.T) {
+	f := newOwnershipFixture(t)
+	// The fixture already has node-01 reporting the primary and node-02 the
+	// standby, which is the ordinary state of a protected group.
+	code, raw := f.oneOff("service.start", map[string]string{"service": "ledger-db.service"}, ownershipStandby)
+	if code != http.StatusConflict {
+		t.Fatalf("starting a group's database where its primary is elsewhere -> %d: %s", code, raw)
+	}
+	if !strings.Contains(raw, engineNode) {
+		t.Fatalf("the refusal does not name the host that holds the primary: %s", raw)
+	}
+}
+
+// A unit no protection group names is one host's own service, and nothing here
+// is about it.
+func TestAOneOffRestartOfAUnitNoGroupNamesGoesThrough(t *testing.T) {
+	f := newOwnershipFixture(t)
+	code, raw := f.oneOff("service.restart", map[string]string{"service": "nginx.service"}, ownershipBystander)
+	if code != http.StatusCreated {
+		t.Fatalf("restarting a service in no group -> %d: %s", code, raw)
+	}
+}
