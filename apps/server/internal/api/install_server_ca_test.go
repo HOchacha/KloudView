@@ -182,7 +182,7 @@ printf '%s' "$remote_notes"
 // it has to say so loudly, including that a script served over http is not
 // something to trust in the first place.
 func TestInstallerWritesTheHTTPOptInAndSaysSo(t *testing.T) {
-	for _, url := range []string{"http://10.0.0.10:9080", "http://kv.example.com", "http://127.0.0.1:9080"} {
+	for _, url := range []string{"http://192.0.2.10:9080", "http://kv.example.com", "http://127.0.0.1:9080"} {
 		optIn, told := insecureHTTPOptin(t, url)
 		if optIn != "true" {
 			t.Fatalf("%s: KLOUDVIEW_ALLOW_INSECURE_HTTP would be %q, so the agent would not start", url, optIn)

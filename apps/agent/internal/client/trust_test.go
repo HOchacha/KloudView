@@ -233,12 +233,12 @@ func TestUnusableCAStopsStartup(t *testing.T) {
 }
 
 func TestPlainHTTPNeedsTheOptIn(t *testing.T) {
-	if _, err := NewTrust("http://10.0.0.10:9080", "", false); err == nil {
+	if _, err := NewTrust("http://192.0.2.10:9080", "", false); err == nil {
 		t.Fatal("the agent started against a plain http server with no opt-in")
 	} else if !strings.Contains(err.Error(), "KLOUDVIEW_ALLOW_INSECURE_HTTP") {
 		t.Fatalf("the refusal does not name the opt-in: %v", err)
 	}
-	trust, err := NewTrust("http://10.0.0.10:9080", "", true)
+	trust, err := NewTrust("http://192.0.2.10:9080", "", true)
 	if err != nil {
 		t.Fatalf("the opt-in did not let the agent start: %v", err)
 	}
@@ -286,7 +286,7 @@ func TestHTTPSWithoutACAUsesSystemRoots(t *testing.T) {
 // verifying nothing yet.
 func TestCAWithPlainHTTPWarnsRatherThanStops(t *testing.T) {
 	caPath := newTestCA(t, "kloudview-test-ca").pemPath(t)
-	trust, err := NewTrust("http://10.0.0.10:9080", caPath, true)
+	trust, err := NewTrust("http://192.0.2.10:9080", caPath, true)
 	if err != nil {
 		t.Fatalf("the migration's intermediate state did not start: %v", err)
 	}
@@ -323,11 +323,11 @@ func TestRedirectMayNotDropTLSOrChangeHost(t *testing.T) {
 // A proxy that answers plain http with a redirect to its own https port is the
 // ordinary way a site moves, and upgrading only ever improves matters.
 func TestRedirectFromHTTPToHTTPSOnTheSameHostIsFollowed(t *testing.T) {
-	request, err := http.NewRequest(http.MethodPost, "https://10.0.0.10:9443/api/v1/agents/a/heartbeat", nil)
+	request, err := http.NewRequest(http.MethodPost, "https://192.0.2.10:9443/api/v1/agents/a/heartbeat", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin, err := http.NewRequest(http.MethodPost, "http://10.0.0.10:9080/api/v1/agents/a/heartbeat", nil)
+	origin, err := http.NewRequest(http.MethodPost, "http://192.0.2.10:9080/api/v1/agents/a/heartbeat", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
