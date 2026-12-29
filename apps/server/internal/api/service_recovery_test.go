@@ -672,3 +672,52 @@ func TestANodeWithNoMeasuredOffsetStillFinishesItsWatch(t *testing.T) {
 		t.Errorf("the record does not say the span rests on the node's own clock: %q", watch.Evidence)
 	}
 }
+
+// The other half of the oneshot story, and the one an operator walks into. The
+// dependency procedure's whole output is "recover kv-prep.service first". So
+// the operator asks about kv-prep.service -- and before this, the product said
+// it did not know whether that unit was stopped or had never been installed,
+// and offered no procedure. The recovery path dead-ended at the exact point it
+// hands over, and the two screens contradicted each other: one named the unit
+// as failed, the other said the node does not list it.
+//
+// The node lists it. It is only the services model that leaves it out, and
+// "not a service this product recovers" is not the same claim as "the node
+// does not have it". A subject is read from the node's list the same way a
+// dependency is.
+func TestTheUnitADependencyProcedureSendsYouToCanItselfBeDiagnosed(t *testing.T) {
+	f := newEngineFixture(t)
+	f.reportNode([]string{"kv-drsvc-dep.service", "kv-drsvc-base.service"}, []string{"/"},
+		recoveryUnit{
+			name: "kv-drsvc-dep.service", active: "inactive", sub: "dead", result: "success",
+			unitFileState: "enabled", restarts: restartCount(0),
+			dependsOn: []string{"kv-drsvc-base.service"},
+		},
+		recoveryUnit{
+			name: "kv-drsvc-base.service", active: "failed", sub: "failed",
+			undescribed: true,
+		},
+	)
+	// What the operator is told to do first.
+	blocked := f.propose("kv-drsvc-dep.service", "alice")
+	if blocked.RecoverFirst != "kv-drsvc-base.service" {
+		t.Fatalf("the proposal sends the operator to %q", blocked.RecoverFirst)
+	}
+
+	// And what they get when they follow it.
+	first := f.propose(blocked.RecoverFirst, "alice")
+	if first.Diagnosis.Verdict != domain.DiagnosisFailed {
+		t.Fatalf("the unit the operator was sent to is diagnosed %s: %s",
+			first.Diagnosis.Verdict, first.Diagnosis.Summary)
+	}
+	if first.Procedure == nil {
+		t.Fatal("no procedure is offered for the unit the operator was sent to recover")
+	}
+	// The two screens agree about the same unit on the same report.
+	for _, dependency := range blocked.Diagnosis.Dependencies {
+		if dependency.Name == "kv-drsvc-base.service" && dependency.State != string(first.Diagnosis.Verdict) {
+			t.Errorf("as a dependency it is %q and on its own page it is %q",
+				dependency.State, first.Diagnosis.Verdict)
+		}
+	}
+}

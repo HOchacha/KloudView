@@ -38,10 +38,28 @@ func (s *Server) serviceFacts(resource domain.Resource, unit string, now time.Ti
 	for _, service := range services {
 		index[service.Name] = service
 	}
-	if service, ok := index[unit]; ok {
+	switch row, listed := report.rows[unit]; {
+	case index[unit].Name != "":
+		service := index[unit]
 		facts.Service = service
 		facts.Confirmed = service.Confirmed
-	} else {
+	case listed && row.load != "":
+		// The node lists this unit; only the services model leaves it out,
+		// because it is a oneshot or a transient unit. "Not a service this
+		// product recovers" is not the claim "the node does not have it", and
+		// answering the second is how an operator reaches a dead end: the
+		// dependency procedure's whole output is "recover kv-prep.service
+		// first", and asking about that unit used to say nobody knew whether
+		// it was stopped or had never been installed, and offer nothing. The
+		// two screens disagreed about one unit on one report.
+		//
+		// So a subject is read from the node's list the same way a dependency
+		// is. It carries the state and no discovery detail, which is honest:
+		// nobody looked at what it holds or what it needs.
+		facts.Service = domain.NodeService{
+			Name: unit, Kind: domain.ServiceUnit, State: domain.ObserveService(row.load, row.active),
+		}
+	default:
 		// The node has a list and this unit is not in it. That is a fact about
 		// the list, not about the service: systemd releases a cleanly stopped
 		// unit nothing references, so absent covers "never installed" and
