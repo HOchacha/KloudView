@@ -215,14 +215,108 @@ const socketGlob = "*.socket"
 // for the ones discovery treats as services worth recovering. The second
 // result says more units could have been described than serviceLimit allowed
 // asking about.
-func discoverServices(run commandRunner, running []Container) ([]Service, bool) {
+func discoverServices(run commandRunner, procs []Process, running []Container) ([]Service, bool) {
 	units := unitRows(run)
 	truncated := describeUnits(run, units)
 	named := make(map[string]bool, len(units))
 	for _, unit := range units {
 		named[unit.Name] = true
 	}
-	return append(units, containerServices(run, running, named)...), truncated
+	services := append(units, containerServices(run, running, named)...)
+	attachDatabaseDirectories(services, procs)
+	return services, truncated
+}
+
+// databaseProcesses are the processes whose data directory is worth reading
+// from how they were started, and databaseDataFlags the flags that name it.
+// Only the value of one of these flags is ever copied. The rest of a command
+// line is where a --requirepass or a connection string lives, and never
+// looking at it is what keeps one out of the report.
+var (
+	databaseProcesses = map[string]bool{
+		"postgres": true, "mysqld": true, "mariadbd": true, "redis-server": true,
+	}
+	databaseDataFlags = map[string]bool{
+		"-D": true, "--datadir": true, "--data-dir": true, "--dir": true,
+	}
+)
+
+// attachDatabaseDirectories ties each database's data directory to the
+// service it belongs to. Collect's process table already carries the unit or
+// container a process runs under, read from its cgroup, so this needs no new
+// scan of /proc and no second guess at who owns what.
+func attachDatabaseDirectories(services []Service, procs []Process) {
+	for _, process := range procs {
+		if !databaseProcesses[process.Name] {
+			continue
+		}
+		value, found := databaseDataDirectory(process.Args)
+		if !found {
+			continue
+		}
+		// A relative value is not a path on this host, and reporting one would
+		// send an operator somewhere that does not exist.
+		directory, absolute := resolvePath(value, "")
+		if !absolute {
+			continue
+		}
+		for i := range services {
+			if attributable(services[i], process) {
+				addDataPath(&services[i], ServicePath{Path: directory, Signal: SignalDatabaseDataDirectory})
+			}
+		}
+	}
+}
+
+// databaseDataDirectory reads a data directory out of a process's arguments,
+// taking only the value of an allowlisted flag and no other part of argv.
+// Three spellings reach the same place: a separate argument, a value joined
+// to the short flag, and one after an equals sign.
+func databaseDataDirectory(args []string) (string, bool) {
+	for i, arg := range args {
+		flag, value, joined := strings.Cut(arg, "=")
+		switch {
+		case joined && databaseDataFlags[flag]:
+			return value, true
+		case databaseDataFlags[arg] && i+1 < len(args):
+			return args[i+1], true
+		case strings.HasPrefix(arg, "-D") && len(arg) > 2:
+			return arg[2:], true
+		}
+	}
+	return "", false
+}
+
+// attributable says whether a process belongs to this service. A runtime
+// reports a short container id where the cgroup carries the full one, so the
+// service's id is a prefix of the process's rather than equal to it.
+func attributable(service Service, process Process) bool {
+	switch service.Kind {
+	case ServiceKindUnit:
+		return process.Unit != "" && process.Unit == service.Name
+	case ServiceKindContainer:
+		return service.ContainerID != "" && strings.HasPrefix(process.ContainerID, service.ContainerID)
+	}
+	return false
+}
+
+// addDataPath adds a path to a service discovery already looked at, whether
+// it read everything or said why it could not. A unit the filter passed over
+// keeps its nil list: one directory found from a process does not make a
+// boot-time task a service worth recovering, and claiming it does would say
+// the rest of its paths were looked for.
+func addDataPath(service *Service, found ServicePath) {
+	if service.DataPaths == nil && service.Unreadable == "" {
+		return
+	}
+	if slices.ContainsFunc(service.DataPaths, func(existing ServicePath) bool { return existing.Path == found.Path }) {
+		return
+	}
+	if len(service.DataPaths) >= serviceDataPathLimit {
+		service.Truncated = true
+		return
+	}
+	service.DataPaths = append(service.DataPaths, found)
 }
 
 // mountCapableRuntimes are the runtimes asked for their containers' mounts.

@@ -164,7 +164,7 @@ func Collect() Host {
 	}
 	machineID := readTrimmed("/etc/machine-id")
 	running := containers()
-	service, servicesTruncated := discoverServices(commandOutput, running)
+	service, servicesTruncated := discoverServices(commandOutput, table, running)
 	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, VMs: virtualMachines(), Containers: running, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 

@@ -234,7 +234,7 @@ func TestUnitDiscoveryReadsPathsWithTheirSignal(t *testing.T) {
 			unitLine("plain.service", "loaded", "inactive", "dead"),
 		show: discoveryShowFixture,
 	}
-	services, truncated := discoverServices(runner.run, nil)
+	services, truncated := discoverServices(runner.run, nil, nil)
 	if truncated {
 		t.Fatal("three services reported as truncated")
 	}
@@ -332,7 +332,7 @@ StateDirectory=kept
 FragmentPath=/usr/lib/systemd/system/kept.service
 `,
 	}
-	services, _ := discoverServices(runner.run, nil)
+	services, _ := discoverServices(runner.run, nil, nil)
 	if len(services) != 5 {
 		t.Fatalf("reported %d services, want all 5 rows: %+v", len(services), services)
 	}
@@ -402,7 +402,7 @@ func TestServiceTruncationIsReported(t *testing.T) {
 		units.WriteString(unitLine(name, "loaded", "active", "running"))
 		fmt.Fprintf(&show, "Id=%s\nLoadState=loaded\nTransient=no\nType=simple\nStateDirectory=%s\n\n", name, name)
 	}
-	services, truncated := discoverServices((&fakeRunner{listUnits: units.String(), show: show.String()}).run, nil)
+	services, truncated := discoverServices((&fakeRunner{listUnits: units.String(), show: show.String()}).run, nil, nil)
 	if len(services) != serviceLimit+10 || !truncated {
 		t.Fatalf("services = %d (truncated %v), want all %d rows and truncated", len(services), truncated, serviceLimit+10)
 	}
@@ -435,7 +435,7 @@ func TestServiceTruncationIsReported(t *testing.T) {
 
 func mustDiscover(t *testing.T, runner *fakeRunner) []Service {
 	t.Helper()
-	services, _ := discoverServices(runner.run, nil)
+	services, _ := discoverServices(runner.run, nil, nil)
 	return services
 }
 
@@ -456,7 +456,7 @@ func TestDiscoveryNeverAsksForACommandLineOrAnEnvironment(t *testing.T) {
 		}
 	}
 	runner := &fakeRunner{listUnits: unitLine("app.service", "loaded", "active", "running")}
-	discoverServices(runner.run, nil)
+	discoverServices(runner.run, nil, nil)
 	asked := []string{}
 	for _, call := range runner.calls {
 		for i, argument := range call {
@@ -635,7 +635,7 @@ func TestAContainerDoesNotShadowAUnitOfTheSameName(t *testing.T) {
 		},
 	}
 	running := []Container{{ID: "eee555", Name: "postgres.service", Image: "postgres:16", State: "running", Runtime: "docker"}}
-	services, _ := discoverServices(runner.run, running)
+	services, _ := discoverServices(runner.run, nil, running)
 	rows := 0
 	for _, service := range services {
 		if service.Name == "postgres.service" {
@@ -652,7 +652,7 @@ func TestAContainerDoesNotShadowAUnitOfTheSameName(t *testing.T) {
 
 func mustDiscoverWith(t *testing.T, runner *fakeRunner, running []Container) []Service {
 	t.Helper()
-	services, _ := discoverServices(runner.run, running)
+	services, _ := discoverServices(runner.run, nil, running)
 	return services
 }
 
@@ -679,5 +679,134 @@ RequiresMountsFor=/srv/data /var/tmp
 	}
 	if want := []string{"/srv/data", "/var/tmp"}; !reflect.DeepEqual(app.NeedsMounts, want) {
 		t.Errorf("needs mounts %v, want %v", app.NeedsMounts, want)
+	}
+}
+
+// A database keeps the one directory that matters where its own arguments
+// say, and the process table already knows which unit or container each
+// process runs under, so the directory lands on the right service without a
+// second scan of /proc or a guess.
+func TestADatabaseDataDirectoryIsAttributedToItsOwnService(t *testing.T) {
+	full := "d4a3340c5323d2dcc21cb2326595b9cfdacc9b83a9ff8d2c90b1abc653d08d12"
+	procs := []Process{
+		{PID: 10, Name: "postgres", Args: []string{"/usr/lib/postgresql/16/bin/postgres", "-D", "/srv/pgdata"}, Unit: "postgresql.service"},
+		// A runtime reports a short id where the cgroup carries the full one.
+		{PID: 20, Name: "redis-server", Args: []string{"redis-server", "--dir", "/data"}, ContainerID: full},
+		{PID: 30, Name: "mysqld", Args: []string{"mysqld", "--datadir=/var/lib/mysql"}, Unit: "mysql.service"},
+		{PID: 40, Name: "mariadbd", Args: []string{"mariadbd", "-D/var/lib/mariadb"}, Unit: "mariadb.service"},
+		// Not a database, and a unit nobody should attribute anything to.
+		{PID: 50, Name: "bash", Args: []string{"bash", "-D", "/not/a/database"}, Unit: "shell.service"},
+	}
+	runner := &fakeRunner{
+		listUnits: unitLine("postgresql.service", "loaded", "active", "running") +
+			unitLine("mysql.service", "loaded", "active", "running") +
+			unitLine("mariadb.service", "loaded", "active", "running") +
+			unitLine("shell.service", "loaded", "active", "running"),
+		show: `Id=postgresql.service
+LoadState=loaded
+Transient=no
+Type=notify
+
+Id=mysql.service
+LoadState=loaded
+Transient=no
+Type=notify
+
+Id=mariadb.service
+LoadState=loaded
+Transient=no
+Type=notify
+
+Id=shell.service
+LoadState=loaded
+Transient=no
+Type=simple
+`,
+		containers: map[string]string{"docker": full[:12] + "\tredisdata\n"},
+	}
+	running := []Container{{ID: full[:12], Name: "redis", Image: "redis:7", State: "running", Runtime: "docker"}}
+	services, _ := discoverServices(runner.run, procs, running)
+	got := byName(services)
+
+	for _, want := range []struct {
+		service, directory string
+	}{
+		{"postgresql.service", "/srv/pgdata"},
+		{"mysql.service", "/var/lib/mysql"},
+		{"mariadb.service", "/var/lib/mariadb"},
+	} {
+		path := []ServicePath{{Path: want.directory, Signal: SignalDatabaseDataDirectory}}
+		if !reflect.DeepEqual(got[want.service].DataPaths, path) {
+			t.Errorf("%s data paths = %+v, want %+v", want.service, got[want.service].DataPaths, path)
+		}
+	}
+	// The container's own volume and the directory its process names are both
+	// what the service writes, and they arrive from different signals.
+	wantRedis := []ServicePath{
+		{Path: "redisdata", Signal: SignalVolume},
+		{Path: "/data", Signal: SignalDatabaseDataDirectory},
+	}
+	if !reflect.DeepEqual(got["redis"].DataPaths, wantRedis) {
+		t.Errorf("redis data paths = %+v, want %+v", got["redis"].DataPaths, wantRedis)
+	}
+	// A -D on something that is not a database is not a data directory.
+	if paths := got["shell.service"].DataPaths; len(paths) != 0 {
+		t.Errorf("shell.service data paths = %+v, want none", paths)
+	}
+}
+
+// Nothing in a report is a secret, and this is the test that says so. The
+// fixture is a worst case: a password in EnvironmentFile=, another in
+// ExecStart=, and a --requirepass in a database's own arguments, with the
+// data directory discovery does want sitting right beside it. The guarantee
+// is that discovery never asks systemd for those properties and copies only
+// the value of an allowlisted flag out of argv, so no filter has to catch
+// anything. Modelled on TestMountsCarryNoSource.
+func TestAServiceReportCarriesNoSecret(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("app.service", "loaded", "active", "running") +
+			unitLine("redis.service", "loaded", "active", "running"),
+		show: `Id=app.service
+LoadState=loaded
+Transient=no
+Type=simple
+StateDirectory=app
+FragmentPath=/etc/systemd/system/app.service
+EnvironmentFile=/etc/app/env-with-APP_DB_PASSWORD-hunter2
+Environment=APP_DB_PASSWORD=hunter2
+ExecStart={ path=/usr/bin/app ; argv[]=/usr/bin/app --db-password hunter2 --token t0ps3cret }
+
+Id=redis.service
+LoadState=loaded
+Transient=no
+Type=notify
+StateDirectory=redis
+FragmentPath=/usr/lib/systemd/system/redis.service
+`,
+		containers: map[string]string{"docker": "fff666\t/srv/redis\n"},
+	}
+	procs := []Process{{
+		PID:  77,
+		Name: "redis-server",
+		Args: []string{"redis-server", "--requirepass", "hunter2", "--dir", "/var/lib/redis", "--masterauth=t0ps3cret"},
+		Unit: "redis.service",
+	}}
+	running := []Container{{ID: "fff666", Name: "redis-cache", Image: "redis:7", State: "running", Runtime: "docker"}}
+	services, _ := discoverServices(runner.run, procs, running)
+
+	encoded, err := json.Marshal(services)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"hunter2", "t0ps3cret", "APP_DB_PASSWORD", "EnvironmentFile", "ExecStart", "requirepass", "masterauth", "db-password"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Errorf("the report carries %q: %s", secret, encoded)
+		}
+	}
+	// And it is a real report, not an empty one that passes by saying nothing.
+	for _, wanted := range []string{"/var/lib/app", "/var/lib/redis", "/srv/redis"} {
+		if !strings.Contains(string(encoded), wanted) {
+			t.Errorf("the report is missing %q, so it proves nothing: %s", wanted, encoded)
+		}
 	}
 }
