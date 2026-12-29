@@ -230,7 +230,7 @@ actually use and the check will confirm it is `https://`.
 - [ ] No agent is running with `KLOUDVIEW_ALLOW_INSECURE_HTTP=true`. Each one that is says so in its own journal at startup, and the server offers it no build while it reaches the server in the clear. See [Moving agents from http to https](#moving-agents-from-http-to-https)
 - [ ] Close the plaintext port once the fleet is on https: `KLOUDVIEW_PORT=127.0.0.1:8080`
 - [ ] If this server is to cut power, move traffic or check a service, its credentials are in the credential directory (`KLOUDVIEW_CREDENTIAL_HOST_DIR` under Compose), owned by root, and each one has been used once before the day it is needed: a file that can be read is not a login that works. See [Where the credentials live](disaster-switch.md#where-the-credentials-live)
-- [ ] Decide who holds `power-fencing:fence` and `protection-groups:switch-traffic`, and who may start a procedure with a `power.fence` step, which does not ask for the first of those. See [Server steps](api.md#server-steps)
+- [ ] Decide who holds `power-fencing:fence` and `protection-groups:switch-traffic`. Starting a procedure with a `power.fence` step needs the first of those as well. Put an `approval` step before it, or whoever may start the procedure can cut the power alone. See [Server steps](api.md#server-steps)
 - [ ] Establish a PostgreSQL backup policy (state and metrics are persisted in the `kloudview` DB)
 - [ ] Automate large-scale group management with **Dynamic groups → Auto-group by label** (minimize manual mapping)
 
