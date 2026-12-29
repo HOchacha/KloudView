@@ -1342,6 +1342,12 @@ export const ko = {
   "Some nodes could not answer, so services they hold may be missing from this list.":
     "일부 노드가 응답하지 못해, 그 노드의 서비스가 이 목록에서 빠져 있을 수 있습니다.",
   "Nodes that could not answer": "응답하지 못한 노드",
+  "More services hold data and are in no group than this table lists.":
+    "데이터를 가지고 있으면서 어느 그룹에도 없는 서비스가 이 표에 나온 것보다 많습니다.",
+  "This group follows an older version of this standard, and its figures are read against that version.":
+    "이 그룹은 이 기준의 이전 버전을 따르며, 수치도 그 버전을 기준으로 판정합니다.",
+  "Move this group to the newest version of this standard":
+    "이 그룹을 이 기준의 최신 버전으로 옮기기",
   "What holds data": "데이터를 가진 부분",
   "Put in a group": "그룹에 넣기",
   Database: "데이터베이스",
@@ -1377,6 +1383,8 @@ export const ko = {
     "복구할 때 잃어도 되는 최근 데이터의 양입니다. 분 단위로 적으세요.",
   "This standard names no number here, so this one is yours to choose.":
     "이 기준은 여기에 숫자를 정해 두지 않았으므로, 직접 정해야 합니다.",
+  "No standard could be read, so saving this group will be refused.":
+    "기준을 읽어 오지 못했습니다. 이 상태로 저장하면 거부됩니다.",
   "Choosing a tier fills in the figures that tier's standard gives.":
     "등급을 고르면 그 등급의 기준이 정한 수치가 채워집니다.",
   "Services outside your scope stay in this group when it is saved.":

@@ -179,6 +179,16 @@ function seed(state, over = {}) {
   Object.assign(state, over);
 }
 
+// Stands in for the dialog the payload builders read, with only the fields a
+// test is about; anything else reads as an empty control.
+function stubForm(fields) {
+  globalThis.document = {
+    querySelector: (selector) =>
+      fields[selector] ?? { value: "", selectedOptions: [], checked: false },
+    querySelectorAll: () => [],
+  };
+}
+
 function clear(state) {
   state.liveSites = [];
   state.liveResources = [];
@@ -413,7 +423,7 @@ test("the form offers exactly the standards and the tiers the API defines", asyn
       [...standards.matchAll(/value="([\w-]+)"/g)].map((m) => m[1]),
       ["finance", "general", "custom"],
     );
-    assert.match(standards, /value="finance" data-version="1" selected>/);
+    assert.match(standards, /value="finance" data-version="1" data-latest="1" selected>/);
     const tiers = html.match(/<select id="pg-tier".*?<\/select>/)[0];
     assert.deepEqual(
       [...tiers.matchAll(/value="([\w-]*)"/g)].map((m) => m[1]),
@@ -482,6 +492,117 @@ test("a tier whose source names no number leaves the field empty and says so", a
   }
 });
 
+// A second version of one standard, as a later edition of a document gives it:
+// the same tier, a tighter figure, a different article.
+const twoVersions = () => {
+  const [finance] = profiles();
+  return [
+    finance,
+    {
+      ...finance,
+      version: 2,
+      tiers: [
+        {
+          name: "core",
+          label: "Core business function",
+          forCoreBusiness: true,
+          rto: {
+            minutes: 120,
+            maxMinutes: 120,
+            text: "2시간 이내",
+            source: { document: "전자금융감독규정", article: "제23조제9항의2" },
+          },
+          rpo: { text: "정한 바 없음", source: { document: "전자금융감독규정" } },
+        },
+      ],
+    },
+  ];
+};
+
+// A group is read against the version it pinned for the rest of its life, so
+// an edit about anything else must not move it to a newer one.
+test("an edit of a group pinned to an older version posts that version", async () => {
+  const { protectionGroupFields, protectionGroupPayload, state } = await loadApp([
+    "protectionGroupFields",
+    "protectionGroupPayload",
+    "state",
+  ]);
+  seed(state, { liveCriteriaProfiles: twoVersions() });
+  const pinned = group({ profileVersion: 1, profileLatestVersion: 2 });
+  try {
+    const html = protectionGroupFields(pinned);
+    // The option for the group's own standard carries the version it pinned
+    // and, apart from it, the newest there is.
+    assert.match(html, /value="finance" data-version="1" data-latest="2" selected>/);
+    // The figures shown are the pinned version's, not the newest version's.
+    assert.match(html, /<span class="mono" data-i18n-skip>3시간 이내<\/span>/);
+    assert.doesNotMatch(html, /2시간 이내/);
+    // And the form says the group is behind, with one control that moves it.
+    assert.match(
+      html,
+      /<span>This group follows an older version of this standard, and its figures are read against that version\.<\/span>/,
+    );
+    assert.match(
+      html,
+      /<input id="pg-profile-move" type="checkbox" > <span>Move this group to the newest version of this standard<\/span>/,
+    );
+
+    const option = { value: "finance", dataset: { version: "1", latest: "2" } };
+    stubForm({
+      "#pg-profile": { value: "finance", selectedOptions: [option] },
+      "#pg-profile-move": { checked: false },
+    });
+    assert.equal(protectionGroupPayload(pinned).profileVersion, 1);
+    // Ticking the box is what moves it, and nothing else does.
+    stubForm({
+      "#pg-profile": { value: "finance", selectedOptions: [option] },
+      "#pg-profile-move": { checked: true },
+    });
+    assert.equal(protectionGroupPayload(pinned).profileVersion, 2);
+  } finally {
+    delete globalThis.document;
+    clear(state);
+  }
+});
+
+// A group pinned to a version that is gone cannot be saved against it, so the
+// form opens with the move ticked rather than refusing on submit.
+test("a group pinned to a version this server lost opens with the move ticked", async () => {
+  const { protectionGroupFields, state } = await loadApp(["protectionGroupFields", "state"]);
+  seed(state, { liveCriteriaProfiles: twoVersions() });
+  try {
+    const html = protectionGroupFields(
+      group({ profileKnown: false, profileVersion: 9, profileLatestVersion: 2 }),
+    );
+    assert.match(html, /<input id="pg-profile-move" type="checkbox" checked>/);
+    assert.match(html, /so nothing is judged\./);
+  } finally {
+    clear(state);
+  }
+});
+
+// The server answers one page of services. On this list the number left out
+// is the news: it is read to find out what nothing protects.
+test("the unprotected card says how many it is leaving out", async () => {
+  const { protectionGroupsPage, state } = await loadApp(["protectionGroupsPage", "state"]);
+  seed(state, {
+    liveUnprotectedServices: { items: [fleetService()], total: 300, unknownNodes: 0 },
+  });
+  try {
+    const html = protectionGroupsPage();
+    assert.match(
+      html,
+      /<span>More services hold data and are in no group than this table lists\.<\/span>/,
+    );
+    assert.match(html, /<span class="mono">Showing 1 of 300<\/span>/);
+    // A list the server sent whole says nothing of the sort.
+    state.liveUnprotectedServices = { items: [fleetService()], total: 1, unknownNodes: 0 };
+    assert.doesNotMatch(protectionGroupsPage(), /than this table lists/);
+  } finally {
+    clear(state);
+  }
+});
+
 // The server stores a group as it is sent, so whatever the form drops is lost.
 test("editing a group keeps its tags and the services this page cannot name", async () => {
   const { protectionGroupFields, protectionGroupPayload, state } = await loadApp([
@@ -498,10 +619,7 @@ test("editing a group keeps its tags and the services this page cannot name", as
       html,
       /<div class="field-hint">Services outside your scope stay in this group when it is saved\.<\/div>/,
     );
-    globalThis.document = {
-      querySelector: () => ({ value: "", selectedOptions: [{ value: "", dataset: {} }], checked: false }),
-      querySelectorAll: () => [],
-    };
+    stubForm({});
     const payload = protectionGroupPayload(edited);
     assert.deepEqual(payload.tags, { env: "prod" });
     assert.equal(payload.id, "pg1");
@@ -700,6 +818,10 @@ test("every word the protection groups page adds has Korean", () => {
     "Comma-separated absolute paths, such as /var/lib/postgresql.",
     "Something that protects this group's data outside KloudView is recorded here too, so the cover is written down in full.",
     "Choosing a tier fills in the figures that tier's standard gives.",
+    "No standard could be read, so saving this group will be refused.",
+    "More services hold data and are in no group than this table lists.",
+    "This group follows an older version of this standard, and its figures are read against that version.",
+    "Move this group to the newest version of this standard",
     "No service that holds data is free to join a group",
     "Filter by service or node…",
     "Start order",

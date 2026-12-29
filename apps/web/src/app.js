@@ -3821,13 +3821,21 @@ function unprotectedServicesCard() {
   const partial = unknown
     ? `<div class="warning-box"><span>Some nodes could not answer, so services they hold may be missing from this list.</span> <span>Nodes that could not answer</span> <span class="mono" data-i18n-skip>${Number(unknown)}</span></div>`
     : "";
+  // The server answers one page of services. On this list, of all lists, the
+  // number left out is itself the news: a customer reading it to find what
+  // nothing protects must not take the page for the whole.
+  const total = Number(report.total || 0);
+  const capped =
+    total > items.length
+      ? `<div class="warning-box"><span>More services hold data and are in no group than this table lists.</span> <span class="mono">Showing ${Number(items.length)} of ${Number(total)}</span></div>`
+      : "";
   const page = pagedList(items, "unprotected-services");
   const row = (x) =>
     `<tr><td><span class="mono" data-i18n-skip>${escapeHTML(x.nodeName || x.nodeId)}</span></td><td><span class="mono" data-i18n-skip>${escapeHTML(x.name)}</span><div class="muted">${kindLabel(x.kind)}</div></td><td>${pathRows(x.dataPaths || []) || (x.database ? `<div><span>Database</span> <span class="mono" data-i18n-skip>${escapeHTML(x.database)}</span></div>` : `<span class="muted">—</span>`)}</td><td><button class="btn btn-sm" data-action="protect-service" data-node-id="${escapeHTML(x.nodeId)}" data-service-name="${escapeHTML(x.name)}">Put in a group</button></td></tr>`;
   return (
     card(
       "Services holding data in no protection group",
-      `${partial}<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Service</th><th>What holds data</th><th>Actions</th></tr></thead><tbody>${
+      `${partial}${capped}<div class="table-wrap"><table class="table"><thead><tr><th>Node</th><th>Service</th><th>What holds data</th><th>Actions</th></tr></thead><tbody>${
         items.length
           ? page.slice.map(row).join("")
           : '<tr><td colspan="4"><div class="empty">Every service that holds data is in a group</div></td></tr>'
@@ -3919,11 +3927,28 @@ function principalFrom(value) {
   };
 }
 
+// Whether this form would move the group to another version of its standard,
+// and the control that does it. A group is read against the version it pinned
+// for the rest of its life, so moving it is always somebody's decision and is
+// never a side effect of an unrelated edit. A group pinned to a version this
+// server no longer defines opens with the move already ticked, because there
+// is no other version to save it against, and the tick says so on screen.
+function profileMoveRow(group) {
+  const behind = Number(group.profileLatestVersion) > Number(group.profileVersion);
+  const unknown = group.profileKnown === false;
+  if (!behind && !unknown) return "";
+  const notice = unknown
+    ? `<div class="field-hint"><span>This group follows a version of its standard this server no longer defines, so nothing is judged.</span></div>`
+    : `<div class="field-hint"><span>This group follows an older version of this standard, and its figures are read against that version.</span></div>`;
+  return `${notice}<label class="check-row"><input id="pg-profile-move" type="checkbox" ${unknown ? "checked" : ""}> <span>Move this group to the newest version of this standard</span></label>`;
+}
+
 function protectionGroupFields(group = {}) {
   const profiles = criteriaProfileChoices();
-  const chosen = criteriaProfile(group.profileId, group.profileVersion) ||
-    latestCriteriaProfile(group.profileId) ||
-    profiles[0] || { tiers: [] };
+  // The version whose figures this form fills in: the one the group pinned,
+  // the newest where that one is gone, and the newest for a group being made.
+  const pinned = criteriaProfile(group.profileId, group.profileVersion);
+  const chosen = pinned || latestCriteriaProfile(group.profileId) || profiles[0] || { tiers: [] };
   const fill = protectionTierFill(state.liveCriteriaProfiles || [], chosen.id, chosen.version, group.tier);
   const sites = state.liveSites || [];
   const owner = group.owner ? principalValue(group.owner) : "";
@@ -3943,7 +3968,7 @@ function protectionGroupFields(group = {}) {
     `<div class="form-row"><label>DESCRIPTION</label><input id="pg-desc" value="${escapeHTML(group.description || "")}" placeholder="The ledger and what it needs"></div>` +
     `<div class="form-row"><label>PRIMARY SITE</label><select id="pg-primary-site" data-i18n-skip>${siteOptions(group.primarySiteId, false)}</select></div>` +
     `<div class="form-row"><label>RECOVERY SITE</label><select id="pg-recovery-site">${siteOptions(group.recoverySiteId, true)}</select></div>` +
-    `<div class="form-row"><label>STANDARD</label><select id="pg-profile" data-i18n-skip>${profiles.map((profile) => `<option value="${escapeHTML(profile.id)}" data-version="${Number(profile.version)}" ${profile.id === chosen.id ? "selected" : ""}>${escapeHTML(profile.name)}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>STANDARD</label><select id="pg-profile" data-i18n-skip>${profiles.map((profile) => `<option value="${escapeHTML(profile.id)}" data-version="${Number(profile.id === group.profileId ? group.profileVersion || profile.version : profile.version)}" data-latest="${Number(profile.version)}" ${profile.id === chosen.id ? "selected" : ""}>${escapeHTML(profile.name)}</option>`).join("")}</select>${profiles.length ? "" : `<div class="field-hint">No standard could be read, so saving this group will be refused.</div>`}${profileMoveRow(group)}</div>` +
     `<div class="form-row"><label>TIER</label>${protectionTierControl(chosen, group.tier)}<div class="field-hint">Choosing a tier fills in the figures that tier's standard gives.</div></div>` +
     `<div class="form-row"><label>RECOVERY TIME</label><input id="pg-rto" type="number" min="0" max="525600" value="${group.rtoMinutes == null ? "" : Number(group.rtoMinutes)}"><div class="field-hint">How long these services may be down before they are back, in minutes.</div><div id="pg-rto-source">${targetSource(fill?.rtoText, fill?.rtoArticle, fill?.rtoMinutes != null)}</div></div>` +
     `<div class="form-row"><label>RECOVERY POINT</label><input id="pg-rpo" type="number" min="0" max="525600" value="${group.rpoMinutes == null ? "" : Number(group.rpoMinutes)}"><div class="field-hint">How much recent data a recovery may lose, in minutes.</div><div id="pg-rpo-source">${targetSource(fill?.rpoText, fill?.rpoArticle, fill?.rpoMinutes != null)}</div></div>` +
@@ -4027,10 +4052,19 @@ function protectionSourceRows() {
     .filter((source) => source.name);
 }
 
+// The version of the standard the form is showing: the one the group pinned,
+// or its newest where the operator ticked the box that moves the group to it.
+// Every option carries both, so this reads one control and never a list.
+function shownProfileVersion() {
+  const option = $("#pg-profile").selectedOptions[0];
+  const moving = $("#pg-profile-move")?.checked;
+  return Number(moving ? option?.dataset?.latest : option?.dataset?.version) || 0;
+}
+
 // The server stores the group as sent, so the tags this form does not edit are
 // sent back as they were: they decide who may see and change the group. The
-// version is sent explicitly, as the one whose tiers the form showed, so an
-// edit never moves a group to another version of its standard unseen.
+// version sent is the one whose figures the form showed, so an edit that says
+// nothing about the standard leaves the group where it was pinned.
 function protectionGroupPayload(group = {}) {
   const profile = $("#pg-profile").selectedOptions[0];
   return {
@@ -4041,7 +4075,7 @@ function protectionGroupPayload(group = {}) {
     primarySiteId: $("#pg-primary-site").value,
     recoverySiteId: $("#pg-recovery-site").value,
     profileId: profile?.value || "",
-    profileVersion: Number(profile?.dataset?.version) || 0,
+    profileVersion: shownProfileVersion(),
     tier: $("#pg-tier").value,
     rtoMinutes: minutesField("#pg-rto"),
     rpoMinutes: minutesField("#pg-rpo"),
@@ -4878,11 +4912,10 @@ function modal(
   // opens, because what is already in them is what the group committed to.
   if ($("#pg-profile")) {
     const profileSelect = $("#pg-profile");
-    const chosenProfile = () =>
-      criteriaProfile(
-        profileSelect.value,
-        Number(profileSelect.selectedOptions[0]?.dataset.version) || 0,
-      );
+    // The same version the payload will send, so the figures on screen are
+    // the figures that get saved -- ticking the move box refills them from
+    // the newest version rather than leaving the older one's on display.
+    const chosenProfile = () => criteriaProfile(profileSelect.value, shownProfileVersion());
     const applyTier = () => {
       const profile = chosenProfile();
       const fill = protectionTierFill(
@@ -4908,13 +4941,15 @@ function modal(
       );
     };
     const wireTier = () => ($("#pg-tier").onchange = applyTier);
-    profileSelect.onchange = () => {
+    const rebuildTiers = () => {
       const holder = document.createElement("div");
       setHTML(holder, protectionTierControl(chosenProfile(), ""));
       $("#pg-tier").replaceWith(holder.firstChild);
       wireTier();
       applyTier();
     };
+    profileSelect.onchange = rebuildTiers;
+    if ($("#pg-profile-move")) $("#pg-profile-move").onchange = rebuildTiers;
     wireTier();
   }
   let permissionList = $("[data-role-permissions]");
@@ -6592,8 +6627,11 @@ async function action(a, el) {
       "Save changes",
       false,
       async () => {
+        // With no group to join, the dialog has nothing to choose from and
+        // says so; confirming it asks for nothing and stays open.
+        const chosen = $("#protect-group");
         const group = (state.liveProtectionGroups || []).find(
-          (candidate) => candidate.id === $("#protect-group").value,
+          (candidate) => candidate.id === chosen?.value,
         );
         if (!group) return true;
         await api(`/api/v1/protection-groups/${encodeURIComponent(group.id)}`, {

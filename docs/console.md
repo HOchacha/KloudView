@@ -82,7 +82,9 @@ the paths that make it hold data, with a button to put it in a group. It is on t
 page rather than behind a filter because it is the first thing a customer has to
 see. An empty list says every service that holds data is in a group, and a list
 drawn while some nodes could not answer says so and counts them, so "nothing here"
-is never confused with "nobody said".
+is never confused with "nobody said". The server answers one page of services, and
+where more hold data than the table lists the card says how many, because on this
+list the number left out is itself the news.
 
 The form writes the whole group down: name, description, primary and recovery site
 (which may be *Not chosen yet*, since a group with nowhere to go is worth recording),
@@ -97,6 +99,13 @@ the services may be down before they are back, and how much recent data a recove
 may lose. A service belongs to one group, and one another group holds is refused by
 name rather than moved. The tags that decide who may see and change a group are sent
 back as they were, as a site's are.
+
+An edit posts the version of the standard the form showed figures for, so a group
+stays pinned where it was through any edit about anything else. A group behind the
+newest version says so and carries one tick that moves it; ticking it refills both
+targets from the newest version's table, so what is on screen is what gets saved. A
+group whose pinned version this server no longer defines opens with that tick
+already set, because there is no other version to save it against.
 See [Protection groups and recovery criteria](api.md#protection-groups-and-recovery-criteria)
 for the criteria tables and the finding codes.
 
