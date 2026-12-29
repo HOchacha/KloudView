@@ -246,9 +246,13 @@ var CriteriaProfiles = []CriteriaProfile{
 		},
 	},
 	{
-		ID:         ProfileGeneral,
-		Version:    1,
-		Name:       "Public sector (행정안전부고시)",
+		ID:      ProfileGeneral,
+		Version: 1,
+		// The general recommended values, taken from 행정안전부고시. Private
+		// companies choose this profile too, so it is not named for the public
+		// sector. The version stays 1: a name is not a figure, and pinning
+		// exists to protect the figures a group signed up to.
+		Name:       "General recommended values (행정안전부고시)",
 		Document:   documentGeneral,
 		Severity:   SeveritySuggestion,
 		TierSource: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
@@ -294,6 +298,37 @@ var CriteriaProfiles = []CriteriaProfile{
 					Minutes: at(oneDay), MinMinutes: at(oneDay), MaxMinutes: at(sevenDays), Text: "1~7일",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
+			},
+		},
+		// What the 고시 obliges beyond the figures. These are shown and never
+		// checked here, and the readiness engine cites the same articles as
+		// the basis for what it does check, so a group on this profile reads
+		// an article rather than only this product's own rule.
+		Requirements: []CriteriaRequirement{
+			{
+				Code:   "backup-policy",
+				Text:   "Set a backup policy to 별표 11: what is backed up, how, how often, how long it is kept, and the recovery point objective.",
+				Source: CriteriaSource{Document: documentGeneral, Article: "제19조제1항·제2항"},
+			},
+			{
+				Code:   "backup-verification",
+				Text:   "Confirm each backup actually succeeded, and keep the record of that confirmation for a period.",
+				Source: CriteriaSource{Document: documentGeneral, Article: "제19조제4항"},
+			},
+			{
+				Code:   "remote-vaulting",
+				Text:   "Periodically vault backup data to a remote store the same disaster would not reach, online or offline.",
+				Source: CriteriaSource{Document: documentGeneral, Article: "제19조제5항"},
+			},
+			{
+				Code: "recovery-drill", Every: "year",
+				Text:   "Drill every year, by the system's grade: a real cutover for A1 and A2, a tabletop for A3 with a simulation at least every three years, and for A4 a tabletop that includes restoring the remotely vaulted data.",
+				Source: CriteriaSource{Document: documentGeneral, Article: "제20조"},
+			},
+			{
+				Code:   "backup-window",
+				Text:   "Keep a backup run inside the window the annex allows: 12 hours on a weekday and 60 hours at a weekend.",
+				Source: CriteriaSource{Document: documentGeneral, Article: "별표 11"},
 			},
 		},
 		Backups: []CriteriaBackup{

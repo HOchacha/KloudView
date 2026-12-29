@@ -771,6 +771,16 @@ Obligations that are not numbers, each shown beside a group that follows this pr
 
 `keepDays` beside each row (28, or 180 for half a year) is **this product's reading of the annex's words in days**, offered so a form can fill a source's retention in; the annex itself gives 분기, 반기 and 4주 and no day counts.
 
+Obligations that are not numbers, each shown beside a group that follows this profile and **checked by nothing in this phase**:
+
+| Code | What it obliges | Source |
+|---|---|---|
+| `backup-policy` | set a backup policy to 별표 11: what is backed up, how, how often, how long it is kept, and the recovery point objective | 제19조제1항·제2항 |
+| `backup-verification` | confirm each backup actually succeeded, and keep the record of that confirmation for a period | 제19조제4항 |
+| `remote-vaulting` | periodically vault backup data to a remote store the same disaster would not reach, online or offline | 제19조제5항 |
+| `recovery-drill` | drill every year, by the system's grade: a real cutover for A1 and A2, a tabletop for A3 with a simulation at least every three years, and for A4 a tabletop that includes restoring the remotely vaulted data | 제20조 |
+| `backup-window` | keep a backup run inside the window the annex allows: 12 hours on a weekday and 60 hours at a weekend | 별표 11 |
+
 #### `custom` — the customer's own continuity policy
 
 `severity: none`, no tiers and no figures. `tier` is whatever the customer calls their grades, up to 64 characters, and **nothing is proposed and nothing is reported**: this product does not grade a policy it was not given.
