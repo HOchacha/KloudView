@@ -2319,7 +2319,6 @@ export const ko = {
   "WHY THIS RECOVERY IS NEEDED": "이 복구가 필요한 이유",
   "Why this recovery is needed": "이 복구가 필요한 이유를 입력하세요",
   "Request this recovery": "이 복구 요청",
-  "Copy as an editable procedure": "수정 가능한 절차로 복사",
   "Opening this screen starts nothing. Nothing reaches the host until the recovery is requested and approved.":
     "이 화면을 여는 것만으로는 아무것도 시작되지 않습니다. 복구를 요청하고 승인하기 전에는 호스트에 아무것도 전달되지 않습니다.",
   // The run's own page, and the record it leaves behind.
@@ -2346,12 +2345,6 @@ export const ko = {
   "Say why this recovery is needed": "복구 사유를 입력하세요",
   "A recovery is a written procedure and a reason. Say why before asking for one.":
     "복구는 작성된 절차와 사유로 이루어집니다. 요청하기 전에 사유를 입력하세요.",
-  "Procedure copied": "절차를 복사했습니다",
-  "The steps were copied into a procedure you can edit. Nothing was started.":
-    "단계를 수정 가능한 절차로 복사했습니다. 실행은 시작되지 않았습니다.",
-  "Nothing to copy": "복사할 것이 없습니다",
-  "No procedure was offered for this service, so there is nothing to copy.":
-    "이 서비스에 제시된 절차가 없으므로 복사할 것이 없습니다.",
 };
 
 // Patterns for text nodes that embed dynamic values (numbers, timestamps) and

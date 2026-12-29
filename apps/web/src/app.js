@@ -7028,15 +7028,11 @@ async function action(a, el) {
       toast("Recovery proposal failed", error.message);
       return;
     }
-    // Held so the copy sends the steps the person read rather than asking the
-    // server for them again, which could answer with a different procedure.
-    state.serviceRecovery = proposal;
     modal(
       "Recover this service",
       serviceRecoveryDialog(proposal, {
         plan: can("runbook-runs", "read"),
         request: can("runbook-runs", "create"),
-        copy: can("runbooks", "create"),
       }),
       "Close",
       false,
@@ -7082,37 +7078,6 @@ async function action(a, el) {
     closeModal();
     await hydrate();
     if (run?.id) openRunbookRun(run.id);
-  } else if (a === "copy-service-procedure") {
-    // The built-in is never stored, so a copy is an ordinary runbook with the
-    // steps the proposal showed. Risk follows the steps exactly as the server's
-    // own built-ins do, because the validator refuses a restart at any lower
-    // risk and the two must not be able to disagree.
-    const procedure = state.serviceRecovery?.procedure;
-    if (!procedure) {
-      toast("Nothing to copy", "No procedure was offered for this service, so there is nothing to copy.");
-      return;
-    }
-    try {
-      await api("/api/v1/runbooks", {
-        method: "POST",
-        body: JSON.stringify({
-          // The server holds a runbook's name to 128 characters and a unit name
-          // may be 128 of its own, so the copy's name is cut rather than refused.
-          name: [procedure.name, el.dataset.serviceName || ""].join(" · ").slice(0, 128),
-          description: "Copied from " + procedure.id + " version " + Number(procedure.version || 0),
-          risk: (procedure.steps || []).some((step) => step.operation === "service.restart")
-            ? "high"
-            : "low",
-          steps: procedure.steps || [],
-        }),
-      });
-    } catch (error) {
-      toast("Request failed", error.message);
-      return;
-    }
-    closeModal();
-    await hydrate();
-    toast("Procedure copied", "The steps were copied into a procedure you can edit. Nothing was started.");
   } else if (a === "create-terminal-session") {
     // A dialog that offers no target because a background refresh has not
     // landed yet is indistinguishable from having no agents at all.

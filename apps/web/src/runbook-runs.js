@@ -958,6 +958,15 @@ function diagnosisBlock(diagnosis, recoverFirst = "") {
 // The proposal: everything an operator reads before approving a recovery, with
 // nothing started. The three buttons are in the body rather than on the dialog
 // frame because there are three of them and each says what it does.
+// There is deliberately no "copy as an editable procedure" here. Every built-in
+// captures the service's logs before it touches anything, and a stored runbook
+// may not: validateRunbookStep in the server's api package allows an action step
+// only inventory.refresh, service.status and service.restart, so storing any
+// built-in as a runbook is refused with "unsupported operation". A copy that
+// dropped the log capture to get past that would hand somebody a procedure that
+// restarts a service without first keeping the evidence of why it failed, which
+// is the one thing this feature exists to preserve. The button belongs here the
+// day the server's allowlist carries logs.capture, and not before.
 export function serviceRecoveryDialog(proposal, permits = {}) {
   const diagnosis = proposal?.diagnosis || {};
   const procedure = proposal?.procedure || null;
@@ -1000,10 +1009,6 @@ export function serviceRecoveryDialog(proposal, permits = {}) {
           permits.request !== false,
           ` data-runbook-id="${escapeHTML(procedure.id || "")}"`,
           true,
-        )}${button(
-          "copy-service-procedure",
-          "Copy as an editable procedure",
-          permits.copy !== false,
         )}</div><div class="field-hint">Opening this screen starts nothing. Nothing reaches the host until the recovery is requested and approved.</div>`
       : `<div class="warning-box"><div>${
           NO_PROCEDURE_TEXT[diagnosis.verdict] || NO_PROCEDURE_TEXT.none

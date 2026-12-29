@@ -187,10 +187,18 @@ from a quiet screen:
 - The moment a failure *began* is between two readings about five minutes apart, so the
   record marks it as a thing nobody can know and says why, instead of showing a time.
 
-**Dry run** on the proposal is the ordinary dry run against the built-in procedure, and
-**Copy as an editable procedure** writes the steps into a runbook of your own, started by
-nothing. **Request this recovery** asks for the run and opens it; the reason is required,
-because the record answers "why" as well as "what".
+**Dry run** on the proposal is the ordinary dry run against the built-in procedure.
+**Request this recovery** asks for the run and opens it; the reason is required, because
+the record answers "why" as well as "what".
+
+There is no "copy as an editable procedure" button yet, and the reason is worth knowing.
+Every built-in captures the service's logs before it touches anything, and a *stored*
+runbook may not: `validateRunbookStep` allows an action step only `inventory.refresh`,
+`service.status` and `service.restart`, so `POST /api/v1/runbooks` refuses any built-in
+with `unsupported operation`. A copy that dropped the log capture to get itself stored
+would hand somebody a procedure that restarts a service without first keeping the
+evidence of why it failed, which is the one thing this feature exists to preserve. Adding
+`logs.capture` to that allowlist is what the button is waiting on.
 
 A run that was asked for this way carries two more cards on its own page. *What this
 recovery is about* is the verdict and the evidence **as they stood when the recovery was

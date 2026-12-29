@@ -154,7 +154,7 @@ const proposalOf = (over = {}) => ({
   ...over,
 });
 
-const ALL_PERMITS = { plan: true, request: true, copy: true };
+const ALL_PERMITS = { plan: true, request: true };
 
 // A run that is about one service, with the diagnosis it was asked on.
 const recoveryRun = (over = {}) => ({
@@ -531,7 +531,6 @@ test("a verdict with no built-in procedure says why, and offers nothing to press
     assert.match(html, new RegExp(NO_PROCEDURE_TEXT[verdict]), verdict);
     assert.doesNotMatch(html, /data-action="request-service-recovery"/, verdict);
     assert.doesNotMatch(html, /data-action="plan-service-recovery"/, verdict);
-    assert.doesNotMatch(html, /data-action="copy-service-procedure"/, verdict);
   }
   // A verdict that should have had one, but did not, still says something.
   const odd = serviceRecoveryDialog(
@@ -545,11 +544,11 @@ test("a verdict with no built-in procedure says why, and offers nothing to press
   }
 });
 
-// ---- the three things a person may press ----
+// ---- the two things a person may press ----
 
-test("the proposal offers a dry run, the request, and a copy, and starts nothing by itself", () => {
+test("the proposal offers a dry run and the request, and starts nothing by itself", () => {
   const html = serviceRecoveryDialog(proposalOf(), ALL_PERMITS);
-  for (const action of ["plan-service-recovery", "request-service-recovery", "copy-service-procedure"]) {
+  for (const action of ["plan-service-recovery", "request-service-recovery"]) {
     assert.match(
       html,
       new RegExp(`data-action="${action}" data-resource-id="node-01" data-service-name="nginx\\.service"`),
@@ -563,9 +562,27 @@ test("the proposal offers a dry run, the request, and a copy, and starts nothing
   assert.match(html, /Opening this screen starts nothing/);
 });
 
+// The copy the design asked for is not offered, and this says why so that the
+// next person reads a reason rather than an oversight. Every built-in captures
+// the service's logs before touching it, and validateRunbookStep in the server's
+// api package allows a stored action step only inventory.refresh, service.status
+// and service.restart -- so POST /api/v1/runbooks refuses any built-in with
+// "unsupported operation", proven by running that validator over all five. A
+// copy that dropped the log capture to get stored would hand somebody a
+// procedure that restarts a service without first keeping the evidence of why
+// it failed. Neither a button that always fails nor a quietly weakened
+// procedure is worth shipping, so there is no button until the server's
+// allowlist carries logs.capture.
+test("no procedure is offered as a copy, because the server cannot store one", () => {
+  const html = serviceRecoveryDialog(proposalOf(), ALL_PERMITS);
+  assert.doesNotMatch(html, /data-action="copy-service-procedure"/);
+  assert.doesNotMatch(html, /Copy as an editable procedure/);
+  assert.equal(actionPermissions["copy-service-procedure"], undefined);
+});
+
 test("a control this identity may not press is disabled rather than failing on submit", () => {
-  const html = serviceRecoveryDialog(proposalOf(), { plan: false, request: false, copy: false });
-  for (const action of ["plan-service-recovery", "request-service-recovery", "copy-service-procedure"]) {
+  const html = serviceRecoveryDialog(proposalOf(), { plan: false, request: false });
+  for (const action of ["plan-service-recovery", "request-service-recovery"]) {
     assert.match(html, new RegExp(`data-action="${action}"[^>]*disabled`), action);
   }
   assert.doesNotMatch(serviceRecoveryDialog(proposalOf(), ALL_PERMITS), /disabled/);
@@ -794,7 +811,7 @@ const EVERY_RECOVERY_VIEW = () =>
     ),
     serviceRecoveryDialog(
       proposalOf({ allowList: { known: false, allowed: false, setting: "", current: [] } }),
-      { plan: false, request: false, copy: false },
+      { plan: false, request: false },
     ),
     serviceRecoveryDialog(
       proposalOf({
@@ -832,7 +849,6 @@ test("the controls and headings these recovery views add have Korean", () => {
     "What this recovery is about",
     "Recovery record",
     "Request this recovery",
-    "Copy as an editable procedure",
     "What is wrong",
     "In one sentence",
     "What was read",
@@ -856,10 +872,6 @@ test("the controls and headings these recovery views add have Korean", () => {
     "Recovery proposal failed",
     "Say why this recovery is needed",
     "A recovery is a written procedure and a reason. Say why before asking for one.",
-    "Procedure copied",
-    "The steps were copied into a procedure you can edit. Nothing was started.",
-    "Nothing to copy",
-    "No procedure was offered for this service, so there is nothing to copy.",
   ];
   for (const s of strings) {
     assert.ok(ko[s], s);
@@ -945,7 +957,6 @@ test("each new control is gated by the permission its request needs", () => {
   assert.deepEqual(actionPermissions["recover-service"], ["services", "read"]);
   assert.deepEqual(actionPermissions["plan-service-recovery"], ["runbook-runs", "read"]);
   assert.deepEqual(actionPermissions["request-service-recovery"], ["runbook-runs", "create"]);
-  assert.deepEqual(actionPermissions["copy-service-procedure"], ["runbooks", "create"]);
   assert.deepEqual(actionPermissions["export-runbook-record"], ["runbook-runs", "read"]);
   // Asking for a recovery is asking for a run, and the console must not gate it
   // any more loosely than it gates asking for one by hand.
