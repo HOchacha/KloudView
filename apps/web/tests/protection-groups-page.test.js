@@ -160,6 +160,15 @@ const fleetService = (over = {}) => ({
   ...over,
 });
 
+// The kinds the source row offers, as [value, label]. The form holds several
+// other selects, so this reads the kind one alone.
+const kindOptions = (html) =>
+  [
+    .../<select data-source-kind>(.*?)<\/select>/s
+      .exec(html)[1]
+      .matchAll(/<option value="([^"]+)" ?(?:selected)?>([^<]+)<\/option>/g),
+  ].map((m) => [m[1], m[2]]);
+
 // Everything the page reads out of the console's state, so each test says
 // only what it is about.
 function seed(state, over = {}) {
@@ -667,6 +676,24 @@ test("the form builds one row per protection source and offers a button for anot
     assert.match(html, /data-source-retention[^>]*value="28"/);
     assert.match(html, /value="pgbackrest" selected/);
     assert.doesNotMatch(html, /<img|<b>/);
+    // The kinds the server stores, in the order it offers them. One kind
+    // covers each pair of forks, so the row names both tools: an operator
+    // should not have to know which fork answers to the other one's name.
+    assert.deepEqual(kindOptions(html), [
+      ["postgresql-replication", "PostgreSQL replication"],
+      ["mysql-replication", "MySQL or MariaDB replication"],
+      ["pgbackrest", "pgBackRest"],
+      ["xtrabackup", "XtraBackup or mariabackup"],
+      ["restic", "restic"],
+      ["result-file", "Result file"],
+      ["other", "Outside KloudView"],
+    ]);
+    // A source the operator already declared keeps its kind, rather than
+    // reading back as whichever kind happens to be first in the list.
+    assert.match(
+      protectionGroupFields(group({ sources: [{ id: "src1", kind: "mysql-replication", name: "ledger" }] })),
+      /value="mysql-replication" selected/,
+    );
     // A group with no source at all still opens with one empty row to fill in.
     assert.equal(
       protectionGroupFields(group({ sources: [] })).match(/data-protection-source\b/g).length,
@@ -830,8 +857,12 @@ test("every word the protection groups page adds has Korean", () => {
     "Filter by service or node…",
     "Start order",
     "No tier",
-    // What protects the data, as the server names each kind.
+    // What protects the data, as the server names each kind. The two kinds
+    // that cover a pair of forks name both tools, so both rows are words and
+    // both need Korean.
     "PostgreSQL replication",
+    "MySQL or MariaDB replication",
+    "XtraBackup or mariabackup",
     "Result file",
     "Outside KloudView",
   ];

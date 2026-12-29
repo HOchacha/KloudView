@@ -79,7 +79,7 @@
   ],
   "_protectionComment": [
     "An agent advertises 'protection' when it reports what would be needed to",
-    "recover a service on its node: the state of PostgreSQL replication and of",
+    "recover a service on its node: the state of its database replication and of",
     "the backups that have been taken. The capability is how a reader can say",
     "'not reported by this agent' for an older one, instead of reading an",
     "absent report as a node with nothing to protect.",
@@ -136,8 +136,32 @@
     "primary",
     "standby"
   ],
+  "_protectionEnginesComment": [
+    "Which database answered a reading. ABSENT MEANS postgresql: every report",
+    "written before this product read more than one engine carries no engine at",
+    "all, and a reader that treated absent as unknown would stop judging every",
+    "one of them. Nothing that reads a position, a log or a durability setting",
+    "may read it as anything else, because the units and the vocabulary differ",
+    "by engine: PostgreSQL measures a replica's distance in bytes of",
+    "write-ahead log, MySQL and MariaDB in transactions, and nothing in either",
+    "engine says how many bytes lie between two global transaction identifiers.",
+    "A figure read in the wrong unit is a verdict better than the truth.",
+    "",
+    "mysql and mariadb are reported apart because their readings differ --",
+    "MariaDB has no server UUID, no gtid_mode, no super_read_only and no",
+    "performance_schema.replication_connection_status, and answers SHOW REPLICA",
+    "STATUS with the old column names -- while an operator declares one source",
+    "kind for both, because the agent detects which answered and nobody should",
+    "have to get a fork's name right."
+  ],
+  "protectionEngines": [
+    "postgresql",
+    "mysql",
+    "mariadb"
+  ],
   "protectionBackupTools": [
     "pgbackrest",
+    "xtrabackup",
     "restic",
     "result-file"
   ],

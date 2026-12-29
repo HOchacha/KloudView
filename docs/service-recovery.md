@@ -101,8 +101,13 @@ the host, which does only what a root-owned file on that host declares. See
 The approval comes first and covers the whole procedure. After you approve, the
 product checks that the node is reporting, captures the node's error log for the
 last half hour, checks each service it requires that the node reported on,
-restarts the service, waits for it to become active, checks its port if one is set, and then watches
-it.
+restarts the service, waits for it to become active, checks that its port is listening if
+one is set, and then watches it.
+
+A port check is a check that something is listening on the port, and nothing more. It
+is not a reply: a service can hold its socket open while answering every request with an
+error. Even a health check declared as HTTP is checked this way, because nothing in the
+product makes a request of a service yet. The step says so in its own name.
 
 The watch is the step that matters. A service that starts and dies again is not
 recovered, so the last step waits until the service has been continuously active

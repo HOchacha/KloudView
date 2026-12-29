@@ -103,7 +103,35 @@ var ProtectionUnreadableReasons = []string{"missing", "not-configured", "no-perm
 // observation says unreadable.
 type ProtectionDatabase struct {
 	ProtectionObservation
+	// Engine is which database answered: postgresql, mysql or mariadb. It is
+	// empty in every report written before this product read more than one
+	// engine, and empty reads as postgresql for that reason. Nothing that
+	// touches a position, a log or a durability setting may read it as
+	// anything else, because the units and the vocabulary differ by engine
+	// and a figure read in the wrong unit is a verdict better than the truth.
+	Engine  string             `json:"engine,omitempty"`
 	Cluster *ProtectionCluster `json:"cluster,omitempty"`
+}
+
+// Database engines a report can name. Empty is PostgreSQL.
+const (
+	ProtectionEnginePostgreSQL = "postgresql"
+	ProtectionEngineMySQL      = "mysql"
+	ProtectionEngineMariaDB    = "mariadb"
+)
+
+// ProtectionEngines are every value a database reading's Engine takes, and
+// empty, which is postgresql. See docs/contracts/agent-server.json.
+var ProtectionEngines = []string{
+	ProtectionEnginePostgreSQL, ProtectionEngineMySQL, ProtectionEngineMariaDB,
+}
+
+// engine is the engine this reading came from, with empty read as PostgreSQL.
+func (d *ProtectionDatabase) engine() string {
+	if d == nil || d.Engine == "" {
+		return ProtectionEnginePostgreSQL
+	}
+	return d.Engine
 }
 
 // ProtectionCluster is what a cluster says about itself. Role decides which
@@ -121,6 +149,20 @@ type ProtectionCluster struct {
 	DatabaseSizeBytes *int64             `json:"databaseSizeBytes,omitempty"`
 	Primary           *ProtectionPrimary `json:"primary,omitempty"`
 	Standby           *ProtectionStandby `json:"standby,omitempty"`
+	// Distribution and DataDirectory are the flavour string the server gives
+	// for itself and where it says its data lives. The second is the value
+	// that answers "data directory not found" for a service whose command
+	// line did not say.
+	Distribution  string `json:"distribution,omitempty"`
+	DataDirectory string `json:"dataDirectory,omitempty"`
+	// ReadOnly and SuperReadOnly are whether the server refuses writes. They
+	// are pointers because a server that has no such setting is a different
+	// answer from one that has it off: MariaDB has no super_read_only.
+	ReadOnly      *bool `json:"readOnly,omitempty"`
+	SuperReadOnly *bool `json:"superReadOnly,omitempty"`
+	// Membership is Group Replication or Galera. A member of either is
+	// replicating whether or not it has a replica thread.
+	Membership *ProtectionMembership `json:"membership,omitempty"`
 }
 
 // Cluster roles.
@@ -139,11 +181,33 @@ type ProtectionPrimary struct {
 	Standbys   []ProtectionReplica `json:"standbys"`
 	Slots      []ProtectionSlot    `json:"slots"`
 	Archive    ProtectionArchive   `json:"archive"`
+	// BinaryLog, SemiSync and GTID are the MySQL and MariaDB side of the same
+	// three questions Archive, SyncState and CurrentLSN answer for
+	// PostgreSQL: how far back a point between copies reaches, what a commit
+	// this server acknowledged is promised, and where this server's own
+	// position is for a replica to be measured against.
+	BinaryLog *ProtectionBinaryLog `json:"binaryLog,omitempty"`
+	SemiSync  *ProtectionSemiSync  `json:"semiSync,omitempty"`
+	GTID      *ProtectionGTID      `json:"gtid,omitempty"`
+	// StandbysReason is why Standbys is not what this server would say, empty
+	// where it is. Standbys empty beside a reason is "nobody told us";
+	// Standbys empty with no reason is "this server has no replicas". The
+	// statement that names each replica needs a privilege this product
+	// refuses to ask for on MySQL and MariaDB, so the distinction is real
+	// there and is the whole purpose of this field.
+	StandbysReason string `json:"standbysReason,omitempty"`
 }
 
 // ProtectionReplica is one connected standby as the primary sees it.
 type ProtectionReplica struct {
-	ApplicationName   string     `json:"applicationName"`
+	ApplicationName string `json:"applicationName"`
+	// Identifier is this replica's own identity as the source reports it, in
+	// the terms the replica reports for itself. It is what matches a source's
+	// view of a replica to that replica's own reading, where
+	// ApplicationName cannot: MySQL and MariaDB have nothing an operator can
+	// set to the name this product knows a replica by. Empty where the
+	// reading that would have named it was not permitted.
+	Identifier        string     `json:"identifier,omitempty"`
 	ClientAddress     string     `json:"clientAddress,omitempty"`
 	State             string     `json:"state"`
 	SyncState         string     `json:"syncState"`
@@ -207,6 +271,9 @@ type ProtectionStandby struct {
 	LastTransactionReplayAt    *time.Time         `json:"lastTransactionReplayAt,omitempty"`
 	LastTransactionReplayAgeMS *int64             `json:"lastTransactionReplayAgeMs,omitempty"`
 	Upstream                   ProtectionUpstream `json:"upstream"`
+	// Applier is the MySQL and MariaDB answer to the same question the fields
+	// above answer for PostgreSQL, in that engine's own terms and units.
+	Applier *ProtectionApplier `json:"applier,omitempty"`
 }
 
 // ProtectionUpstream is the WAL receiver's state. Configured says
@@ -241,7 +308,7 @@ type ProtectionBackup struct {
 }
 
 // ProtectionBackupTools are every value a backup's Tool takes.
-var ProtectionBackupTools = []string{"pgbackrest", "restic", "result-file"}
+var ProtectionBackupTools = []string{"pgbackrest", "xtrabackup", "restic", "result-file"}
 
 // ProtectionCopy is one backup copy, with every time as the tool recorded
 // it. A time the tool did not record is nil, not the zero time.
@@ -259,6 +326,70 @@ type ProtectionCopy struct {
 	// Deletable is nil when nothing said, which is not the same as no.
 	Deletable    *bool                   `json:"deletable,omitempty"`
 	Verification *ProtectionVerification `json:"verification,omitempty"`
+	// XtraBackup is what an XtraBackup or mariabackup copy's own metadata
+	// recorded, and nil for every other tool. It has to exist here even
+	// though only one rule reads it, because the protection endpoint decodes
+	// with DisallowUnknownFields: a copy carrying a field this type does not
+	// have makes the whole report a 400, and the whole report is every
+	// database reading on that node as well as its backups.
+	XtraBackup *ProtectionXtraBackupCopy `json:"xtrabackup,omitempty"`
+}
+
+// ProtectionXtraBackupCopy is what XtraBackup or mariabackup recorded about
+// one physical copy. See docs/contracts/agent-server.json; the agent writes
+// it in apps/agent/internal/protection.
+type ProtectionXtraBackupCopy struct {
+	// Prepared says the redo log has been applied. A copy that is complete
+	// and not prepared will not start, and on disk it is indistinguishable
+	// from one that would, so this is the difference between a backup and a
+	// directory of files. Nil, never false, on a backup_type nobody has
+	// taught the agent, because reading an unknown word as prepared would
+	// report a copy as better than it is.
+	Prepared *bool `json:"prepared,omitempty"`
+	// FromLSN and ToLSN are the log sequence numbers this copy spans, and are
+	// how a chain is checked: an incremental's FromLSN is its base's ToLSN.
+	// Nil where the metadata gave no figure, never 0, which is a real LSN.
+	FromLSN    *int64 `json:"fromLsn,omitempty"`
+	ToLSN      *int64 `json:"toLsn,omitempty"`
+	LastLSN    *int64 `json:"lastLsn,omitempty"`
+	FlushedLSN *int64 `json:"flushedLsn,omitempty"`
+	// Where in the binary log this copy ends, which is what makes a moment
+	// between copies reachable. Coordinates, not secrets.
+	BinlogFile     string `json:"binlogFile,omitempty"`
+	BinlogPosition *int64 `json:"binlogPosition,omitempty"`
+	BinlogGTIDSet  string `json:"binlogGtidSet,omitempty"`
+	// Each says the copy cannot be restored as it stands even where Prepared
+	// is true. Nil where the metadata said nothing, which is not no.
+	Compressed *bool `json:"compressed,omitempty"`
+	Encrypted  *bool `json:"encrypted,omitempty"`
+	Partial    *bool `json:"partial,omitempty"`
+	// Format is file or xbstream; an xbstream copy is one archive and has to
+	// be extracted before it can be prepared at all.
+	Format string `json:"format,omitempty"`
+	// ToolName is xtrabackup or mariabackup. The two are not interchangeable,
+	// so this decides which command an operator runs.
+	ToolName      string `json:"toolName,omitempty"`
+	ServerVersion string `json:"serverVersion,omitempty"`
+	UUID          string `json:"uuid,omitempty"`
+}
+
+// restorable reports whether this copy could be restored as it stands, and
+// whether the metadata said enough to tell. Prepared is necessary and is not
+// sufficient: a prepared copy that is still compressed, encrypted or partial
+// is a copy somebody has more work to do on before it is data.
+func (x *ProtectionXtraBackupCopy) restorable() (bool, bool) {
+	if x == nil || x.Prepared == nil {
+		return false, false
+	}
+	if !*x.Prepared {
+		return false, true
+	}
+	for _, blocked := range []*bool{x.Compressed, x.Encrypted, x.Partial} {
+		if blocked != nil && *blocked {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // ProtectionCovers is what a copy would restore.
@@ -409,6 +540,13 @@ func CheckProtectionReport(report ProtectionReport) error {
 		if err := checkObservation("database", database.ProtectionObservation); err != nil {
 			return err
 		}
+		// Empty is allowed and means postgresql: every report written before
+		// this server read more than one engine carries no engine at all, and
+		// refusing those would throw away every reading from an agent that
+		// has not been updated.
+		if database.Engine != "" && !allowedValue(database.Engine, ProtectionEngines) {
+			return fmt.Errorf("database engine %q is not one this server reads", clip(database.Engine))
+		}
 		if err := checkCluster(database); err != nil {
 			return err
 		}
@@ -504,4 +642,268 @@ func clip(value string) string {
 		return value
 	}
 	return value[:MaxProtectionName] + "..."
+}
+
+// ---------------------------------------------------------------------------
+// MySQL and MariaDB evidence
+//
+// These mirror the agent's own types in
+// apps/agent/internal/protection/report.go, which is where each field's full
+// account of what it can and cannot prove is written. The comments here say
+// what a verdict turns on; the agent's file says why.
+// ---------------------------------------------------------------------------
+
+// ProtectionBinaryLog is the log that makes a point between copies reachable
+// on MySQL and MariaDB -- the counterpart of PostgreSQL's WAL archive.
+//
+// Where the files are kept is what this cannot answer and must not appear to.
+// They are on the server's own disk unless something copies them elsewhere,
+// and nothing the agent reads can see whether anything does. So these figures
+// say how far back this server alone could replay to, and whether a copy
+// survives the disaster is a question for the backup evidence.
+type ProtectionBinaryLog struct {
+	// Enabled is log_bin. Off means there is no point between copies to go
+	// back to at all: a deletion can only be undone as far as the newest
+	// backup, whatever replication is running.
+	Enabled bool `json:"enabled"`
+	// Format is ROW, STATEMENT or MIXED, and RowImage FULL, MINIMAL or
+	// NOBLOB. A MINIMAL image records only the columns a statement changed,
+	// which is enough to replay the change and not enough to read a deleted
+	// row back out of.
+	Format   string `json:"format,omitempty"`
+	RowImage string `json:"rowImage,omitempty"`
+	// ExpireSeconds is how long a file is kept. Zero is a figure and not an
+	// absence -- it means forever -- so Expires says which of the two it is.
+	ExpireSeconds int64 `json:"expireSeconds"`
+	Expires       bool  `json:"expires"`
+	// Files and OldestFile are what the server still holds; OldestFile is as
+	// far back as this server alone could replay to.
+	Files           int    `json:"files"`
+	TotalBytes      *int64 `json:"totalBytes,omitempty"`
+	OldestFile      string `json:"oldestFile,omitempty"`
+	CurrentFile     string `json:"currentFile,omitempty"`
+	CurrentPosition *int64 `json:"currentPosition,omitempty"`
+	// SyncBinlog and InnodbFlushLogAtTrxCommit are what the server promises
+	// about a commit it has already acknowledged. Only one and one mean an
+	// acknowledged commit survives the host losing power.
+	SyncBinlog                *int64 `json:"syncBinlog,omitempty"`
+	InnodbFlushLogAtTrxCommit *int64 `json:"innodbFlushLogAtTrxCommit,omitempty"`
+}
+
+// durable is whether a commit this server has already acknowledged survives
+// the host losing power, and whether both settings were read at all.
+//
+// Both must be one. sync_binlog=1 flushes the binary log on commit and
+// innodb_flush_log_at_trx_commit=1 flushes the redo log; with either relaxed
+// the server acknowledges commits it can still lose, which is a recovery
+// point objective the server chose and nobody declared. MariaDB ships
+// sync_binlog=0 by default and MySQL ships 1, so this is not a setting an
+// operator can be assumed to have thought about.
+func (b *ProtectionBinaryLog) durable() (bool, bool) {
+	if b == nil || b.SyncBinlog == nil || b.InnodbFlushLogAtTrxCommit == nil {
+		return false, false
+	}
+	return *b.SyncBinlog == 1 && *b.InnodbFlushLogAtTrxCommit == 1, true
+}
+
+// ProtectionSemiSync is semi-synchronous replication as the source sees it:
+// the only arrangement on these engines that could promise no data loss.
+type ProtectionSemiSync struct {
+	Enabled bool `json:"enabled"`
+	// Status is whether the source is waiting for acknowledgements right now.
+	// It is the field that catches people: when the timeout elapses with no
+	// replica answering, the source falls back to asynchronous replication on
+	// its own, writes a line in its error log, and goes on accepting commits.
+	// Nothing tells the application.
+	Status bool `json:"status"`
+	// WaitPoint is AFTER_SYNC or AFTER_COMMIT. Only AFTER_SYNC withholds a
+	// commit from other clients until a replica has it; under AFTER_COMMIT
+	// another client can read a transaction a failover would still lose.
+	// MariaDB has no such setting and commits after the wait, which is
+	// AFTER_SYNC in effect, and reports empty.
+	WaitPoint     string `json:"waitPoint,omitempty"`
+	TimeoutMS     *int64 `json:"timeoutMs,omitempty"`
+	WaitNoReplica *bool  `json:"waitNoReplica,omitempty"`
+	Clients       *int64 `json:"clients,omitempty"`
+}
+
+// promisesZeroLoss is whether this source is, at the moment it was read,
+// withholding commits until a replica has them.
+//
+// Every condition must hold at once, and the second is the one that fails
+// quietly: Enabled is a setting and Status is what the server is actually
+// doing. A source that fell back to asynchronous replication at three in the
+// morning still reports Enabled true for as long as it runs.
+//
+// WaitNoReplica false does not fail this check and is reported separately,
+// because it describes what happens when the last replica disconnects rather
+// than what is true now -- but with no replica connected and the wait turned
+// off, Status is already false, so the two agree.
+func (s *ProtectionSemiSync) promisesZeroLoss(engine string) bool {
+	if s == nil || !s.Enabled || !s.Status {
+		return false
+	}
+	// MariaDB reports no wait point and waits before the commit is visible,
+	// which is what AFTER_SYNC means on MySQL. An empty wait point on MySQL
+	// is a reading that did not happen, not a promise.
+	if s.WaitPoint == "" {
+		return engine == ProtectionEngineMariaDB
+	}
+	return strings.EqualFold(s.WaitPoint, "AFTER_SYNC")
+}
+
+// ProtectionGTID is global transaction identifier state. Known says whether
+// the server has a gtid_mode setting at all, so "off" and "this engine has no
+// such thing" are not the same answer: MariaDB always carries identifiers.
+type ProtectionGTID struct {
+	Known bool   `json:"known"`
+	Mode  string `json:"mode,omitempty"`
+	// Set is the identifiers as the server writes them, clipped. Transactions
+	// is how many Set names, counted before clipping -- the one figure here
+	// that means the same thing on both engines and that two of these can be
+	// subtracted from one another. Nil where the set would not parse, never
+	// zero.
+	Set          string `json:"set,omitempty"`
+	SetTruncated bool   `json:"setTruncated,omitempty"`
+	Transactions *int64 `json:"transactions,omitempty"`
+}
+
+// ProtectionApplier is a MySQL or MariaDB replica's own view of how far behind
+// it is.
+//
+// SecondsBehind is the figure most likely to mislead a reader in this whole
+// report, and the agent's own type carries the full account of why. The short
+// of it: it is measured against what this replica has received and not
+// against what its source has written, it is NULL rather than large where
+// either thread has stopped, it counts a deliberate delay as lag, and it is
+// one host's clock minus another's. Nothing in a verdict places a recovery
+// point from it alone.
+type ProtectionApplier struct {
+	// SourceIdentifier is the server this replica believes it is following,
+	// in the terms that server reports for itself. A replica following a
+	// server that is not the one this group declares is a copy of something
+	// else, and no amount of lag would show that.
+	SourceIdentifier string `json:"sourceIdentifier,omitempty"`
+	// IOThread and SQLThread are the server's own words: Yes, No, or
+	// Connecting. They are kept as words because Connecting is neither of the
+	// other two -- a replica that is retrying is not cut off for good and is
+	// not receiving either.
+	IOThread  string `json:"ioThread,omitempty"`
+	SQLThread string `json:"sqlThread,omitempty"`
+	// ReadFile and AppliedFile are in the source's own coordinates, so the
+	// positions can be subtracted only while the file names agree.
+	ReadFile        string `json:"readFile,omitempty"`
+	ReadPosition    *int64 `json:"readPosition,omitempty"`
+	AppliedFile     string `json:"appliedFile,omitempty"`
+	AppliedPosition *int64 `json:"appliedPosition,omitempty"`
+	// Received is every transaction taken from the source and Applied every
+	// one run. PendingTransactions is how many are in the first and not the
+	// second: the only distance figure that means the same thing on both
+	// engines and across a change of source. Nil, never zero, where either
+	// set was absent or would not parse.
+	Received            *ProtectionGTID `json:"received,omitempty"`
+	Applied             *ProtectionGTID `json:"applied,omitempty"`
+	PendingTransactions *int64          `json:"pendingTransactions,omitempty"`
+	SecondsBehind       *int64          `json:"secondsBehind,omitempty"`
+	// DelaySeconds is SOURCE_DELAY: a replica told to stay this far behind
+	// its source on purpose. It is the one kind of replica that stands
+	// between a deletion and the data, for as long as the delay lasts.
+	// RemainingDelaySeconds is how much of the delay is left on a transaction
+	// being held back right now, and nil when none is being held.
+	DelaySeconds          int64  `json:"delaySeconds"`
+	RemainingDelaySeconds *int64 `json:"remainingDelaySeconds,omitempty"`
+	// The replica's own words about why a thread stopped. An applier stopped
+	// on an error stays stopped until somebody acts, whatever its positions
+	// say.
+	LastIOErrorNumber  int64  `json:"lastIoErrorNumber,omitempty"`
+	LastIOError        string `json:"lastIoError,omitempty"`
+	LastSQLErrorNumber int64  `json:"lastSqlErrorNumber,omitempty"`
+	LastSQLError       string `json:"lastSqlError,omitempty"`
+	// AutoPosition says this replica follows identifiers rather than a file
+	// name and an offset, which is what lets it be pointed at another source
+	// without being rebuilt.
+	AutoPosition bool `json:"autoPosition,omitempty"`
+	// SemiSync is whether this replica acknowledges a transaction before its
+	// source commits, as the replica itself reports it.
+	SemiSync *bool `json:"semiSync,omitempty"`
+}
+
+// receiving is whether the thread that takes transactions from the source is
+// running, by the replica's own word for it.
+//
+// Connecting is not receiving. A replica that is retrying may recover in a
+// second or may have been retrying for a week, and nothing in the word says
+// which, so it is treated as not receiving and reported in those terms.
+func (a *ProtectionApplier) receiving() bool {
+	return a != nil && strings.EqualFold(strings.TrimSpace(a.IOThread), "Yes")
+}
+
+// applying is whether the thread that runs received transactions is running.
+// A replica that is receiving and not applying holds the data it has received
+// and has not put it anywhere a recovery could use.
+func (a *ProtectionApplier) applying() bool {
+	return a != nil && strings.EqualFold(strings.TrimSpace(a.SQLThread), "Yes")
+}
+
+// stoppedOnError is the error that stopped a thread, in the server's own
+// words, and whether there was one. A thread stopped on an error stays
+// stopped until somebody acts on it, which is what separates it from a thread
+// an operator stopped.
+func (a *ProtectionApplier) stoppedOnError() (string, bool) {
+	if a == nil {
+		return "", false
+	}
+	if a.LastSQLErrorNumber != 0 && !a.applying() {
+		return fmt.Sprintf("error %d: %s", a.LastSQLErrorNumber, a.LastSQLError), true
+	}
+	if a.LastIOErrorNumber != 0 && !a.receiving() {
+		return fmt.Sprintf("error %d: %s", a.LastIOErrorNumber, a.LastIOError), true
+	}
+	return "", false
+}
+
+// ProtectionMembership is Group Replication or Galera membership.
+//
+// A member of either is replicating whether or not it has a replica thread,
+// so a reading that found no replica thread must never be reported as a
+// server nobody replicates. Where the membership itself could not be read,
+// Readable is false and Reason says why, and that is reported rather than
+// taken for an absence.
+type ProtectionMembership struct {
+	// Technology is group-replication or galera.
+	Technology string `json:"technology"`
+	Readable   bool   `json:"readable"`
+	Reason     string `json:"reason,omitempty"`
+	// State is the server's own word: ONLINE, RECOVERING, ERROR, OFFLINE for
+	// Group Replication; Synced, Donor, Joining for Galera.
+	State string `json:"state,omitempty"`
+	// Members and MembersOnline are how many the server counts. A member of a
+	// group that has lost quorum is still a member.
+	Members       *int64 `json:"members,omitempty"`
+	MembersOnline *int64 `json:"membersOnline,omitempty"`
+	// Primary says this member accepts writes, where the technology has one
+	// that does.
+	Primary *bool `json:"primary,omitempty"`
+}
+
+// Membership technologies.
+const (
+	ProtectionGroupReplication = "group-replication"
+	ProtectionGalera           = "galera"
+)
+
+// healthy is whether this member is in the state its technology calls fully
+// joined and serving, and whether the membership was read well enough to say.
+// Anything else -- recovering, donating, partitioned, or unread -- is not a
+// member a recovery can count on, and is not an absence of replication
+// either.
+func (m *ProtectionMembership) healthy() (bool, bool) {
+	if m == nil || !m.Readable || m.State == "" {
+		return false, false
+	}
+	switch strings.ToUpper(strings.TrimSpace(m.State)) {
+	case "ONLINE", "SYNCED":
+		return true, true
+	}
+	return false, true
 }
