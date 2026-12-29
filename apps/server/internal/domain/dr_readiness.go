@@ -1965,10 +1965,11 @@ func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeSt
 		// the same reading as a byte-for-byte current one.
 		replica.at, replica.atKnown = time.Time{}, false
 	case behindUnplaced:
-		// The one node that can see the distance says there is one, and nothing
-		// measures it in time. Anything the standby reports about itself would
-		// place the point nearer than it is.
-		replica.at, replica.atKnown = time.Time{}, false
+		// The one node that can see the distance says there is one and nothing
+		// measures it in time, which is only ever reported where no reading
+		// pinned the point, so there is nothing to undo here. What this case
+		// does is stop the standby's own figures from placing it: they would
+		// place it nearer than it is.
 	case pinned:
 		// Nothing newer than the last message the receiver took can be here,
 		// whatever the primary measured before it.
@@ -1976,9 +1977,10 @@ func (e *readinessEval) judgeStandby(read readinessSource, state readinessNodeSt
 			replica.place(*at)
 		}
 	case waiting || standby.PendingReplayBytes == nil:
-		// Something waiting to be replayed, or nothing said at all, and no
-		// primary to measure it. That is neither current nor behind by any
-		// amount, and the difference matters too much to guess at.
+		// Something waiting to be replayed, or nothing said about it at all,
+		// and nothing from a primary that measures either. That is neither
+		// current nor behind by any amount, and the difference matters too much
+		// to guess at.
 	case standby.Upstream.LastMessageReceiptAt != nil:
 		// Nothing waiting to be replayed, and the receiver is still being
 		// spoken to. Whatever is on this standby arrived in a message, and the
