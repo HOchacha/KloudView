@@ -222,6 +222,13 @@ export const state = {
   // none rather than an error. Never a secret: each record names the files its
   // login and its authority live in on the server's own host.
   livePowerControllers: [],
+  // How the services of the one protection group on screen can be proved to
+  // answer, as the open dialog read them, and which group that is. They are
+  // read when somebody asks for that group rather than with the rest of the
+  // console: thirty-five thousand resources is not a reason to fetch every
+  // group's checks on every refresh.
+  liveServiceChecks: [],
+  serviceChecksGroup: null,
   // Where each server the open run touches stands on two people's word that it
   // is off or isolated, one entry per target node. Read beside the run, because
   // a word is about one run and one server and runs out on its own.

@@ -110,6 +110,29 @@ export const actionPermissions = {
   "attest-fence": ["power-fencing", "attest"],
   // Who may declare a disaster for a group is read with the group itself.
   "group-declarers": ["protection-groups", "read"],
+  // Where a group's traffic goes. Three grants, because they are three
+  // different trusts. Reading what is written down is the group's own read.
+  // Changing where a bank's traffic is pointed is the grant that guards who may
+  // declare a disaster, because somebody who may repoint a name can decide
+  // which site a customer reaches. Moving it, and looking from outside to
+  // settle whether it moved, is the one action that changes anything beyond
+  // this server, and carries its own grant.
+  "group-traffic-switch": ["protection-groups", "read"],
+  "write-traffic-switch": ["protection-groups", "declare-authority"],
+  "edit-traffic-switch": ["protection-groups", "declare-authority"],
+  "delete-traffic-switch": ["protection-groups", "declare-authority"],
+  "switch-traffic-now": ["protection-groups", "switch-traffic"],
+  "observe-traffic-switch": ["protection-groups", "switch-traffic"],
+  // How a service can be proved to answer. Writing one down is an update,
+  // because the address it names is the address this server will dial. Reading
+  // one, and taking a reading, is a read: a reader can only ask for an address
+  // somebody with update already wrote down, and what keeps a reader from
+  // turning it into load is the bound on how many readings run at once.
+  "group-service-checks": ["protection-groups", "read"],
+  "run-service-check": ["protection-groups", "read"],
+  "create-service-check": ["protection-groups", "update"],
+  "edit-service-check": ["protection-groups", "update"],
+  "delete-service-check": ["protection-groups", "update"],
   "create-team": ["teams", "create"],
   "edit-team": ["teams", "update"],
   "delete-team": ["teams", "delete"],
