@@ -2215,6 +2215,257 @@ export const ko = {
   "Judgement sheet lookup failed": "판정표 조회 실패",
   "Download failed": "다운로드 실패",
 
+  // DR readiness (재해복구 준비 상태): for each protection group, whether it could
+  // be recovered if it failed now, and within the target it signed up to. Every
+  // sentence the page can print is one of a fixed set, so every one of them is
+  // here: a reason read in English on a Korean console is a reason nobody
+  // reads. The verdicts, the events and the items come first.
+  "DR readiness": "재해복구 준비 상태",
+  "Daily DR sheets": "일일 재해복구 점검표",
+  "DR sheet": "재해복구 점검표",
+  "For each protection group: if it fails now, can we recover it, and within the target":
+    "보호 그룹마다 지금 장애가 나면 복구할 수 있는지, 목표 시간 안에 복구되는지 답합니다",
+  "Protection groups, worst first": "보호 그룹, 심각한 순서",
+  "Click a group to read what its verdict was based on": "그룹을 누르면 그 판정의 근거를 봅니다",
+  "No protection group has been judged yet": "아직 판정된 보호 그룹이 없습니다",
+  "Nothing has been judged for this group yet": "이 그룹은 아직 판정된 내용이 없습니다",
+  Readiness: "복구 준비 상태",
+  Overall: "종합",
+  "Since when": "이 상태가 된 시각",
+  "Not judged yet": "아직 판정하지 않음",
+  "Not checked yet": "아직 확인하지 않는 항목",
+  "What it is about": "대상",
+  "Next step": "다음 조치",
+  "This product's own rule": "KloudView 자체 기준",
+  "Part of the reason for this verdict is outside your scope":
+    "이 판정 근거의 일부가 권한 범위 밖에 있습니다",
+  "Findings outside your scope": "권한 밖 지적 사항",
+  "Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed":
+    "아직 복구 훈련을 기록하는 기능이 없어, 어떤 그룹도 준비됨이 될 수 없고 복구 시간도 확인되지 않습니다",
+  "A recovery nobody has rehearsed is not a recovery anybody has.":
+    "아무도 연습해 보지 않은 복구는 가지고 있는 복구가 아닙니다.",
+  "These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.":
+    "이 다섯 가지 준비 상태 표시와 그 순서, 그리고 복구 훈련 규칙은 KloudView 자체 기준이며 공식 표준이 아닙니다.",
+  // The five verdicts, worst first.
+  "Not recoverable": "복구 불가",
+  "Cannot tell": "확인 불가",
+  "Misses the target": "목표 미달",
+  "Needs work": "보완 필요",
+  Ready: "준비됨",
+  // The three events a group is judged against, and the items of each.
+  "Server failure": "서버 고장",
+  "Data damage or deletion": "데이터 손상·삭제",
+  "Site disaster": "사이트 재해",
+  "What is covered": "보호 범위",
+  "How recent": "최신성",
+  "Whether the copy is sound": "사본 무결성",
+  "Where the copy is": "사본 위치",
+  "Restore test": "복구 시험",
+  // The numbers a reason is about.
+  "Age of the newest recovery point": "가장 최근 복구 시점의 경과 시간",
+  "Recovery point objective": "복구 목표 시점",
+  "Size of the newest copy": "최신 사본 크기",
+  "Usual size of the earlier copies": "이전 사본들의 통상 크기",
+  // What one piece of evidence was read from.
+  "Protection report": "보호 보고",
+  "Backup copy": "백업 사본",
+  Replica: "복제본",
+  Archive: "WAL 보관",
+  Declaration: "보호 선언 파일",
+  "Nothing was read": "읽은 것 없음",
+  "Read from": "읽은 위치",
+  Received: "수신 시각",
+  // Why each rule fired. The figures travel beside the sentence rather than in
+  // it: a sentence with a number in it cannot be translated as a whole.
+  "This node's agent does not read what protects it, so nothing about it could be read":
+    "이 노드의 에이전트는 보호 수단을 읽지 않으므로, 이 노드에 대해 읽은 것이 없습니다",
+  "This node's agent reads what protects it but has sent nothing yet":
+    "이 노드의 에이전트는 보호 수단을 읽지만 아직 아무것도 보내지 않았습니다",
+  "The last reading from this node is too old to judge from":
+    "이 노드에서 마지막으로 받은 측정값이 너무 오래되어 판정 근거로 쓸 수 없습니다",
+  "This node's agent is offline, so nothing current was read from it":
+    "이 노드의 에이전트가 오프라인이어서 현재 상태를 읽지 못했습니다",
+  "This node's clock is ahead of the server's, so no time it reports is trusted":
+    "이 노드의 시계가 서버보다 앞서 있어, 이 노드가 보고하는 시각을 믿을 수 없습니다",
+  "The file that declares what protects this node is not there":
+    "이 노드의 보호 수단을 적어 두는 선언 파일이 없습니다",
+  "The file that declares what protects this node can be written by anyone, so it was not read":
+    "이 노드의 보호 선언 파일을 누구나 쓸 수 있어 읽지 않았습니다",
+  "The file that declares what protects this node could not be read":
+    "이 노드의 보호 선언 파일을 읽지 못했습니다",
+  "This group names something that protects it, and the node reported nothing about it":
+    "이 그룹이 적어 둔 보호 수단에 대해 노드가 아무것도 보고하지 않았습니다",
+  "The node could not read what this protection source did":
+    "이 보호 수단이 무엇을 했는지 노드가 읽지 못했습니다",
+  "What this node runs could not be read, so what is covered is unknown":
+    "이 노드가 무엇을 실행하는지 읽지 못해, 보호 범위를 알 수 없습니다",
+  "This group names nothing that protects its data":
+    "이 그룹에는 데이터를 지키는 수단이 하나도 적혀 있지 않습니다",
+  "Nothing usable protects a place this service keeps its data":
+    "이 서비스가 데이터를 두는 곳을 지키는, 쓸 수 있는 수단이 없습니다",
+  "Nothing protects a place this service keeps its configuration":
+    "이 서비스가 설정을 두는 곳을 지키는 수단이 없습니다",
+  "Nothing found where this service keeps its data, so whether it is covered is unknown":
+    "이 서비스가 데이터를 어디에 두는지 찾지 못해, 보호 여부를 알 수 없습니다",
+  "This group names a service the node does not report":
+    "이 그룹이 적어 둔 서비스를 노드가 보고하지 않습니다",
+  "Only a replica covers this service, and a replica copies a deletion as fast as it copies anything else":
+    "이 서비스를 덮는 것이 복제본뿐입니다. 복제본은 삭제도 다른 변경과 똑같이 그대로 따라 지웁니다",
+  "The only thing covering this service is outside KloudView, so nothing here can read whether it worked":
+    "이 서비스를 덮는 것이 KloudView 밖의 수단뿐이어서, 제대로 동작했는지 여기서 읽을 수 없습니다",
+  "This group has not said how much recent data a recovery may lose, so there is nothing to judge the newest copy against":
+    "이 그룹은 복구할 때 잃어도 되는 최근 데이터의 양을 정해 두지 않아, 최신 사본을 견줄 기준이 없습니다",
+  "There is no copy and no caught-up replica this service could be recovered from":
+    "이 서비스를 복구할 수 있는 사본도, 따라잡은 복제본도 없습니다",
+  "The newest thing this service could be recovered from is older than this group allows":
+    "이 서비스를 복구할 수 있는 가장 최근 시점이, 이 그룹이 허용하는 것보다 오래되었습니다",
+  "This database is not keeping its write-ahead log, so between copies there is no moment to go back to":
+    "이 데이터베이스가 WAL을 보관하지 않아, 사본과 사본 사이로 되돌릴 시점이 없습니다",
+  "This database's write-ahead log is failing to archive, so the moments between copies are being lost":
+    "이 데이터베이스의 WAL 보관이 실패하고 있어, 사본 사이의 시점들이 사라지고 있습니다",
+  "Nothing proves this database's write-ahead log is being kept, so the newest copy is the only moment to go back to":
+    "이 데이터베이스의 WAL이 보관되고 있다는 근거가 없어, 되돌릴 수 있는 시점은 최신 사본뿐입니다",
+  "No copy of this source has been checked against what it holds":
+    "이 보호 수단의 사본 가운데 내용이 검증된 것이 없습니다",
+  "The newest copy of this source failed its own check":
+    "이 보호 수단의 최신 사본이 자체 검증에 실패했습니다",
+  "The newest copy is far smaller than the copies before it":
+    "최신 사본이 이전 사본들보다 크게 작습니다",
+  "A copy of this source does not say when it finished, so it cannot be counted as a recovery point":
+    "이 보호 수단의 사본에 끝난 시각이 없어, 복구 시점으로 셀 수 없습니다",
+  "A copy of this source failed": "이 보호 수단의 사본 생성이 실패했습니다",
+  "A copy of this source holds nothing": "이 보호 수단의 사본에 아무것도 들어 있지 않습니다",
+  "A copy of this source is dated later than the node's own clock, so no time on it is trusted":
+    "이 보호 수단의 사본 시각이 노드 자신의 시계보다 뒤여서, 그 사본의 시각을 믿을 수 없습니다",
+  "This copy is an increment on a full copy that is not there, so it cannot be restored on its own":
+    "이 사본은 존재하지 않는 전체 사본에 덧붙인 증분이어서, 그것만으로는 복구할 수 없습니다",
+  "This standby is not connected to its primary, so it is not following it any more":
+    "이 대기 서버가 주 서버에 연결되어 있지 않아, 더 이상 따라가지 않습니다",
+  "This standby is a copy of a different database from the one it is meant to protect":
+    "이 대기 서버는 지켜야 할 데이터베이스가 아닌, 다른 데이터베이스의 사본입니다",
+  "The primary reports no standby by this name": "주 서버는 이 이름의 대기 서버를 보고하지 않습니다",
+  "Every usable copy of this service is on the server that runs it, and nothing says a copy is kept anywhere else":
+    "이 서비스의 쓸 수 있는 사본이 모두 서비스가 도는 서버 안에 있고, 다른 곳에 사본을 둔다는 기록이 없습니다",
+  "Nothing says a copy of this service is kept at another site":
+    "이 서비스의 사본을 다른 사이트에 둔다는 기록이 없습니다",
+  "Every copy that says where it is kept names this service's own site":
+    "보관 위치가 적힌 사본은 모두 이 서비스 자신의 사이트를 가리킵니다",
+  "Nothing records a recovery drill for this group, so whether a recovery works, and how long it takes, is not known":
+    "이 그룹의 복구 훈련 기록이 없어, 복구가 되는지도 얼마나 걸리는지도 알 수 없습니다",
+  // What to do about each.
+  "Update the agent on this node to one that reads what protects it.":
+    "이 노드의 에이전트를 보호 수단을 읽는 버전으로 올리세요.",
+  "Wait for this node's next report, or check its agent is running.":
+    "이 노드의 다음 보고를 기다리거나, 에이전트가 떠 있는지 확인하세요.",
+  "Check the agent on this node is running and reaching the server.":
+    "이 노드의 에이전트가 떠 있고 서버에 닿는지 확인하세요.",
+  "Bring this node's agent back online.": "이 노드의 에이전트를 다시 온라인으로 만드세요.",
+  "Put this node's clock back in step with the server's.":
+    "이 노드의 시계를 서버 시계에 맞추세요.",
+  "Write the protection declaration file on this node.":
+    "이 노드에 보호 선언 파일을 쓰세요.",
+  "Let only root write the protection declaration file on this node.":
+    "이 노드의 보호 선언 파일은 root만 쓸 수 있게 하세요.",
+  "Fix the protection declaration file on this node so it can be read.":
+    "이 노드의 보호 선언 파일을 읽을 수 있게 고치세요.",
+  "Check the tool named here runs on this node and records what it did.":
+    "여기에 적힌 도구가 이 노드에서 돌고, 수행 결과를 남기는지 확인하세요.",
+  "Read the reason below on the node, and make this source readable.":
+    "아래 사유를 노드에서 확인하고, 이 보호 수단을 읽을 수 있게 하세요.",
+  "Check the agent on this node is running and reading its services.":
+    "이 노드의 에이전트가 떠 있고 서비스 목록을 읽는지 확인하세요.",
+  "Move this group to a version of its standard this server defines.":
+    "이 그룹을 이 서버가 정의하는 기준 버전으로 옮기세요.",
+  "Record what protects this group's data: a backup, a replica, or something outside KloudView.":
+    "이 그룹의 데이터를 지키는 수단을 적어 두세요. 백업, 복제본, 또는 KloudView 밖의 수단입니다.",
+  "Cover this path with a backup or a replica, and record it on the group.":
+    "이 경로를 백업이나 복제본으로 덮고, 그룹에 적어 두세요.",
+  "Cover this configuration path with a backup, and record it on the group.":
+    "이 설정 경로를 백업으로 덮고, 그룹에 적어 두세요.",
+  "Say where this service keeps its data, on the service or on the group.":
+    "이 서비스가 데이터를 어디에 두는지 서비스나 그룹에 적어 두세요.",
+  "Check this service still exists on the node, or take it out of the group.":
+    "이 서비스가 노드에 아직 있는지 확인하거나, 그룹에서 빼세요.",
+  "Add a backup of this service, so there is a copy a deletion does not reach.":
+    "이 서비스의 백업을 더해, 삭제가 닿지 않는 사본을 두세요.",
+  "Record how this cover is checked, or add one KloudView can read.":
+    "이 보호 수단을 어떻게 점검하는지 적어 두거나, KloudView가 읽을 수 있는 수단을 더하세요.",
+  "Set this group's recovery point.": "이 그룹의 복구 목표 시점을 정하세요.",
+  "Make a copy of this service's data, and check that it finished.":
+    "이 서비스의 데이터를 사본으로 만들고, 끝까지 완료됐는지 확인하세요.",
+  "Copy this service's data more often, or loosen the group's recovery point to what is actually met.":
+    "이 서비스의 데이터를 더 자주 사본으로 만들거나, 그룹의 복구 목표 시점을 실제로 지켜지는 값으로 늦추세요.",
+  "Turn on write-ahead log archiving for this database.":
+    "이 데이터베이스의 WAL 보관을 켜세요.",
+  "Read the archive command's own error on the node, and fix it.":
+    "노드에서 보관 명령이 남긴 오류를 읽고 고치세요.",
+  "Check write-ahead log archiving is working on this database and is reported here.":
+    "이 데이터베이스의 WAL 보관이 동작하고, 그 결과가 여기까지 보고되는지 확인하세요.",
+  "Verify a copy of this source, and keep the record of it.":
+    "이 보호 수단의 사본을 검증하고, 그 기록을 남기세요.",
+  "Read this source's own log on the node, and make a copy that passes.":
+    "노드에서 이 보호 수단의 로그를 읽고, 검증을 통과하는 사본을 만드세요.",
+  "Check what this source copied, and whether it is still copying everything.":
+    "이 보호 수단이 무엇을 복사했는지, 아직 전부 복사하고 있는지 확인하세요.",
+  "Check this source records when each copy finished.":
+    "이 보호 수단이 사본이 끝난 시각을 남기는지 확인하세요.",
+  "Read this source's own log on the node, and make a copy that finishes.":
+    "노드에서 이 보호 수단의 로그를 읽고, 끝까지 완료되는 사본을 만드세요.",
+  "Check this source is copying what it is meant to.":
+    "이 보호 수단이 지켜야 할 대상을 실제로 복사하는지 확인하세요.",
+  "Put this node's clock back in step, then make a copy.":
+    "이 노드의 시계를 맞춘 뒤 사본을 만드세요.",
+  "Make a full copy of this source, so the increments have a base.":
+    "이 보호 수단의 전체 사본을 만들어, 증분이 기준으로 삼을 사본을 두세요.",
+  "Reconnect this standby to its primary.": "이 대기 서버를 주 서버에 다시 연결하세요.",
+  "Rebuild this standby from the primary it is meant to protect.":
+    "이 대기 서버를 지켜야 할 주 서버에서 다시 구성하세요.",
+  "Check this standby's name on the primary, and record it as the primary names it.":
+    "주 서버에서 이 대기 서버의 이름을 확인하고, 주 서버가 부르는 이름으로 적어 두세요.",
+  "Keep a copy off this server, and record where it is kept.":
+    "이 서버 밖에 사본을 두고, 어디에 두는지 적어 두세요.",
+  "Keep a copy at another site, and record where it is kept.":
+    "다른 사이트에 사본을 두고, 어디에 두는지 적어 두세요.",
+  "Keep a copy at a site the same disaster would not reach, and record where it is kept.":
+    "같은 재해가 닿지 않는 사이트에 사본을 두고, 어디에 두는지 적어 두세요.",
+  "Run the recovery drill this group's standard asks for, and record what happened.":
+    "이 그룹의 기준이 요구하는 복구 훈련을 수행하고, 그 결과를 기록하세요.",
+  // What this product cannot answer yet. Listed on every group, never passed.
+  "Whether a copy can be deleted or expired early is not read yet.":
+    "사본이 일찍 삭제되거나 만료될 수 있는지는 아직 읽지 않습니다.",
+  "Whether the key a copy was encrypted with still exists and is held somewhere the disaster would not take is not read yet.":
+    "사본을 암호화한 키가 아직 있는지, 그 키를 재해가 닿지 않는 곳에 두고 있는지는 아직 읽지 않습니다.",
+  "Whether the recovery site has the capacity to run these services is not read yet.":
+    "복구 사이트가 이 서비스들을 돌릴 용량이 있는지는 아직 읽지 않습니다.",
+  "Whether the recovery side's configuration still matches the primary's is not read yet.":
+    "복구 측 설정이 주 측과 아직 일치하는지는 아직 읽지 않습니다.",
+  "Whether the failover itself works — addresses, DNS, routing — is not read yet.":
+    "전환 자체가 동작하는지는(주소, DNS, 라우팅) 아직 읽지 않습니다.",
+  // The daily DR sheet: the snapshot days, one day, and the two dialogs.
+  "One snapshot a day of every protection group's recovery readiness":
+    "모든 보호 그룹의 복구 준비 상태를 하루에 한 번 찍어 둔 기록입니다",
+  "+ Generate DR sheet": "+ 재해복구 점검표 생성",
+  "Generate DR sheet": "재해복구 점검표 생성",
+  "Confirm DR sheet": "재해복구 점검표 확인",
+  "Snapshot days": "기록 날짜 목록",
+  "Snapshot day": "기록 날짜",
+  "SNAPSHOT DAY": "기록 날짜",
+  "No day has been snapshotted yet": "아직 기록된 날짜가 없습니다",
+  "Groups judged": "판정한 그룹 수",
+  "Groups judged on this day": "이 날짜에 판정한 그룹",
+  Taken: "생성 시각",
+  "A day already confirmed is never rewritten.": "이미 확인된 날짜는 다시 쓰이지 않습니다.",
+  "This day covers protection groups outside your scope, so it cannot be signed off here":
+    "이 날짜에는 권한 범위 밖의 보호 그룹이 포함되어 있어 여기서 확인할 수 없습니다",
+  "This day could not be judged, so it carries no groups. Generate it again once the reason below is dealt with.":
+    "이 날짜는 판정할 수 없어 그룹이 없습니다. 아래 사유를 해결한 뒤 다시 생성하세요.",
+  "The DR sheet changed": "재해복구 점검표가 변경되었습니다",
+  "This day was taken again while it was open. The sheet has been read again; read it and confirm.":
+    "이 날짜는 열려 있는 동안 다시 생성되었습니다. 점검표를 다시 불러왔으니 내용을 읽고 다시 확인하세요.",
+  "DR sheets refresh failed": "재해복구 점검표 목록 갱신 실패",
+  "DR sheet not found": "재해복구 점검표를 찾을 수 없음",
+  "DR sheet lookup failed": "재해복구 점검표 조회 실패",
+
   // Fragments split across inline <b>/<span> tags (each is its own text node)
   "healthy ·": "정상 ·",
   "warn ·": "경고 ·",

@@ -185,6 +185,22 @@ export const state = {
   // The criteria profiles a group's targets come from, one entry per version
   // of each standard. The form reads its tiers and their figures from here.
   liveCriteriaProfiles: [],
+  // DR readiness: for each protection group, whether it could be recovered if
+  // it failed now, as the server last judged it ({ items }). A group the job
+  // has not reached carries status "awaiting-evaluation" and is never shown as
+  // ready. Needs the protection groups read permission, so an identity without
+  // it sees none rather than an error.
+  liveDrReadiness: { items: [] },
+  // Groups whose verdict is unfolded to the evidence behind it, by group id, so
+  // the periodic refresh redraws the page with them still open.
+  drReadinessExpanded: new Set(),
+  // The daily DR sheets: the snapshot days, the day opened on its own page, and
+  // that day's sheet as the server sent it ({ sheet, counts, fullyVisible }). A
+  // sheet is the record of a day that has been taken, so it is read when the
+  // day opens rather than on every refresh.
+  liveDrSheets: [],
+  drSheetDate: null,
+  drSheet: null,
   // Services that hold data and no protection group protects, as the fleet
   // service list answers them: { items, total, unknownNodes }. unknownNodes
   // above zero means some nodes could not answer and the list is partial.
