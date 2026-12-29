@@ -54,6 +54,15 @@ type Server struct {
 	// sheets is where judgement sheets are kept. Nil on a server with no
 	// database: a sheet is a record of a day and must outlive a restart.
 	sheets judgementSheets
+	// runs is where executions of a written procedure are kept. Nil on a
+	// server with no database: a run is the record of what was done to a
+	// fleet, and the engine refuses to begin one it could not account for.
+	runs runbookRuns
+	// runLimits are the engine's bounds. A zero value reads as the defaults.
+	runLimits domain.RunLimits
+	// runMu orders every move of every run, so an agent's completion and the
+	// sweep cannot both send the same step.
+	runMu sync.Mutex
 	// siteTimezone is the zone the inspection day is counted in. Nil means the
 	// server's own zone; see siteLocation.
 	siteTimezone *time.Location
@@ -222,6 +231,7 @@ func (s *Server) Handler() http.Handler {
 	s.registerCoreRoutes(mux)
 	s.registerIncidentRoutes(mux)
 	s.registerExecutionRoutes(mux)
+	s.registerRunbookRunRoutes(mux)
 	s.registerAccessRoutes(mux)
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
@@ -2603,6 +2613,15 @@ func (s *Server) executeRunbook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "runbook not found")
 		return
 	}
+	// A procedure that uses a typed step kind is carried out by the engine,
+	// which records a timeline, holds it to its limits and can be stopped.
+	// This route has none of that, so it names the one that does rather than
+	// running such a procedure with half the guarantees.
+	if step, ok := typedStep(runbook); ok {
+		writeError(w, http.StatusConflict, "engine_runbook",
+			"this procedure has a "+step+" step and is carried out by POST /api/v1/runbook-runs, which records what it did and can be stopped")
+		return
+	}
 	var input struct {
 		TargetIDs []string `json:"targetIds"`
 		Reason    string   `json:"reason"`
@@ -2640,6 +2659,22 @@ func (s *Server) executeRunbook(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusCreated, s.store.CreateRunbookExecution(execution, operations))
 }
+
+// typedStep names the first step that only the engine carries out, if any. A
+// runbook written before the engine has none, so the old route keeps working
+// for every runbook that already exists.
+func typedStep(runbook domain.Runbook) (string, bool) {
+	for _, step := range runbook.Steps {
+		if kind := domain.RunStepKind(step); kind != domain.RunStepAction {
+			return kind, true
+		}
+		if step.OnFailure != "" || step.Condition != nil || step.UndoOperation != "" || step.Branch != nil {
+			return "typed", true
+		}
+	}
+	return "", false
+}
+
 func (s *Server) listRunbookExecutions(w http.ResponseWriter, r *http.Request) {
 	allowed := s.anyTargetAuthorizer(r, "runbooks", "read")
 	items := []domain.RunbookExecution{}
@@ -2953,6 +2988,9 @@ func (s *Server) completeOperation(w http.ResponseWriter, r *http.Request) {
 	if operation.BatchID != "" {
 		s.store.AdvanceBatch(operation.BatchID)
 	}
+	// A completion of a step the engine sent moves that run. A result for a
+	// step the record already closed changes nothing.
+	s.runStepCompleted(r.Context(), operation)
 	writeJSON(w, http.StatusOK, operation)
 }
 
