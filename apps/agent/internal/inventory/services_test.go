@@ -47,6 +47,19 @@ type serviceContract struct {
 	DataSignals       []string `json:"serviceDataSignals"`
 	ConfigSignals     []string `json:"serviceConfigSignals"`
 	UnreadableReasons []string `json:"serviceUnreadableReasons"`
+	Filter            struct {
+		LoadState    string   `json:"loadState"`
+		Transient    bool     `json:"transient"`
+		ExcludeTypes []string `json:"excludeTypes"`
+	} `json:"serviceDescribeFilter"`
+	Limits struct {
+		DescribedUnits int `json:"describedUnits"`
+		DataPaths      int `json:"dataPaths"`
+		ConfigPaths    int `json:"configPaths"`
+		Relations      int `json:"relations"`
+		PathChars      int `json:"pathChars"`
+		NameChars      int `json:"nameChars"`
+	} `json:"serviceLimits"`
 }
 
 // loadServiceContract walks up for the contract the way the client package's
@@ -808,5 +821,54 @@ FragmentPath=/usr/lib/systemd/system/redis.service
 		if !strings.Contains(string(encoded), wanted) {
 			t.Errorf("the report is missing %q, so it proves nothing: %s", wanted, encoded)
 		}
+	}
+}
+
+// TestTheCapsAreTheOnesTheContractPublishes keeps the numbers in the contract
+// from becoming a comment that rots. The server reads a truncated report
+// against these caps, and an operator sizing a fleet reads them from the
+// contract, so a cap changed here has to be changed there in the same commit.
+func TestTheCapsAreTheOnesTheContractPublishes(t *testing.T) {
+	contract := loadServiceContract(t)
+	for _, c := range []struct {
+		name      string
+		code, doc int
+	}{
+		{"describedUnits", serviceLimit, contract.Limits.DescribedUnits},
+		{"dataPaths", serviceDataPathLimit, contract.Limits.DataPaths},
+		{"configPaths", serviceConfigPathLimit, contract.Limits.ConfigPaths},
+		{"relations", serviceRelationLimit, contract.Limits.Relations},
+		{"pathChars", servicePathLimit, contract.Limits.PathChars},
+		{"nameChars", serviceNameLimit, contract.Limits.NameChars},
+	} {
+		if c.code != c.doc {
+			t.Errorf("%s: the agent caps at %d, the contract publishes %d", c.name, c.code, c.doc)
+		}
+	}
+}
+
+// TestTheDescribeFilterIsTheOneTheContractPublishes does the same for the rule
+// deciding which units carry discovery detail, which is the whole reason a
+// server may read a null dataPaths as "not a service this model is about".
+func TestTheDescribeFilterIsTheOneTheContractPublishes(t *testing.T) {
+	contract := loadServiceContract(t)
+	kept := propertySet{"LoadState": {contract.Filter.LoadState}, "Type": {"simple"}}
+	if !keepUnit(kept) {
+		t.Fatalf("a unit matching the contract's filter is not described: %v", kept)
+	}
+	if contract.Filter.Transient {
+		t.Error("the contract says a transient unit is described; the agent never describes one")
+	}
+	if keepUnit(propertySet{"LoadState": {contract.Filter.LoadState}, "Transient": {"yes"}, "Type": {"simple"}}) {
+		t.Error("a transient unit is described")
+	}
+	for _, excluded := range contract.Filter.ExcludeTypes {
+		record := propertySet{"LoadState": {contract.Filter.LoadState}, "Type": {excluded}}
+		if keepUnit(record) {
+			t.Errorf("the contract excludes Type=%s, the agent describes it", excluded)
+		}
+	}
+	if keepUnit(propertySet{"LoadState": {"not-found"}, "Type": {"simple"}}) {
+		t.Error("a unit the node does not have is described")
 	}
 }
