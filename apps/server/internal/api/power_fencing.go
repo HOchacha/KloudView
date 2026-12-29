@@ -407,19 +407,6 @@ const (
 	powerFencingAttest   = "attest"
 )
 
-func (s *Server) registerPowerFencingRoutes(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/power-controllers", s.require(powerFencingResource, powerFencingRead, http.HandlerFunc(s.listPowerControllers)))
-	mux.Handle("GET /api/v1/power-controllers/{nodeId}", s.require(powerFencingResource, powerFencingRead, http.HandlerFunc(s.getPowerController)))
-	mux.Handle("PUT /api/v1/power-controllers/{nodeId}", s.require(protectionGroupResource, domain.DeclareAuthority, http.HandlerFunc(s.putPowerController)))
-	mux.Handle("DELETE /api/v1/power-controllers/{nodeId}", s.require(protectionGroupResource, domain.DeclareAuthority, http.HandlerFunc(s.deletePowerController)))
-	// A check reads the power state and changes nothing, so it needs only the
-	// grant to read, and is marked as the read it is.
-	mux.Handle("POST /api/v1/power-controllers/{nodeId}/check", readOnly(s.require(powerFencingResource, powerFencingRead, http.HandlerFunc(s.checkPowerController)).ServeHTTP))
-	mux.Handle("POST /api/v1/power-controllers/{nodeId}/fence", s.require(powerFencingResource, powerFencingFence, http.HandlerFunc(s.fencePowerController)))
-	mux.Handle("POST /api/v1/power-controllers/{nodeId}/power-on", s.require(powerFencingResource, powerFencingPowerOn, http.HandlerFunc(s.powerOnController)))
-	mux.Handle("GET /api/v1/power-controllers/{nodeId}/attempts", s.require(powerFencingResource, powerFencingRead, http.HandlerFunc(s.listFenceAttempts)))
-}
-
 func (s *Server) listPowerControllers(w http.ResponseWriter, r *http.Request) {
 	visible := s.resourceAuthorizer(r, powerFencingResource, powerFencingRead)
 	items := []powerControllerBody{}
@@ -579,7 +566,7 @@ func (s *Server) powerAction(w http.ResponseWriter, r *http.Request, action, gra
 	if action != domain.PowerActionRead {
 		s.store.PutFenceAttempt(attempt)
 	}
-	s.recordFenceAttempt(r, resource, attempt)
+	s.recordFenceAttempt(s.subjectFromRequest(r), r.Header.Get("X-KloudView-Scope"), r.RemoteAddr, resource, attempt)
 	status := http.StatusOK
 	if attempt.Outcome == domain.FenceRefused {
 		status = http.StatusConflict
@@ -603,13 +590,18 @@ func (s *Server) listFenceAttempts(w http.ResponseWriter, r *http.Request) {
 // recordFenceAttempt writes one attempt to the audit log. A bank is examined on
 // who cut which server's power, when, why, and what was taken as proof, so all
 // five are columns rather than a sentence.
-func (s *Server) recordFenceAttempt(r *http.Request, resource domain.Resource, attempt domain.FenceAttempt) {
+//
+// It takes who and from where rather than a request, because the fence that
+// matters most is the one a procedure carries out in the middle of a recovery,
+// and there is no request behind that one. A fence missing from the audit log
+// is the fence nobody can account for afterwards.
+func (s *Server) recordFenceAttempt(actor, scope, source string, resource domain.Resource, attempt domain.FenceAttempt) {
 	s.audit.AddAudit(domain.AuditEvent{
-		ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: time.Now().UTC(), Actor: s.subjectFromRequest(r),
+		ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: time.Now().UTC(), Actor: actor,
 		Action: domain.AuditPowerFencing, Target: "/api/v1/power-controllers/" + resource.ID, Result: auditResult(attempt.Outcome),
-		SourceIP: r.RemoteAddr,
+		SourceIP: source,
 		Metadata: map[string]string{
-			"scope": r.Header.Get("X-KloudView-Scope"), "nodeId": resource.ID,
+			"scope": scope, "nodeId": resource.ID,
 			"node": auditCut(resource.DisplayName(), ruleValueLimit), "powerAction": attempt.Action,
 			"outcome": attempt.Outcome, "runId": attempt.RunID,
 			"reason":   auditCut(attempt.Reason, ruleValueLimit),

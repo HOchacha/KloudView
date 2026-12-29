@@ -265,3 +265,46 @@ func TestNothingAFenceStepWritesIntoARunCarriesTheLogin(t *testing.T) {
 		}
 	}
 }
+
+// The fence an examiner asks about first is the one a procedure carried out in
+// the middle of a recovery, and it is the one nobody was watching a screen for.
+// It goes to the audit log like any other.
+func TestAFenceAProcedureCarriedOutIsAudited(t *testing.T) {
+	f := newServerStepFixture(t)
+	f.silent(2 * time.Minute)
+	run := f.start(f.procedure("high", stepFence), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+
+	_, raw := send(f.handler, asSubject(http.MethodGet, "/api/v1/audit-events?limit=200", "alice", "", ""))
+	if !strings.Contains(raw, domain.AuditPowerFencing) {
+		t.Fatalf("a fence a procedure carried out is not in the audit log: %s", raw)
+	}
+	for _, want := range []string{domain.FenceProven, "alice", run.ID} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("the audit record does not carry %q: %s", want, raw)
+		}
+	}
+}
+
+// A procedure whose last step is two people's word finishes when they give it.
+// Resting in waiting after the step is done reads, on a disaster day, as
+// nothing having happened.
+func TestAProcedureSettledByTwoPeopleFinishes(t *testing.T) {
+	f := newServerStepFixture(t)
+	run := f.start(f.procedure("high", stepAttested), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+	if after := f.read(run.ID); after.Status != domain.RunWaiting {
+		t.Fatalf("run = %s while nobody has looked", after.Status)
+	}
+	for _, who := range []string{"alice", "bob"} {
+		body := fmt.Sprintf(`{"nodeId":%q,"state":"off","method":"pdu","checked":"outlet 14 reads 0 W"}`, engineNode)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	f.server.advanceRun(context.Background(), run.ID)
+	after := f.read(run.ID)
+	if after.Status != domain.RunSucceeded {
+		t.Fatalf("run = %s after two people gave their word, want %s", after.Status, domain.RunSucceeded)
+	}
+}

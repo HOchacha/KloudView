@@ -96,6 +96,10 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 	step.Attempts++
 	attempt := s.powerAttempt(ctx, node, controller, domain.PowerActionOff, run.ID, run.RequestedBy, run.Reason)
 	s.store.PutFenceAttempt(attempt)
+	// Audited as the person who asked for the recovery, because they are who
+	// asked for this. A fence in the middle of a procedure is the one an
+	// examiner asks about first, and the one nobody is watching a screen for.
+	s.recordFenceAttempt(run.RequestedBy, "", "the procedure "+run.RunbookName, node, attempt)
 	step.Evidence = fenceWords(attempt)
 	if attempt.Outcome != domain.FenceProven {
 		step.Error = step.Evidence
@@ -125,7 +129,16 @@ func (s *Server) attestedStep(run *domain.RunbookRun, step *domain.RunbookRunSte
 		// Never ConditionTrue dressed up as a proven fence: the decision this
 		// writes to the record is the word "attested", and every later screen
 		// reads it from here.
-		return s.finishStep(run, step, now, domain.ConditionTrue, "attested by two people, which is not proven"), true
+		decision := "attested by two people, which is not proven"
+		if run.Status == domain.RunWaiting {
+			// The run has been resting on this step, and a run moves out of
+			// waiting before it can finish. Without this a procedure whose last
+			// step is two people's word succeeds and then sits in waiting for
+			// ever, which on a disaster day reads as nothing having happened.
+			events := s.moveRun(run, domain.RunEventConditionMet, now, step.Index, "", body.Words)
+			return append(events, s.finishStep(run, step, now, domain.ConditionTrue, decision)...), true
+		}
+		return s.finishStep(run, step, now, domain.ConditionTrue, decision), true
 	}
 	if step.DeadlineAt != nil && !now.Before(*step.DeadlineAt) {
 		step.Error = "nobody finished saying what they checked before this step ran out of time: " + body.Words

@@ -4204,6 +4204,344 @@
         ]
       }
     },
+    "/api/v1/power-controllers": {
+      "get": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "getApiV1PowerControllers",
+        "summary": "GET /api/v1/power-controllers",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}": {
+      "delete": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "deleteApiV1PowerControllersNodeId",
+        "summary": "DELETE /api/v1/power-controllers/{nodeId}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "get": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "getApiV1PowerControllersNodeId",
+        "summary": "GET /api/v1/power-controllers/{nodeId}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "putApiV1PowerControllersNodeId",
+        "summary": "PUT /api/v1/power-controllers/{nodeId}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/attempts": {
+      "get": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "getApiV1PowerControllersNodeIdAttempts",
+        "summary": "GET /api/v1/power-controllers/{nodeId}/attempts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/check": {
+      "post": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "postApiV1PowerControllersNodeIdCheck",
+        "summary": "POST /api/v1/power-controllers/{nodeId}/check",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/fence": {
+      "post": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "postApiV1PowerControllersNodeIdFence",
+        "summary": "POST /api/v1/power-controllers/{nodeId}/fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/power-on": {
+      "post": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "postApiV1PowerControllersNodeIdPowerOn",
+        "summary": "POST /api/v1/power-controllers/{nodeId}/power-on",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/protection": {
       "get": {
         "tags": [
@@ -4405,6 +4743,45 @@
           },
           "409": {
             "description": "service_in_other_group or protection_group_changed: another group holds a service this one names, or the group's services changed since they were read; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/declarers": {
+      "get": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "getApiV1ProtectionGroupsIdDeclarers",
+        "summary": "GET /api/v1/protection-groups/{id}/declarers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {
@@ -5577,6 +5954,92 @@
           },
           "503": {
             "description": "runs_unavailable: the server keeps no database"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runbook-runs/{id}/fence-attestations": {
+      "get": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "getApiV1RunbookRunsIdFenceAttestations",
+        "summary": "GET /api/v1/runbook-runs/{id}/fence-attestations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "postApiV1RunbookRunsIdFenceAttestations",
+        "summary": "POST /api/v1/runbook-runs/{id}/fence-attestations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {

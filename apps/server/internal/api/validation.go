@@ -91,6 +91,22 @@ func validateRole(role access.Role) error {
 		"confirm": true,
 		// Elevated grant that lets a subject approve its own terminal request.
 		"approve-self": true,
+		// Cutting a failed server's power, and switching it on again. Two
+		// grants, because a power cut is the one thing in this product that
+		// cannot be taken back, and a failback is a decision somebody makes on
+		// purpose rather than the other half of a fence.
+		"fence": true, "power-on": true,
+		// Putting your name to a server being off when its power could not be
+		// cut or cutting it proved nothing. It is a person's word on the
+		// record, so it is not something a read grant carries.
+		"attest": true,
+		// Changing who may declare a disaster, and anything a declaration would
+		// reach: a group's declarers, a node's management controller, a group's
+		// traffic settings, the credential references any of them name.
+		// Separate from editing the group, because somebody who may correct a
+		// group's description is not thereby somebody who may decide which
+		// server gets switched off.
+		"declare-authority": true,
 	}
 	seen := map[string]bool{}
 	for _, permission := range role.Permissions {

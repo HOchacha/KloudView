@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/access"
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -241,5 +242,26 @@ func TestCreatingAGroupWithDeclarersNeedsTheGrant(t *testing.T) {
 	// With no declarers it is an ordinary group, and an editor may create it.
 	if got := f.as("lee", http.MethodPost, "/api/v1/protection-groups", groupWithDeclarers(f, "")); got.Code != http.StatusCreated {
 		t.Fatalf("a group editor could not create a group with no declarers: %d %s", got.Code, got.Body.String())
+	}
+}
+
+// Every grant this product needs can be given through the API. A permission
+// the engine checks for and a role cannot hold is a control nobody can turn
+// on, which is worse than no control at all: the screens read as though
+// somebody is restricted when nothing is.
+func TestTheDisasterDayGrantsCanBeGivenThroughTheAPI(t *testing.T) {
+	f := authorityFixture(t)
+	for _, permission := range []string{
+		`{"resource":"power-fencing","action":"read"}`,
+		`{"resource":"power-fencing","action":"fence"}`,
+		`{"resource":"power-fencing","action":"power-on"}`,
+		`{"resource":"power-fencing","action":"attest"}`,
+		`{"resource":"protection-groups","action":"declare-authority"}`,
+	} {
+		body := fmt.Sprintf(`{"name":"Role %d","permissions":[%s]}`, time.Now().UnixNano(), permission)
+		got := f.call(http.MethodPost, "/api/v1/roles", body)
+		if got.Code != http.StatusCreated {
+			t.Errorf("%s cannot be granted: %d %s", permission, got.Code, got.Body.String())
+		}
 	}
 }

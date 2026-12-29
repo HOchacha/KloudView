@@ -67,13 +67,6 @@ type fenceAttestationBody struct {
 	Wanted int `json:"wanted"`
 }
 
-func (s *Server) registerFenceAttestationRoutes(mux *http.ServeMux) {
-	mux.Handle("POST /api/v1/runbook-runs/{id}/fence-attestations",
-		s.require(powerFencingResource, powerFencingAttest, http.HandlerFunc(s.addFenceAttestation)))
-	mux.Handle("GET /api/v1/runbook-runs/{id}/fence-attestations",
-		s.require(powerFencingResource, powerFencingRead, http.HandlerFunc(s.readFenceAttestations)))
-}
-
 func (s *Server) addFenceAttestation(w http.ResponseWriter, r *http.Request) {
 	if s.runsUnavailable(w) {
 		return

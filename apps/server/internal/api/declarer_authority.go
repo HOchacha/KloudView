@@ -62,11 +62,6 @@ type declarerListBody struct {
 	Authority string `json:"authority"`
 }
 
-func (s *Server) registerDeclarerAuthorityRoutes(mux *http.ServeMux) {
-	mux.Handle("GET /api/v1/protection-groups/{id}/declarers",
-		s.require(protectionGroupResource, "read", http.HandlerFunc(s.listGroupDeclarers)))
-}
-
 func (s *Server) listGroupDeclarers(w http.ResponseWriter, r *http.Request) {
 	group, ok := s.store.ProtectionGroup(r.PathValue("id"))
 	if !ok {
