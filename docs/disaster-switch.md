@@ -68,9 +68,11 @@ Do this before you move the traffic, so that customers are not sent to something
 
 Read `oldTtlSummary`. It says how long customers may still be sent to the old address. **`unknown` is the ordinary answer during that time.** It is not a failure and not a reason to send the switch again.
 
-- **Do not switch again after `unknown`.** The first one may have been applied, and the product does not always stop you.
-- **Wait until that time has passed. Then look**, with `POST .../traffic-switch/observe`. If you look sooner it can say `did-not-take-effect` about a switch that worked.
+- **Do not switch again after `unknown`.** The first one may have been applied. While the question is open the product refuses a second switch with `409`, and it refuses to delete the switch as well. Neither refusal is something to work around.
+- **`answerLost: true` means the request went out and nothing came back.** The DNS server or the load balancer may have carried it out. Nothing here can tell. Read the far end's own record, or wait and look.
+- **Then look**, with `POST .../traffic-switch/observe`. It knows how long customers may keep the old address and says so; while that time is still running it answers `unknown`, not `did-not-take-effect`.
 - **With a webhook, the whole answer is never `took-effect`.** Read each name under `dns.records`. For what the webhook moved, look at the load balancer.
+- **After an unplanned stop, look before you switch.** An attempt reaches disk with the next state snapshot, a few seconds later. A machine that lost power in between comes back with no record of it and will not refuse a second switch.
 
 ### 8. Tell the people waiting, and keep watch
 
@@ -94,10 +96,10 @@ The other two verdicts read the same way:
 
 | | Good | Bad | Not known |
 |---|---|---|---|
-| Traffic switch | `took-effect`: every name gave the new address at every resolver you named | `did-not-take-effect` | `unknown` |
+| Traffic switch | `took-effect`: every name gave the new address at every resolver you named | `did-not-take-effect`: every resolver answered, and with something else | `unknown`: a resolver did not answer, the old address may still be cached, or the request was sent and never answered |
 | Service check | `answered`: it answered as the check expects | `not-as-expected`: it answered with something else, or its host refused the connection | `unknown` |
 
-**Unknown never means "fine" and never means "down".** A timeout does not say a service is down. It says you were not told.
+**Unknown never means "fine" and never means "down".** A timeout does not say a service is down. It says you were not told. The same goes for a request that was sent: a timeout does not say it failed to arrive, so nothing is sent a second time on the strength of one.
 
 ## When a fence proves nothing
 
@@ -126,7 +128,7 @@ If your servers are built this way, plan for step 4 every time. Find out before 
 ## Before the day
 
 1. **Record a controller for each server** whose replacement you would start. Then run a check on it. The check is what proves the address, the certificate, the login and the match to the server.
-2. **Write the traffic switch** for each protection group, naming the resolvers your customers use.
+2. **Write the traffic switch** for each protection group, naming the resolvers your customers use. A webhook that carries a token needs an `https` URL: over plain http the token is readable by anybody on the path, so KloudView refuses to save it.
 3. **Write a service check** for the replacement, not only for the original.
 4. **Write a procedure** with an `approval` step before its `power.fence` step. Without one, whoever may start the procedure can cut the power alone. There is [an example to copy](api.md#server-steps). Give its `fence.attested` step enough time to walk to the rack.
 5. **Give out the grants.** Two people need `power-fencing:attest`. Decide who holds `power-fencing:fence` and `protection-groups:switch-traffic`. All of these are separate from editing a group.

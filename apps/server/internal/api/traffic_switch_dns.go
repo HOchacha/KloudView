@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/miekg/dns"
@@ -99,6 +100,38 @@ type dnsLookupAnswer struct {
 // dnsTimeout is how long one exchange is given when a plan names none. A DNS
 // server answers in milliseconds or it is not going to.
 const dnsTimeout = 5 * time.Second
+
+// lostAnswerError is a failure that leaves nobody able to say whether the
+// message arrived. It is its own type because the two readings of "it failed"
+// call for two different actions. A connection that was refused means nothing
+// arrived, and that switch can be written off. An answer that never came back
+// means the server may have carried the update out, and the only honest next
+// step is to look from outside rather than to send it again.
+type lostAnswerError struct{ err error }
+
+func (e lostAnswerError) Error() string { return e.err.Error() }
+func (e lostAnswerError) Unwrap() error { return e.err }
+
+// trafficAnswerLost reports whether this failure left the far end holding a
+// request nobody can account for.
+func trafficAnswerLost(err error) bool {
+	var lost lostAnswerError
+	return errors.As(err, &lost)
+}
+
+// neverArrived reports whether this failure proves the message reached nobody:
+// the host did not resolve, nothing was listening, or there was no way to the
+// network it is on. Everything else that goes wrong is a message that may have
+// arrived, and is read as one.
+func neverArrived(err error) bool {
+	var resolution *net.DNSError
+	if errors.As(err, &resolution) {
+		return true
+	}
+	return errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.EHOSTUNREACH) ||
+		errors.Is(err, syscall.ENETUNREACH)
+}
 
 // miekgExchange is dnsExchange over github.com/miekg/dns, dialling only
 // addresses the outbound guard allowed.
@@ -312,22 +345,32 @@ func questionName(answer *dns.Msg) string {
 	return strings.TrimSuffix(answer.Question[0].Name, ".")
 }
 
-// dnsError is a library error with nothing of the key in it. miekg reports a
-// bad signature as its own sentinel values, which carry no secret, but an
-// error from a future version is not something to take on trust when the thing
-// it might carry is the key that can move a bank's traffic.
+// dnsError is a library error with nothing of the key in it, and with whether
+// the message may have arrived read off it. miekg reports a bad signature as
+// its own sentinel values, which carry no secret, but an error from a future
+// version is not something to take on trust when the thing it might carry is
+// the key that can move a bank's traffic.
+//
+// An unverifiable answer is a lost answer and not a refusal. The server sent
+// something, this server will not believe it, and a server whose signature
+// cannot be checked may have applied the update all the same.
 func dnsError(err error, key tsigKey) error {
 	switch {
 	case errors.Is(err, dns.ErrSig):
-		return errors.New("the answer's TSIG signature is not the one this key produces, so the answer did not come from the server this key is shared with")
+		return lostAnswerError{errors.New("the answer's TSIG signature is not the one this key produces, so the answer did not come from the server this key is shared with")}
 	case errors.Is(err, dns.ErrTime):
-		return errors.New("the answer was signed with a time too far from this server's, so one of the two clocks is wrong")
+		return lostAnswerError{errors.New("the answer was signed with a time too far from this server's, so one of the two clocks is wrong")}
 	case errors.Is(err, dns.ErrSecret), errors.Is(err, dns.ErrKeyAlg):
+		// Signing happens before the message goes on the wire, so a key that
+		// cannot sign is a message that was never sent.
 		return errors.New("the TSIG key this switch names cannot sign: check its algorithm")
 	}
-	text := err.Error()
-	if key.Secret != "" && strings.Contains(text, key.Secret) {
-		return errors.New("the DNS server could not be reached")
+	arrived := !neverArrived(err)
+	if key.Secret != "" && strings.Contains(err.Error(), key.Secret) {
+		err = errors.New("the DNS server could not be reached")
+	}
+	if arrived {
+		return lostAnswerError{err}
 	}
 	return err
 }

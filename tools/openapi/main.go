@@ -237,16 +237,17 @@ var documentedResponses = map[string]map[string]any{
 		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
 	},
 	"put /api/v1/protection-groups/{id}/traffic-switch": {
-		"400": map[string]any{"description": "fields_required, invalid_request, invalid_note, invalid_timeout, invalid_webhook, invalid_body_template, invalid_zone, invalid_record, invalid_resolver, invalid_tsig or invalid_address: neither a webhook nor a DNS update, a record outside its zone, no TSIG key or one that cannot be read, no resolver to check from, or an address the outbound rules refuse"},
+		"400": map[string]any{"description": "fields_required, invalid_request, invalid_note, invalid_timeout, invalid_webhook, invalid_body_template, invalid_zone, invalid_record, invalid_resolver, invalid_tsig or invalid_address: neither a webhook nor a DNS update, a record outside its zone, no TSIG key or one that cannot be read, no resolver to check from, a header credential on a plain http URL, or an address the outbound rules refuse"},
 		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such protection group"},
 	},
 	"delete /api/v1/protection-groups/{id}/traffic-switch": {
 		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
+		"409": map[string]any{"description": "traffic_switch_in_flight: an attempt is still open, and it is the only record that an update may be in flight; settle it with observe, then remove the switch"},
 	},
 	"post /api/v1/protection-groups/{id}/traffic-switch/switch": {
-		"400": map[string]any{"description": "traffic_switch_refused: a credential could not be read, and nothing was sent"},
+		"400": map[string]any{"description": "traffic_switch_refused: a credential could not be read, or it would travel over plain http, and nothing was sent"},
 		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
 		"409": map[string]any{"description": "traffic_switch_in_flight: an earlier attempt is still open; settle it with observe rather than by sending the update again"},

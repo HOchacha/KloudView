@@ -18,6 +18,15 @@ import (
 // sending an update and hearing the answer leaves an open attempt behind, and
 // an open attempt is what tells the next look to settle the question by
 // resolving the name rather than by sending the update a second time.
+//
+// Written here is not written to disk. This map rides the state snapshot like
+// everything else in it, so an attempt is durable from the next snapshot a few
+// seconds later and not from the moment it is opened. A process that is
+// restarted, or a request that is cut off, finds its open attempt; a machine
+// that loses power inside that window does not. Buying those few seconds would
+// mean a synchronous write in front of every switch, on the day the disk may be
+// the thing that failed, so what the window costs is written down instead --
+// here, in traffic_switch_run.go, and in the operator guide.
 
 // trafficAttemptsKept is how many attempts one group keeps. A switch happens
 // on a disaster day and a rehearsal, so a handful is a long history; the cap
@@ -46,6 +55,11 @@ func (s *Memory) TrafficSwitch(groupID string) (domain.TrafficSwitch, bool) {
 // DeleteTrafficSwitch removes a group's switch and every attempt recorded
 // against it. It reports whether there was one, so a delete can answer "there
 // was nothing here" rather than pretending it removed something.
+//
+// An open attempt goes with the rest, which is why the API refuses the deletion
+// while there is one: see deleteTrafficSwitch. Removing a group removes its
+// switch by this same path, because a group that is gone has no traffic left to
+// move.
 func (s *Memory) DeleteTrafficSwitch(groupID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
