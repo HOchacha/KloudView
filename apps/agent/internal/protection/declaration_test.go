@@ -187,6 +187,24 @@ func TestAMySQLServerThatLeavesOutAPortGetsTheDefault(t *testing.T) {
 	}
 }
 
+// One tool value covers Percona XtraBackup and mariabackup, because the two
+// write the same metadata and an operator who had to choose between them
+// could choose wrong. Which tool actually wrote a copy is read from the copy.
+func TestAnXtraBackupSourceIsDeclaredAsOneDirectoryAndNothingElse(t *testing.T) {
+	declared := loadRootOwned(t, writeDeclaration(t, `{
+	  "version": 1,
+	  "backups": [{"name": "card-switch", "tool": "xtrabackup", "directory": "/var/backups/mysql"}]
+	}`))
+
+	if declared.State != "read" {
+		t.Fatalf("state %q reason %q, want read", declared.State, declared.Reason)
+	}
+	want := protection.DeclaredBackup{Name: "card-switch", Tool: "xtrabackup", Directory: "/var/backups/mysql"}
+	if len(declared.Backups) != 1 || declared.Backups[0] != want {
+		t.Errorf("declared %+v, want %+v and nothing else set", declared.Backups, want)
+	}
+}
+
 // The two engines share one cap because they share one round. A round reads
 // its sources one after another, and the staleness limit whatever judges this
 // evidence applies is derived from how many sources a round can hold, so a
@@ -402,6 +420,25 @@ func TestAMalformedDeclarationRefusesTheWholeDocument(t *testing.T) {
 		{"a field that belongs to another tool", `{"version": 1, "backups": [{"name": "tape", "tool": "pgbackrest", "stanza": "corebank", "passwordFile": "/etc/` + token + `"}]}`},
 		{"a tool without the fields it needs", `{"version": 1, "backups": [{"name": "share", "tool": "restic", "repositoryFile": "/etc/` + token + `"}]}`},
 		{"a result file without a path", `{"version": 1, "backups": [{"name": "tape", "tool": "result-file"}]}`},
+		{"an xtrabackup source without a directory", `{"version": 1, "backups": [{"name": "` + token + `", "tool": "xtrabackup"}]}`},
+		{"an xtrabackup directory that is relative", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "var/backups/` + token + `"}]}`},
+		{"an xtrabackup directory that is unclean", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/../backups/` + token + `"}]}`},
+		{"an xtrabackup directory that is a flag", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "--target-dir=/var/backups/` + token + `"}]}`},
+		{"an xtrabackup source given pgBackRest's stanza", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "stanza": "` + token + `"}]}`},
+		{"an xtrabackup source given a result file's path", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "path": "/var/lib/` + token + `.json"}]}`},
+		{"an xtrabackup source given a result file's window", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "maxAgeSeconds": 93600}]}`},
+		{"an xtrabackup source given restic's files", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "repositoryFile": "/etc/` + token + `", "passwordFile": "/etc/p"}]}`},
+		{"a result file given an xtrabackup directory", `{"version": 1, "backups": [{"name": "tape", "tool": "result-file", "path": "/var/lib/x.json", "directory": "/var/backups/` + token + `"}]}`},
+		{"a pgbackrest stanza given an xtrabackup directory", `{"version": 1, "backups": [{"name": "core", "tool": "pgbackrest", "stanza": "corebank", "directory": "/var/backups/` + token + `"}]}`},
+		// Nothing xtrabackup needs is a credential, so neither spelling of one
+		// is a field this format has. The refusal is the decoder's
+		// unknown-field rule, as it is for a MySQL server above.
+		{"an xtrabackup source carrying a password", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "password": "` + token + `"}]}`},
+		{"an xtrabackup source carrying a password file", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "xtrabackupPasswordFile": "/etc/` + token + `"}]}`},
+		// There is no command and no argument in this format. A declaration
+		// that names one is a document whose writer believed the agent would
+		// run what they wrote.
+		{"an xtrabackup source carrying a command", `{"version": 1, "backups": [{"name": "switch", "tool": "xtrabackup", "directory": "/var/backups/mysql", "prepareCommand": "xtrabackup --prepare ` + token + `"}]}`},
 		{"a port above the range", `{"version": 1, "postgres": [{"name": "core", "host": "192.0.2.17", "port": 65536, "database": "` + token + `", "user": "kv"}]}`},
 		{"a port below the range", `{"version": 1, "postgres": [{"name": "core", "host": "192.0.2.17", "port": -1, "database": "` + token + `", "user": "kv"}]}`},
 		{"a database with neither a socket nor a host", `{"version": 1, "postgres": [{"name": "core", "database": "` + token + `", "user": "kv"}]}`},

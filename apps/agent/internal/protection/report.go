@@ -591,13 +591,17 @@ type Backup struct {
 	CopiesTruncated bool `json:"copiesTruncated,omitempty"`
 }
 
-// BackupTools are every value Backup.Tool takes.
-var BackupTools = []string{"pgbackrest", "restic", "result-file"}
+// BackupTools are every value Backup.Tool takes. One value covers Percona
+// XtraBackup and mariabackup: the two write the same metadata under two
+// spellings of the same file names, so which of them took a copy is read
+// from the copy rather than declared, and an operator cannot get it wrong.
+var BackupTools = []string{"pgbackrest", "restic", "result-file", "xtrabackup"}
 
 const (
 	ToolPgBackRest = "pgbackrest"
 	ToolRestic     = "restic"
 	ToolResultFile = "result-file"
+	ToolXtraBackup = "xtrabackup"
 )
 
 // Copy is one backup copy. Every time is as the tool recorded it, and a
@@ -622,6 +626,76 @@ type Copy struct {
 	// file says. Nil means nothing said, which is not the same as no.
 	Deletable    *bool         `json:"deletable,omitempty"`
 	Verification *Verification `json:"verification,omitempty"`
+	// XtraBackup is what an XtraBackup or mariabackup copy's own metadata
+	// says, and is set by no other tool.
+	XtraBackup *XtraBackupCopy `json:"xtrabackup,omitempty"`
+}
+
+// XtraBackupCopy is a physical copy of a MySQL or MariaDB data directory, as
+// the copy's own xtrabackup_checkpoints and xtrabackup_info describe it.
+// mariabackup writes the same two documents and sets the same fields here.
+//
+// The distinction this exists for is Prepared. A copy that has been taken
+// and not prepared is a complete directory of data files that InnoDB will
+// refuse to open, because the redo log written during the copy has not been
+// applied to it yet. On disk it is the same size, the same shape and the
+// same files as a copy that would start, so nothing but this says which it
+// is, and a node holding nothing but unprepared copies has no recovery its
+// operator could perform today.
+type XtraBackupCopy struct {
+	// Prepared says the redo log has been applied, from backup_type:
+	// full-prepared and log-applied say it has, full-backuped and
+	// incremental say it has not. It is what the tool recorded and nothing
+	// more: a prepared copy still has to be whole, decompressed, decrypted
+	// and complete to restore, so this being true is necessary and is not
+	// sufficient. Nil on a backup_type from a release this agent was not
+	// written against, never false, because reading an unknown word as
+	// prepared would report a copy as better than it is.
+	Prepared *bool `json:"prepared,omitempty"`
+	// FromLSN and ToLSN are the log sequence numbers this copy spans. They
+	// are how a chain is checked: an incremental's FromLSN is its base's
+	// ToLSN, so a chain with a copy missing from the middle is a chain no
+	// copy ends where the next one begins. LastLSN is where the log had
+	// reached when the copy finished, and FlushedLSN where it had reached
+	// when the copy began. Nil where the metadata gave no such figure,
+	// never 0, which is a real LSN: it is what a full backup starts from.
+	FromLSN    *int64 `json:"fromLsn,omitempty"`
+	ToLSN      *int64 `json:"toLsn,omitempty"`
+	LastLSN    *int64 `json:"lastLsn,omitempty"`
+	FlushedLSN *int64 `json:"flushedLsn,omitempty"`
+	// BinlogFile, BinlogPosition and BinlogGTIDSet are where in the binary
+	// log this copy ends, which is what makes a point between copies
+	// reachable: a recovery replays the log from here. They are coordinates
+	// and not secrets, and they are the only part of the line the tool wrote
+	// them on that is reported.
+	BinlogFile     string `json:"binlogFile,omitempty"`
+	BinlogPosition *int64 `json:"binlogPosition,omitempty"`
+	BinlogGTIDSet  string `json:"binlogGtidSet,omitempty"`
+	// Compressed, Encrypted and Partial each say the copy cannot be restored
+	// as it stands even when Prepared is true. A compressed or encrypted
+	// copy has to be turned back into data files first, and a partial one
+	// holds some of the server's databases and the metadata does not say
+	// which. Nil where the metadata said nothing, which is not the same as
+	// no.
+	Compressed *bool `json:"compressed,omitempty"`
+	Encrypted  *bool `json:"encrypted,omitempty"`
+	Partial    *bool `json:"partial,omitempty"`
+	// Format is file or xbstream. An xbstream copy is one archive and not a
+	// directory of data files, so it has to be extracted before it can be
+	// prepared at all.
+	Format string `json:"format,omitempty"`
+	// ToolName is xtrabackup or mariabackup, as the copy records it. A copy
+	// mariabackup took is prepared with mariabackup, and the two tools are
+	// not interchangeable, so this decides which command an operator runs.
+	ToolName string `json:"toolName,omitempty"`
+	// ServerVersion is the server the copy was taken from. A copy does not
+	// restore onto an older server, and a MariaDB copy does not restore onto
+	// MySQL at all.
+	ServerVersion string `json:"serverVersion,omitempty"`
+	// UUID is the tool's own identifier for this copy, which survives the
+	// directory being renamed or moved. Copy.ID is the directory, because
+	// that is what an operator restores from.
+	UUID string `json:"uuid,omitempty"`
 }
 
 // Covers is what a copy would restore.
@@ -700,6 +774,18 @@ const (
 	// MaxResultFileBytes is the most of a result file the agent reads. The
 	// format is a few dozen fields.
 	MaxResultFileBytes = 256 << 10
+	// MaxBackupMetadataBytes is the most of one backup's own metadata file
+	// the agent reads. A real xtrabackup_checkpoints is five lines and an
+	// xtrabackup_info twenty, so anything near this is not one of them and is
+	// reported as too-large rather than read in part.
+	MaxBackupMetadataBytes = 64 << 10
+	// MaxBackupDirectories is how many entries the agent reads from a backup
+	// directory before calling it too-large. Which copies are the newest is
+	// only knowable from the metadata inside them, so a directory this agent
+	// cannot read through is refused rather than answered from the first
+	// MaxCopies names it happened to see. The bound is a decade of daily
+	// copies, well past any retention a site keeps on one disk.
+	MaxBackupDirectories = 4096
 	// MaxReportBytes is the most the agent sends and the server takes.
 	MaxReportBytes = 512 << 10
 )

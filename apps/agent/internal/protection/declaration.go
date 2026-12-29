@@ -83,6 +83,11 @@ const maxPathChars = 4096
 //	      "passwordFile": "/etc/kloudview/restic-password"
 //	    },
 //	    {
+//	      "name": "card-switch",
+//	      "tool": "xtrabackup",
+//	      "directory": "/var/backups/mysql"
+//	    },
+//	    {
 //	      "name": "tape-nightly",
 //	      "tool": "result-file",
 //	      "path": "/var/lib/kloudview/backup-result/tape-nightly.json",
@@ -164,6 +169,12 @@ type DeclaredBackup struct {
 	PasswordFile   string `json:"passwordFile"`   // restic, absolute
 	Path           string `json:"path"`           // result-file, absolute
 	MaxAgeSeconds  int64  `json:"maxAgeSeconds"`  // result-file, default 26h
+	// Directory is where XtraBackup or mariabackup leaves its copies, one
+	// subdirectory each, absolute. It is the whole of what this tool is told:
+	// there is no command to prepare a copy, no server to ask about it and no
+	// credential, because the metadata the tool already wrote beside each
+	// copy is the evidence and reading a file needs none of those.
+	Directory string `json:"directory"` // xtrabackup, absolute
 }
 
 // declarationFile is the document itself. Version is required: a file
@@ -489,7 +500,7 @@ func checkBackup(declared *DeclaredBackup) error {
 	if err := checkName(declared.Name); err != nil {
 		return err
 	}
-	for _, value := range []string{declared.Stanza, declared.ConfigPath, declared.RepositoryFile, declared.PasswordFile, declared.Path} {
+	for _, value := range []string{declared.Stanza, declared.ConfigPath, declared.RepositoryFile, declared.PasswordFile, declared.Path, declared.Directory} {
 		if err := checkNotAFlag(value); err != nil {
 			return err
 		}
@@ -500,7 +511,7 @@ func checkBackup(declared *DeclaredBackup) error {
 	// declaring.
 	switch declared.Tool {
 	case ToolPgBackRest:
-		if declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 {
+		if declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 || declared.Directory != "" {
 			return errors.New("the declaration gives a backup a field that belongs to another tool")
 		}
 		if declared.Stanza != "" && !declaredName.MatchString(declared.Stanza) {
@@ -510,7 +521,7 @@ func checkBackup(declared *DeclaredBackup) error {
 			return checkAbsolute(declared.ConfigPath)
 		}
 	case ToolRestic:
-		if declared.Stanza != "" || declared.ConfigPath != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 {
+		if declared.Stanza != "" || declared.ConfigPath != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 || declared.Directory != "" {
 			return errors.New("the declaration gives a backup a field that belongs to another tool")
 		}
 		if declared.RepositoryFile == "" || declared.PasswordFile == "" {
@@ -521,7 +532,7 @@ func checkBackup(declared *DeclaredBackup) error {
 		}
 		return checkAbsolute(declared.PasswordFile)
 	case ToolResultFile:
-		if declared.Stanza != "" || declared.ConfigPath != "" || declared.RepositoryFile != "" || declared.PasswordFile != "" {
+		if declared.Stanza != "" || declared.ConfigPath != "" || declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Directory != "" {
 			return errors.New("the declaration gives a backup a field that belongs to another tool")
 		}
 		if declared.Path == "" {
@@ -531,6 +542,14 @@ func checkBackup(declared *DeclaredBackup) error {
 			declared.MaxAgeSeconds = DefaultResultFileMaxAge
 		}
 		return checkAbsolute(declared.Path)
+	case ToolXtraBackup:
+		if declared.Stanza != "" || declared.ConfigPath != "" || declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 {
+			return errors.New("the declaration gives a backup a field that belongs to another tool")
+		}
+		if declared.Directory == "" {
+			return errors.New("the declaration gives an xtrabackup backup without a directory")
+		}
+		return checkAbsolute(declared.Directory)
 	default:
 		return errors.New("the declaration names a backup tool this agent does not read")
 	}
