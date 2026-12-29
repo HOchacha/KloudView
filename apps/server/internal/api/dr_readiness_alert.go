@@ -90,14 +90,28 @@ func (s *Server) readinessAlert(group domain.ProtectionGroup, members []domain.P
 		alert.SilencedAt = open.SilencedAt
 	}
 	stored := s.store.PutAlert(alert)
-	// Worse is firing, better while still not recoverable is a resolution of
-	// the severity it had: a group that is no longer unrecoverable has not
-	// recovered, so the alert stays open with the better severity.
-	event := "firing"
-	if saved.Before != "" && saved.Before.Rank() < verdict.Rank() {
-		event = "resolved"
-	}
-	s.deliverReadinessAlert(stored, event, members)
+	// Every change this far delivers as "firing", improvements included, and
+	// only resolveReadinessAlert sends "resolved".
+	//
+	// Improvements were "resolved" at first, on the reasoning that the alert
+	// stays open with the better severity and the word only marks the
+	// direction. A live run showed what an operator actually receives from
+	// that: a group whose verdict moved not-recoverable -> unknown delivered
+	// the title "[CRITICAL] DR readiness: Core banking resolved" above the
+	// sentence "whether it can be recovered cannot be told". The notification
+	// layer renders the event into the title on every channel, so the one word
+	// an operator skims said the opposite of the paragraph under it. That is
+	// the same failure as a false "ready", reached through the alert rather
+	// than the page, and worse than one on the page: a title is read in
+	// passing, a page has to be opened.
+	//
+	// So the word is kept for the only thing it can truthfully mean here, a
+	// group that reached ready -- which this phase's fencing rule makes
+	// unreachable, and that is the honest answer rather than a gap. Getting
+	// better still notifies: same alert, new severity, new summary. "Alert
+	// when it recovers" is honoured by telling the operator the verdict moved,
+	// not by telling them it is over.
+	s.deliverReadinessAlert(stored, "firing", members)
 }
 
 // closeReadinessAlert resolves a group's alert because the group is gone. It

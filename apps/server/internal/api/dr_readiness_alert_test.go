@@ -103,7 +103,7 @@ func aSave(groupID string, before, now domain.ReadinessVerdict) store.ReadinessS
 // A group that gets better is news too, and the alert stays open while the
 // group is still short of ready: a group that is no longer unrecoverable has
 // not recovered.
-func TestAGroupGettingBetterIsToldAsARecoveryAndStaysOpenUntilItIsReady(t *testing.T) {
+func TestAGroupGettingBetterIsToldSoWithoutBeingCalledResolved(t *testing.T) {
 	f := newWebhookFixture(t)
 	created := f.create(f.coreGroup())
 	group, _ := f.memory.ProtectionGroup(created.ID)
@@ -128,9 +128,17 @@ func TestAGroupGettingBetterIsToldAsARecoveryAndStaysOpenUntilItIsReady(t *testi
 	if !better.StartedAt.Equal(started.StartedAt) {
 		t.Fatalf("the alert restarted its clock at %s, want %s: it is the same trouble carrying on", better.StartedAt, started.StartedAt)
 	}
+	// Getting better notifies, and does not say "resolved". The notification
+	// layer puts that word in the title on every channel, so a group that is
+	// merely less bad than it was would be announced as finished: an operator
+	// skimming titles would read "resolved" over a group whose recoverability
+	// still cannot be told. Only reaching ready earns the word.
 	recovery := f.delivered(500 * time.Millisecond)
-	if len(recovery) != 1 || !strings.Contains(recovery[0], "resolved") {
-		t.Fatalf("getting better delivered %v, want one resolved notification", recovery)
+	if len(recovery) != 1 || !strings.Contains(recovery[0], "firing") {
+		t.Fatalf("getting better delivered %v, want one firing notification carrying the better severity", recovery)
+	}
+	if strings.Contains(recovery[0], "resolved") {
+		t.Fatalf("a group that is better but still not recoverable was announced as resolved: %s", recovery[0])
 	}
 
 	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNeedsWork, domain.ReadinessReady), now.Add(2*time.Minute))

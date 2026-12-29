@@ -58,6 +58,14 @@ The reason is this product's own rule and is stated as one: a recovery nobody ha
 
 Each group's next step for this rule names the drill its own criteria profile asks for, where its profile asks for one: 제23조제10항 or 제24조제1항 for a finance group, 제20조 for a general one.
 
+### What the fence means for alerts
+
+A group's alert is raised when its verdict first becomes anything but `ready`, and a notification is sent on **every later change of that verdict, improvements included** — the same alert, carrying the new severity and a summary that names the new verdict. Nothing is sent while the verdict stays where it is, however much the findings underneath it move.
+
+**An improvement is not announced as a resolution.** The notification layer renders a resolved event into the title of every channel, so a group that merely became less bad than it was would arrive as `[CRITICAL] DR readiness: Core banking resolved` above a sentence saying its recoverability cannot be told. That is a false "ready" reached through the alert instead of the page, and it is worse than one on the page, because a title is read in passing and a page has to be opened. So `resolved` is kept for a group reaching `ready` — which the fence makes unreachable in this phase, and that is the honest consequence of the fence rather than a gap in the alerting. An operator learns a group got better by being told its verdict moved, not by being told the trouble is over.
+
+An alert is also closed, silently and with no notification, when the group itself is deleted: a group that no longer exists is not news of a recovery that now works.
+
 ## The rule table
 
 One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
