@@ -3198,6 +3198,15 @@ func (e *readinessEval) addForEvent(event RecoveryEvent, code, subject, reason s
 	if !found {
 		return
 	}
+	// A rule fires on the events its row names and no others, whichever way it
+	// is written. Several rules are about one event in a group of three and
+	// reach this function from a loop over all three, so the row is the guard
+	// rather than the caller: add() honours it already, and a rule that said
+	// one thing in the table and another on a screen would make the table a
+	// decoration. A domain test holds every emitted finding to this.
+	if len(rule.Events) > 0 && !slices.Contains(rule.Events, event) {
+		return
+	}
 	key := string(event) + "\x1f" + code + "\x1f" + subject
 	if e.written[key] {
 		return

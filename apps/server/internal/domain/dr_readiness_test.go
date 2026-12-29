@@ -1991,6 +1991,12 @@ func TestReadinessEveryCodeAFindingCarriesResolvesInTheRules(t *testing.T) {
 				t.Fatalf("%s: finding %q is %s/%s and its rule is %s/%s",
 					in.name, finding.Code, finding.Item, finding.Verdict, rule.Item, rule.Verdict)
 			}
+			// The rule table's own event column, held to on every screen: a
+			// rule about losing the server must not appear under a deletion.
+			if len(rule.Events) > 0 && !slices.Contains(rule.Events, finding.Event) {
+				t.Fatalf("%s: finding %q is under %s and its rule fires on %v",
+					in.name, finding.Code, finding.Event, rule.Events)
+			}
 			if finding.Reason == "" || finding.NextStep == "" {
 				t.Fatalf("%s: finding %q has no reason or no next step", in.name, finding.Code)
 			}
