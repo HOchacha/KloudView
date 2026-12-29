@@ -24,6 +24,9 @@ type fakeSystemd struct {
 	shadowed map[string]bool
 	// keepsProcesses names a unit whose control group never empties.
 	keepsProcesses map[string]bool
+	// before is called with each verb before the fake carries it out, so a
+	// test can see when the host was first touched.
+	before func(verb string)
 }
 
 func newFakeSystemd() *fakeSystemd {
@@ -55,6 +58,9 @@ func (f *fakeSystemd) run(_ context.Context, _ string, args ...string) (string, 
 	f.calls = append(f.calls, strings.Join(args, " "))
 	verb := args[0]
 	unit := args[len(args)-1]
+	if f.before != nil {
+		f.before(verb)
+	}
 	if err := f.fail[verb+" "+unit]; err != nil {
 		return "", err
 	}

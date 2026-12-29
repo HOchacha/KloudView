@@ -55,25 +55,19 @@ func (s *fenceStore) path(unit string) string {
 }
 
 // put writes a record before the fence acts, so a kill in the middle leaves
-// something an unfence can read. Written to a temporary name and renamed, so
-// a crash leaves either the whole record or none of it.
+// something an unfence can read. Written to a temporary name, synced, renamed,
+// and the directory synced after the rename: a fence is often followed within
+// seconds by the power being cut, and a record that reached no further than
+// the page cache is a unit masked with nothing to say who masked it.
 func (s *fenceStore) put(record FenceRecord) error {
-	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+	if err := makeDirDurably(s.dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	temp := s.path(record.Unit) + ".tmp"
-	if err := os.WriteFile(temp, append(raw, '\n'), 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(temp, s.path(record.Unit)); err != nil {
-		_ = os.Remove(temp)
-		return err
-	}
-	return nil
+	return writeDurably(s.path(record.Unit), append(raw, '\n'), 0o600)
 }
 
 // get is what a fence of this unit recorded, and false when there is none.

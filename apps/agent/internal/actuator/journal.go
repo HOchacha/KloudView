@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -79,8 +80,14 @@ func (j *journal) write(request Request, phase string, answer Response, digest s
 	}
 	// Synced, because the one line that matters most is the one written just
 	// before a host was changed and just before it lost power.
-	if err := file.Sync(); err != nil {
+	if err := syncFile(file); err != nil {
 		return fmt.Errorf("%s could not be synced: %w", j.path, err)
+	}
+	// And the directory with it. O_CREATE on the first line of a host's life
+	// makes a directory entry, and an unsynced directory entry is a journal
+	// that a power cut takes away whole, line and file together.
+	if err := syncDirectory(filepath.Dir(j.path)); err != nil {
+		return fmt.Errorf("%s could not be synced: %w", filepath.Dir(j.path), err)
 	}
 	return nil
 }
