@@ -3421,6 +3421,79 @@ function teamsPage() {
   );
 }
 
+// A site is where nodes physically are. Recovery is where a service comes
+// back up when its primary site cannot run it, so the pair is the whole
+// vocabulary this phase needs.
+const SITE_ROLES = [
+  ["primary", "Primary"],
+  ["recovery", "Recovery"],
+];
+const SITE_ROLE_LABELS = { primary: "Primary", recovery: "Recovery" };
+const SITE_ROLE_TONES = { primary: "ok", recovery: "warn" };
+
+// Only a machine can belong to a site; a VM or a container is wherever the
+// node that runs it is.
+const siteNodes = () =>
+  (state.liveResources || []).filter((x) => ["node", "hypervisor"].includes(x.type));
+
+function siteFields(site = {}) {
+  const assigned = new Set(site.nodeIds || []);
+  const role = site.role || "primary";
+  return (
+    `<div class="form-row"><label>NAME</label><input id="site-name" value="${escapeHTML(site.name || "")}" placeholder="Seoul DC-1"></div>` +
+    `<div class="form-row"><label>ROLE</label><select id="site-role">${SITE_ROLES.map(([value, label]) => `<option value="${value}" ${role === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>DESCRIPTION</label><input id="site-desc" value="${escapeHTML(site.description || "")}" placeholder="Primary rack room"></div>` +
+    `<div class="form-row"><label>NODES</label><select id="site-nodes" multiple size="8">${siteNodes()
+      .map(
+        (x) =>
+          `<option value="${escapeHTML(x.id)}" ${assigned.has(x.id) ? "selected" : ""}>${escapeHTML(x.name || x.id)}</option>`,
+      )
+      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div></div>`
+  );
+}
+
+function sitePayload() {
+  return {
+    name: $("#site-name").value,
+    role: $("#site-role").value,
+    description: $("#site-desc").value,
+    nodeIds: [...$("#site-nodes").selectedOptions].map((o) => o.value),
+  };
+}
+
+function sitesPage() {
+  const data = state.liveSites || [];
+  const nodeName = new Map(siteNodes().map((x) => [x.id, x.name || x.id]));
+  const table = sortedTable("sites", data, [
+    { key: "name", label: "Site", value: (s) => s.name },
+    { key: "role", label: "Role", value: (s) => s.role },
+    { key: "description", label: "Description", value: (s) => s.description || "" },
+    { key: "nodes", label: "Nodes", num: true, value: (s) => (s.nodeIds || []).length },
+    { key: "updated", label: "Updated", value: (s) => instant(s.updatedAt) },
+    { key: "actions", label: "Actions" },
+  ]);
+  return (
+    pageHead(
+      "Sites",
+      "Group nodes by where they are, and say which site recovers for which",
+      `<button class="btn btn-primary" data-action="create-site">+ Add site</button>`,
+    ) +
+    card(
+      "Sites",
+      `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
+        data.length
+          ? table.rows
+              .map(
+                (s) =>
+                  `<tr><td><div class="resource"><span class="resource-icon">ST</span>${escapeHTML(s.name)}</div></td><td class="${SITE_ROLE_TONES[s.role] || "unknown"}"><i class="dot"></i><span>${SITE_ROLE_LABELS[s.role] || escapeHTML(s.role)}</span></td><td class="muted" data-i18n-skip>${escapeHTML(s.description || "—")}</td><td>${(s.nodeIds || []).length ? `<span data-i18n-skip>${(s.nodeIds || []).map((id) => escapeHTML(nodeName.get(id) || id)).join(", ")}</span>` : '<span class="muted">—</span>'}</td><td class="mono muted">${formatWhen(s.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-site" data-site-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-site" data-target-name="${escapeHTML(s.name || "")}" data-site-id="${escapeHTML(s.id)}">Delete</button></td></tr>`,
+              )
+              .join("")
+          : '<tr><td colspan="6"><div class="empty">No sites</div></td></tr>'
+      }</tbody></table></div>`,
+    )
+  );
+}
+
 // Fallback for an unrecognized route; every real page routes to its own view.
 function generic() {
   return (
@@ -3546,6 +3619,7 @@ function pageSortTable() {
     "alert-rules": "alertRules",
     "judgement-sheets": "judgementSheets",
     jobs: "operations",
+    sites: "sites",
   };
   return tables[state.page] || "";
 }
@@ -3766,7 +3840,9 @@ function pageContent() {
                                                 ? usersPage()
                                                 : state.page === "teams"
                                                   ? teamsPage()
-                                                  : generic(state.page);
+                                                  : state.page === "sites"
+                                                    ? sitesPage()
+                                                    : generic(state.page);
 }
 
 // Remote shell is something agents offer, each only when started with it
@@ -5787,6 +5863,37 @@ async function action(a, el) {
       true,
       async () => {
         await api(`/api/v1/teams/${el.dataset.teamId}`, { method: "DELETE" });
+        await hydrate();
+      },
+    );
+  else if (a === "create-site")
+    modal("Add site", siteFields(), "Create site", false, async () => {
+      // A node another site holds is refused by the server, naming that site.
+      // The dialog reports the refusal and stays open, so the operator can
+      // deselect that node rather than retype the whole form.
+      await api("/api/v1/sites", {
+        method: "POST",
+        body: JSON.stringify(sitePayload()),
+      });
+      await hydrate();
+    });
+  else if (a === "edit-site") {
+    const site = (state.liveSites || []).find((s) => s.id === el.dataset.siteId) || {};
+    modal("Edit site", siteFields(site), "Save changes", false, async () => {
+      await api(`/api/v1/sites/${encodeURIComponent(site.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(sitePayload()),
+      });
+      await hydrate();
+    });
+  } else if (a === "delete-site")
+    modal(
+      "Delete site",
+      confirmTarget(el, "This removes the site. The nodes it held are not affected, and belong to no site until one is assigned."),
+      "Delete",
+      true,
+      async () => {
+        await api(`/api/v1/sites/${encodeURIComponent(el.dataset.siteId)}`, { method: "DELETE" });
         await hydrate();
       },
     );
@@ -9011,6 +9118,7 @@ async function refresh() {
       rollout,
       users,
       teams,
+      sites,
       utilization,
     ] = await Promise.all([
       api("/api/v1/agents"),
@@ -9043,9 +9151,10 @@ async function refresh() {
       api("/api/v1/terminal-sessions"),
       audit.request,
       api("/api/v1/agents/rollout"),
-      // Users and teams need their read permission; others see none.
+      // Users, teams and sites need their read permission; others see none.
       api("/api/v1/users").catch(() => ({})),
       api("/api/v1/teams").catch(() => ({})),
+      api("/api/v1/sites").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
     if (superseded()) return;
@@ -9069,6 +9178,7 @@ async function refresh() {
     state.liveBindings = bindings.items || [];
     state.liveUsers = users.items || [];
     state.liveTeams = teams.items || [];
+    state.liveSites = sites.items || [];
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])
       .catch(() => []);

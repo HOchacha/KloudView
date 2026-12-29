@@ -173,6 +173,9 @@ export const state = {
   auth: { authenticated: false },
   liveUsers: [],
   liveTeams: [],
+  // Sites: where nodes are, and which site recovers for which. Needs its read
+  // permission; an identity without it sees none rather than an error.
+  liveSites: [],
   // Timeline entries from before the incident was declared are folded away:
   // the default question is "what have we done about this", and the evidence
   // from before is one click behind it.

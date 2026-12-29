@@ -1262,6 +1262,26 @@ export const ko = {
     "이후 단계에서 실행하도록 기록만 해 둡니다. 아직 아무것도 점검하지 않습니다.",
   "Why this verdict": "이 판정의 사유",
 
+  // Sites: where nodes are, and which site recovers for which.
+  Sites: "사이트",
+  Site: "사이트",
+  "Group nodes by where they are, and say which site recovers for which":
+    "노드를 위치별로 묶고, 어느 사이트가 어느 사이트를 복구할지 지정합니다",
+  "+ Add site": "+ 사이트 추가",
+  "Add site": "사이트 추가",
+  "Create site": "사이트 생성",
+  "Edit site": "사이트 편집",
+  "Delete site": "사이트 삭제",
+  "No sites": "사이트 없음",
+  Primary: "주 사이트",
+  Recovery: "복구 사이트",
+  ROLE: "역할",
+  NODES: "노드",
+  "A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.":
+    "노드는 사이트 하나에만 속합니다. 다른 사이트가 가진 노드를 지정하면 거부되며, 거부 메시지에 그 사이트 이름이 들어갑니다.",
+  "This removes the site. The nodes it held are not affected, and belong to no site until one is assigned.":
+    "사이트를 삭제합니다. 속해 있던 노드는 그대로이며, 다시 지정하기 전까지 어느 사이트에도 속하지 않습니다.",
+
   Events: "이벤트",
   "System information": "시스템 정보",
   Hostname: "호스트명",
