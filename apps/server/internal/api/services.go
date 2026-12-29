@@ -46,6 +46,95 @@ const (
 	serviceNameLimit = 128
 )
 
+// allowedServicesLimit bounds the allow list one host may make the server
+// hold. The agent bounds its own report; this bounds a report that ignored its
+// cap. Sixty-four is the agent's own number.
+const allowedServicesLimit = 64
+
+// readServiceRuntime reads the systemd properties one unit row carries. It is
+// three-valued throughout, like the rest of this file: a key that is not there
+// is not a zero, and a value outside a closed vocabulary is read as nothing
+// reported rather than passed through, so nothing downstream has to know which
+// words systemd actually uses.
+//
+// Reported is true as soon as the row carried any of them, which is what says
+// a unit was described at all. A container row carries none, and so does every
+// row from an agent older than this contract.
+func readServiceRuntime(row map[string]any) domain.ServiceRuntime {
+	runtime := domain.ServiceRuntime{}
+	if raw, carries := row["restarts"]; carries {
+		// systemd counts up from zero and never reports a negative, so a
+		// negative is a report nobody should read rather than a count.
+		if count, err := strconv.Atoi(fmt.Sprint(raw)); err == nil && count >= 0 {
+			runtime.Restarts = &count
+			runtime.Reported = true
+		}
+	}
+	if result := stringField(row, "result"); domain.ValidServiceResult(result) {
+		runtime.Result = result
+		runtime.Reported = true
+	}
+	if state := stringField(row, "unitFileState"); domain.ValidServiceUnitFileState(state) {
+		runtime.UnitFileState = state
+		runtime.Reported = true
+	}
+	// Both stamps are the node's own clock. An unparseable or empty value is
+	// absent, never a zero: systemd prints nothing after the "=" for a unit
+	// that has never been in that state, and that is very common.
+	if stamp := readNodeStamp(row, "activeEnterAt"); stamp != nil {
+		runtime.ActiveEnterAt = stamp
+		runtime.Reported = true
+	}
+	if stamp := readNodeStamp(row, "inactiveEnterAt"); stamp != nil {
+		runtime.InactiveEnterAt = stamp
+		runtime.Reported = true
+	}
+	// A row that carried one of the five keys but nothing readable in it was
+	// still described, so the question is open rather than unasked.
+	for _, key := range []string{"restarts", "result", "unitFileState", "activeEnterAt", "inactiveEnterAt"} {
+		if _, carries := row[key]; carries {
+			runtime.Reported = true
+		}
+	}
+	return runtime
+}
+
+func readNodeStamp(row map[string]any, key string) *time.Time {
+	parsed, err := time.Parse(time.RFC3339, stringField(row, key))
+	if err != nil {
+		return nil
+	}
+	stamp := parsed.UTC()
+	return &stamp
+}
+
+// readAllowedServices is the allow list the node's agent reported, and whether
+// it reported one at all. The three values matter: nil and false is an agent
+// that did not say, which is never read as "no"; an empty list and true is an
+// agent that said nothing is allowed, which is an answer.
+func readAllowedServices(data map[string]any) ([]string, bool) {
+	raw, carries := data["allowedServices"]
+	if !carries {
+		return nil, false
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return nil, false
+	}
+	names := []string{}
+	for _, item := range items {
+		name, ok := item.(string)
+		if !ok || name == "" || len(name) > serviceNameLimit || slices.Contains(names, name) {
+			continue
+		}
+		if names = append(names, name); len(names) == allowedServicesLimit {
+			break
+		}
+	}
+	slices.Sort(names)
+	return names, true
+}
+
 // What a node's report can say about its services, in one word. Three
 // booleans would express eleven states that must never occur, and the
 // precedence between them is a decision about what is true: resolved here
@@ -166,6 +255,7 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 			NeedsMounts:       []string{},
 			OperatorDataPaths: []string{},
 			HealthCheck:       domain.ServiceHealthCheck{Type: domain.HealthCheckNone},
+			Runtime:           readServiceRuntime(row),
 		}
 		if database := stringField(row, "database"); len(database) <= serviceNameLimit {
 			service.Database = database

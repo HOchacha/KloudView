@@ -67,6 +67,58 @@ func (f runFacts) ServiceState(nodeID, unit string) (domain.ServiceState, domain
 	return domain.ServiceAbsent, f.inventoryTime(inventory), true
 }
 
+// ServiceActiveSince is whether the node last reported the unit active, when
+// its own clock says it entered active, and how far that clock was last
+// measured from this server's.
+//
+// The state and the stamp are read together on purpose: a failed unit keeps the
+// ActiveEnterTimestamp of its last successful start, measured on a real host, so
+// the stamp on its own never means "active now" and a check that read it alone
+// would pass on a service that had already died again.
+//
+// The offset comes with them because the span the engine measures crosses the
+// two clocks, and a node whose clock has drifted backwards makes that span look
+// longer than it was. It is the offset the product already measures from metric
+// sample timestamps, so a node that sends samples carries one and nothing new
+// has to be collected for the watch.
+//
+// ok is false when the node reported no state the engine may read. A unit the
+// node reported without a timestamp answers with the state and a zero instant,
+// which the engine reads as unknown rather than as a span of no length.
+func (f runFacts) ServiceActiveSince(nodeID, unit string) (domain.NodeUptime, domain.FactTime, bool) {
+	inventory, ok := f.inventoryFor(nodeID)
+	if !ok {
+		return domain.NodeUptime{}, domain.FactTime{}, false
+	}
+	rows, ok := reportedRows(inventory.Data, "services")
+	if !ok {
+		return domain.NodeUptime{}, domain.FactTime{}, false
+	}
+	uptime := domain.NodeUptime{}
+	if resource, found := f.server.store.Resource(nodeID); found {
+		if reading, measured := f.server.clocks.reading(resource.AgentID); measured {
+			uptime.Offset, uptime.OffsetKnown = reading.offset, true
+		}
+	}
+	for _, row := range rows {
+		if domain.ServiceUnitName(stringField(row, "name")) != unit {
+			continue
+		}
+		state := observeServiceState(row)
+		if state == domain.ServiceStateUnknown {
+			return domain.NodeUptime{}, domain.FactTime{}, false
+		}
+		uptime.Active = state == domain.ServiceActive
+		if stamp := readNodeStamp(row, "activeEnterAt"); stamp != nil {
+			uptime.Since = *stamp
+		}
+		return uptime, f.inventoryTime(inventory), true
+	}
+	// The node has a list and this unit is not in it, so it is not active. A
+	// unit nobody has is not a unit that stayed up.
+	return uptime, f.inventoryTime(inventory), true
+}
+
 // PortListening is whether the node last reported something listening on a
 // port. A truncated list cannot say a port is closed, only that it was not in
 // the part that fitted, so a port missing from a truncated list is no answer.
@@ -147,6 +199,13 @@ func conditionWords(condition *domain.RunCondition) string {
 	switch condition.Fact {
 	case domain.FactServiceState:
 		return describeCheck(condition.Negate, domain.ServiceUnitName(condition.Unit)+" is "+condition.Expect)
+	case domain.FactServiceActiveFor:
+		seconds := condition.ForSeconds
+		if seconds <= 0 {
+			seconds = domain.DefaultServiceWatchSeconds
+		}
+		return describeCheck(condition.Negate,
+			domain.ServiceUnitName(condition.Unit)+" has been active for "+strconv.Itoa(seconds)+"s")
 	case domain.FactPortListening:
 		return describeCheck(condition.Negate, "port "+strconv.Itoa(condition.Port)+" is listening")
 	case domain.FactMetricThreshold:

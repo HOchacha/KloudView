@@ -3,7 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, stopRunConfirm } from "./runbook-runs.js";
+import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -898,6 +898,16 @@ function alertsPage() {
   const tile = (key, label, value, sub, tone) =>
     `<button class="kpi-filter ${filter === key ? "active" : ""}" data-alert-filter="${key}">${kpi(label, value, sub, tone)}</button>`;
   const ruleNames = new Map(state.liveAlertRules.map((r) => [r.id, r.name]));
+  // Which alerts are about a systemd unit. An alert's unit is the target of
+  // whichever rule raised it, and a process, a port and a mount are all carried
+  // in the same field, so the rule's kind is the only thing that says this one
+  // names a service. A rule the console has not loaded says nothing, which is
+  // not a reason to offer a recovery for a port.
+  const serviceRules = new Set(
+    state.liveAlertRules.filter((r) => r.kind === "service").map((r) => r.id),
+  );
+  const recoverableAlert = (a) =>
+    Boolean(a.unit) && Boolean(a.resourceId) && serviceRules.has(a.ruleId) && a.status !== "resolved";
   // The header box covers every alert the filter shows, not just this page.
   const shownPicked = data.filter((a) => state.alertsPicked.includes(a.id)).length;
   const pickAll = `<input type="checkbox" data-alert-pick-all aria-label="Select every alert in this filter" title="Select every alert in this filter" ${data.length && shownPicked === data.length ? "checked" : ""} ${shownPicked && shownPicked < data.length ? "data-indeterminate" : ""} ${data.length ? "" : "disabled"}>`;
@@ -916,7 +926,7 @@ function alertsPage() {
       "Monitor, acknowledge, and resolve infrastructure anomalies",
       `<button class="btn" data-action="export-alerts">${icon("download")}Export history</button><button class="btn" data-action="silence">Silence rules</button><button class="btn btn-primary" data-action="new-rule">+ New alert rule</button>`,
     ) +
-    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr><th class="pick-col">${pickAll}</th>${table.head}</tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${escapeHTML(a.resourceId)}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${escapeHTML(a.status)}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${escapeHTML(a.id)}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${escapeHTML(a.id)}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
+    `<div class="grid kpis">${tile("firing", "FIRING", String(count("firing")), "Active conditions", count("firing") ? "critical" : "calm")}${tile("acknowledged", "ACKNOWLEDGED", String(count("acknowledged")), "Under investigation", count("acknowledged") ? "warn" : "calm")}${tile("critical", "CRITICAL", String(count("critical")), "Immediate attention", count("critical") ? "critical" : "calm")}${tile("resolved", "RESOLVED", String(count("resolved")), "Historical alerts", "ok")}</div>${alertPickBar(all.length > 0)}<div class="card"><div class="table-wrap"><table class="table table-cards"><thead><tr><th class="pick-col">${pickAll}</th>${table.head}</tr></thead><tbody>${data.length ? slice.map((a) => `<tr class="${state.alertsPicked.includes(a.id) ? "picked" : ""}"><td class="pick-col"><input type="checkbox" data-alert-pick="${escapeHTML(a.id)}" ${state.alertsPicked.includes(a.id) ? "checked" : ""}></td><td class="row-head"><div class="resource" data-live-resource="${escapeHTML(a.resourceId)}" title="Inspect resource"><span class="resource-icon">AL</span><div>${escapeHTML(a.name)}<div class="muted mono">${escapeHTML(a.resourceId)}</div></div></div></td>${severityCell(a.severity)}<td><span class="status-pill ${a.status === "firing" ? "critical" : a.status === "resolved" ? "ok" : "warn"}">${escapeHTML(a.status)}</span>${a.inhibited ? ` <span class="status-pill" title="${escapeHTML("An inhibition policy suppressed the notification for this alert. Nobody was paged.")}">inhibited</span>` : ""}</td><td class="prose"><div>${escapeHTML(alertCondition(a))}</div>${a.ruleId ? `<div class="muted">${escapeHTML(ruleNames.get(a.ruleId) || a.ruleId)}</div>` : ""}</td><td class="mono muted">${formatWhen(a.updatedAt)}</td><td>${a.status === "firing" ? `<button class="btn btn-sm" data-action="ack-alert" data-alert-id="${escapeHTML(a.id)}">Acknowledge</button> ` : ""}${a.status !== "resolved" ? `<button class="btn btn-sm" data-action="resolve-alert" data-alert-id="${escapeHTML(a.id)}">Resolve</button> ` : ""}${a.status !== "resolved" && a.status !== "silenced" && a.resourceId ? `<button class="btn btn-sm" data-action="silence-alert" data-alert-id="${escapeHTML(a.id)}">Silence…</button>` : ""}${recoverableAlert(a) ? ` <button class="btn btn-sm" data-action="recover-service" data-resource-id="${escapeHTML(a.resourceId)}" data-service-name="${escapeHTML(a.unit)}" data-target-name="${escapeHTML(a.unit)}">Recover this service</button>` : ""}</td></tr>`).join("") : `<tr><td colspan="7"><div class="empty">${all.length ? "No alert matches this filter" : "No server alerts"}</div></td></tr>`}</tbody></table></div>${bar}</div>`
   );
 }
 
@@ -1972,6 +1982,11 @@ const SERVICE_STATUS_NOTES = {
   stale: "This report is out of date",
 };
 
+// Whether a recovery is worth offering for this row. A service that is active
+// or running is up, whatever else the node is suffering, and a recovery offered
+// against it would be an invitation to restart something that is working.
+const recoverable = (x) => x.sub !== "running" && x.state !== "active";
+
 // A service as drawn from a node's last inventory rather than from a service
 // report: a name and a state, and no verdict anyone may act on.
 const inventoryService = (unit) => ({
@@ -2150,10 +2165,18 @@ function servicesSection(inventory, services, resourceID = "") {
     `<td class="${tone(x)}"><i class="dot"></i><span>${SERVICE_STATES[x.state] || escapeHTML(x.state || "—")}</span></td><td class="mono" data-i18n-skip>${escapeHTML(x.sub || "—")}</td>`;
   // Confirming a verdict is a write against a service the server holds, so the
   // button belongs only to a row a service report supplied.
+  //
+  // A service that is not up is offered a recovery beside it. The button opens
+  // the proposal and starts nothing: what is wrong, which procedure fits, and
+  // what it would do are all read before anybody asks for any of it. A service
+  // that is up has nothing to recover, so it is not offered one.
   const act = (x) =>
-    x.statefulCandidate
+    (x.statefulCandidate
       ? `<button class="btn btn-sm" data-action="confirm-service" data-resource-id="${escapeHTML(resourceID)}" data-service-name="${escapeHTML(x.name || "")}" data-target-name="${escapeHTML(x.name || "")}">Confirm or correct</button>`
-      : '<span class="muted">—</span>';
+      : "") +
+    (recoverable(x) && resourceID
+      ? ` <button class="btn btn-sm" data-action="recover-service" data-resource-id="${escapeHTML(resourceID)}" data-service-name="${escapeHTML(x.name || "")}" data-target-name="${escapeHTML(x.name || "")}">Recover this service</button>`
+      : "") || '<span class="muted">—</span>';
   // Without a service report there is no verdict, no path and nothing to
   // confirm, so those columns are left out rather than drawn empty. That is
   // the table the agent inventory page has always shown.
@@ -4817,6 +4840,7 @@ const ROUTE_FIELDS = [
   "drSheet",
   "selectedRunbookRunId",
   "selectedRunbookRun",
+  "selectedRunbookRecord",
   "detailTab",
   "query",
   "searchDraft",
@@ -4967,6 +4991,7 @@ async function applyRouteLocation() {
   state.drSheet = null;
   state.selectedRunbookRunId = null;
   state.selectedRunbookRun = null;
+  state.selectedRunbookRecord = null;
   if (!section) {
     state.page = "overview";
     return;
@@ -5138,7 +5163,11 @@ function pageContent() {
         : state.drSheetDate
           ? drSheetPage()
         : state.selectedRunbookRunId
-          ? runbookRunPage(state.selectedRunbookRun, state.selectedRunbookRunId)
+          ? runbookRunPage(
+              state.selectedRunbookRun,
+              state.selectedRunbookRunId,
+              state.selectedRunbookRecord,
+            )
         : state.page === "overview"
           ? overview()
             : state.page === "infra-map"
@@ -8338,6 +8367,107 @@ async function action(a, el) {
     } catch (error) {
       toast("Download failed", error.message);
     }
+  } else if (a === "export-runbook-record") {
+    try {
+      await downloadExport(
+        `/api/v1/runbook-runs/${encodeURIComponent(el.dataset.runId)}/record?format=${
+          el.dataset.format === "csv" ? "csv" : "json"
+        }`,
+      );
+    } catch (error) {
+      toast("Download failed", error.message);
+    }
+  } else if (a === "recover-service") {
+    // A read, and only a read: the proposal says what is wrong, which procedure
+    // fits and what it would do. Nothing reaches the host until somebody asks
+    // for the recovery from the dialog this opens.
+    let proposal;
+    try {
+      proposal = await api(
+        `/api/v1/resources/${encodeURIComponent(el.dataset.resourceId)}/service-recovery?service=${encodeURIComponent(
+          el.dataset.serviceName || "",
+        )}`,
+      );
+    } catch (error) {
+      toast("Recovery proposal failed", error.message);
+      return;
+    }
+    // Held so the copy sends the steps the person read rather than asking the
+    // server for them again, which could answer with a different procedure.
+    state.serviceRecovery = proposal;
+    modal(
+      "Recover this service",
+      serviceRecoveryDialog(proposal, {
+        plan: can("runbook-runs", "read"),
+        request: can("runbook-runs", "create"),
+        copy: can("runbooks", "create"),
+      }),
+      "Close",
+      false,
+      null,
+      { wide: true, viewer: true },
+    );
+  } else if (a === "plan-service-recovery") {
+    let plan;
+    try {
+      plan = await api("/api/v1/runbook-runs/plan", {
+        method: "POST",
+        body: JSON.stringify(recoveryRunRequest(el)),
+      });
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("What this run would do", runbookRunPlanView(plan), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
+  } else if (a === "request-service-recovery") {
+    // The reason is the record of why a host was touched, so it is asked for
+    // here rather than taken as empty.
+    const reason = ($("#recovery-reason")?.value || "").trim();
+    if (!reason) {
+      toast(
+        "Say why this recovery is needed",
+        "A recovery is a written procedure and a reason. Say why before asking for one.",
+      );
+      return;
+    }
+    let run;
+    try {
+      run = await api("/api/v1/runbook-runs", {
+        method: "POST",
+        body: JSON.stringify({ ...recoveryRunRequest(el), reason }),
+      });
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    closeModal();
+    await hydrate();
+    if (run?.id) openRunbookRun(run.id);
+  } else if (a === "copy-service-procedure") {
+    // The built-in is never stored, so a copy is an ordinary runbook with the
+    // steps the proposal showed. Risk follows the steps exactly as the server's
+    // own built-ins do, because the validator refuses a restart at any lower
+    // risk and the two must not be able to disagree.
+    const procedure = state.serviceRecovery?.procedure;
+    if (!procedure) {
+      toast("Nothing to copy", "No procedure was offered for this service, so there is nothing to copy.");
+      return;
+    }
+    try {
+      await api("/api/v1/runbooks", {
+        method: "POST",
+        body: JSON.stringify(serviceProcedureCopy(procedure, el.dataset.serviceName || "")),
+      });
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    closeModal();
+    await hydrate();
+    toast("Procedure copied", "The steps were copied into a procedure you can edit. Nothing was started.");
   } else if (a === "create-terminal-session") {
     // A dialog that offers no target because a background refresh has not
     // landed yet is indistinguishable from having no agents at all.
@@ -10713,8 +10843,45 @@ let runAsked = 0;
 async function loadRunbookRun(id) {
   const ticket = ++runAsked;
   const run = await api(`/api/v1/runbook-runs/${encodeURIComponent(id)}`);
-  if (ticket === runAsked) state.selectedRunbookRun = run;
+  if (ticket !== runAsked) return;
+  state.selectedRunbookRun = run;
+  await loadRecoveryRecord(run, ticket);
 }
+
+// The recovery record of a run that says what service it was about. Read beside
+// the run rather than on its own poll, and only when the run has moved, because
+// the record only changes when the run does. A read that fails leaves the run
+// on screen: the record is what the run leaves behind, not what it is.
+async function loadRecoveryRecord(run, ticket) {
+  if (!run?.subject) {
+    state.selectedRunbookRecord = null;
+    return;
+  }
+  if (
+    state.selectedRunbookRecord?.run?.id === run.id &&
+    state.selectedRunbookRecord?.readAt === run.updatedAt
+  )
+    return;
+  try {
+    // The record is answered through the same export machinery every download
+    // uses, so the JSON arrives in that envelope: one item, which is the record.
+    const body = await api(`/api/v1/runbook-runs/${encodeURIComponent(run.id)}/record`);
+    const record = (body?.items || [])[0];
+    if (ticket === runAsked && record)
+      state.selectedRunbookRecord = { ...record, readAt: run.updatedAt };
+  } catch {
+    // Left as it was; the run itself is what the page is for.
+  }
+}
+
+// What a recovery button asks the server for: one built-in procedure, for one
+// service, on one node. A diagnosis is about one service on one node, so the
+// request carries exactly one target and the server refuses any more.
+const recoveryRunRequest = (el) => ({
+  runbookId: el.dataset.runbookId || "",
+  targetIds: [el.dataset.resourceId || ""],
+  service: el.dataset.serviceName || "",
+});
 
 // The run whose id a button carries: the one open on screen, else the list's.
 const runbookRunOf = (id) =>
@@ -10728,6 +10895,7 @@ function openRunbookRun(id) {
   navTo(() => {
     state.selectedRunbookRunId = id;
     state.selectedRunbookRun = runbookRunOf(id);
+    state.selectedRunbookRecord = null;
     state.selectedResourceId = null;
     state.selectedResource = null;
     state.selectedAgentId = null;
@@ -10738,6 +10906,7 @@ function openRunbookRun(id) {
     .catch((error) => {
       state.selectedRunbookRunId = null;
       state.selectedRunbookRun = null;
+      state.selectedRunbookRecord = null;
       missingRecord("Run", error);
     })
     .finally(render);

@@ -20,4 +20,8 @@ func (s *Server) registerRunbookRunRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/runbook-runs/{id}/observe", s.require("runbook-runs", "approve", http.HandlerFunc(s.observeRunbookRun)))
 	mux.Handle("POST /api/v1/runbook-runs/{id}/stop", s.require("runbook-runs", "stop", http.HandlerFunc(s.stopRunbookRun)))
 	mux.Handle("GET /api/v1/runbook-runs/{id}/timeline", egress(s.require("runbook-runs", "read", http.HandlerFunc(s.getRunbookRunTimeline))))
+	// The recovery record: what was wrong, who decided what, and how long each
+	// part took. It is data leaving KloudView, so it is an egress route like
+	// every other download.
+	mux.Handle("GET /api/v1/runbook-runs/{id}/record", egress(s.require("runbook-runs", "read", http.HandlerFunc(s.getRunbookRunRecord))))
 }

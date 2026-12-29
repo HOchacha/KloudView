@@ -893,7 +893,20 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 	}
 	switch kind {
 	case domain.RunStepAction:
-		if step.Operation != "inventory.refresh" && step.Operation != "service.status" && step.Operation != "service.restart" {
+		// logs.capture joins the three a runbook has always allowed. Those
+		// three date from before the engine, when a log capture was not a step
+		// anybody could write, and the omission stopped an operator copying
+		// any built-in recovery procedure as one of their own: every one of
+		// them captures the service's logs before it touches anything.
+		//
+		// It is a read. It changes nothing on the node, every parameter it
+		// takes is a closed vocabulary or a bounded number, the agent reads
+		// only the fixed sources in its own allow list, and the captured text
+		// is masked on the way out for a reader without the raw grant. A
+		// stored runbook may already hold service.restart, so allowing the
+		// restart while refusing the read was backwards.
+		if step.Operation != "inventory.refresh" && step.Operation != "service.status" &&
+			step.Operation != "service.restart" && step.Operation != "logs.capture" {
 			return fmt.Errorf("unsupported operation")
 		}
 		if step.Operation == "service.restart" && runbook.Risk != "high" {
@@ -986,6 +999,19 @@ func validateRunCondition(condition domain.RunCondition) error {
 		case domain.ServiceActive, domain.ServiceInactive, domain.ServiceFailed, domain.ServiceAbsent:
 		default:
 			return fmt.Errorf("a service check expects active, inactive, failed or absent")
+		}
+	case domain.FactServiceActiveFor:
+		if strings.TrimSpace(condition.Unit) == "" {
+			return fmt.Errorf("a check that a service stayed up has to name a unit")
+		}
+		if err := validateOperationParameters("service.status", map[string]string{"service": condition.Unit}); err != nil {
+			return err
+		}
+		// A watch longer than a step may run could never hold, so it is
+		// refused here rather than stored as a step that always times out.
+		if condition.ForSeconds < 0 || condition.ForSeconds > runbookStepTimeoutLimit {
+			return fmt.Errorf("a service has to stay up for between 1 and %d seconds, or 0 for the default of %d",
+				runbookStepTimeoutLimit, domain.DefaultServiceWatchSeconds)
 		}
 	case domain.FactPortListening:
 		if condition.Port < 1 || condition.Port > 65535 {

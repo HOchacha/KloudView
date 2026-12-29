@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // systemctl marks failed and not-found units with a leading glyph. Parsing it
@@ -44,24 +46,29 @@ func TestParseServiceLineHandlesTheStatusGlyph(t *testing.T) {
 // serviceContract is the half of docs/contracts/agent-server.json that names
 // what a service report may say.
 type serviceContract struct {
-	Kinds             []string `json:"serviceKinds"`
-	DataSignals       []string `json:"serviceDataSignals"`
-	ConfigSignals     []string `json:"serviceConfigSignals"`
-	UnreadableReasons []string `json:"serviceUnreadableReasons"`
-	DatabasePrograms  []string `json:"serviceDatabasePrograms"`
-	DatabaseDataFlags []string `json:"serviceDatabaseDataFlags"`
+	Kinds             []string          `json:"serviceKinds"`
+	DataSignals       []string          `json:"serviceDataSignals"`
+	ConfigSignals     []string          `json:"serviceConfigSignals"`
+	UnreadableReasons []string          `json:"serviceUnreadableReasons"`
+	DatabasePrograms  []string          `json:"serviceDatabasePrograms"`
+	DatabaseDataFlags []string          `json:"serviceDatabaseDataFlags"`
+	Results           []string          `json:"serviceResults"`
+	UnitFileStates    []string          `json:"serviceUnitFileStates"`
+	StateProperties   []string          `json:"serviceStateProperties"`
+	StateFields       map[string]string `json:"serviceStateFields"`
 	Filter            struct {
 		LoadState    string   `json:"loadState"`
 		Transient    bool     `json:"transient"`
 		ExcludeTypes []string `json:"excludeTypes"`
 	} `json:"serviceDescribeFilter"`
 	Limits struct {
-		DescribedUnits int `json:"describedUnits"`
-		DataPaths      int `json:"dataPaths"`
-		ConfigPaths    int `json:"configPaths"`
-		Relations      int `json:"relations"`
-		PathChars      int `json:"pathChars"`
-		NameChars      int `json:"nameChars"`
+		DescribedUnits  int `json:"describedUnits"`
+		DataPaths       int `json:"dataPaths"`
+		ConfigPaths     int `json:"configPaths"`
+		Relations       int `json:"relations"`
+		PathChars       int `json:"pathChars"`
+		NameChars       int `json:"nameChars"`
+		AllowedServices int `json:"allowedServices"`
 	} `json:"serviceLimits"`
 }
 
@@ -989,5 +996,579 @@ func TestADatabaseUnderAnUndescribedUnitDoesNotDescribeIt(t *testing.T) {
 	row := byName(services)["mysql-init.service"]
 	if row.Database != "" || row.DataPaths != nil {
 		t.Errorf("an undescribed unit was described: %+v", row)
+	}
+}
+
+// realStateShowFixture is $S/drsvc/show-real.txt verbatim: what systemctl show
+// printed on this host, systemd 255, for six test units plus ssh.service and
+// apt-daily.service. Each test unit carries a state an operator meets:
+// kv-drsvc-ok stopped by hand, kv-drsvc-flap dead after a clean start,
+// kv-drsvc-loop restarting over and over, kv-drsvc-base a failed dependency,
+// kv-drsvc-dep refused a start because of it, and kv-drsvc-static stopped by
+// hand while nothing references it. ssh.service is here because a running unit
+// can be UnitFileState=disabled, and apt-daily.service because a unit that has
+// not run keeps an InactiveEnterTimestamp and no ActiveEnterTimestamp.
+//
+// The capture carries ActiveState and SubState, which discovery never asks
+// for: it is kept byte for byte so a reader can diff it against the file, and
+// unitRecords ignores a property nothing reads.
+const realStateShowFixture = `
+Type=simple
+Result=success
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=kv-drsvc-ok.service
+Requires=system.slice sysinit.target
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+FragmentPath=/etc/systemd/system/kv-drsvc-ok.service
+UnitFileState=enabled
+ActiveEnterTimestamp=Tue 2026-12-29 11:39:25 UTC
+InactiveEnterTimestamp=Tue 2026-12-29 11:39:36 UTC
+Transient=no
+
+Type=simple
+Result=exit-code
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=kv-drsvc-flap.service
+Requires=system.slice sysinit.target
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/kv-drsvc-flap.service
+UnitFileState=enabled
+ActiveEnterTimestamp=Tue 2026-12-29 11:39:25 UTC
+InactiveEnterTimestamp=Tue 2026-12-29 11:39:33 UTC
+Transient=no
+
+Type=simple
+Result=exit-code
+NRestarts=9
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=kv-drsvc-loop.service
+Requires=system.slice sysinit.target
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=activating
+SubState=auto-restart
+FragmentPath=/etc/systemd/system/kv-drsvc-loop.service
+UnitFileState=enabled
+ActiveEnterTimestamp=Tue 2026-12-29 11:39:36 UTC
+InactiveEnterTimestamp=Tue 2026-12-29 11:39:36 UTC
+Transient=no
+
+Type=oneshot
+Result=exit-code
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=kv-drsvc-base.service
+Requires=system.slice sysinit.target
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=failed
+SubState=failed
+FragmentPath=/etc/systemd/system/kv-drsvc-base.service
+UnitFileState=enabled
+ActiveEnterTimestamp=
+InactiveEnterTimestamp=Tue 2026-12-29 11:39:25 UTC
+Transient=no
+
+Type=simple
+Result=success
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=kv-drsvc-dep.service
+Requires=sysinit.target system.slice kv-drsvc-base.service
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+FragmentPath=/etc/systemd/system/kv-drsvc-dep.service
+UnitFileState=enabled
+ActiveEnterTimestamp=
+InactiveEnterTimestamp=
+Transient=no
+
+Type=simple
+Result=success
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=kv-drsvc-static.service
+Requires=system.slice sysinit.target
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+FragmentPath=/etc/systemd/system/kv-drsvc-static.service
+UnitFileState=static
+ActiveEnterTimestamp=
+InactiveEnterTimestamp=
+Transient=no
+
+Type=notify
+Result=success
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=ssh.service
+Requires=-.mount sysinit.target ssh.socket system.slice
+Triggers=
+RequiresMountsFor=/run/sshd
+LoadState=loaded
+ActiveState=active
+SubState=running
+FragmentPath=/usr/lib/systemd/system/ssh.service
+UnitFileState=disabled
+ActiveEnterTimestamp=Tue 2026-11-03 08:32:45 UTC
+InactiveEnterTimestamp=
+Transient=no
+
+Type=oneshot
+Result=success
+NRestarts=0
+WorkingDirectory=
+ReadWritePaths=
+StateDirectory=
+LogsDirectory=
+ConfigurationDirectory=
+Id=apt-daily.service
+Requires=system.slice sysinit.target
+Triggers=
+RequiresMountsFor=
+LoadState=loaded
+ActiveState=inactive
+SubState=dead
+FragmentPath=/usr/lib/systemd/system/apt-daily.service
+UnitFileState=static
+ActiveEnterTimestamp=
+InactiveEnterTimestamp=Tue 2026-12-29 08:58:13 UTC
+Transient=no
+`
+
+// realStateListUnits is the list-units half of the same capture, cut to the
+// units this test names. kv-drsvc-static is deliberately not here: systemd
+// releases a cleanly stopped unit that nothing references, so it was in
+// systemctl show and gone from the list.
+func realStateListUnits() string {
+	return unitLine("kv-drsvc-ok.service", "loaded", "inactive", "dead") +
+		unitLine("kv-drsvc-flap.service", "loaded", "failed", "failed") +
+		unitLine("kv-drsvc-loop.service", "loaded", "activating", "auto-restart") +
+		unitLine("kv-drsvc-base.service", "loaded", "failed", "failed") +
+		unitLine("kv-drsvc-dep.service", "loaded", "inactive", "dead") +
+		unitLine("ssh.service", "loaded", "active", "running") +
+		unitLine("apt-daily.service", "loaded", "inactive", "dead")
+}
+
+// realStateServices is the report discovery builds from that one capture.
+func realStateServices(t *testing.T) map[string]Service {
+	t.Helper()
+	runner := &fakeRunner{listUnits: realStateListUnits(), show: realStateShowFixture}
+	services, _ := discoverServices(runner.run, nil, nil)
+	return byName(services)
+}
+
+// wireRow is one service as it goes on the wire, so a test can assert a key is
+// absent rather than present and empty.
+func wireRow(t *testing.T, service Service) map[string]any {
+	t.Helper()
+	encoded, err := json.Marshal(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(encoded, &row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+func sameCount(got, want *int) bool {
+	return (got == nil) == (want == nil) && (got == nil || *got == *want)
+}
+
+func showCount(value *int) string {
+	if value == nil {
+		return "not reported"
+	}
+	return strconv.Itoa(*value)
+}
+
+func sameInstant(got, want *time.Time) bool {
+	return (got == nil) == (want == nil) && (got == nil || got.Equal(*want))
+}
+
+func showInstant(value *time.Time) string {
+	if value == nil {
+		return "not reported"
+	}
+	return value.Format(time.RFC3339)
+}
+
+// The five properties that make a diagnosis possible, read from one real
+// host's output. They ride on the systemctl show call discovery already makes,
+// so a node pays nothing for them, and each answers a question an operator
+// asks first: is it looping, did systemd record a failure, since when has it
+// been up, since when down, and is it even enabled.
+func TestTheFiveStatePropertiesAreReadFromRealSystemdOutput(t *testing.T) {
+	runner := &fakeRunner{listUnits: realStateListUnits(), show: realStateShowFixture}
+	services, _ := discoverServices(runner.run, nil, nil)
+	got := byName(services)
+
+	shows := 0
+	for _, call := range runner.calls {
+		if len(call) > 1 && call[0] == "systemctl" && call[1] == "show" {
+			shows++
+		}
+	}
+	if shows != 1 {
+		t.Errorf("discovery made %d systemctl show calls; the five properties ride on the one already made", shows)
+	}
+	for _, property := range serviceStateProperties {
+		if !slices.Contains(unitProperties, property) {
+			t.Errorf("%s is not in the property allowlist, so it is never asked for", property)
+		}
+	}
+
+	at := func(value string) *time.Time {
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &parsed
+	}
+	count := func(value int) *int { return &value }
+	for _, want := range []struct {
+		unit            string
+		restarts        *int
+		result          ServiceResult
+		activeEnterAt   *time.Time
+		inactiveEnterAt *time.Time
+		unitFileState   UnitFileState
+	}{
+		// Stopped by hand. An enabled unit stays loaded and keeps both
+		// stamps, so this is the one case where "and down since when" has an
+		// answer.
+		{"kv-drsvc-ok.service", count(0), ResultSuccess, at("2026-12-29T11:39:25Z"), at("2026-12-29T11:39:36Z"), UnitFileEnabled},
+		// Started cleanly, then exited 7. It keeps the stamp of the start it
+		// did manage, which is why activeEnterAt alone never means "up now".
+		{"kv-drsvc-flap.service", count(0), ResultExitCode, at("2026-12-29T11:39:25Z"), at("2026-12-29T11:39:33Z"), UnitFileEnabled},
+		// A crash loop: the restart count is the whole signal, and both stamps
+		// sit at the same instant.
+		{"kv-drsvc-loop.service", count(9), ResultExitCode, at("2026-12-29T11:39:36Z"), at("2026-12-29T11:39:36Z"), UnitFileEnabled},
+		// Refused a start because kv-drsvc-base failed. systemd records
+		// nothing of it: no failure, no times.
+		{"kv-drsvc-dep.service", count(0), ResultSuccess, nil, nil, UnitFileEnabled},
+		// A unit file can be disabled while the unit runs, so enabled or
+		// disabled is evidence an operator reads, never a verdict.
+		{"ssh.service", count(0), ResultSuccess, at("2026-11-03T08:32:45Z"), nil, UnitFileDisabled},
+	} {
+		row := got[want.unit]
+		if !sameCount(row.Restarts, want.restarts) {
+			t.Errorf("%s restarts = %s, want %s", want.unit, showCount(row.Restarts), showCount(want.restarts))
+		}
+		if row.Result != want.result {
+			t.Errorf("%s result = %q, want %q", want.unit, row.Result, want.result)
+		}
+		if !sameInstant(row.ActiveEnterAt, want.activeEnterAt) {
+			t.Errorf("%s activeEnterAt = %s, want %s", want.unit, showInstant(row.ActiveEnterAt), showInstant(want.activeEnterAt))
+		}
+		if !sameInstant(row.InactiveEnterAt, want.inactiveEnterAt) {
+			t.Errorf("%s inactiveEnterAt = %s, want %s", want.unit, showInstant(row.InactiveEnterAt), showInstant(want.inactiveEnterAt))
+		}
+		if row.UnitFileState != want.unitFileState {
+			t.Errorf("%s unitFileState = %q, want %q", want.unit, row.UnitFileState, want.unitFileState)
+		}
+	}
+
+	// These two are Type=oneshot, which the describe filter passes over, so a
+	// failed oneshot carries no Result at all. What says it failed is the
+	// active column, which every listed unit carries either way.
+	for _, unit := range []string{"kv-drsvc-base.service", "apt-daily.service"} {
+		row := got[unit]
+		if row.Restarts != nil || row.Result != "" || row.ActiveEnterAt != nil || row.InactiveEnterAt != nil || row.UnitFileState != "" {
+			t.Errorf("%s is outside the describe filter and still carries state: %+v", unit, row)
+		}
+	}
+
+	// systemd released kv-drsvc-static when it was stopped, because nothing
+	// references it, so systemctl show answered for it and list-units did not.
+	// The agent reports the units the node lists, so there is no row to carry
+	// these properties: absence from the list is its own fact, and it is not
+	// the same as a service with nothing wrong.
+	if row, present := got["kv-drsvc-static.service"]; present {
+		t.Errorf("a unit the node does not list was reported: %+v", row)
+	}
+}
+
+// The sharpest thing systemd cannot tell. A unit refused a start because
+// something it needs failed reports exactly what a unit somebody stopped on
+// purpose reports: Result=success, no restarts, no failure of its own. The
+// only discriminator is the required unit's own state, so nothing downstream
+// may read "systemd recorded no failure" as "somebody meant this".
+func TestADependencyBlockedUnitLooksExactlyLikeAStopOnPurpose(t *testing.T) {
+	got := realStateServices(t)
+	blocked, onPurpose := got["kv-drsvc-dep.service"], got["kv-drsvc-ok.service"]
+
+	if blocked.Result != ResultSuccess || onPurpose.Result != ResultSuccess {
+		t.Errorf("blocked result %q, stopped result %q, want success on both: systemd recorded no failure for either",
+			blocked.Result, onPurpose.Result)
+	}
+	if !sameCount(blocked.Restarts, onPurpose.Restarts) {
+		t.Errorf("blocked restarts %s, stopped restarts %s", showCount(blocked.Restarts), showCount(onPurpose.Restarts))
+	}
+	// The one difference is an inactiveEnterAt on the unit that had run
+	// before, and it says when, never who or why. kv-drsvc-dep has none
+	// because it never ran at all.
+	if blocked.InactiveEnterAt != nil {
+		t.Errorf("a unit that never ran reports inactiveEnterAt %s", showInstant(blocked.InactiveEnterAt))
+	}
+	if onPurpose.InactiveEnterAt == nil {
+		t.Error("an enabled unit stopped by hand reports no inactiveEnterAt; the capture has one")
+	}
+	// And a unit that never ran says nothing rather than a zero time, which
+	// would reach a screen as 1 January year one.
+	row := wireRow(t, blocked)
+	for _, key := range []string{"activeEnterAt", "inactiveEnterAt"} {
+		if value, present := row[key]; present {
+			t.Errorf("%q = %v, want the key absent: systemd printed nothing after the =", key, value)
+		}
+	}
+}
+
+// "systemd said 0 restarts" and "nobody said" are different facts and a
+// recovery decides differently on each, so they cannot share a representation.
+// A reported count is on the wire even when it is zero; an unreported one
+// leaves the key out.
+func TestARestartCountOfZeroIsNotTheSameAsNothingReported(t *testing.T) {
+	reported := propertySet{"NRestarts": {"0"}}.restarts()
+	if reported == nil || *reported != 0 {
+		t.Fatalf("NRestarts=0 read as %s, want 0", showCount(reported))
+	}
+	row := wireRow(t, Service{Name: "app.service", Restarts: reported})
+	if value, present := row["restarts"]; !present || value != float64(0) {
+		t.Errorf("restarts = %v (present %v), want 0 on the wire", value, present)
+	}
+
+	for _, printed := range []string{"", "   ", "many", "-1", "3.5", "9999999999999999999999"} {
+		if got := (propertySet{"NRestarts": {printed}}).restarts(); got != nil {
+			t.Errorf("NRestarts=%q read as %s, want not reported", printed, showCount(got))
+		}
+	}
+	if got := (propertySet{}).restarts(); got != nil {
+		t.Errorf("a record with no NRestarts at all read as %s, want not reported", showCount(got))
+	}
+	if value, present := wireRow(t, Service{Name: "app.service"})["restarts"]; present {
+		t.Errorf("restarts = %v, want the key absent when nobody said", value)
+	}
+}
+
+// Both closed vocabularies behave the way the others in this file do: a value
+// outside the list is dropped rather than passed through, so nothing
+// downstream has to decide what an unknown word means during a recovery.
+func TestAResultOrUnitFileStateOutsideTheVocabularyIsDropped(t *testing.T) {
+	for _, known := range serviceResults {
+		if got := (propertySet{"Result": {string(known)}}).result(); got != known {
+			t.Errorf("Result=%s read as %q", known, got)
+		}
+	}
+	for _, known := range serviceUnitFileStates {
+		if got := (propertySet{"UnitFileState": {string(known)}}).unitFileState(); got != known {
+			t.Errorf("UnitFileState=%s read as %q", known, got)
+		}
+	}
+	for _, unknown := range []string{"", "boom", "SUCCESS", "exit code", "enabled-sometimes", strings.Repeat("x", 400)} {
+		if got := (propertySet{"Result": {unknown}}).result(); got != "" {
+			t.Errorf("Result=%q read as %q, want it dropped", unknown, got)
+		}
+		if got := (propertySet{"UnitFileState": {unknown}}).unitFileState(); got != "" {
+			t.Errorf("UnitFileState=%q read as %q, want it dropped", unknown, got)
+		}
+	}
+	row := wireRow(t, Service{Name: "app.service"})
+	for _, key := range []string{"result", "unitFileState"} {
+		if value, present := row[key]; present {
+			t.Errorf("%q = %v, want the key absent when nothing was reported", key, value)
+		}
+	}
+}
+
+// systemd prints its timestamps in the node's own zone and in three forms,
+// measured on this host by asking for one unit under several TZ settings: a
+// zone abbreviation, a numeric offset with minutes, and one of whole hours.
+// The numeric forms are read first, because Go's abbreviation layout accepts
+// "+05" as an unknown zone name and calls it UTC without complaining, which
+// would move every timestamp on a node in Almaty five hours.
+func TestASystemdTimestampIsReadOnTheNodesOwnClock(t *testing.T) {
+	seoul := time.FixedZone("KST", 9*60*60)
+	for _, test := range []struct {
+		printed string
+		want    string
+	}{
+		{"Tue 2026-12-29 11:31:19 UTC", "2026-12-29T11:31:19Z"},
+		{"Tue 2026-12-29 20:31:19 KST", "2026-12-29T11:31:19Z"},
+		{"Tue 2026-12-29 17:16:19 +0545", "2026-12-29T11:31:19Z"},
+		{"Tue 2026-12-29 16:31:19 +05", "2026-12-29T11:31:19Z"},
+		{"Tue 2026-12-29 20:31:19.123456 KST", "2026-12-29T11:31:19Z"},
+	} {
+		got := parseUnitTimestamp(test.printed, seoul)
+		if got == nil {
+			t.Errorf("%q read as not reported", test.printed)
+			continue
+		}
+		if got.UTC().Format(time.RFC3339) != test.want {
+			t.Errorf("%q read as %s, want %s", test.printed, got.UTC().Format(time.RFC3339), test.want)
+		}
+	}
+
+	// The node's own offset stays on the wire, because this is the node's
+	// clock and saying so is the whole point.
+	parsed := parseUnitTimestamp("Tue 2026-12-29 20:31:19 KST", seoul)
+	if row := wireRow(t, Service{Name: "app.service", ActiveEnterAt: parsed}); row["activeEnterAt"] != "2026-12-29T20:31:19+09:00" {
+		t.Errorf("activeEnterAt = %v, want the node's own offset", row["activeEnterAt"])
+	}
+}
+
+// An empty or unreadable timestamp is absent. A zero time would reach a screen
+// as 1 January year one and a span measured against it as two thousand years.
+func TestAnUnreadableTimestampIsAbsentRatherThanAZeroTime(t *testing.T) {
+	for _, printed := range []string{
+		"", "   ", "n/a", "Tue 2026-12-29", "Tue 2026-13-45 99:99:99 KST",
+		"0", "Tue 2026-12-29 20:31:19 KST+09", strings.Repeat("x", 400),
+	} {
+		if got := parseUnitTimestamp(printed, time.UTC); got != nil {
+			t.Errorf("%q read as %s, want not reported", printed, showInstant(got))
+		}
+	}
+	if got := (propertySet{}).timestamp("ActiveEnterTimestamp"); got != nil {
+		t.Errorf("a record with no timestamp at all read as %s", showInstant(got))
+	}
+}
+
+// A container has no systemd unit, so none of these five exists for one. The
+// keys are absent rather than empty, so a container's diagnosis reads as
+// having fewer facts rather than as a service systemd recorded nothing about.
+func TestAContainerCarriesNoneOfTheStateProperties(t *testing.T) {
+	runner := &fakeRunner{containers: map[string]string{"docker": "c1\t/srv/data:/data\n"}}
+	services := containerServices(runner.run, []Container{
+		{ID: "c1", Name: "api", Image: "registry/app:1", State: "running", Runtime: "docker"},
+	}, map[string]bool{})
+	if len(services) != 1 {
+		t.Fatalf("containers = %+v", services)
+	}
+	row := wireRow(t, services[0])
+	for _, key := range []string{"restarts", "result", "activeEnterAt", "inactiveEnterAt", "unitFileState"} {
+		if value, present := row[key]; present {
+			t.Errorf("a container carries %q = %v; these five come off a systemd unit", key, value)
+		}
+	}
+}
+
+// The two new vocabularies and the five property names, held to the contract in
+// both directions the way the kinds and signals already are. A property name
+// the contract omits is a host read nobody agreed to, and a Result the contract
+// omits is a value the server was never tested to accept.
+func TestTheStateVocabulariesMatchTheContract(t *testing.T) {
+	contract := loadServiceContract(t)
+	results := make([]string, 0, len(serviceResults))
+	for _, result := range serviceResults {
+		results = append(results, string(result))
+	}
+	states := make([]string, 0, len(serviceUnitFileStates))
+	for _, state := range serviceUnitFileStates {
+		states = append(states, string(state))
+	}
+	for _, pair := range []struct {
+		what           string
+		mine, document []string
+	}{
+		{"serviceResults", results, contract.Results},
+		{"serviceUnitFileStates", states, contract.UnitFileStates},
+		{"serviceStateProperties", serviceStateProperties, contract.StateProperties},
+	} {
+		mine, document := slices.Sorted(slices.Values(pair.mine)), slices.Sorted(slices.Values(pair.document))
+		if !reflect.DeepEqual(mine, document) {
+			t.Errorf("%s: the agent has %v, the contract has %v", pair.what, mine, document)
+		}
+	}
+	if allowedServiceLimit != contract.Limits.AllowedServices {
+		t.Errorf("allowedServices: the agent caps at %d, the contract publishes %d", allowedServiceLimit, contract.Limits.AllowedServices)
+	}
+}
+
+// The agent half of serviceStateFields: the row this agent puts on the wire
+// carries each systemd property under the key the contract names. The server
+// reads those keys and nothing else, and a rename here raises no error at
+// either end -- the server would simply read nothing, mark the unit as one
+// nobody described, and answer "unknown" for it forever. The fixture test
+// above proves these fields get filled; this proves they get sent under the
+// names the other side is reading.
+func TestTheServiceRowUsesTheKeysTheContractNames(t *testing.T) {
+	contract := loadServiceContract(t)
+	if len(contract.StateFields) == 0 {
+		t.Fatal("the contract does not say which key each systemd property arrives as")
+	}
+	for _, property := range serviceStateProperties {
+		if _, mapped := contract.StateFields[property]; !mapped {
+			t.Errorf("this agent reads %s and the contract does not say which key it is sent as", property)
+		}
+	}
+	if len(contract.StateFields) != len(serviceStateProperties) {
+		t.Errorf("the contract maps %d keys for the %d properties this agent reads",
+			len(contract.StateFields), len(serviceStateProperties))
+	}
+
+	// A unit with all five answered, so every key is present rather than
+	// dropped by omitempty.
+	at := time.Date(2026, 12, 29, 11, 39, 33, 0, time.FixedZone("KST", 9*60*60))
+	restarts := 9
+	row := wireRow(t, Service{
+		Name: "kv-drsvc-loop.service", Kind: ServiceKindUnit,
+		Load: "loaded", Active: "activating", Sub: "auto-restart",
+		Restarts: &restarts, Result: ServiceResult("exit-code"),
+		ActiveEnterAt: &at, InactiveEnterAt: &at,
+		UnitFileState: UnitFileState("enabled"),
+	})
+	for property, key := range contract.StateFields {
+		if _, present := row[key]; !present {
+			t.Errorf("%s is sent as %q by the contract, and the row carries no such key: %v",
+				property, key, slices.Sorted(maps.Keys(row)))
+		}
 	}
 }

@@ -70,7 +70,7 @@ func main() {
 	// the node looks alive.
 	protections := protection.NewRunner()
 	go protections.Run(ctx)
-	host := collectInventory(applied, pings)
+	host := collectInventory(applied, pings, cfg.AllowedServices)
 	// The ledger opens before the first report: whether it is open decides a
 	// capability, and the capability travels with the enrollment.
 	book := openLedger(cfg)
@@ -226,7 +226,7 @@ func main() {
 			// The token is read before the host is, so what is collected was
 			// collected after the server minted it.
 			collected := factsToken
-			host = collectInventory(applied, pings)
+			host = collectInventory(applied, pings, cfg.AllowedServices)
 			if err := api.Inventory(agentID, host, collected); err != nil {
 				slog.Warn("inventory failed", "error", err)
 			} else {
@@ -244,9 +244,10 @@ func main() {
 
 // collectInventory is the host's inventory with what the server's config
 // asks for: the kernel parameters its rules name, the config's state, and
-// the state of probing.
-func collectInventory(applied *probe.Applied, pings *probe.Runner) inventory.Host {
-	host := inventory.Collect()
+// the state of probing. The allow list travels with it because the node is
+// the only thing that knows what it will restart.
+func collectInventory(applied *probe.Applied, pings *probe.Runner, allowedServices []string) inventory.Host {
+	host := inventory.Collect(allowedServices)
 	host.Sysctls = inventory.ReadSysctls(applied.Config.Sysctl.Keys)
 	host.Probes = applied.Report()
 	pings.Report(host.Probes)

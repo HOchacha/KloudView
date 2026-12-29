@@ -248,6 +248,10 @@ Kernel parameter (`sysctl`) rules are compared against values the agent reads fr
 
 The process command collects only the executable path to avoid exposing sensitive execution arguments. Command-line arguments and environment variables are neither collected nor transmitted.
 
+For each service unit it describes, the agent also reads five systemd properties off the `systemctl show` call it already makes, and nothing else: `NRestarts`, `Result`, `ActiveEnterTimestamp`, `InactiveEnterTimestamp` and `UnitFileState`. They are read, never set, and they are what makes a diagnosis possible: whether systemd recorded a failure for the last run, how many times it has restarted the unit, and since when the unit has been up or down. The two timestamps are on the node's own clock and are reported as such. systemd records no actor, so a service stopped on purpose and one refused a start by a failed dependency report the same thing; see `docs/contracts/agent-server.json`.
+
+The agent reports its own restart allow list, `KLOUDVIEW_ALLOWED_SERVICES`, with the inventory, so the console can say whether a host permits a restart before anybody asks for one. It reports the list and never widens it: the server cannot change it, and the agent checks the same setting again before it runs a `service.restart`. At most 64 names are reported, sorted and de-duplicated.
+
 ## Configuration
 
 `/etc/kloudview/agent.env`:

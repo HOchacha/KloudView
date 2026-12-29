@@ -100,6 +100,11 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/resources/{id}/metrics", s.require("metrics", "read", http.HandlerFunc(s.listMetrics)))
 	mux.Handle("GET /api/v1/resources/{id}/watches", s.require("resources", "read", http.HandlerFunc(s.listResourceWatches)))
 	mux.Handle("GET /api/v1/resources/{id}/services", s.require("resources", "read", http.HandlerFunc(s.listResourceServices)))
+	// What is wrong with one service and which written procedure fits. It
+	// reads and starts nothing, so it is marked read-only and needs only the
+	// grant to read services.
+	mux.Handle("GET /api/v1/resources/{id}/service-recovery",
+		readOnly(s.require("services", "read", http.HandlerFunc(s.getServiceRecovery)).ServeHTTP))
 	mux.Handle("PUT /api/v1/resources/{id}/services/{service}", s.require("services", "update", http.HandlerFunc(s.confirmResourceService)))
 	mux.Handle("GET /api/v1/services", s.require("services", "read", http.HandlerFunc(s.listServices)))
 	mux.Handle("GET /api/v1/sites", s.require("sites", "read", http.HandlerFunc(s.listSites)))
