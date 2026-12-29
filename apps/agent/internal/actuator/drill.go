@@ -153,8 +153,10 @@ type DrillRecord struct {
 	ServerVersion string `json:"serverVersion,omitempty"`
 
 	Checks []DrillCheckOutcome `json:"checks,omitempty"`
-	// Disabled is what the restored cluster confirmed was switched off, read
-	// back from the cluster rather than assumed from what it was told.
+	// Disabled is what was switched off for this drill: the settings the
+	// restored cluster confirmed, read back from the cluster rather than
+	// assumed from what it was told, and whether this host took a core limit,
+	// which is a thing about the host and not about the cluster.
 	Disabled []string `json:"disabled,omitempty"`
 
 	Cleanup      string `json:"cleanup"`

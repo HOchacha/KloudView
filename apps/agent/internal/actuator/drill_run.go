@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -493,6 +494,14 @@ func (r *drillRunner) stopWorker(name string) {
 // the drill's own failure whatever the restore did.
 func (h *hostOps) runDrill(ctx context.Context, drill DeclaredDrill, record DrillRecord) {
 	began := h.now()
+	// Before anything of the copy is on this host. A failure here is recorded
+	// and the drill goes on: a host that will not take the limit is not a host
+	// to leave a bank without a drill, and what it means is written down.
+	if err := forbidCore(); err != nil {
+		record.Disabled = appendUnique(record.Disabled, "core dumps could not be forbidden: "+err.Error())
+	} else {
+		record.Disabled = appendUnique(record.Disabled, "core dumps forbidden for this process and its children")
+	}
 	defer func() {
 		// A panic here would leave a restored database and its data on the
 		// host with nothing saying so. It is reported as a failed drill and
@@ -716,26 +725,40 @@ func withoutPaths(line string) string {
 	return absolutePath.ReplaceAllString(line, "<path>")
 }
 
-// drillUnitProperties is what every unit a drill runs in is held to, whether it
-// is a stage's scope or the restored cluster's service. One list, because a
-// property that is on one and not the other is a limit an operator believes is
-// everywhere.
+// drillUnitProperties is the share of the host every unit a drill runs in is
+// held to, whether it is a stage's scope or the restored cluster's service. One
+// list, because a limit that is on one and not the other is a limit an
+// operator believes is everywhere.
 //
-// LimitCORE is here because of something that happened: stopping a restored
-// cluster sends SIGQUIT, which is a crash as far as the kernel is concerned,
-// and on a host whose core_pattern pipes to a crash handler -- Ubuntu's apport
-// does -- that wrote a multi-megabyte report of a drill process's memory into
-// /var/crash. The clean-up read the drill directory back and correctly
-// reported it empty. The bank's restored data was outside it. A core limit of
-// zero means the kernel does not dump at all, so no handler is ever invoked.
+// LimitCORE is deliberately not here: systemd refuses an execution property on
+// a scope ("Unknown assignment: LimitCORE=0"), and a drill that could not be
+// started at all would be a worse answer than one that could dump core. A
+// scope's processes inherit this process's own limit instead, which forbidCore
+// sets to zero, and the cluster's service carries the property itself.
 func drillUnitProperties(limits *DeclaredDrillLimits) []string {
 	return []string{
 		"--property=CPUQuota=" + strconv.Itoa(limits.CPUPercent) + "%",
 		"--property=IOWeight=" + strconv.Itoa(limits.IOWeight),
 		"--property=MemoryMax=" + strconv.FormatInt(limits.MemoryMaxBytes, 10),
 		"--property=TasksMax=512",
-		"--property=LimitCORE=0",
 	}
+}
+
+// forbidCore stops this process and everything it forks from dumping core.
+//
+// This is here because of something that happened. Stopping a restored cluster
+// sends SIGQUIT, which is a crash as far as the kernel is concerned, and on a
+// host whose core_pattern pipes to a crash handler -- Ubuntu's apport does --
+// that wrote a 2.3 MB report of a drill process's memory into /var/crash. The
+// clean-up read the drill directory back and correctly reported it empty. The
+// bank's restored data was outside it, in a file nothing in this product looks
+// at and nothing in this product put there.
+//
+// A restore tool holds pieces of that data in memory too, so the limit is set
+// on this process before a drill starts and inherited by every scope a stage
+// runs in. A kernel that is not allowed to dump never calls the handler.
+func forbidCore() error {
+	return syscall.Setrlimit(syscall.RLIMIT_CORE, &syscall.Rlimit{Cur: 0, Max: 0})
 }
 
 // drillScopeUnit is the transient scope a stage of a drill runs in, which is

@@ -787,15 +787,22 @@ told to be fails the drill before a single declared check is counted.
 | Logical replication | `max_logical_replication_workers=0`. |
 | Autovacuum | `autovacuum=off`, so the drill does not rewrite the copy it is reading. |
 
-Every unit a drill runs in — each stage's scope and the restored cluster's
-service — also carries `LimitCORE=0`. **This is here because of something that
-happened.** Stopping the restored cluster sends SIGQUIT, which is a crash as
-far as the kernel is concerned, and on a host whose `core_pattern` pipes to a
+**Nothing a drill runs may dump core, and this is here because of something
+that happened.** Stopping the restored cluster sends SIGQUIT, which is a crash
+as far as the kernel is concerned, and on a host whose `core_pattern` pipes to a
 crash handler (Ubuntu's apport does) that wrote a 2.3 MB report of a drill
 process's memory into `/var/crash`. The clean-up read the drill directory back
 and correctly reported it empty; the restored data was outside it, in a file
-nothing in this product looks at. A core limit of zero means the kernel does
-not dump at all, so no handler is ever invoked.
+nothing in this product looks at and nothing in this product put there.
+
+The limit is in two places because it has to be, not because that reads
+neatest. The restored cluster is a transient **service** and carries
+`LimitCORE=0` itself. A stage runs in a transient **scope**, and systemd
+refuses an execution property on one — `Unknown assignment: LimitCORE=0` — so a
+scope inherits the actuator's own limit instead, which the drill sets to zero
+before anything of the copy is on the host. The record says which of those
+happened, under `disabled`. A host that will not take the limit does not lose
+its drill over it; what it means is said rather than hidden.
 
 What **cannot** be disabled, and is a known limit:
 

@@ -2,6 +2,7 @@ package actuator
 
 import (
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -25,7 +26,8 @@ func TestARecordWithNoTimesStillTakesOne(t *testing.T) {
 	}
 }
 
-// Nothing a drill runs may dump core, and every unit it runs in says so.
+// Nothing a drill runs may dump core, and the limit is in the two places it
+// has to be rather than the one that reads neatest.
 //
 // This test is here because it happened: stopping a restored cluster sends
 // SIGQUIT, which is a crash as far as the kernel is concerned, and on this host
@@ -33,10 +35,14 @@ func TestARecordWithNoTimesStillTakesOne(t *testing.T) {
 // drill process's memory in /var/crash. The clean-up read the drill directory
 // back and correctly reported it empty. The bank's restored data was outside
 // it, in a file nothing in this product looks at.
+//
+// The limit cannot be one property on one list: systemd refuses an execution
+// property on a scope, and a stage that would not start at all is worse than
+// one that could dump core. So the cluster's service carries the property and
+// the stages inherit this process's own limit, which forbidCore sets.
 func TestNothingADrillRunsMayDumpCore(t *testing.T) {
 	properties := drillUnitProperties(&DeclaredDrillLimits{CPUPercent: 50, IOWeight: 50, MemoryMaxBytes: 1 << 30})
 	for _, wanted := range []string{
-		"--property=LimitCORE=0",
 		"--property=CPUQuota=50%",
 		"--property=IOWeight=50",
 		"--property=MemoryMax=1073741824",
@@ -45,5 +51,21 @@ func TestNothingADrillRunsMayDumpCore(t *testing.T) {
 		if !slices.Contains(properties, wanted) {
 			t.Errorf("a drill unit is started without %s: %v", wanted, properties)
 		}
+	}
+	// A scope would be refused with it, so it must not be on the shared list.
+	if slices.Contains(properties, "--property=LimitCORE=0") {
+		t.Error("the shared properties carry an execution property systemd refuses on a scope")
+	}
+	// And this process really stops dumping, read back from the kernel rather
+	// than from the fact that the call returned nil.
+	if err := forbidCore(); err != nil {
+		t.Fatalf("this host would not take a core limit: %v", err)
+	}
+	var limit syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_CORE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	if limit.Cur != 0 || limit.Max != 0 {
+		t.Errorf("the core limit reads %d/%d after being forbidden", limit.Cur, limit.Max)
 	}
 }

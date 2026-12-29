@@ -1147,8 +1147,11 @@ where the write-ahead log the copy carries held no commit to take a time from,
 which is a real and common case on a quiet database and fires
 `restore-test.point-not-measured` rather than being guessed at.
 
-`disabled` is what the restored cluster read back as, so a reader can see what
-was turned off rather than trust that it was. `cleanupProof` is how the host
+`disabled` is what was switched off for this drill: the settings the restored
+cluster read back as, so a reader can see what was turned off rather than trust
+that it was, and whether the host took a core limit — a drill forbids core
+dumps for itself and its children, because a crash handler would write a report
+of a restored database's memory outside the drill directory. `cleanupProof` is how the host
 knows the data is gone: the units it stopped and read back, the directory it
 read, and `/proc` for anything still running out of it.
 

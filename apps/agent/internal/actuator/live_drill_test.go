@@ -221,6 +221,23 @@ func TestLiveDrillRestoresAPostgresBackupAndRemovesIt(t *testing.T) {
 		}
 	}
 
+	// And the record says core dumps were forbidden. The settings read back
+	// from the cluster are appended to that rather than replacing it: an
+	// overwrite here would drop the one line that says a crash handler cannot
+	// take the restored data off this host.
+	var forbidden bool
+	for _, entry := range record.Disabled {
+		if strings.HasPrefix(entry, "core dumps") {
+			forbidden = true
+			if strings.Contains(entry, "could not") {
+				t.Errorf("this host would not take a core limit: %s", entry)
+			}
+		}
+	}
+	if !forbidden {
+		t.Errorf("the record does not say whether core dumps were forbidden: %v", record.Disabled)
+	}
+
 	// Nothing of the customer's data is in the record. The record is what
 	// travels to the server and onto an operator's screen.
 	liveNoCustomerData(t, record, root)

@@ -169,7 +169,9 @@ func (h *hostOps) proveDrillIsolated(ctx context.Context, session pgSession, dri
 		}
 		disabled = append(disabled, name+"="+orEmptyWord(value))
 	}
-	record.Disabled = disabled
+	// Appended, not assigned: the drill has already recorded what it switched
+	// off about the host itself, and overwriting that would quietly drop it.
+	record.Disabled = append(record.Disabled, disabled...)
 	// What the cluster carries that nothing here can switch off, reported
 	// rather than left to be assumed. A subscription's worker cannot start
 	// with max_logical_replication_workers at nought, and the subscription is
@@ -228,6 +230,9 @@ func (h *hostOps) startDrillCluster(ctx context.Context, drill DeclaredDrill) er
 		"--property=KillSignal=SIGQUIT",
 		"--property=TimeoutStopSec=60",
 		"--property=Restart=no",
+		// And it may not dump core. A service accepts the limit; a scope does
+		// not, which is why this is here and not in drillUnitProperties.
+		"--property=LimitCORE=0",
 	}
 	args = append(args, drillUnitProperties(drill.Limits)...)
 	args = append(args, "--", drill.PostgresBinary(), "-D", drill.DataDir())
