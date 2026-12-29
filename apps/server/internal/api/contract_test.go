@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,19 +18,28 @@ import (
 )
 
 // The server half of docs/contracts/agent-server.json. The agent half is in
-// apps/agent/internal/client/contract_test.go. Neither module can import the
-// other, so the file is the only thing holding the two sides together.
+// apps/agent/internal/client/contract_test.go for the heartbeat and operation
+// vocabularies, and in apps/agent/internal/inventory/services_test.go for the
+// service ones. Neither module can import the other, so the file is the only
+// thing holding the two sides together.
 type agentContract struct {
-	ProtocolVersion           string   `json:"protocolVersion"`
-	Capabilities              []string `json:"capabilities"`
-	OperationCompletionFields []string `json:"operationCompletionFields"`
-	OperationTypes            []string `json:"operationTypes"`
-	LogCaptureSources         []string `json:"logCaptureSources"`
-	LogCapturePriorities      []string `json:"logCapturePriorities"`
-	TerminalMessages          []string `json:"terminalMessageTypes"`
-	DatabasePrograms          []string `json:"serviceDatabasePrograms"`
-	FactsTokenHeader          string   `json:"factsTokenHeader"`
-	HeartbeatAnswerFields     []string `json:"heartbeatAnswerFields"`
+	ProtocolVersion           string            `json:"protocolVersion"`
+	Capabilities              []string          `json:"capabilities"`
+	OperationCompletionFields []string          `json:"operationCompletionFields"`
+	OperationTypes            []string          `json:"operationTypes"`
+	LogCaptureSources         []string          `json:"logCaptureSources"`
+	LogCapturePriorities      []string          `json:"logCapturePriorities"`
+	TerminalMessages          []string          `json:"terminalMessageTypes"`
+	DatabasePrograms          []string          `json:"serviceDatabasePrograms"`
+	FactsTokenHeader          string            `json:"factsTokenHeader"`
+	HeartbeatAnswerFields     []string          `json:"heartbeatAnswerFields"`
+	ServiceResults            []string          `json:"serviceResults"`
+	ServiceUnitFileStates     []string          `json:"serviceUnitFileStates"`
+	ServiceStateProperties    []string          `json:"serviceStateProperties"`
+	ServiceStateFields        map[string]string `json:"serviceStateFields"`
+	ServiceLimits             struct {
+		AllowedServices int `json:"allowedServices"`
+	} `json:"serviceLimits"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
@@ -294,5 +305,148 @@ func TestServerMintsTheFactsTokenTheContractNames(t *testing.T) {
 		if _, ok := answer[field]; !ok {
 			t.Errorf("the contract says a heartbeat answers with %q and this one does not: %s", field, recorder.Body.String())
 		}
+	}
+}
+
+// The closed vocabularies for what systemd recorded about a unit. The agent
+// drops a value outside them and the server reads one as nothing reported, so
+// a word on one list and not the other is a fact that crosses the wire and
+// then vanishes without an error anywhere.
+func TestServiceVocabulariesMatchTheContract(t *testing.T) {
+	contract := loadContract(t)
+	for _, pair := range []struct {
+		what     string
+		mine     []string
+		document []string
+		valid    func(string) bool
+	}{
+		{"serviceResults", domain.ServiceRuntimeResults, contract.ServiceResults, domain.ValidServiceResult},
+		{"serviceUnitFileStates", domain.ServiceUnitFileStates, contract.ServiceUnitFileStates, domain.ValidServiceUnitFileState},
+	} {
+		if len(pair.document) == 0 {
+			t.Fatalf("the contract lists no %s", pair.what)
+		}
+		mine, document := slices.Sorted(slices.Values(pair.mine)), slices.Sorted(slices.Values(pair.document))
+		if !reflect.DeepEqual(mine, document) {
+			t.Errorf("%s: the server has %v, the contract has %v", pair.what, mine, document)
+		}
+		// The list and the gate that reads it are two things, and the gate is
+		// what a report actually meets.
+		for _, value := range pair.document {
+			if !pair.valid(value) {
+				t.Errorf("%s: the contract lists %q and the server refuses it", pair.what, value)
+			}
+		}
+		if pair.valid("kloudview-not-a-systemd-word") {
+			t.Errorf("%s: the gate accepted a word on neither list", pair.what)
+		}
+	}
+}
+
+// serviceStateFields is the mapping from the systemd property the agent reads
+// to the service-row key it arrives as. Both sides check themselves against
+// it, because a rename on one side alone raises no error: the server would
+// read nothing where the key used to be, ServiceRuntime.Reported would stay
+// false, and every service on the fleet would be diagnosed "unknown" with the
+// evidence saying the facts were never collected. This drives the real reader
+// rather than inspecting struct tags, so it fails for a key that is read into
+// the wrong field as well as for one that is not read at all.
+func TestServerReadsEveryServiceStateFieldTheContractNames(t *testing.T) {
+	contract := loadContract(t)
+	if len(contract.ServiceStateFields) == 0 {
+		t.Fatal("the contract does not say which row key each systemd property arrives as")
+	}
+	// Every property that is read has to appear in the mapping, or a property
+	// could be added to one list and silently never land anywhere.
+	for _, property := range contract.ServiceStateProperties {
+		if _, mapped := contract.ServiceStateFields[property]; !mapped {
+			t.Errorf("serviceStateProperties lists %s and serviceStateFields does not say which key it arrives as", property)
+		}
+	}
+	if len(contract.ServiceStateFields) != len(contract.ServiceStateProperties) {
+		t.Errorf("the contract maps %d fields for %d properties",
+			len(contract.ServiceStateFields), len(contract.ServiceStateProperties))
+	}
+
+	// One row carrying a readable value under every key the contract names,
+	// built from the mapping itself so a renamed key changes what is sent.
+	const activeAt, inactiveAt = "2026-12-29T11:39:33+09:00", "2026-12-29T11:39:36+09:00"
+	values := map[string]any{
+		"NRestarts":              7,
+		"Result":                 "exit-code",
+		"ActiveEnterTimestamp":   activeAt,
+		"InactiveEnterTimestamp": inactiveAt,
+		"UnitFileState":          "enabled",
+	}
+	row := map[string]any{}
+	for property, key := range contract.ServiceStateFields {
+		value, known := values[property]
+		if !known {
+			t.Fatalf("the contract names property %s, which this test has no value for; add one", property)
+		}
+		row[key] = value
+	}
+	runtime := readServiceRuntime(row)
+	if !runtime.Reported {
+		t.Fatalf("a row carrying every key the contract names read as nothing reported: %v", row)
+	}
+	// Each property on its own, so a failure names which key stopped landing.
+	landed := func(property string, ok bool) {
+		t.Helper()
+		if !ok {
+			t.Errorf("%s, sent as %q, did not reach the server's reading of the unit",
+				property, contract.ServiceStateFields[property])
+		}
+	}
+	landed("NRestarts", runtime.Restarts != nil && *runtime.Restarts == 7)
+	landed("Result", runtime.Result == "exit-code")
+	landed("UnitFileState", runtime.UnitFileState == "enabled")
+	landed("ActiveEnterTimestamp", runtime.ActiveEnterAt != nil &&
+		runtime.ActiveEnterAt.Equal(mustTime(t, activeAt)))
+	landed("InactiveEnterTimestamp", runtime.InactiveEnterAt != nil &&
+		runtime.InactiveEnterAt.Equal(mustTime(t, inactiveAt)))
+
+	// The other half of the three-valued reading: a row from an agent older
+	// than this contract carries none of the keys and must read as a unit
+	// nobody described, not as one with a clean record.
+	if older := readServiceRuntime(map[string]any{"name": "nginx.service"}); older.Reported {
+		t.Error("a row carrying none of the keys reported itself as described")
+	}
+}
+
+func mustTime(t *testing.T, value string) time.Time {
+	t.Helper()
+	parsed, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		t.Fatalf("parse %q: %v", value, err)
+	}
+	return parsed
+}
+
+// The cap on the restart allow list a host may report. The agent cuts its own
+// list at this number; the server bounds a report that ignored its cap. Set
+// lower on the server than on the agent, the console would show an operator a
+// list with the service they are looking at missing from it, and send them to
+// widen a list that already holds it.
+func TestAllowedServicesCapMatchesTheContract(t *testing.T) {
+	contract := loadContract(t)
+	if contract.ServiceLimits.AllowedServices == 0 {
+		t.Fatal("the contract does not cap the allow list")
+	}
+	if allowedServicesLimit != contract.ServiceLimits.AllowedServices {
+		t.Fatalf("the server holds %d allowed services, the contract caps them at %d",
+			allowedServicesLimit, contract.ServiceLimits.AllowedServices)
+	}
+	// The cap as the reader applies it, not as the constant states it.
+	over := make([]any, 0, allowedServicesLimit+5)
+	for index := range allowedServicesLimit + 5 {
+		over = append(over, fmt.Sprintf("kv-over-%03d.service", index))
+	}
+	names, reported := readAllowedServices(map[string]any{"allowedServices": over})
+	if !reported {
+		t.Fatal("a host that reported an allow list read as one that said nothing")
+	}
+	if len(names) != allowedServicesLimit {
+		t.Errorf("a report of %d names was read as %d, want the cap of %d", len(over), len(names), allowedServicesLimit)
 	}
 }

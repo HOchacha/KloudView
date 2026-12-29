@@ -151,9 +151,14 @@
     "none of them, and nor does a unit outside serviceDescribeFilter.",
     "",
     "serviceStateProperties is the whole of what is read: NRestarts, Result,",
-    "ActiveEnterTimestamp, InactiveEnterTimestamp and UnitFileState. They",
-    "arrive as the service row's 'restarts', 'result', 'activeEnterAt',",
-    "'inactiveEnterAt' and 'unitFileState'. Each is absent rather than empty",
+    "ActiveEnterTimestamp, InactiveEnterTimestamp and UnitFileState.",
+    "serviceStateFields says which service-row key each one arrives as, and",
+    "both sides test themselves against it: the agent that it emits those",
+    "keys, the server that it reads them. The names were prose here once, and",
+    "prose would let one side rename a key while the other kept reading the",
+    "old one -- which costs no error anywhere, only a diagnosis that quietly",
+    "sees nothing and answers 'unknown' for every service on the fleet.",
+    "Each is absent rather than empty",
     "when systemd said nothing. 'restarts' absent means nobody said and is",
     "not the same fact as 0, which means systemd said the unit has not been",
     "restarted.",
@@ -225,6 +230,13 @@
     "InactiveEnterTimestamp",
     "UnitFileState"
   ],
+  "serviceStateFields": {
+    "NRestarts": "restarts",
+    "Result": "result",
+    "ActiveEnterTimestamp": "activeEnterAt",
+    "InactiveEnterTimestamp": "inactiveEnterAt",
+    "UnitFileState": "unitFileState"
+  },
   "serviceDatabaseDataFlags": [
     "-D",
     "--datadir",

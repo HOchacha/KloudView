@@ -46,15 +46,16 @@ func TestParseServiceLineHandlesTheStatusGlyph(t *testing.T) {
 // serviceContract is the half of docs/contracts/agent-server.json that names
 // what a service report may say.
 type serviceContract struct {
-	Kinds             []string `json:"serviceKinds"`
-	DataSignals       []string `json:"serviceDataSignals"`
-	ConfigSignals     []string `json:"serviceConfigSignals"`
-	UnreadableReasons []string `json:"serviceUnreadableReasons"`
-	DatabasePrograms  []string `json:"serviceDatabasePrograms"`
-	DatabaseDataFlags []string `json:"serviceDatabaseDataFlags"`
-	Results           []string `json:"serviceResults"`
-	UnitFileStates    []string `json:"serviceUnitFileStates"`
-	StateProperties   []string `json:"serviceStateProperties"`
+	Kinds             []string          `json:"serviceKinds"`
+	DataSignals       []string          `json:"serviceDataSignals"`
+	ConfigSignals     []string          `json:"serviceConfigSignals"`
+	UnreadableReasons []string          `json:"serviceUnreadableReasons"`
+	DatabasePrograms  []string          `json:"serviceDatabasePrograms"`
+	DatabaseDataFlags []string          `json:"serviceDatabaseDataFlags"`
+	Results           []string          `json:"serviceResults"`
+	UnitFileStates    []string          `json:"serviceUnitFileStates"`
+	StateProperties   []string          `json:"serviceStateProperties"`
+	StateFields       map[string]string `json:"serviceStateFields"`
 	Filter            struct {
 		LoadState    string   `json:"loadState"`
 		Transient    bool     `json:"transient"`
@@ -1528,5 +1529,46 @@ func TestTheStateVocabulariesMatchTheContract(t *testing.T) {
 	}
 	if allowedServiceLimit != contract.Limits.AllowedServices {
 		t.Errorf("allowedServices: the agent caps at %d, the contract publishes %d", allowedServiceLimit, contract.Limits.AllowedServices)
+	}
+}
+
+// The agent half of serviceStateFields: the row this agent puts on the wire
+// carries each systemd property under the key the contract names. The server
+// reads those keys and nothing else, and a rename here raises no error at
+// either end -- the server would simply read nothing, mark the unit as one
+// nobody described, and answer "unknown" for it forever. The fixture test
+// above proves these fields get filled; this proves they get sent under the
+// names the other side is reading.
+func TestTheServiceRowUsesTheKeysTheContractNames(t *testing.T) {
+	contract := loadServiceContract(t)
+	if len(contract.StateFields) == 0 {
+		t.Fatal("the contract does not say which key each systemd property arrives as")
+	}
+	for _, property := range serviceStateProperties {
+		if _, mapped := contract.StateFields[property]; !mapped {
+			t.Errorf("this agent reads %s and the contract does not say which key it is sent as", property)
+		}
+	}
+	if len(contract.StateFields) != len(serviceStateProperties) {
+		t.Errorf("the contract maps %d keys for the %d properties this agent reads",
+			len(contract.StateFields), len(serviceStateProperties))
+	}
+
+	// A unit with all five answered, so every key is present rather than
+	// dropped by omitempty.
+	at := time.Date(2026, 12, 29, 11, 39, 33, 0, time.FixedZone("KST", 9*60*60))
+	restarts := 9
+	row := wireRow(t, Service{
+		Name: "kv-drsvc-loop.service", Kind: ServiceKindUnit,
+		Load: "loaded", Active: "activating", Sub: "auto-restart",
+		Restarts: &restarts, Result: ServiceResult("exit-code"),
+		ActiveEnterAt: &at, InactiveEnterAt: &at,
+		UnitFileState: UnitFileState("enabled"),
+	})
+	for property, key := range contract.StateFields {
+		if _, present := row[key]; !present {
+			t.Errorf("%s is sent as %q by the contract, and the row carries no such key: %v",
+				property, key, slices.Sorted(maps.Keys(row)))
+		}
 	}
 }
