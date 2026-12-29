@@ -27,6 +27,8 @@ type agentContract struct {
 	LogCapturePriorities      []string `json:"logCapturePriorities"`
 	TerminalMessages          []string `json:"terminalMessageTypes"`
 	DatabasePrograms          []string `json:"serviceDatabasePrograms"`
+	FactsTokenHeader          string   `json:"factsTokenHeader"`
+	HeartbeatAnswerFields     []string `json:"heartbeatAnswerFields"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
@@ -189,8 +191,8 @@ func TestServerAcceptsEveryFieldAnAgentReportsAnOutcomeWith(t *testing.T) {
 		t.Fatal("the contract does not say what an agent sends when it reports an outcome")
 	}
 	var input struct {
-		Status, Result, Error string
-		Repeat                bool
+		Status, Result, Error  string
+		Repeat, OutcomeUnknown bool
 	}
 	known := map[string]bool{}
 	for index := 0; index < reflect.TypeOf(input).NumField(); index++ {
@@ -219,6 +221,11 @@ func TestServerAcceptsEveryFieldAnAgentReportsAnOutcomeWith(t *testing.T) {
 			body[field] = "succeeded"
 		case "repeat":
 			body[field] = true
+		case "outcomeUnknown":
+			// False beside a status of succeeded: "it worked and nobody knows
+			// whether it worked" is refused on purpose, and the field has to
+			// be accepted on every completion, not only the unknown ones.
+			body[field] = false
 		default:
 			body[field] = "whatever the node said"
 		}
@@ -233,5 +240,59 @@ func TestServerAcceptsEveryFieldAnAgentReportsAnOutcomeWith(t *testing.T) {
 	server.Handler().ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("the body a current agent sends was refused: %d %s (body %s)", recorder.Code, recorder.Body.String(), raw)
+	}
+}
+
+// The server half of the facts token. A header the server reads and the agent
+// does not set, or the other way round, leaves every reading unproven: after an
+// action a procedure then waits out its limit and hands the node to a person,
+// on a fleet that is working perfectly.
+func TestServerMintsTheFactsTokenTheContractNames(t *testing.T) {
+	contract := loadContract(t)
+	if contract.FactsTokenHeader == "" {
+		t.Fatal("the contract does not name the header a report carries its token in")
+	}
+	if factsTokenHeader != contract.FactsTokenHeader {
+		t.Fatalf("the server reads %q, the contract names %q", factsTokenHeader, contract.FactsTokenHeader)
+	}
+
+	memory := store.NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceNode, AgentID: "agent-01"})
+	memory.UpsertAgent(domain.Agent{ID: "agent-01", NodeID: "node-01", Hostname: "node-01", Status: "online", LastSeenAt: time.Now().UTC()})
+	server := New(memory, "test-token", "")
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-01/heartbeat",
+		strings.NewReader(`{"nodeId":"node-01","hostname":"node-01","version":"0.1.0","protocolVersion":"1"}`))
+	agentAuthorize(request)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("heartbeat -> %d %s", recorder.Code, recorder.Body.String())
+	}
+	var answer map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	// factsToken on every beat; collectInventory only when one is owed, so the
+	// contract naming it is checked by the server knowing the name at all.
+	if _, ok := answer["factsToken"]; !ok {
+		t.Fatalf("the heartbeat answer carries no factsToken: %s", recorder.Body.String())
+	}
+	token, _ := answer["factsToken"].(string)
+	if _, err := time.Parse(time.RFC3339Nano, token); err != nil {
+		t.Errorf("the token %q is not a time the server can read back: %v", token, err)
+	}
+	server.facts.askForInventory("agent-01", time.Now().UTC())
+	recorder = httptest.NewRecorder()
+	request = httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-01/heartbeat",
+		strings.NewReader(`{"nodeId":"node-01","hostname":"node-01","version":"0.1.0","protocolVersion":"1"}`))
+	agentAuthorize(request)
+	server.Handler().ServeHTTP(recorder, request)
+	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range contract.HeartbeatAnswerFields {
+		if _, ok := answer[field]; !ok {
+			t.Errorf("the contract says a heartbeat answers with %q and this one does not: %s", field, recorder.Body.String())
+		}
 	}
 }

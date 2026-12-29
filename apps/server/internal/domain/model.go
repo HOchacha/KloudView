@@ -338,6 +338,13 @@ type Operation struct {
 	// behaves exactly as it did before the engine existed.
 	RunID          string `json:"runId,omitempty"`
 	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+	// OutcomeUnknown says the agent answered that it cannot tell whether this
+	// operation touched the host: it holds a start for the step and no finish.
+	// The status is "failed", because it certainly did not succeed, and this
+	// says the failure is a failure to know rather than a step that did not
+	// run. The engine reads it as a step nobody can account for and asks a
+	// person.
+	OutcomeUnknown bool `json:"outcomeUnknown,omitempty"`
 }
 
 // OperationBatch is one operation asked for once, approved once, and carried

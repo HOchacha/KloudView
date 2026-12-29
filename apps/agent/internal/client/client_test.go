@@ -174,7 +174,7 @@ func TestAClaimCarriesItsKeyAndACompletionSaysIfItIsARepeat(t *testing.T) {
 		t.Fatalf("the claimed step carried key %q, want %q", operation.IdempotencyKey, wanted)
 	}
 	for _, repeat := range []bool{true, false} {
-		if err := c.CompleteOperation("agent-1", operation.ID, "succeeded", "nginx restarted", "", repeat); err != nil {
+		if err := c.CompleteOperation("agent-1", operation.ID, "succeeded", "nginx restarted", "", repeat, false); err != nil {
 			t.Fatal(err)
 		}
 		if body["repeat"] != repeat {
@@ -257,7 +257,7 @@ func TestAKeptMetricRequestCarriesItsReadingTime(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer server.Close()
-	request := MetricRequest("node-node-01", taken, metrics.Sample{CPU: 42})
+	request := MetricRequest("node-node-01", taken, metrics.Sample{CPU: 42}, "")
 	if err := New(server.URL, "", "0.1.0", false, false).Send("agent-new", request); err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestRetryableSeparatesAnAbsentServerFromARefusal(t *testing.T) {
 		{http.StatusBadRequest, false}, {http.StatusForbidden, false}, {http.StatusNotFound, false}, {http.StatusRequestEntityTooLarge, false},
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(c.status) }))
-		err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{}))
+		err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{}, ""))
 		server.Close()
 		if got := Retryable(err); got != c.want {
 			t.Errorf("status %d: retryable = %v, want %v", c.status, got, c.want)
@@ -286,7 +286,7 @@ func TestRetryableSeparatesAnAbsentServerFromARefusal(t *testing.T) {
 	}
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
-	if err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{})); !Retryable(err) {
+	if err := New(server.URL, "", "0.1.0", false, false).Send("agent", MetricRequest("node", time.Now(), metrics.Sample{}, "")); !Retryable(err) {
 		t.Errorf("an unreachable server is not retryable: %v", err)
 	}
 }

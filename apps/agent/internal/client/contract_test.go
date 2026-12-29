@@ -9,6 +9,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/agent/internal/inventory"
+	"github.com/kloudview/kloudview/apps/agent/internal/metrics"
 )
 
 // The agent half of docs/contracts/agent-server.json. The server half is in
@@ -19,6 +23,7 @@ type agentContract struct {
 	Capabilities     []string `json:"capabilities"`
 	CompletionFields []string `json:"operationCompletionFields"`
 	TerminalMessages []string `json:"terminalMessageTypes"`
+	FactsTokenHeader string   `json:"factsTokenHeader"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
@@ -156,7 +161,7 @@ func TestTheAgentReportsAnOutcomeWithExactlyTheContractsFields(t *testing.T) {
 	defer server.Close()
 
 	client := New(server.URL, "test-token", "0.1.0", false, false)
-	if err := client.CompleteOperation("agent-01", "operation-1", "succeeded", "it is active", "", true); err != nil {
+	if err := client.CompleteOperation("agent-01", "operation-1", "succeeded", "it is active", "", true, false); err != nil {
 		t.Fatal(err)
 	}
 	if sent == nil {
@@ -171,5 +176,51 @@ func TestTheAgentReportsAnOutcomeWithExactlyTheContractsFields(t *testing.T) {
 		if !slices.Contains(contract.CompletionFields, field) {
 			t.Errorf("the agent sends %q, which is not in the contract, so the server refuses the whole completion", field)
 		}
+	}
+}
+
+// The token that says when a reading was collected travels in a header both
+// sides name and neither can import from the other. A header the agent sets
+// and the server does not read leaves every reading unproven, which reads as a
+// node that never reports after an action: the procedure waits out its limit
+// and hands over, on a fleet that is working.
+func TestTheAgentTagsItsReportsWithTheContractsHeader(t *testing.T) {
+	contract := loadContract(t)
+	if contract.FactsTokenHeader == "" {
+		t.Fatal("the contract does not name the header a report carries its token in")
+	}
+	if FactsTokenHeader != contract.FactsTokenHeader {
+		t.Fatalf("the agent sends %q, the contract names %q", FactsTokenHeader, contract.FactsTokenHeader)
+	}
+
+	seen := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path] = r.Header.Get(contract.FactsTokenHeader)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	client := New(server.URL, "test-token", "0.1.0", false, false)
+
+	if err := client.Inventory("agent-01", inventory.Host{Hostname: "node-01"}, "2026-12-20T09:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen["/api/v1/agents/agent-01/inventory"]; got != "2026-12-20T09:00:00Z" {
+		t.Errorf("the inventory carried %q", got)
+	}
+	// And a metric report carries the token it was collected under rather than
+	// whatever the agent holds when the spool gets round to sending it.
+	held := MetricRequest("node-01", time.Now(), metrics.Sample{CPU: 5}, "2026-12-20T08:59:50Z")
+	if err := client.Send("agent-01", held); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen["/api/v1/agents/agent-01/metrics"]; got != "2026-12-20T08:59:50Z" {
+		t.Errorf("the metric report carried %q", got)
+	}
+	// A report with no token says nothing rather than claiming the present.
+	if err := client.Send("agent-01", MetricRequest("node-01", time.Now(), metrics.Sample{}, "")); err != nil {
+		t.Fatal(err)
+	}
+	if got := seen["/api/v1/agents/agent-01/metrics"]; got != "" {
+		t.Errorf("an untagged report carried %q", got)
 	}
 }

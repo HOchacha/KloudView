@@ -37,9 +37,9 @@ func TestAFinishedStepIsFoundByItsKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found, ok := book.Lookup(key(1))
-	if !ok {
-		t.Fatal("a finished step was not found by its key")
+	found, phase := book.Lookup(key(1))
+	if phase != StepFinished {
+		t.Fatalf("a finished step reads as %q", phase)
 	}
 	if found.OperationID != "operation-1" || found.Status != "succeeded" || found.Result != "nginx restarted" || found.Error != "" {
 		t.Fatalf("record = %+v, want the outcome it was put with", found)
@@ -50,8 +50,8 @@ func TestAFinishedStepIsFoundByItsKey(t *testing.T) {
 	if found.ResultTruncated {
 		t.Error("a short result was reported as cut")
 	}
-	if _, ok := book.Lookup(key(2)); ok {
-		t.Error("a key nothing has finished was answered from the ledger")
+	if _, phase := book.Lookup(key(2)); phase != StepFresh {
+		t.Errorf("a key nothing has started reads as %q", phase)
 	}
 }
 
@@ -65,9 +65,9 @@ func TestTheLedgerSurvivesARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened := newLedger(t, dir, 10, c)
-	found, ok := reopened.Lookup(key(1))
-	if !ok {
-		t.Fatal("a finished step was lost across a restart")
+	found, phase := reopened.Lookup(key(1))
+	if phase != StepFinished {
+		t.Fatalf("a finished step reads as %q across a restart", phase)
 	}
 	if found.Status != "failed" || found.Error != "mount point busy" || found.OperationID != "operation-1" {
 		t.Fatalf("after a restart the record read back as %+v", found)
@@ -97,11 +97,11 @@ func TestACrashMidWriteLeavesNoHalfRecord(t *testing.T) {
 	half.Close()
 
 	reopened := newLedger(t, dir, 10, c)
-	if _, ok := reopened.Lookup(key(2)); ok {
-		t.Error("a step whose record never finished writing was answered as finished")
+	if _, phase := reopened.Lookup(key(2)); phase != StepFresh {
+		t.Errorf("a step whose record never finished writing reads as %q", phase)
 	}
-	if _, ok := reopened.Lookup(key(1)); !ok {
-		t.Error("the finished record was lost with the unfinished one")
+	if _, phase := reopened.Lookup(key(1)); phase != StepFinished {
+		t.Errorf("the finished record reads as %q after an unfinished write beside it", phase)
 	}
 	if drops := reopened.Drops(); drops.Corrupt != 0 {
 		t.Errorf("drops = %+v: an unfinished write is not a corrupt record", drops)
@@ -116,12 +116,21 @@ func TestACrashMidWriteLeavesNoHalfRecord(t *testing.T) {
 }
 
 // The ledger cannot grow without bound on a host that runs procedures for
-// years. Past its bound the oldest finished steps go, and the count says how
-// many, because a dropped record is a step that could run twice.
-func TestTheOldestFinishedStepsAreDroppedPastTheBound(t *testing.T) {
+// years. Past its bound the oldest go -- but only ones the server can no
+// longer be delivering, because a dropped record reads as a step nobody has
+// run and the next delivery carries it out again.
+func TestOnlyRecordsPastTheRetentionWindowAreDroppedForRoom(t *testing.T) {
 	c := newClock()
 	book := newLedger(t, t.TempDir(), 3, c)
-	for i := range 5 {
+	for i := range 2 {
+		c.tick(time.Minute)
+		if _, err := book.Put(key(i), fmt.Sprintf("operation-%d", i), "succeeded", "done", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two days on, those two are past anything the server could redeliver.
+	c.tick(2 * RetentionWindow)
+	for i := 2; i < 5; i++ {
 		c.tick(time.Minute)
 		if _, err := book.Put(key(i), fmt.Sprintf("operation-%d", i), "succeeded", "done", ""); err != nil {
 			t.Fatal(err)
@@ -134,14 +143,57 @@ func TestTheOldestFinishedStepsAreDroppedPastTheBound(t *testing.T) {
 		t.Fatalf("drops = %+v, want 2 dropped for room", drops)
 	}
 	for _, i := range []int{0, 1} {
-		if _, ok := book.Lookup(key(i)); ok {
-			t.Errorf("step %d is past the bound and is still held", i)
+		if _, phase := book.Lookup(key(i)); phase != StepFresh {
+			t.Errorf("step %d is a day past the window and is still held", i)
 		}
 	}
 	for _, i := range []int{2, 3, 4} {
-		if _, ok := book.Lookup(key(i)); !ok {
-			t.Errorf("step %d was dropped before older steps", i)
+		if _, phase := book.Lookup(key(i)); phase != StepFinished {
+			t.Errorf("step %d reads as %q, want the record it was put with", i, phase)
 		}
+	}
+}
+
+// The rule that keeps a drop from resurrecting a step: a full ledger of
+// records too recent to drop refuses the next step rather than making room.
+// A refused step is a recovery that stops and asks; a dropped record is a
+// restart nobody asked for.
+func TestAFullLedgerOfRecentRecordsRefusesTheStepRatherThanDropOne(t *testing.T) {
+	c := newClock()
+	dir := t.TempDir()
+	book := newLedger(t, dir, 2, c)
+	for i := range 2 {
+		c.tick(time.Minute)
+		if _, err := book.Put(key(i), fmt.Sprintf("operation-%d", i), "succeeded", "done", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := book.Begin(key(9), "operation-9")
+	if err == nil {
+		t.Fatal("a full ledger of records from a minute ago took another step")
+	}
+	if !strings.Contains(err.Error(), RetentionWindow.String()) {
+		t.Errorf("the refusal does not say how old a record has to be to go: %v", err)
+	}
+	if drops := book.Drops(); drops.Full != 0 || drops.Refused != 1 {
+		t.Errorf("drops = %+v, want nothing dropped and one step refused", drops)
+	}
+	// The whole point: both records are still there to answer a redelivery.
+	for i := range 2 {
+		if _, phase := book.Lookup(key(i)); phase != StepFinished {
+			t.Errorf("step %d reads as %q after the ledger refused a new step", i, phase)
+		}
+	}
+	if _, phase := book.Lookup(key(9)); phase != StepFresh {
+		t.Errorf("the refused step reads as %q, want no record at all", phase)
+	}
+	// Once they are old enough to go, the step is taken.
+	c.tick(RetentionWindow + time.Minute)
+	if err := book.Begin(key(9), "operation-9"); err != nil {
+		t.Fatalf("a ledger of day-old records refused a step: %v", err)
+	}
+	if _, phase := book.Lookup(key(9)); phase != StepStarted {
+		t.Errorf("the step reads as %q after it was begun", phase)
 	}
 }
 
@@ -165,11 +217,16 @@ func TestAnUnreadableRecordIsIgnoredNotFatal(t *testing.T) {
 	if drops := reopened.Drops(); drops.Corrupt != 1 {
 		t.Errorf("drops = %+v, want one corrupt record counted", drops)
 	}
-	if _, ok := reopened.Lookup(key(2)); ok {
-		t.Error("an unreadable record answered for a step")
+	// Unreadable is not "never happened". The file was written before the step
+	// ran, so the step reads as started and nobody runs it again.
+	if _, phase := reopened.Lookup(key(2)); phase != StepStarted {
+		t.Errorf("an unreadable record reads as %q, want a step whose outcome is unknown", phase)
 	}
-	if _, ok := reopened.Lookup(key(1)); !ok {
-		t.Error("a good record was lost with the bad one")
+	if _, phase := reopened.Lookup(key(1)); phase != StepFinished {
+		t.Errorf("a good record reads as %q beside a bad one", phase)
+	}
+	if _, err := os.Stat(filepath.Join(dir, key(2)+suffix)); err != nil {
+		t.Errorf("the unreadable record was removed, so the step reads as fresh on the next start: %v", err)
 	}
 }
 
@@ -204,9 +261,9 @@ func TestAnOversizedResultIsCutAndSaysSo(t *testing.T) {
 	if info.Size() > 2*(MaxResultBytes+MaxErrorBytes) {
 		t.Errorf("a %d byte result wrote a %d byte record", len(huge), info.Size())
 	}
-	found, ok := book.Lookup(key(1))
-	if !ok || !found.ResultTruncated || found.Result != stored.Result {
-		t.Errorf("the cut record read back as %v, %v", found.ResultTruncated, ok)
+	found, phase := book.Lookup(key(1))
+	if phase != StepFinished || !found.ResultTruncated || found.Result != stored.Result {
+		t.Errorf("the cut record read back as %v, %v", found.ResultTruncated, phase)
 	}
 }
 
@@ -229,8 +286,11 @@ func TestAKeyOutsideTheContractIsRefused(t *testing.T) {
 		if _, err := book.Put(bad, "operation-1", "succeeded", "done", ""); err == nil {
 			t.Errorf("key %q was recorded", bad)
 		}
-		if _, ok := book.Lookup(bad); ok {
-			t.Errorf("key %q was answered from the ledger", bad)
+		if err := book.Begin(bad, "operation-1"); err == nil {
+			t.Errorf("key %q was recorded as started", bad)
+		}
+		if _, phase := book.Lookup(bad); phase != StepFresh {
+			t.Errorf("key %q reads as %q", bad, phase)
 		}
 	}
 	entries, err := os.ReadDir(dir)

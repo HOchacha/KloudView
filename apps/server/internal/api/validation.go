@@ -34,7 +34,8 @@ func validateAgentMetadata(hostname, version, protocol string, capabilities []st
 	}
 	// Every capability an agent can advertise. A missing name fails the whole
 	// heartbeat, freezing the agent record while its other reports continue.
-	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true, "services": true, "runbook": true}
+	allowedCapabilities := map[string]bool{"inventory": true, "metrics": true, "terminal": true, "logs": true, "services": true,
+		domain.RunbookCapability: true, domain.RunbookSafeCapability: true}
 	seen := map[string]bool{}
 	for _, capability := range capabilities {
 		if !allowedCapabilities[capability] || seen[capability] {

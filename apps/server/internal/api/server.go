@@ -95,6 +95,10 @@ type Server struct {
 	checkPassword func(hash, password string) bool
 	configSent    agentConfigSent
 	clocks        agentClocks
+	// facts is what the server can prove about when each node's reports were
+	// collected, which is what lets a recovery be judged on what the node says
+	// after the action rather than before it.
+	facts agentFacts
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the
@@ -435,6 +439,16 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 		"agent":         rotated,
 		"targetVersion": targetVersionFor(updated, state, now),
 		"releases":      manifest.Releases,
+		// The token the node tags what it collects from here on with. It is
+		// the server's own clock, and an agent cannot echo it before it has
+		// been given it, which is what proves a reading was taken after an
+		// action without either side trusting the other's clock.
+		"factsToken": mintFactsToken(now),
+	}
+	// An inventory every five minutes is no use to a recovery, so a node an
+	// action has just touched is told to collect one now.
+	if s.facts.inventoryOwed(updated.ID) {
+		response["collectInventory"] = true
 	}
 	// Present only when a rotation happened; an older agent ignores it and keeps
 	// using the credential it holds, which stays valid until it uses the new one.
@@ -545,7 +559,12 @@ func (s *Server) putInventory(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	inventory := domain.AgentInventory{AgentID: agent.ID, NodeID: agent.NodeID, Data: data, ObservedAt: time.Now().UTC()}
+	arrived := time.Now().UTC()
+	inventory := domain.AgentInventory{AgentID: agent.ID, NodeID: agent.NodeID, Data: data, ObservedAt: arrived}
+	// Stamped on arrival, so the engine compares it against the server's own
+	// clock; the token says what the stamp cannot, which is when the node
+	// started collecting.
+	s.facts.observeInventory(agent.ID, factProof{of: arrived, after: collectedAfter(r, arrived)})
 	s.reconcileInventory(inventory)
 	s.seeServices(inventory)
 	stored := s.store.PutInventory(inventory)
@@ -1496,10 +1515,32 @@ func (s *Server) deleteRelation(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
-	var sample domain.MetricSample
-	if err := readJSON(r, &sample); err != nil {
+	// Read once into a shape that can tell a reading sent as zero from one
+	// nobody sent. cpu, memory and disk have a field each, and 0% cpu is a
+	// real reading, so this handler is the only place that can know which it
+	// was: everything downstream sees a float64.
+	var body struct {
+		domain.MetricSample
+		CPU    *float64 `json:"cpu"`
+		Memory *float64 `json:"memory"`
+		Disk   *float64 `json:"disk"`
+	}
+	if err := readJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
+	}
+	sample := body.MetricSample
+	absent := []string{}
+	for _, reading := range []struct {
+		name  string
+		value *float64
+		field *float64
+	}{{"cpu", body.CPU, &sample.CPU}, {"memory", body.Memory, &sample.Memory}, {"disk", body.Disk, &sample.Disk}} {
+		if reading.value == nil {
+			absent = append(absent, reading.name)
+			continue
+		}
+		*reading.field = *reading.value
 	}
 	if sample.ResourceID == "" {
 		writeError(w, http.StatusBadRequest, "resource_required", "resourceId is required")
@@ -1524,6 +1565,14 @@ func (s *Server) ingestMetric(w http.ResponseWriter, r *http.Request) {
 	if sample.Timestamp.IsZero() {
 		sample.Timestamp = time.Now().UTC()
 	}
+	// The timestamp is the node's own clock, so it says nothing about when the
+	// reading was collected in the server's terms. The token does.
+	arrived := time.Now().UTC()
+	s.facts.observeMetric(sample.ResourceID, metricProof{
+		factProof: factProof{of: sample.Timestamp, after: collectedAfter(r, arrived)},
+		arrived:   arrived,
+		absent:    absent,
+	})
 	s.recordSample(sample)
 	w.WriteHeader(http.StatusAccepted)
 }
@@ -2978,6 +3027,10 @@ func (s *Server) completeOperation(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Status, Result, Error string
 		Repeat                bool
+		// OutcomeUnknown is the agent saying it cannot account for this step:
+		// its ledger holds a start and no finish, so it neither ran it again
+		// nor reported it as not done.
+		OutcomeUnknown bool
 	}
 	if err := readJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -2987,10 +3040,23 @@ func (s *Server) completeOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_status", "status must be succeeded or failed")
 		return
 	}
+	if input.OutcomeUnknown && input.Status != "failed" {
+		// "It worked, and I cannot tell whether it worked" is not a sentence
+		// the engine has a reading for.
+		writeError(w, http.StatusBadRequest, "invalid_status", "an outcome nobody knows is reported with status failed")
+		return
+	}
 	operation, ok := s.store.CompleteOperation(r.PathValue("operationId"), agent.NodeID, input.Status, input.Result, input.Error)
 	if !ok {
 		writeError(w, http.StatusConflict, "operation_not_running", "operation is not running for this agent")
 		return
+	}
+	if input.OutcomeUnknown {
+		// Recorded on the operation itself, which is where the engine reads a
+		// dispatched step's answer from, whether it reads it on this request
+		// or on the sweep after it.
+		operation.OutcomeUnknown = true
+		s.store.PutOperation(operation)
 	}
 	if operation.BatchID != "" {
 		s.store.AdvanceBatch(operation.BatchID)

@@ -485,6 +485,17 @@ func CheckActionParameters(action string, parameters map[string]string) error {
 // an idempotency key, so a step it was already given could be run twice.
 const RunbookCapability = "runbook"
 
+// RunbookSafeCapability is what an agent reports when it records a step before
+// it touches the host, answers a redelivered unfinished step with "nobody
+// knows" rather than running it again, and tags what it collects so the server
+// can tell a reading taken after an action from one taken before it.
+//
+// It is a second name rather than a wider reading of the first because an agent
+// built before this contract reports the first and does none of it. A run on
+// such a node is refused before it starts, which is the only honest answer: the
+// alternative is a procedure that hands over half way through every time.
+const RunbookSafeCapability = "runbook_safe"
+
 // ---- the procedure and the run ----
 
 // RunbookStepUndo is the declared undo of a step, once the step's policy ran
