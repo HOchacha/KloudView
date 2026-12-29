@@ -2157,12 +2157,8 @@ function servicesSection(inventory, services, resourceID = "") {
     ? `<th>Service</th><th>Kind</th><th>State</th><th>Sub</th><th>Stateful candidate</th><th>Candidate paths</th><th>Actions</th>`
     : `<th>Service</th><th>State</th><th>Sub</th>`;
   // A whole report with nothing in it is the only case that may say this node
-  // runs nothing. Every other empty table is a filter, a cut list or a
-  // non-answer.
-  // A runtime that would not answer leaves its containers out of this list, so
-  // an empty table is not a node that runs nothing, exactly as a cut list is
-  // not. The node named the runtimes rather than leaving the absence to read
-  // as "none installed".
+  // runs nothing. Every other empty table is a filter, a cut list, a runtime
+  // that would not answer and left its containers out, or a non-answer.
   const unreadableRuntimes = services.containerRuntimesUnreadable || [];
   const empty =
     source.reported && !services.truncated && !unreadableRuntimes.length && !all.length
@@ -3560,7 +3556,7 @@ function siteFields(site = {}) {
         ([id, name]) =>
           `<option value="${escapeHTML(id)}" ${assigned.has(id) ? "selected" : ""}>${escapeHTML(name)}</option>`,
       )
-      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.${hidden}</div></div>`
+      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div>${hidden}</div>`
   );
 }
 

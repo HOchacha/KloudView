@@ -108,6 +108,37 @@ test("a site holding nodes the reader cannot see says how many", async () => {
   }
 });
 
+// As on the services table: the words the page renders have to be the words
+// the dictionary holds.
+test("the words this adds render in Korean exactly as they are written", async () => {
+  const { siteFields, sitesPage, setLang, state, translateLive } = await loadApp([
+    "siteFields",
+    "sitesPage",
+    "setLang",
+    "state",
+    "translateLive",
+  ]);
+  const site = { id: "s1", name: "Seoul", role: "primary", description: "", nodeIds: [], hiddenNodes: 3, updatedAt: null };
+  state.liveSites = [site];
+  setLang("ko");
+  try {
+    const rendered = [
+      ...sitesPage().matchAll(/<span>([^<]+)<\/span>/g),
+      ...siteFields(site).matchAll(/<div class="field-hint">([^<]+)<\/div>/g),
+    ].map((m) => m[1]);
+    for (const words of [
+      "Nodes outside your scope",
+      "Nodes outside your scope stay in this site when it is saved.",
+    ]) {
+      assert.ok(rendered.includes(words), `${words} is not rendered as written`);
+      assert.notEqual(translateLive(words), words, words);
+    }
+  } finally {
+    setLang("en");
+    state.liveSites = [];
+  }
+});
+
 test("every word the sites page adds has Korean", () => {
   const strings = [
     "Sites",

@@ -488,6 +488,47 @@ test("a node whose containers could not be read says so instead of listing none"
   assert.doesNotMatch(evil, /<img/);
 });
 
+// The dictionary is only half the promise: the words the table renders have to
+// be the words the dictionary holds, down to the apostrophe, or a Korean
+// console shows them in English.
+test("the notes this adds render in Korean exactly as they are written", async () => {
+  const { servicesSection, setLang, translateLive } = await loadApp([
+    "servicesSection",
+    "setLang",
+    "translateLive",
+  ]);
+  const html = servicesSection(
+    {},
+    report(
+      [
+        service({
+          name: "mysqld.service",
+          database: "mysqld",
+          databaseDataUnknown: true,
+          unreadable: "mounts",
+          dataPaths: [],
+        }),
+      ],
+      { containerRuntimesUnreadable: ["docker"] },
+    ),
+    "node-1",
+  );
+  const rendered = [...html.matchAll(/<span>([^<]+)<\/span>/g)].map((m) => m[1]);
+  setLang("ko");
+  try {
+    for (const words of [
+      "Database data directory not found",
+      "Container mounts unreadable",
+      "This node's containers could not be read",
+    ]) {
+      assert.ok(rendered.includes(words), `${words} is not rendered as written`);
+      assert.notEqual(translateLive(words), words, words);
+    }
+  } finally {
+    setLang("en");
+  }
+});
+
 test("every word the services section adds has Korean", () => {
   const strings = [
     "Kind",
