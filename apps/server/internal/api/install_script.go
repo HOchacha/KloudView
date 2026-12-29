@@ -641,6 +641,10 @@ install_actuator() { # root
   # Created only when there is none, so a rerun never widens or narrows what
   # an operator wrote. 0600 root: the agent cannot read it either, so a
   # compromised agent learns nothing about what it might ask for.
+  # Its own directory, because this function runs on a host where the rest of
+  # the installer may have been run before this option existed, and because
+  # the actuator refuses a declaration whose directory anyone else can write.
+  install -d -m 0755 "$1/etc/kloudview"
   if [ ! -e "$1/etc/kloudview/actions.json" ]; then
     printf '%s\n' '{"version":1}' > "$1/etc/kloudview/actions.json"
     chmod 0600 "$1/etc/kloudview/actions.json"

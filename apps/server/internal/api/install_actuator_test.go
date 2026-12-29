@@ -259,3 +259,77 @@ func TestTheInstallerDocumentsWhatTheActuatorAdds(t *testing.T) {
 		}
 	}
 }
+
+// ---- taking the agent off a host ----
+
+// Uninstalling the agent removes the actuator too, and lets go of anything it
+// was holding down first. A host uninstalled with a service still fenced
+// would be left with that service masked, no actuator to release it, and
+// nothing on the host saying why it will not start. That is the one way this
+// product can leave a bank worse off than it found it.
+func TestTheActuatorMakesItsOwnDeclarationDirectory(t *testing.T) {
+	// The option can be turned on long after the agent was installed, on a
+	// host whose /etc/kloudview was never made, and the actuator refuses a
+	// declaration whose directory anyone else can write. A live run found
+	// this: the write failed with "Directory nonexistent" and the install
+	// carried on without a declaration.
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "var/lib/kloudview/bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "var/lib/kloudview/bin/kloudview-agent"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runActuatorStep(t, root, "1", nil)
+	if got := modeUnder(t, root, "etc/kloudview"); got&0o022 != 0 {
+		t.Errorf("the declaration's directory is mode %#o, writable by someone other than root", got)
+	}
+	if readUnder(t, root, "etc/kloudview/actions.json") == "" {
+		t.Error("no declaration was written")
+	}
+}
+
+func TestUninstallingTheAgentTakesTheActuatorWithIt(t *testing.T) {
+	script := uninstallScriptTemplate
+	for _, want := range []string{
+		"actuator release",
+		"kloudview-actuator.socket",
+		"kloudview-actuator.service",
+		"/usr/local/lib/kloudview/kloudview-actuator",
+		"/var/lib/kloudview-actuator",
+		"/run/kloudview-actuator.sock",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("the uninstaller does not deal with %s", want)
+		}
+	}
+	// The release comes before anything is removed: releasing a hold needs the
+	// binary that is about to be deleted.
+	release := strings.Index(script, "actuator release")
+	removal := strings.Index(script, "rm -f /usr/local/lib/kloudview/kloudview-actuator")
+	if release < 0 || removal < 0 || release > removal {
+		t.Errorf("the hold is let go at %d and the binary removed at %d, in that order", release, removal)
+	}
+	// And the agent's own unit is stopped after the actuator, not before: the
+	// actuator is what the release talks to.
+	agent := strings.Index(script, "systemctl disable --now kloudview-agent")
+	if agent > 0 && agent < release {
+		t.Error("the agent is taken down before the actuator has let go of anything")
+	}
+	// Every unit let go of is named, because letting a hold go does not start
+	// a service and somebody has to decide that.
+	if !strings.Contains(script, "has let them go") {
+		t.Error("the uninstaller does not say which services it let go of")
+	}
+}
+
+// A host that never had the actuator is still reported as clean, and a host
+// that has only the actuator is not reported as clean.
+func TestTheUninstallerNoticesAnActuatorWithNothingElse(t *testing.T) {
+	if !strings.Contains(uninstallScriptTemplate, "[ -f /usr/local/lib/kloudview/kloudview-actuator ] && found=1") {
+		t.Error("a host carrying only the actuator would be reported as having no agent")
+	}
+}

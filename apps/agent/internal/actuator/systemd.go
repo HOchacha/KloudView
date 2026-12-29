@@ -17,7 +17,7 @@ import (
 // What the actuator does to a unit, and how it proves it.
 //
 // Every one of these runs one program at a fixed absolute path with a fixed
-// argument list and an environment of three variables. There is no shell, no
+// argument list and an environment of four variables. There is no shell, no
 // command string and no path taken from a request: the only value that varies
 // is a unit name the declaration already named and already held to a shape.
 //
