@@ -956,8 +956,9 @@ function diagnosisBlock(diagnosis, recoverFirst = "") {
 }
 
 // The proposal: everything an operator reads before approving a recovery, with
-// nothing started. The three buttons are in the body rather than on the dialog
-// frame because there are three of them and each says what it does.
+// nothing started. Both buttons are in the body rather than on the dialog frame,
+// because each says what it does and neither is the one thing to press.
+//
 // There is deliberately no "copy as an editable procedure" here. Every built-in
 // captures the service's logs before it touches anything, and a stored runbook
 // may not: validateRunbookStep in the server's api package allows an action step
