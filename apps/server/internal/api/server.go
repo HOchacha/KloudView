@@ -111,6 +111,22 @@ type Server struct {
 	// collected, which is what lets a recovery be judged on what the node says
 	// after the action rather than before it.
 	facts agentFacts
+	// outbound decides what this server may dial on a disaster day and dials
+	// it: a management controller, a DNS server, a webhook, a service it is
+	// checking. See outbound.go.
+	outbound outboundGuard
+	// credentials is the directory the controller logins, TSIG keys and
+	// webhook tokens are kept in, on this server's own host. Nothing read from
+	// it reaches an answer, a log or a record. See credentials.go.
+	credentials credentialStore
+}
+
+// WithCredentialDirectory names where the secrets this server holds are kept.
+// An empty directory is a server with none: every credential is refused at the
+// moment it is wanted, naming the setting, rather than at start-up.
+func (s *Server) WithCredentialDirectory(dir string) *Server {
+	s.credentials = credentialStore{dir: dir}
+	return s
 }
 
 // WithAgentReleases serves agent builds from dir and advertises version as the
@@ -231,7 +247,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)

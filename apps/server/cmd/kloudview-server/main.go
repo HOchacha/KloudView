@@ -154,6 +154,7 @@ func main() {
 		WithAgentRollout(os.Getenv("KLOUDVIEW_AGENT_CANARY"), canarySoak()).
 		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies).
 		WithRunLimits(runLimits).
+		WithCredentialDirectory(getenv("KLOUDVIEW_CREDENTIAL_DIR", "/etc/kloudview/credentials")).
 		WithSiteTimezone(siteTimezone)
 	if database != nil {
 		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets()).WithRunbookRuns(database.Runs())

@@ -80,6 +80,10 @@ services:
       KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS: ${KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS:-}
       KLOUDVIEW_RUN_TIMEOUT_SECONDS: ${KLOUDVIEW_RUN_TIMEOUT_SECONDS:-}
       KLOUDVIEW_RUN_APPROVAL_SECONDS: ${KLOUDVIEW_RUN_APPROVAL_SECONDS:-}
+      # Where the controller logins, TSIG keys and webhook tokens this server
+      # holds are kept, one file per credential, mounted read-only from the
+      # host. Not the database: it is snapshotted, replicated and exported.
+      KLOUDVIEW_CREDENTIAL_DIR: ${KLOUDVIEW_CREDENTIAL_DIR:-/etc/kloudview/credentials}
       KLOUDVIEW_AUDIT_MAX_EVENTS: ${KLOUDVIEW_AUDIT_MAX_EVENTS:-}
       KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS: ${KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS:-}
       # Heartbeat to a dead-man's-switch check URL or a messenger webhook, so
@@ -109,6 +113,11 @@ services:
       - ./apps/web:/opt/kloudview/web:ro
       - ./dist:/opt/kloudview/releases:ro
       - kloudview-data:/var/lib/kloudview
+      # The credential directory, read-only. On the host it is owned by root
+      # with the group this server runs as, the directory 0750 and each file
+      # 0640. Nothing is created here by default: a server with no directory
+      # refuses every credential by name when one is wanted.
+      - ${KLOUDVIEW_CREDENTIAL_DIR:-/etc/kloudview/credentials}:/etc/kloudview/credentials:ro
     depends_on:
       postgres:
         condition: service_healthy
