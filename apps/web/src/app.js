@@ -9439,8 +9439,12 @@ async function loadRecoveryRecord(run, ticket) {
   )
     return;
   try {
-    const record = await api(`/api/v1/runbook-runs/${encodeURIComponent(run.id)}/record`);
-    if (ticket === runAsked) state.selectedRunbookRecord = { ...record, readAt: run.updatedAt };
+    // The record is answered through the same export machinery every download
+    // uses, so the JSON arrives in that envelope: one item, which is the record.
+    const body = await api(`/api/v1/runbook-runs/${encodeURIComponent(run.id)}/record`);
+    const record = (body?.items || [])[0];
+    if (ticket === runAsked && record)
+      state.selectedRunbookRecord = { ...record, readAt: run.updatedAt };
   } catch {
     // Left as it was; the run itself is what the page is for.
   }

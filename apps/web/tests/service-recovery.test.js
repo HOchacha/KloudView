@@ -954,3 +954,46 @@ test("each new control is gated by the permission its request needs", () => {
     actionPermissions["create-runbook-run"],
   );
 });
+
+// ---- reading the record beside the run ----
+
+// Stands in for the server: answers each request with the next reply in turn
+// and records what was asked for.
+function server(reply) {
+  const asked = [];
+  globalThis.fetch = async (path) => {
+    asked.push(path);
+    return { ok: true, status: 200, json: async () => reply(path) };
+  };
+  return asked;
+}
+
+test("a recovery run's record is read beside it and unwrapped from the export envelope", async () => {
+  const { loadRunbookRun, state } = await loadApp(["loadRunbookRun", "state"]);
+  try {
+    // The record is answered through the same export machinery every download
+    // uses, so a console that read the body as the record would show none.
+    const asked = server((path) =>
+      path.endsWith("/record")
+        ? { generatedAt: "2026-12-29T01:10:00Z", timezone: "Asia/Seoul", items: [recordOf()] }
+        : recoveryRun(),
+    );
+    await loadRunbookRun("run-1");
+    assert.deepEqual(asked, ["/api/v1/runbook-runs/run-1", "/api/v1/runbook-runs/run-1/record"]);
+    assert.equal(state.selectedRunbookRecord.run.id, "run-1");
+    assert.equal(state.selectedRunbookRecord.times.downSince, "2026-12-29T00:40:00Z");
+    // Read once per move of the run, not once per refresh.
+    asked.length = 0;
+    await loadRunbookRun("run-1");
+    assert.deepEqual(asked, ["/api/v1/runbook-runs/run-1"]);
+    // A run that is about no one service has no record to read, and the record
+    // of the run read a moment ago is dropped rather than drawn against it.
+    asked.length = 0;
+    server(() => recoveryRun({ id: "run-2", subject: null }));
+    await loadRunbookRun("run-2");
+    assert.equal(state.selectedRunbookRecord, null);
+  } finally {
+    state.selectedRunbookRun = null;
+    state.selectedRunbookRecord = null;
+  }
+});
