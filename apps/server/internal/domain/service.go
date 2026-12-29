@@ -130,6 +130,45 @@ type ServiceDecision struct {
 // and a container name both come from the host and carry no "|".
 func ServiceDecisionKey(nodeID, service string) string { return nodeID + "|" + service }
 
+// ServiceRuntime is what systemd said about one unit beyond the four columns
+// list-units prints: whether the last run ended in a failure, how many times
+// systemd has restarted it, since when it has been up or down, and whether the
+// unit file is enabled. It is grouped rather than spread over five fields
+// because the five are one answer to one question -- what does systemd record
+// about this unit -- and because a reader has to be able to see at a glance
+// that none of them was reported for a container.
+//
+// Every value a node may simply not have said is a pointer or an empty string.
+// A count nobody sent is not a count of zero, and a service that has been
+// restarted zero times and one systemd would not say must stay tellable apart:
+// an operator reading "0 restarts" would otherwise be reading silence.
+type ServiceRuntime struct {
+	// Reported is true when the node said any of the five. False for a
+	// container row, which carries none of them, for an agent older than this
+	// contract, and for a unit outside the agent's describe filter. A
+	// diagnosis on such a service rests on fewer facts and says so.
+	Reported bool `json:"reported"`
+	// Restarts is NRestarts: how many times systemd has restarted the unit
+	// since it last started cleanly. Nil when systemd did not say.
+	Restarts *int `json:"restarts,omitempty"`
+	// Result is what systemd recorded for the last run, from the closed
+	// vocabulary in serviceResults. Empty when nothing was reported, which is
+	// not the same as success.
+	Result string `json:"result,omitempty"`
+	// ActiveEnterAt and InactiveEnterAt are on the node's own clock. Nothing
+	// compares them with the server's to decide anything; they are shown and
+	// labelled as the node's. Nil is very common: systemd reports no time for
+	// a unit that has never been in that state, and releases the state of a
+	// stopped unit nothing references.
+	ActiveEnterAt   *time.Time `json:"activeEnterAt,omitempty"`
+	InactiveEnterAt *time.Time `json:"inactiveEnterAt,omitempty"`
+	// UnitFileState is enabled, disabled, masked, static and the rest. It is
+	// evidence an operator reads and never a rule driver: a unit with no
+	// [Install] section reports static whatever it is doing, and a running
+	// service can report disabled.
+	UnitFileState string `json:"unitFileState,omitempty"`
+}
+
 // NodeService is one service on a node as the API returns it: what the latest
 // inventory discovered, what an operator decided, and the candidate verdict
 // derived from the data paths. The discovered and the decided are separate
@@ -154,13 +193,16 @@ type NodeService struct {
 	// than stored, and it is why that verdict is yes with paths that are not
 	// the data: a service running a database holds data wherever that data is,
 	// and the operator is the one who can say where.
-	Database            string        `json:"database"`
-	DatabaseDataUnknown bool          `json:"databaseDataUnknown"`
-	DataPaths           []ServicePath `json:"dataPaths"`
-	ConfigPaths         []ServicePath `json:"configPaths"`
-	DependsOn           []string      `json:"dependsOn"`
-	NeedsMounts         []string      `json:"needsMounts"`
-	ListenPort          int           `json:"listenPort"`
+	Database            string `json:"database"`
+	DatabaseDataUnknown bool   `json:"databaseDataUnknown"`
+	// Runtime is what systemd records about the unit. Empty for a container
+	// and for an agent that does not report it.
+	Runtime     ServiceRuntime `json:"runtime"`
+	DataPaths   []ServicePath  `json:"dataPaths"`
+	ConfigPaths []ServicePath  `json:"configPaths"`
+	DependsOn   []string       `json:"dependsOn"`
+	NeedsMounts []string       `json:"needsMounts"`
+	ListenPort  int            `json:"listenPort"`
 	// Unreadable says why detail is missing, from serviceUnreadableReasons:
 	// "properties" or "mounts". It reads as unreadable, never as absent.
 	Unreadable string `json:"unreadable"`

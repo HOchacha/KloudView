@@ -2249,7 +2249,25 @@ func (s *Server) getOperationReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "report_expired", "the output for this operation is no longer held; run the read again")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"operationId": operation.ID, "text": text, "bytes": len(text)})
+	// Masked on the way out for every reader without the raw grant, which is
+	// the policy the log page has always held and this route did not. It is
+	// the same text from the same hosts; being reached through an operation
+	// rather than through the log page is not a reason to see more of it.
+	//
+	// It matters more now than it did: a recovery captures a log on the
+	// operator's behalf on every run, where before a person had to ask for a
+	// read deliberately.
+	raw := s.canReadRawLogs(r)
+	if !raw {
+		lines := strings.Split(text, "\n")
+		for index := range lines {
+			lines[index] = redactSecrets(lines[index])
+		}
+		text = strings.Join(lines, "\n")
+	}
+	// raw says which it is, as the log page's answer does, so a reader is
+	// never left wondering whether a line simply had no secret in it.
+	writeJSON(w, http.StatusOK, map[string]any{"operationId": operation.ID, "text": text, "bytes": len(text), "raw": raw})
 }
 
 func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request) {

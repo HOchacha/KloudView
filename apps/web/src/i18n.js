@@ -2213,6 +2213,145 @@ export const ko = {
     "이 콘솔이 수행할 절차가 아직 작성되지 않았습니다.",
   "Run not found": "실행을 찾을 수 없음",
   "Run lookup failed": "실행 조회 실패",
+
+  // Service recovery: what is wrong with one service, the procedure offered for
+  // it, and the record the recovery leaves behind. A bank operator reads these
+  // at three in the morning, so every one of them says the thing plainly
+  // rather than naming a token.
+  "Recover this service": "이 서비스 복구",
+  "What is wrong": "무엇이 잘못됐는지",
+  "In one sentence": "한 줄 요약",
+  "What could not be read": "읽지 못한 것",
+  // The seven verdicts.
+  "Restarting over and over": "계속 재시작 중",
+  "Something it needs is down": "필요한 구성 요소가 내려가 있음",
+  "The node is out of disk or memory": "노드의 디스크나 메모리가 바닥남",
+  "Not known": "알 수 없음",
+  // The evidence a verdict rests on.
+  "What was read": "읽은 항목",
+  "What it said": "읽은 내용",
+  "Where it came from": "출처",
+  "When it was read": "읽은 시각",
+  "No fact was recorded for this verdict": "이 판정의 근거가 기록되지 않았습니다",
+  "What systemd says it is doing": "systemd가 보고한 상태",
+  "What systemd recorded for the last run": "systemd가 마지막 실행에 대해 기록한 결과",
+  "How many times systemd restarted it": "systemd가 재시작한 횟수",
+  "Since when it has been up": "올라와 있던 시작 시각",
+  "Since when it has been down": "내려가 있던 시작 시각",
+  "Whether the unit is enabled": "유닛 활성화 여부",
+  "A service it needs": "이 서비스가 필요로 하는 서비스",
+  "A mount it needs": "이 서비스가 필요로 하는 마운트",
+  "Disk space": "디스크 공간",
+  "Disk inodes": "디스크 아이노드",
+  "How old this node's service list is": "이 노드 서비스 목록의 수집 경과 시간",
+  "When this node last reported": "이 노드가 마지막으로 보고한 시각",
+  "A service that was here and is gone": "있다가 사라진 서비스",
+  "This node does not list this service": "이 노드는 이 서비스를 보고하지 않습니다",
+  "What a container row cannot say": "컨테이너 항목이 알려 줄 수 없는 것",
+  "An operator confirmed this service": "운영자가 확인한 서비스",
+  "This node's service list": "이 노드의 서비스 목록",
+  "A reading from this node": "이 노드의 측정값",
+  "The server's own observation": "서버가 직접 관측한 값",
+  "Somebody confirmed it": "사람이 확인한 내용",
+  // Two clocks. A node's own time is labelled as the node's, always.
+  "The node's own clock": "노드 자체 시계 기준",
+  "Down since, by the node's own clock": "내려간 시각(노드 자체 시계 기준)",
+  "systemd reports no time for this": "systemd가 이 시각을 보고하지 않습니다",
+  // What the service needs.
+  "What this service needs": "이 서비스가 필요로 하는 것",
+  "What it needs": "필요로 하는 것",
+  "Where to start": "복구 순서",
+  "Recover this one first": "이것부터 복구",
+  Mount: "마운트",
+  Mounted: "마운트됨",
+  "Not mounted": "마운트되지 않음",
+  "Dependencies this procedure does not check": "이 절차가 확인하지 않는 의존 대상",
+  "This procedure checks the first four. The rest are listed above, and each can be recovered on its own.":
+    "이 절차는 앞의 네 개만 확인합니다. 나머지는 위 목록에 있으며, 각각 따로 복구할 수 있습니다.",
+  // The host's own allow list. Unknown is not "no".
+  "Restarting this service on this host": "이 호스트에서 이 서비스 재시작",
+  "This host allows this service to be restarted": "이 호스트는 이 서비스의 재시작을 허용합니다",
+  "This host does not allow this service to be restarted": "이 호스트는 이 서비스의 재시작을 허용하지 않습니다",
+  "This agent did not say which services it allows, which is not the same as no":
+    "이 에이전트는 허용 서비스 목록을 보고하지 않았습니다. 이는 '허용하지 않음'과 다릅니다",
+  "The agent's own setting": "에이전트 설정 이름",
+  "Allowed on this host today": "현재 이 호스트가 허용하는 서비스",
+  "PUT THIS LINE IN THE AGENT'S ENVIRONMENT FILE": "에이전트 환경 파일에 넣을 설정 줄",
+  "Put it on the host, restart the agent, and ask again. Nothing in this console can widen a host's allow list.":
+    "호스트에 적용하고 에이전트를 재시작한 뒤 다시 요청하세요. 이 콘솔은 호스트의 허용 목록을 넓힐 수 없습니다.",
+  // A database needs a second look, and what cannot be read is said in words.
+  "Restarting a database needs a second look": "데이터베이스 재시작은 한 번 더 확인해야 합니다",
+  Database: "데이터베이스",
+  "Where its data is": "데이터 위치",
+  "The data directory of this database was not found": "이 데이터베이스의 데이터 디렉터리를 찾지 못했습니다",
+  "The site this node is in": "이 노드가 속한 사이트",
+  "Primary site": "주 사이트",
+  "Recovery site": "복구 사이트",
+  "Confirmed by an operator": "운영자 확인 여부",
+  Yes: "예",
+  "What this product cannot read about this database":
+    "이 제품이 이 데이터베이스에 대해 읽지 못하는 것",
+  "Whether this server is a replica of another one is not read, and restarting a replica can leave it behind.":
+    "이 서버가 다른 서버의 복제본인지는 읽지 않습니다. 복제본을 재시작하면 복제가 뒤처질 수 있습니다.",
+  "Whether this server is replaying its log is not read, and restarting a server mid-recovery can lengthen the outage.":
+    "이 서버가 로그를 재적용 중인지는 읽지 않습니다. 복구 중인 서버를 재시작하면 장애가 길어질 수 있습니다.",
+  "Whether this server is one member of a cluster or protection group is not read, and restarting one member can fail the group over.":
+    "이 서버가 클러스터나 보호 그룹의 한 구성원인지는 읽지 않습니다. 구성원 하나를 재시작하면 그룹이 전환될 수 있습니다.",
+  // The procedure, read in full before any of it runs.
+  "This service is running, so there is nothing to recover.":
+    "이 서비스는 실행 중이므로 복구할 것이 없습니다.",
+  "What this node reports is missing or too old to act on, so nothing is offered. Nothing may be done about a service nobody can see.":
+    "이 노드가 보고한 내용이 없거나 너무 오래되어 조치할 수 없으므로 절차를 제시하지 않습니다. 보이지 않는 서비스에는 아무 조치도 할 수 없습니다.",
+  "No built-in procedure fits this verdict, so nothing is offered.":
+    "이 판정에 맞는 기본 절차가 없으므로 제시할 절차가 없습니다.",
+  "The service's state must be": "서비스 상태가 다음이어야 함",
+  "It must have stayed up for": "다음 시간 동안 계속 올라와 있어야 함",
+  "Something must be listening on port": "다음 포트에서 수신 대기해야 함",
+  "A reading must be": "측정값이 다음 조건이어야 함",
+  "This node must be reporting": "이 노드가 보고 중이어야 함",
+  "How this check is read": "이 확인을 읽는 방식",
+  "The opposite of what it names": "명시된 내용의 반대",
+  "Log source": "로그 출처",
+  Priority: "우선순위",
+  "Logs from": "로그 수집 시작 시각",
+  "Lines at most": "최대 줄 수",
+  "It must stay up for": "유지되어야 하는 시간",
+  "WHY THIS RECOVERY IS NEEDED": "이 복구가 필요한 이유",
+  "Why this recovery is needed": "이 복구가 필요한 이유를 입력하세요",
+  "Request this recovery": "이 복구 요청",
+  "Copy as an editable procedure": "수정 가능한 절차로 복사",
+  "Opening this screen starts nothing. Nothing reaches the host until the recovery is requested and approved.":
+    "이 화면을 여는 것만으로는 아무것도 시작되지 않습니다. 복구를 요청하고 승인하기 전에는 호스트에 아무것도 전달되지 않습니다.",
+  // The run's own page, and the record it leaves behind.
+  "What this recovery is about": "이 복구가 무엇에 대한 것인지",
+  "This is what the product read when this recovery was asked for. It is not read again, so it is not what the service is doing now.":
+    "이 복구를 요청할 당시에 제품이 읽은 내용입니다. 다시 읽지 않으므로, 지금 서비스의 상태와는 다를 수 있습니다.",
+  "Recovery record": "복구 기록",
+  "Is it known?": "확인 가능 여부",
+  Measured: "측정됨",
+  "Cannot be known": "알 수 없음(원리상)",
+  "The record does not say": "기록에 없음",
+  "When the failure began": "장애가 시작된 시각",
+  "Down since": "내려간 시각",
+  "Failure seen": "장애를 확인한 시각",
+  "Recovery requested": "복구 요청 시각",
+  "First action sent to the host": "호스트에 첫 작업을 보낸 시각",
+  "Recovery proven": "복구가 입증된 시각",
+  "Why it was approved": "승인 사유",
+  "What it was": "단계 이름",
+  "What it recorded": "기록된 내용",
+  "Download the record": "기록 내려받기",
+  // Toasts this screen raises.
+  "Recovery proposal failed": "복구 제안 조회 실패",
+  "Say why this recovery is needed": "복구 사유를 입력하세요",
+  "A recovery is a written procedure and a reason. Say why before asking for one.":
+    "복구는 작성된 절차와 사유로 이루어집니다. 요청하기 전에 사유를 입력하세요.",
+  "Procedure copied": "절차를 복사했습니다",
+  "The steps were copied into a procedure you can edit. Nothing was started.":
+    "단계를 수정 가능한 절차로 복사했습니다. 실행은 시작되지 않았습니다.",
+  "Nothing to copy": "복사할 것이 없습니다",
+  "No procedure was offered for this service, so there is nothing to copy.":
+    "이 서비스에 제시된 절차가 없으므로 복사할 것이 없습니다.",
 };
 
 // Patterns for text nodes that embed dynamic values (numbers, timestamps) and

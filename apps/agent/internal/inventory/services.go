@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // A service on this node is either a systemd service unit or a container, and
@@ -56,6 +57,71 @@ var (
 		SignalDatabaseDataDirectory,
 	}
 	configSignals = []PathSignal{SignalConfigurationDirectory, SignalUnitFile}
+)
+
+// ServiceResult is what systemd recorded for a unit's last run. It is the one
+// property that tells a clean stop from a failure, and it is a closed
+// vocabulary: a value outside the list is dropped rather than passed through,
+// because a word nothing downstream knows would have to be guessed at during a
+// recovery. The strings are the contract's serviceResults.
+//
+// What it cannot say is who. systemd records no actor at all, so success
+// covers an operator's systemctl stop, a program that exited 0 on its own, and
+// a unit refused a start because something it needs failed, alike.
+type ServiceResult string
+
+const (
+	ResultSuccess       ServiceResult = "success"
+	ResultProtocol      ServiceResult = "protocol"
+	ResultTimeout       ServiceResult = "timeout"
+	ResultExitCode      ServiceResult = "exit-code"
+	ResultSignal        ServiceResult = "signal"
+	ResultCoreDump      ServiceResult = "core-dump"
+	ResultWatchdog      ServiceResult = "watchdog"
+	ResultStartLimitHit ServiceResult = "start-limit-hit"
+	ResultResources     ServiceResult = "resources"
+	ResultOOMKill       ServiceResult = "oom-kill"
+)
+
+// UnitFileState is whether the unit file is enabled, disabled or masked. A
+// unit that is disabled or masked and down is more likely down on purpose, so
+// this is evidence an operator reads beside the rest, never a verdict on its
+// own: a running unit can be disabled, as ssh.service is on the host this was
+// measured on, and a unit with no [Install] section is static whatever anyone
+// intends. The strings are the contract's serviceUnitFileStates.
+type UnitFileState string
+
+const (
+	UnitFileEnabled        UnitFileState = "enabled"
+	UnitFileEnabledRuntime UnitFileState = "enabled-runtime"
+	UnitFileLinked         UnitFileState = "linked"
+	UnitFileLinkedRuntime  UnitFileState = "linked-runtime"
+	UnitFileMasked         UnitFileState = "masked"
+	UnitFileMaskedRuntime  UnitFileState = "masked-runtime"
+	UnitFileStatic         UnitFileState = "static"
+	UnitFileDisabled       UnitFileState = "disabled"
+	UnitFileIndirect       UnitFileState = "indirect"
+	UnitFileGenerated      UnitFileState = "generated"
+	UnitFileTransient      UnitFileState = "transient"
+	UnitFileBad            UnitFileState = "bad"
+)
+
+// serviceResults and serviceUnitFileStates are the closed vocabularies the two
+// properties draw from. TestTheStateVocabulariesMatchTheContract holds them to
+// the contract in both directions, so a value this agent can emit is always
+// one the server was tested to accept.
+var (
+	serviceResults = []ServiceResult{
+		ResultSuccess, ResultProtocol, ResultTimeout, ResultExitCode,
+		ResultSignal, ResultCoreDump, ResultWatchdog, ResultStartLimitHit,
+		ResultResources, ResultOOMKill,
+	}
+	serviceUnitFileStates = []UnitFileState{
+		UnitFileEnabled, UnitFileEnabledRuntime, UnitFileLinked,
+		UnitFileLinkedRuntime, UnitFileMasked, UnitFileMaskedRuntime,
+		UnitFileStatic, UnitFileDisabled, UnitFileIndirect, UnitFileGenerated,
+		UnitFileTransient, UnitFileBad,
+	}
 )
 
 // UnreadableReason says why a service's detail is missing, so it reads as
@@ -118,6 +184,31 @@ type Service struct {
 	DataPaths   []ServicePath `json:"dataPaths"`
 	ConfigPaths []ServicePath `json:"configPaths"`
 
+	// The five systemd properties a diagnosis is read from. They exist only
+	// for units describeUnits describes: a container has no unit, a unit the
+	// describe filter passes over is not asked about, and a unit systemd has
+	// released is not in the list at all. Each is absent rather than empty
+	// when systemd said nothing, because "nobody said" and "it said zero" send
+	// an operator at different things.
+	//
+	// Restarts is NRestarts, a pointer so that a reported 0 is on the wire and
+	// an unreported one leaves the key out. systemd counts cumulatively until
+	// the unit starts cleanly or somebody runs reset-failed, so the count is a
+	// crash loop only beside a recent state change.
+	Restarts *int          `json:"restarts,omitempty"`
+	Result   ServiceResult `json:"result,omitempty"`
+	// ActiveEnterAt and InactiveEnterAt are when systemd last saw the unit
+	// enter active and inactive, on the NODE'S OWN CLOCK, in the node's own
+	// zone offset. Nothing downstream may compare either with the server's
+	// clock to decide anything: the product already treats a node's clock as
+	// something to measure rather than to trust. Either is absent whenever
+	// systemd printed nothing after the =, which is every unit that has not
+	// run and every unit it has released; a failed unit keeps the stamp of the
+	// last start it did manage, so ActiveEnterAt alone never means "up now".
+	ActiveEnterAt   *time.Time    `json:"activeEnterAt,omitempty"`
+	InactiveEnterAt *time.Time    `json:"inactiveEnterAt,omitempty"`
+	UnitFileState   UnitFileState `json:"unitFileState,omitempty"`
+
 	DependsOn   []string `json:"dependsOn,omitempty"`
 	NeedsMounts []string `json:"needsMounts,omitempty"`
 
@@ -155,7 +246,39 @@ const (
 	// longer name is still reported, with its four columns, and only passes
 	// over discovery, because truncating the name would break a rule on it.
 	serviceNameLimit = 128
+	// allowedServiceLimit bounds the restart allow list the agent reports. A
+	// host that will restart more than 64 named services on request is not
+	// what this setting is for, and a whole fleet reporting an unbounded list
+	// would grow every inventory body by whatever one environment file holds.
+	allowedServiceLimit = 64
 )
+
+// allowedServiceNames is the restart allow list as it goes on the wire:
+// sorted, de-duplicated and bounded, so one node's configuration cannot inflate
+// the inventory and so the same configuration reports the same list on every
+// beat. A name past serviceNameLimit is dropped whole rather than cut, because
+// a cut unit name is a different unit and the server compares these by name.
+//
+// It never returns nil, even for an empty configuration: this agent always
+// knows its own list, so [] means "it said nothing is allowed". Nil on the
+// wire is reserved for an agent too old to report one at all, and the server
+// reads that as unknown rather than as no.
+//
+// Past the cap the sorted tail is dropped, and the second result says so, as
+// every other cap on this report does. It matters more here than elsewhere: a
+// dropped name reads to the console as a service this host will not restart,
+// and an operator sent to widen a list that already holds the service has been
+// told the wrong thing. Reported, the console can say the list was cut instead.
+func allowedServiceNames(configured []string) ([]string, bool) {
+	names := make([]string, 0, len(configured))
+	for _, name := range configured {
+		if name = strings.TrimSpace(name); name != "" && len(name) <= serviceNameLimit {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return cappedAt(slices.Compact(names), allowedServiceLimit)
+}
 
 // cappedAt stops a list at the cap it was given and says whether it did.
 func cappedAt[T any](list []T, limit int) ([]T, bool) {
@@ -177,12 +300,23 @@ type commandRunner func(name string, args ...string) string
 // passwords live, and leaving them out of the request is what makes it
 // certain none is ever read. The guarantee is this list, not a filter after
 // the fact.
-var unitProperties = []string{
+var unitProperties = append([]string{
 	"Id", "LoadState", "Transient", "Type",
 	"StateDirectory", "LogsDirectory", "WorkingDirectory", "ReadWritePaths",
 	"ConfigurationDirectory", "FragmentPath",
 	"Requires", "RequiresMountsFor",
 	"Listen", "Triggers",
+}, serviceStateProperties...)
+
+// serviceStateProperties is every property the five diagnosis facts are read
+// from, and the only ones they are read from. They are part of unitProperties
+// above rather than a call of their own: the show call is already made, so a
+// node pays nothing for them. The contract publishes this list, so a reviewer
+// can see that it is five fixed names and nothing else, and
+// TestTheStateVocabulariesMatchTheContract holds the two together.
+var serviceStateProperties = []string{
+	"NRestarts", "Result", "ActiveEnterTimestamp", "InactiveEnterTimestamp",
+	"UnitFileState",
 }
 
 // unitPathProperty is one property that names a path, the signal it becomes,
@@ -558,6 +692,11 @@ func describeUnit(service *Service, record propertySet) {
 	service.DataPaths, service.ConfigPaths = data, config
 	service.DependsOn, service.NeedsMounts = depends, needs
 	service.Truncated = dataTruncated || configTruncated || dependsTruncated || needsTruncated
+	service.Restarts = record.restarts()
+	service.Result = record.result()
+	service.ActiveEnterAt = record.timestamp("ActiveEnterTimestamp")
+	service.InactiveEnterAt = record.timestamp("InactiveEnterTimestamp")
+	service.UnitFileState = record.unitFileState()
 }
 
 // propertySet is one unit's properties as systemctl show printed them. A key
@@ -570,6 +709,81 @@ func (p propertySet) first(key string) string {
 		return values[0]
 	}
 	return ""
+}
+
+// restarts is how many times systemd has restarted the unit, and nil when
+// systemd printed nothing readable. Nil is not zero: the server has to tell
+// "systemd said 0 restarts" from "nobody said", because the first says the
+// unit is not looping and the second says nothing at all.
+func (p propertySet) restarts() *int {
+	count, err := strconv.Atoi(strings.TrimSpace(p.first("NRestarts")))
+	if err != nil || count < 0 {
+		return nil
+	}
+	return &count
+}
+
+// result is Result=, dropped when it is outside the vocabulary.
+func (p propertySet) result() ServiceResult {
+	value := ServiceResult(strings.TrimSpace(p.first("Result")))
+	if !slices.Contains(serviceResults, value) {
+		return ""
+	}
+	return value
+}
+
+// unitFileState is UnitFileState=, dropped when it is outside the vocabulary.
+func (p propertySet) unitFileState() UnitFileState {
+	value := UnitFileState(strings.TrimSpace(p.first("UnitFileState")))
+	if !slices.Contains(serviceUnitFileStates, value) {
+		return ""
+	}
+	return value
+}
+
+// timestamp reads one systemd timestamp as an instant on the node's own clock.
+// It is read in the agent's own zone, which is the zone systemctl printed it
+// in: both read TZ and /etc/localtime, and the agent is the process that
+// starts systemctl.
+func (p propertySet) timestamp(property string) *time.Time {
+	return parseUnitTimestamp(p.first(property), time.Local)
+}
+
+// unitTimestampLayouts are the three forms systemd prints a timestamp in,
+// measured on this host by asking for one unit under several TZ settings:
+// "Tue 2026-12-29 20:31:19 KST", "Tue 2026-12-29 17:16:19 +0545" and
+// "Tue 2026-12-29 16:31:19 +05". The numeric forms come first because Go's
+// abbreviation layout accepts "+05" as a zone name it does not know and calls
+// it UTC without complaining, which would move every timestamp on a node in
+// Almaty five hours.
+var unitTimestampLayouts = []string{
+	"Mon 2006-01-02 15:04:05 -0700",
+	"Mon 2006-01-02 15:04:05 -07",
+	"Mon 2006-01-02 15:04:05 MST",
+}
+
+// parseUnitTimestamp reads what systemd printed, in the zone given. An empty
+// or unreadable value is absent and never a zero time: systemd prints nothing
+// at all after the = for a unit that has not run, and a zero time would reach
+// an operator as 1 January year one and a span measured against it as two
+// thousand years.
+//
+// An abbreviation the zone does not know reads with a zero offset, which Go
+// does silently. It is not reachable from the one caller -- systemctl formats
+// in the same zone the agent reads -- and the alternative, refusing the value,
+// would throw away the stamp of every node whose zone has no abbreviation in
+// the tzdata the agent was built against.
+func parseUnitTimestamp(value string, in *time.Location) *time.Time {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	for _, layout := range unitTimestampLayouts {
+		if parsed, err := time.ParseInLocation(layout, value, in); err == nil {
+			return &parsed
+		}
+	}
+	return nil
 }
 
 // servicePaths reads every path these properties name, resolved to a host

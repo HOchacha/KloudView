@@ -47,7 +47,7 @@ func (e *Executor) WithTerminalUser(value string) *Executor {
 func (e *Executor) Run(operation client.Operation) (string, error) {
 	switch operation.Type {
 	case "inventory.refresh":
-		result, err := json.Marshal(inventory.Collect())
+		result, err := json.Marshal(inventory.Collect(e.allowedServices))
 		return string(result), err
 	case "service.status", "service.restart":
 		service := operation.Parameters["service"]

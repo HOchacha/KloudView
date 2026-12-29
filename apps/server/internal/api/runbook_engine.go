@@ -139,6 +139,23 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 				Reason: fmt.Sprintf("%s is already running a procedure, %s; one node carries out one procedure at a time", s.resourceName(target), held[0].RunbookName),
 			})
 		}
+		// The agent's own allow list is what decides whether a restart can
+		// work at all, so a procedure that would be refused on the host is
+		// refused here instead, where the message can name the setting and the
+		// line to change. A list the agent did not report does not refuse:
+		// unknown is not "no", and the restart would then fail on the agent's
+		// own check, which is the honest outcome.
+		for _, unit := range procedureRestartUnits(runbook.Steps) {
+			allowance := s.serviceAllowance(target, unit)
+			if allowance.Known && !allowance.Allowed {
+				refusals = append(refusals, runRefusal{
+					Limit: "service_not_allowed",
+					Reason: fmt.Sprintf("the agent on %s will not restart %s: %s does not list it. "+
+						"To allow it, set this in the agent's environment file and restart the agent: %s",
+						s.resourceName(target), unit, domain.AllowedServicesSetting, allowance.Change),
+				})
+			}
+		}
 		for _, action := range procedureActions(runbook.Steps) {
 			count, err := s.runs.CountActionsSince(ctx, target, action, now.Add(-time.Hour))
 			if err != nil {
@@ -162,6 +179,23 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 	return refusals
 }
 
+// procedureRestartUnits is every unit a procedure would restart, counted once.
+// It reads the step's own parameter rather than the run's subject, so a
+// procedure an operator wrote is held to the same list as a built-in.
+func procedureRestartUnits(steps []domain.RunbookStep) []string {
+	units := []string{}
+	for _, step := range steps {
+		if step.Operation == "service.restart" && step.Parameters["service"] != "" {
+			units = append(units, domain.ServiceUnitName(step.Parameters["service"]))
+		}
+		if step.UndoOperation == "service.restart" && step.UndoParameters["service"] != "" {
+			units = append(units, domain.ServiceUnitName(step.UndoParameters["service"]))
+		}
+	}
+	slices.Sort(units)
+	return slices.Compact(units)
+}
+
 // procedureActions is every typed action a procedure would send, counted once.
 func procedureActions(steps []domain.RunbookStep) []string {
 	actions := []string{}
@@ -181,7 +215,13 @@ func procedureActions(steps []domain.RunbookStep) []string {
 
 // buildRun is the run a procedure and its targets would make, with every step
 // pending and its key already settled. Nothing is written.
-func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedBy, reason string, now time.Time) domain.RunbookRun {
+//
+// service names the unit a recovery is about, empty for a procedure that is
+// not. Where it is named, the run records what was wrong with that service at
+// this moment and never recomputes it: a run outlives the reading it was
+// started from, and a record that cannot say what was decided on is not a
+// record.
+func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedBy, reason, service string, now time.Time) domain.RunbookRun {
 	version := domain.RunbookVersion(runbook)
 	run := domain.RunbookRun{
 		ID:                 fmt.Sprintf("run-%d", now.UnixNano()),
@@ -200,6 +240,11 @@ func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedB
 	}
 	deadline := now.Add(s.runLimitsOf().RunTimeout)
 	run.DeadlineAt = &deadline
+	if service != "" {
+		if resource, ok := s.store.Resource(targetIDs[0]); ok {
+			run.Subject = s.runSubject(resource, domain.ServiceUnitName(service), now)
+		}
+	}
 	for index, step := range runbook.Steps {
 		run.Steps = append(run.Steps, domain.RunbookRunStep{
 			Index:          index,
@@ -518,14 +563,20 @@ func (s *Server) pollCondition(ctx context.Context, run *domain.RunbookRun, step
 
 	if !expired && result.Outcome != domain.ConditionTrue && (result.Pending || step.Kind == domain.RunStepWait) {
 		step.WaitingForNewReading = result.Pending
-		if result.Pending {
-			// Asked again on every turn of the sweep, for as long as the wait
-			// lasts. The ask costs a flag on a heartbeat answer, and asking
-			// once only would leave a run waiting out its whole limit when the
-			// one ask was lost: a server restarted since, or a node that sent
-			// a reading it had already collected and so answered nothing.
-			s.askForReading(run)
-		}
+		// Asked again on every turn of the sweep, for as long as the wait
+		// lasts. The ask costs a flag on a heartbeat answer, and asking
+		// once only would leave a run waiting out its whole limit when the
+		// one ask was lost: a server restarted since, or a node that sent
+		// a reading it had already collected and so answered nothing.
+		//
+		// A wait step asks whether or not it is resting on a pending reading,
+		// because a wait step is by definition resting on a future reading:
+		// its condition is false now and the only thing that can change it is
+		// a reading the node has not taken yet. Without the ask, a
+		// sixty-second watch would sit out the five-minute inventory cadence
+		// and run out before the node said anything, which is no use to an
+		// operator under pressure.
+		s.askForReading(run)
 		if step.Status == domain.RunStepRunning {
 			return nil, false
 		}

@@ -70,6 +70,16 @@ const (
 	FactPortListening   = "port_listening"
 	FactMetricThreshold = "metric_threshold"
 	FactAgentOnline     = "agent_online"
+	// FactServiceActiveFor is whether a unit has been continuously active for
+	// at least ForSeconds, read from the activeEnterAt systemd reports. It is
+	// how a procedure proves a service stayed up rather than started and died
+	// again: a service that bounced has a newer activeEnterAt, so the
+	// condition goes false and the wait runs out and hands over.
+	//
+	// It reads the active state as well as the stamp, because a failed unit
+	// keeps the ActiveEnterTimestamp of its last successful start -- measured
+	// on a real host -- so the stamp on its own never means "active now".
+	FactServiceActiveFor = "service_active_for"
 )
 
 // Comparisons a metric condition may make.
@@ -255,6 +265,9 @@ type RunCondition struct {
 	Threshold float64 `json:"threshold,omitempty"`
 	// Expect is the service state a service_state condition holds for.
 	Expect string `json:"expect,omitempty"`
+	// ForSeconds is how long a service_active_for condition wants the unit to
+	// have been up. Zero reads as DefaultServiceWatchSeconds.
+	ForSeconds int `json:"forSeconds,omitempty"`
 	// Negate reads the condition the other way round, so one fact covers both
 	// "the port is listening" and "the port is free". An unknown fact stays
 	// unknown: negating it would turn a fact nobody has into a fact.
@@ -307,6 +320,11 @@ type FactReader interface {
 	PortListening(targetID string, port int) (bool, FactTime, bool)
 	MetricValue(targetID, metric string) (float64, FactTime, bool)
 	AgentLastSeen(targetID string) (FactTime, bool)
+	// ServiceActiveSince is when the node last reported the unit entering
+	// active, on the node's own clock, and whether it is active now. ok is
+	// false when the node reported no state the engine may read, or reported
+	// no timestamp.
+	ServiceActiveSince(targetID, unit string) (uptime NodeUptime, at FactTime, ok bool)
 }
 
 // ConditionReading is everything one condition is read against.
@@ -390,6 +408,8 @@ func EvaluateCondition(condition RunCondition, reading ConditionReading) Conditi
 		}
 		return decide(condition, string(state) == condition.Expect,
 			fmt.Sprintf("%s on %s is %s, expected %s", unit, node, state, condition.Expect), observed, reading.Now)
+	case FactServiceActiveFor:
+		return reading.activeFor(condition, node, after, maxAge)
 	case FactPortListening:
 		listening, observed, ok := reading.Facts.PortListening(node, condition.Port)
 		if !ok {
@@ -440,6 +460,92 @@ func EvaluateCondition(condition RunCondition, reading ConditionReading) Conditi
 	default:
 		return ConditionResult{Outcome: ConditionUnknown, Evidence: fmt.Sprintf("%s is not a fact the engine reads", condition.Fact)}
 	}
+}
+
+// NodeUptime is what a node last said about a unit's active state, and how far
+// the node's own clock sits from this server's.
+//
+// Offset is the node's clock minus the server's, positive when the node runs
+// ahead, and OffsetKnown is false where nothing has measured it. It travels
+// with the reading because a span measured across two clocks is only as good as
+// what is known about the gap between them, and the step reading it has to be
+// able to say so.
+type NodeUptime struct {
+	Active      bool
+	Since       time.Time
+	Offset      time.Duration
+	OffsetKnown bool
+}
+
+// activeFor reads whether a unit has been continuously up for long enough.
+//
+// The span runs from the moment the node's own clock says the unit entered
+// active to the moment the node's report reached this server. That is the one
+// place in the engine where two clocks meet, and it is here because the report
+// carries no collection instant of the node's own: an inventory is stamped on
+// arrival.
+//
+// Writing offset for the node's clock minus the server's, the node reports the
+// start as trueStart+offset, so the raw span comes out as trueSpan-offset. A
+// node running BEHIND the server therefore makes the span look LONGER than it
+// was. A node ninety seconds behind would clear a sixty-second watch on the
+// first reading after a restart, certifying a recovery of a service that had
+// been up for no time at all -- the exact failure this check exists to catch,
+// arriving through a clock instead of through a second crash. A node whose NTP
+// has drifted backwards is the common case, so that is the direction that had
+// to be closed.
+//
+// So the span has the absolute offset taken off it, whichever way the offset
+// points. A node running ahead already under-reports the span and subtracting
+// again only makes the watch wait a little longer, which the step's grace above
+// the watch absorbs. The asymmetry decides it: the cost of waiting longer is an
+// operator waiting, and the cost of passing early is this product certifying a
+// recovery that did not happen.
+//
+// Where no offset has been measured the span rests on the node's clock alone,
+// and the evidence says so rather than implying it was checked. Refusing there
+// would mean a node that sends no metric samples could never finish a watch.
+func (r ConditionReading) activeFor(condition RunCondition, node string, after time.Time, maxAge time.Duration) ConditionResult {
+	unit := ServiceUnitName(condition.Unit)
+	want := condition.ForSeconds
+	if want <= 0 {
+		want = DefaultServiceWatchSeconds
+	}
+	uptime, observed, ok := r.Facts.ServiceActiveSince(node, unit)
+	if !ok {
+		return unobserved(after, fmt.Sprintf("no time has been reported for when %s on %s last came up", unit, node))
+	}
+	if result, refused := r.refuse(observed, after, maxAge, fmt.Sprintf("%s on %s", unit, node)); refused {
+		return result
+	}
+	if !uptime.Active {
+		// A failed unit keeps the ActiveEnterTimestamp of its last successful
+		// start, so the stamp alone proves nothing. This is the branch that
+		// catches a service that came up and died again. A unit that never
+		// started has no stamp at all, which the branch below covers.
+		return decide(condition, false,
+			fmt.Sprintf("%s on %s is not active, so it has not stayed up for %ds whatever its last start time says", unit, node, want),
+			observed, r.Now)
+	}
+	if uptime.Since.IsZero() {
+		return unobserved(after, fmt.Sprintf("%s on %s is active and systemd reports no time for when it came up", unit, node))
+	}
+	held := observed.At.Sub(uptime.Since)
+	clocks := fmt.Sprintf("the span is from the node's own clock saying it came up at %s to this server receiving "+
+		"that report at %s", uptime.Since.UTC().Format(time.RFC3339), observed.At.UTC().Format(time.RFC3339))
+	if uptime.OffsetKnown {
+		drift := uptime.Offset
+		if drift < 0 {
+			drift = -drift
+		}
+		held -= drift
+		clocks += fmt.Sprintf(", less the %s this node's clock was last measured to be out by", ageWords(drift))
+	} else {
+		clocks += ", and no offset has been measured for this node's clock, so the span rests on that clock alone"
+	}
+	words := fmt.Sprintf("%s on %s has been active for %s, against the %ds this step wants; %s",
+		unit, node, ageWords(held), want, clocks)
+	return decide(condition, held >= time.Duration(want)*time.Second, words, observed, r.Now)
 }
 
 func missing(evidence string) ConditionResult {
@@ -682,9 +788,14 @@ type RunbookRun struct {
 	// from a reading collected after it: a recovery is judged on what the node
 	// says once the action is done, never on what it said before. It only ever
 	// moves forward, and is persisted with the run so a restart keeps it.
-	FactsAfter  map[string]time.Time `json:"factsAfter,omitempty"`
-	RequestedBy string               `json:"requestedBy"`
-	Reason      string               `json:"reason"`
+	FactsAfter map[string]time.Time `json:"factsAfter,omitempty"`
+	// Subject is the service a recovery run is about and what was wrong with
+	// it when the run was asked for. A run outlives the reading it was started
+	// from, and a record that cannot say what was wrong is not a record. Nil
+	// on a run that is not about one service.
+	Subject     *RunSubject `json:"subject,omitempty"`
+	RequestedBy string      `json:"requestedBy"`
+	Reason      string      `json:"reason"`
 	// StoppedBy and StopReason record who pressed stop, and what was left
 	// behind, which is what the screen shows afterwards.
 	StoppedBy  string     `json:"stoppedBy,omitempty"`
@@ -695,6 +806,79 @@ type RunbookRun struct {
 	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	// DeadlineAt is when the whole run runs out of time.
 	DeadlineAt *time.Time `json:"deadlineAt,omitempty"`
+}
+
+// RunSubject is what a recovery run is about. Everything in it is read once,
+// when the run is asked for, and never again: the record has to say what was
+// decided on, not what is true now.
+type RunSubject struct {
+	NodeID  string `json:"nodeId"`
+	Service string `json:"service"`
+	// Diagnosis is the verdict and its evidence as they stood when the run was
+	// asked for.
+	Diagnosis ServiceDiagnosisResult `json:"diagnosis"`
+	// AllowList is what the host said about restarting this service.
+	AllowList ServiceAllowance `json:"allowList"`
+	// Database is the extra care a database needs, present only for a service
+	// known to run one.
+	Database *DatabaseCaution `json:"database,omitempty"`
+	// WatchSeconds is the watch the procedure was built with.
+	WatchSeconds int `json:"watchSeconds"`
+}
+
+// AllowedServicesSetting is the agent's own environment variable, named in
+// every refusal and on every screen so the answer to "how do I allow this" is
+// never a search. The server only ever reads it.
+const AllowedServicesSetting = "KLOUDVIEW_ALLOWED_SERVICES"
+
+// ServiceAllowance is whether this host's agent will restart this service. The
+// server reads it and never changes it: there is no path in this product that
+// writes an agent's allow list, which is what makes the list a limit rather
+// than a setting.
+type ServiceAllowance struct {
+	// Known is false when the agent did not report its allow list at all,
+	// which is an older agent. Unknown is not "no": a run is not refused for
+	// it, the proposal says the answer is unknown, and the restart fails on
+	// the agent's own check if it turns out not to be allowed.
+	Known   bool     `json:"known"`
+	Allowed bool     `json:"allowed"`
+	Setting string   `json:"setting"`
+	Current []string `json:"current"`
+	// Change is the exact line to put in the agent's environment file to allow
+	// it, with the names that are already there kept. Empty when it is
+	// already allowed, or when nobody said what is allowed.
+	Change string `json:"change,omitempty"`
+}
+
+// DatabaseCaution is what is known, and what is not, about a service that runs
+// a database. Restarting a standby, a server in recovery, or one member of a
+// protection group can make a failure worse, and this product cannot read any
+// of those three today: Unknowns says so in so many words, rather than leaving
+// an operator to read silence as safety.
+type DatabaseCaution struct {
+	Program              string   `json:"program"`
+	DataPaths            []string `json:"dataPaths"`
+	DataDirectoryUnknown bool     `json:"dataDirectoryUnknown"`
+	// SiteRole is the role of the site this node is in: primary, recovery, or
+	// empty when the node is in no site. A node in a recovery site is where
+	// services are meant to come back, which is a reason to look harder before
+	// restarting one.
+	SiteRole string `json:"siteRole"`
+	// Confirmed is whether an operator has confirmed this service.
+	Confirmed bool `json:"confirmed"`
+	// Unknowns is what the product does not read, in plain words.
+	Unknowns []string `json:"unknowns"`
+}
+
+// DatabaseUnknowns is the closed list of what this product cannot read about a
+// database, each in the words an operator reads. It is a function rather than a
+// variable so no caller can edit the list it was given.
+func DatabaseUnknowns() []string {
+	return []string{
+		"standby: whether this server is a replica of another one is not read, and restarting a replica can leave it behind",
+		"in-recovery: whether this server is replaying its log is not read, and restarting a server mid-recovery can lengthen the outage",
+		"protection-group: whether this server is one member of a cluster or protection group is not read, and restarting one member can fail the group over",
+	}
 }
 
 // RunbookApproval is one person's decision on one run, bound to the exact

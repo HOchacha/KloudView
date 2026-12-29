@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -173,6 +174,9 @@ type runRequest struct {
 	RunbookID string   `json:"runbookId"`
 	TargetIDs []string `json:"targetIds"`
 	Reason    string   `json:"reason"`
+	// Service is the unit a built-in procedure is about. A diagnosis is about
+	// one service on one node, so a built-in request without it is refused.
+	Service string `json:"service"`
 }
 
 // resolveRunRequest validates a request and answers with the procedure it
@@ -192,15 +196,64 @@ func (s *Server) resolveRunRequest(w http.ResponseWriter, r *http.Request, needR
 		writeError(w, http.StatusBadRequest, "invalid_reason", fmt.Sprintf("the reason is longer than %d characters", ruleReasonLimit))
 		return domain.Runbook{}, input, false
 	}
+	if err := s.validateExecutionTarget(input.TargetIDs); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
+		return domain.Runbook{}, input, false
+	}
+	// A built-in is not in the runbook table and never will be: the procedure
+	// is built here from the catalogue, the run copies it into itself, and what
+	// the run carried out is therefore on the run and not in a row somebody can
+	// edit afterwards.
+	if strings.HasPrefix(input.RunbookID, domain.BuiltinPrefix) {
+		return s.resolveBuiltin(w, input)
+	}
 	runbook, ok := s.store.Runbook(input.RunbookID)
 	if !ok {
 		writeError(w, http.StatusNotFound, "not_found", "runbook not found")
 		return domain.Runbook{}, input, false
 	}
-	if err := s.validateExecutionTarget(input.TargetIDs); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
+	return runbook, input, true
+}
+
+// resolveBuiltin builds one of the procedures this product ships with, for the
+// service and the node the request names. Each refusal says which of the three
+// things was wrong, because "bad request" sends an operator looking.
+func (s *Server) resolveBuiltin(w http.ResponseWriter, input runRequest) (domain.Runbook, runRequest, bool) {
+	// A bad request rather than a missing one: the catalogue is fixed and the
+	// caller already has it, so an id outside it is a request nobody could
+	// have meant, and the message names the ids there are.
+	if !slices.Contains(domain.BuiltinRunbooks(), input.RunbookID) {
+		writeError(w, http.StatusBadRequest, "unknown_builtin",
+			fmt.Sprintf("%s is not a procedure this product ships with; the built-in procedures are %s",
+				input.RunbookID, strings.Join(domain.BuiltinRunbooks(), ", ")))
 		return domain.Runbook{}, input, false
 	}
+	if strings.TrimSpace(input.Service) == "" {
+		writeError(w, http.StatusBadRequest, "fields_required",
+			"service is required for a built-in procedure: a diagnosis is about one service on one node")
+		return domain.Runbook{}, input, false
+	}
+	if !validServiceName(input.Service) {
+		writeError(w, http.StatusBadRequest, "invalid_service", "that is not a service name")
+		return domain.Runbook{}, input, false
+	}
+	// validateExecutionTarget has already held this to exactly one target,
+	// which is also what a diagnosis is about: one service on one node.
+	resource, ok := s.store.Resource(input.TargetIDs[0])
+	if !ok {
+		writeError(w, http.StatusBadRequest, "invalid_target", "target must be managed by an agent")
+		return domain.Runbook{}, input, false
+	}
+	now := time.Now().UTC()
+	unit := domain.ServiceUnitName(input.Service)
+	facts := s.serviceFacts(resource, unit, now)
+	runbook, err := domain.BuiltinRunbook(input.RunbookID,
+		builtinInput(facts.Service, domain.DiagnoseService(facts), now))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return domain.Runbook{}, input, false
+	}
+	input.Service = unit
 	return runbook, input, true
 }
 
@@ -307,7 +360,7 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	run := s.buildRun(runbook, input.TargetIDs, s.subjectFromRequest(r), input.Reason, now)
+	run := s.buildRun(runbook, input.TargetIDs, s.subjectFromRequest(r), input.Reason, input.Service, now)
 	events := []domain.RunbookTimelineEvent{{
 		RunID: run.ID, At: now, Event: "requested", StepIndex: -1, Actor: run.RequestedBy,
 		Detail:   fmt.Sprintf("%s version %d on %s", run.RunbookName, run.RunbookVersion, s.resourceName(input.TargetIDs[0])),

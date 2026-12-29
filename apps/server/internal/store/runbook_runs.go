@@ -229,6 +229,11 @@ type runDocument struct {
 	// it reads it with the run. A restart that lost it would read a node's
 	// reading from before the action as an account of what the action did.
 	FactsAfter map[string]time.Time `json:"factsAfter,omitempty"`
+	// Subject is what a recovery run is about and what was wrong when it was
+	// asked for. It rides on the payload rather than in columns because
+	// nothing queries it: it is read whole with the run and shown whole on the
+	// record, and a run written before recoveries existed simply has none.
+	Subject *domain.RunSubject `json:"subject,omitempty"`
 }
 
 const runInsertSQL = `
@@ -250,7 +255,7 @@ WHERE id = $1 AND updated_at = $11`
 // transaction. ErrRunInFlight if the target already has a run the engine or a
 // person still owns.
 func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, approval *domain.RunbookApproval, events []domain.RunbookTimelineEvent) error {
-	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter})
+	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter, Subject: run.Subject})
 	if err != nil {
 		return err
 	}
@@ -292,7 +297,7 @@ func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, app
 // move does: a stored decision that says granted beside a run nobody approved
 // would be a record of something that did not happen.
 func (r *PostgresRuns) SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error {
-	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter})
+	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter, Subject: run.Subject})
 	if err != nil {
 		return err
 	}
@@ -530,6 +535,7 @@ func scanRun(row scanner) (domain.RunbookRun, error) {
 			run.Steps = document.Steps
 		}
 		run.FactsAfter = document.FactsAfter
+		run.Subject = document.Subject
 	}
 	if run.TargetIDs == nil {
 		run.TargetIDs = []string{}
