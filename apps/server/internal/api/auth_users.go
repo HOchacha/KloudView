@@ -37,24 +37,37 @@ func (s *Server) subjectFromRequest(r *http.Request) string {
 	return ""
 }
 
-func (s *Server) setSessionCookie(w http.ResponseWriter, token string, expires time.Time) {
+// secureCookies reports whether the browser reached the console over https, in
+// which case the session cookie is marked Secure so it never goes back out
+// over plain http. It reads the scheme the same way the origin check does, so
+// a TLS proxy in front is accounted for exactly once.
+//
+// Not unconditional: a console still served over http would set a cookie the
+// browser then refuses to send back, and nobody could sign in.
+func (s *Server) secureCookies(r *http.Request) bool {
+	return requestScheme(r, s.forwardedProtoTrusted(r)) == "https"
+}
+
+func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    token,
 		Path:     "/",
 		Expires:  expires,
 		HttpOnly: true,
+		Secure:   s.secureCookies(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
 
-func (s *Server) clearSessionCookie(w http.ResponseWriter) {
+func (s *Server) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookie,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		HttpOnly: true,
+		Secure:   s.secureCookies(r),
 		SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -95,7 +108,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	s.logins.succeeded(ip, username, admission.attempt)
 	nameAudit(r, auditName{actor: user.Username})
 	session := s.sessions.Create(user.ID, user.Username, time.Now().UTC())
-	s.setSessionCookie(w, session.Token, session.ExpiresAt)
+	s.setSessionCookie(w, r, session.Token, session.ExpiresAt)
 	writeJSON(w, http.StatusOK, map[string]any{"user": user.Public()})
 }
 
@@ -148,7 +161,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	if cookie, err := r.Cookie(sessionCookie); err == nil {
 		s.sessions.Delete(cookie.Value)
 	}
-	s.clearSessionCookie(w)
+	s.clearSessionCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 

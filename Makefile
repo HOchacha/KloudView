@@ -83,6 +83,7 @@ test-e2e: agent-binaries
 		docker run -d --name $(E2E_PROJECT)-agent-$$name --hostname e2e-node-$$name \
 			-v $(CURDIR)/dist-e2e/kloudview-agent-linux-amd64:/agent:ro \
 			-e KLOUDVIEW_SERVER_URL=http://172.17.0.1:$(E2E_PORT) \
+			-e KLOUDVIEW_ALLOW_INSECURE_HTTP=true \
 			-e KLOUDVIEW_ENROLLMENT_TOKEN=e2e-enrollment-token \
 			-e KLOUDVIEW_STATE_PATH=/tmp/agent.json -e KLOUDVIEW_INTERVAL=5s \
 			-e KLOUDVIEW_TERMINAL_ENABLED=true \

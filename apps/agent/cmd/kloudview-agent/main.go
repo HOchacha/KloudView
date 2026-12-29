@@ -32,13 +32,24 @@ func main() {
 		return
 	}
 	cfg := config.Load()
+	// Before anything reaches the network: who the server is, and whether this
+	// connection may be read by anyone on the path. A refusal here is a
+	// configuration the operator has to fix, so it names the fix.
+	trust, err := client.NewTrust(cfg.ServerURL, cfg.ServerCAPath, cfg.AllowInsecureHTTP)
+	if err != nil {
+		slog.Error("agent not started", "error", err)
+		os.Exit(1)
+	}
+	for _, warning := range trust.Warnings() {
+		slog.Warn(warning)
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	applied := &probe.Applied{}
 	pings := probe.NewRunner()
 	go pings.Run(ctx)
 	host := collectInventory(applied, pings)
-	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled)
+	api := client.New(cfg.ServerURL, cfg.EnrollmentToken, version, cfg.TerminalEnabled, cfg.LogStreamEnabled, trust)
 	runner := executor.New(cfg.AllowedServices).WithTerminalUser(cfg.TerminalUser)
 	collector := metrics.NewCollector()
 	agentID, nodeID := establishIdentity(ctx, api, host, cfg)

@@ -66,7 +66,7 @@ func TestEveryAdvertisedCapabilityIsInTheContract(t *testing.T) {
 	for _, flags := range []struct{ terminal, logs bool }{
 		{false, false}, {true, false}, {false, true}, {true, true},
 	} {
-		client := New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs)
+		client := New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs, Trust{})
 		for _, capability := range client.capabilities() {
 			if !slices.Contains(contract.Capabilities, capability) {
 				t.Errorf("terminal=%v logs=%v advertises %q, which the contract does not list",
@@ -84,7 +84,7 @@ func TestEveryContractCapabilityIsReachable(t *testing.T) {
 	for _, flags := range []struct{ terminal, logs bool }{
 		{false, false}, {true, false}, {false, true}, {true, true},
 	} {
-		for _, capability := range New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs).capabilities() {
+		for _, capability := range New("http://localhost", "token", "0.0.0", flags.terminal, flags.logs, Trust{}).capabilities() {
 			reachable[capability] = true
 		}
 	}

@@ -226,7 +226,7 @@ func (s *Server) Handler() http.Handler {
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
 	}
-	return s.requestLog(securityHeaders(s.cors(mux)))
+	return s.requestLog(s.securityHeaders(s.cors(mux)))
 }
 
 // spaHandler serves the console's static files and falls back to index.html for
@@ -421,10 +421,28 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request) {
 	state := s.rollout(now)
 	match := s.matchAgentCredential(updated, updated.ID, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	rotated, credential := s.rotateAgentCredential(updated, match)
+	target, releases := targetVersionFor(updated, state, now), manifest.Releases
+	// Nothing is offered to an agent that reached this server in the clear.
+	//
+	// This is not a defence against someone on the network path: they hold the
+	// whole heartbeat response and can write targetVersion and releases into it
+	// themselves, digest included, since the digest arrives on the connection
+	// they control. What it does is keep an honest server from being the thing
+	// that breaks the fleet. An agent whose KLOUDVIEW_SERVER_URL is http would
+	// otherwise update itself onto a build that refuses that URL, exit, and be
+	// restarted into the same refusal until someone visits the host. Pinning a
+	// CA is what makes the channel safe; this makes the rollout safe to turn on
+	// before every host is pinned.
+	//
+	// Its own version is the answer the rollout already gives an agent whose
+	// turn has not come: the agent compares equal and leaves itself alone.
+	if requestScheme(r, s.forwardedProtoTrusted(r)) != "https" {
+		target, releases = updated.Version, nil
+	}
 	response := map[string]any{
 		"agent":         rotated,
-		"targetVersion": targetVersionFor(updated, state, now),
-		"releases":      manifest.Releases,
+		"targetVersion": target,
+		"releases":      releases,
 	}
 	// Present only when a rotation happened; an older agent ignores it and keeps
 	// using the credential it holds, which stays valid until it uses the new one.
