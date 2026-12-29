@@ -283,9 +283,10 @@ func fenceReadiness(host *hostOps, unit string) (how string, reason string) {
 	if heldByAMask(properties) {
 		return "none needed: it is already masked, and a fence will leave that mask exactly as it is", ""
 	}
-	plan, err := host.holdPlan(unit, properties)
-	if err != nil {
-		return "", err.Error()
+	plan, planErr := host.holdPlan(unit, properties)
+	if planErr != nil {
+		_, controlErr := host.controlDirUsable()
+		return "", holdObstacle(properties, controlErr)
 	}
 	switch {
 	case len(plan) == 1 && plan[0] == HoldControlMask:

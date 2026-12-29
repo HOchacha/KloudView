@@ -354,10 +354,17 @@ func (h *hostOps) holdPlan(unit string, before map[string]string) ([]string, err
 	case control:
 		return []string{HoldControlMask}, nil
 	}
-	return nil, refuse("%s cannot be held down and was left alone: its own unit file is %s, which is the path an ordinary mask would use, "+
+	return nil, refuse("%s cannot be held down and was left alone: %s", unit, holdObstacle(before, controlErr))
+}
+
+// holdObstacle is why neither hold can reach a unit, as one sentence without
+// the unit's name in it: the fence puts the name in front of it and the
+// installer check puts it in a column.
+func holdObstacle(before map[string]string, controlErr error) string {
+	return fmt.Sprintf("its own unit file is %s, which is the path an ordinary mask would use, "+
 		"and the one directory systemd reads above that one is not usable here: %v. "+
 		"Run the agent installer again with --actuator, which creates it, then fence this unit",
-		unit, orNone(before["FragmentPath"]), controlErr)
+		orNone(before["FragmentPath"]), controlErr)
 }
 
 // controlDirUsable says whether a hold can be put in systemd's own
