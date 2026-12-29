@@ -144,12 +144,15 @@ export function fleetVerdict(overview, alerts, agents) {
   // separately rather than reading all-clear.
   const muted = (alerts || []).filter((a) => a.status === "silenced").length;
   const mutedLabel = muted ? `${muted} alert${muted === 1 ? "" : "s"} silenced` : "";
-  const crit = overview.critical || 0,
-    warn = overview.warning || 0,
-    inc = overview.activeIncidents || 0,
-    unknown = overview.unknown || 0,
-    total = overview.total || 0,
-    healthy = overview.healthy ?? Math.max(0, total - crit - warn - unknown),
+  // Counted, not quoted: these are the server's own tallies, and nothing
+  // proves a number arrived. Number() both coerces and makes the value
+  // traceable to the escaping scan, which the tiles interpolate it into.
+  const crit = Number(overview.critical) || 0,
+    warn = Number(overview.warning) || 0,
+    inc = Number(overview.activeIncidents) || 0,
+    unknown = Number(overview.unknown) || 0,
+    total = Number(overview.total) || 0,
+    healthy = Number(overview.healthy ?? Math.max(0, total - crit - warn - unknown)) || 0,
     online = (agents || []).filter((a) => a.status === "online").length,
     level = crit || inc ? "critical" : warn || muted ? "warn" : total ? "ok" : "pending";
   // 100% is reserved for nothing unhealthy and 0% for nothing healthy; every
