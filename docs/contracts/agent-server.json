@@ -170,6 +170,18 @@
     "service.restart",
     "logs.capture"
   ],
+  "_operationCompletionComment": [
+    "The fields an agent sends when it reports an operation's outcome.",
+    "The server refuses an unknown field, and the server is deployed",
+    "before agents, so a field added on one side alone makes every",
+    "completion a 400. Both sides assert against this list."
+  ],
+  "operationCompletionFields": [
+    "status",
+    "result",
+    "error",
+    "repeat"
+  ],
   "_logCaptureComment": [
     "What a read may ask a node for. 'host' and 'container' exist because",
     "on a working host the journal is almost entirely one application's",

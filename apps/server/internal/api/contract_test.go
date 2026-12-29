@@ -2,22 +2,31 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/store"
 )
 
 // The server half of docs/contracts/agent-server.json. The agent half is in
 // apps/agent/internal/client/contract_test.go. Neither module can import the
 // other, so the file is the only thing holding the two sides together.
 type agentContract struct {
-	ProtocolVersion      string   `json:"protocolVersion"`
-	Capabilities         []string `json:"capabilities"`
-	OperationTypes       []string `json:"operationTypes"`
-	LogCaptureSources    []string `json:"logCaptureSources"`
-	LogCapturePriorities []string `json:"logCapturePriorities"`
-	TerminalMessages     []string `json:"terminalMessageTypes"`
-	DatabasePrograms     []string `json:"serviceDatabasePrograms"`
+	ProtocolVersion           string   `json:"protocolVersion"`
+	Capabilities              []string `json:"capabilities"`
+	OperationCompletionFields []string `json:"operationCompletionFields"`
+	OperationTypes            []string `json:"operationTypes"`
+	LogCaptureSources         []string `json:"logCaptureSources"`
+	LogCapturePriorities      []string `json:"logCapturePriorities"`
+	TerminalMessages          []string `json:"terminalMessageTypes"`
+	DatabasePrograms          []string `json:"serviceDatabasePrograms"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the
@@ -167,5 +176,62 @@ func TestLogCapturePrioritiesMatchTheContract(t *testing.T) {
 		if !logCapturePriorities[band] {
 			t.Errorf("contract lists band %q but the server refuses it", band)
 		}
+	}
+}
+
+// The server refuses an unknown field and is deployed before agents, so a
+// field the agent sends that the server does not know makes every completion a
+// 400 and no procedure finishes a single step. The contract names the body so
+// that neither side can add a field on its own.
+func TestServerAcceptsEveryFieldAnAgentReportsAnOutcomeWith(t *testing.T) {
+	contract := loadContract(t)
+	if len(contract.OperationCompletionFields) == 0 {
+		t.Fatal("the contract does not say what an agent sends when it reports an outcome")
+	}
+	var input struct {
+		Status, Result, Error string
+		Repeat                bool
+	}
+	known := map[string]bool{}
+	for index := 0; index < reflect.TypeOf(input).NumField(); index++ {
+		known[strings.ToLower(reflect.TypeOf(input).Field(index).Name)] = true
+	}
+	for _, field := range contract.OperationCompletionFields {
+		if !known[strings.ToLower(field)] {
+			t.Errorf("an agent sends %q and the completion handler would refuse it with 400", field)
+		}
+	}
+
+	// And the whole body end to end, through the real route, because the
+	// struct above is a copy and a copy can drift.
+	memory := store.NewMemory()
+	memory.UpsertResource(domain.Resource{ID: "node-01", Name: "node-01", Type: domain.ResourceNode, AgentID: "agent-01"})
+	memory.UpsertAgent(domain.Agent{ID: "agent-01", NodeID: "node-01", Status: "online", LastSeenAt: time.Now().UTC()})
+	memory.PutOperation(domain.Operation{
+		ID: "operation-1", Type: "service.status", Status: "running", TargetIDs: []string{"node-01"},
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+	})
+	server := New(memory, "test-token", "")
+	body := map[string]any{}
+	for _, field := range contract.OperationCompletionFields {
+		switch field {
+		case "status":
+			body[field] = "succeeded"
+		case "repeat":
+			body[field] = true
+		default:
+			body[field] = "whatever the node said"
+		}
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPut, "/api/v1/agents/agent-01/operations/operation-1", strings.NewReader(string(raw)))
+	agentAuthorize(request)
+	recorder := httptest.NewRecorder()
+	server.Handler().ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the body a current agent sends was refused: %d %s (body %s)", recorder.Code, recorder.Body.String(), raw)
 	}
 }

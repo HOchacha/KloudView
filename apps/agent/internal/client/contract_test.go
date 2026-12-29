@@ -2,9 +2,12 @@ package client
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +17,7 @@ import (
 type agentContract struct {
 	ProtocolVersion  string   `json:"protocolVersion"`
 	Capabilities     []string `json:"capabilities"`
+	CompletionFields []string `json:"operationCompletionFields"`
 	TerminalMessages []string `json:"terminalMessageTypes"`
 }
 
@@ -128,6 +132,44 @@ func TestTerminalMessageTypesAreInTheContract(t *testing.T) {
 	for _, name := range []string{"open", "input", "keys", "reply", "resize", "close", "output", "exit", "error"} {
 		if !slices.Contains(contract.TerminalMessages, name) {
 			t.Errorf("terminal message %q is not in docs/contracts/agent-server.json", name)
+		}
+	}
+}
+
+// The other half of the completion-body contract. The server refuses a field
+// it does not know, so the agent must send exactly the fields the contract
+// names: one extra makes every completion a 400 and no procedure gets past its
+// first step.
+func TestTheAgentReportsAnOutcomeWithExactlyTheContractsFields(t *testing.T) {
+	contract := loadContract(t)
+	if len(contract.CompletionFields) == 0 {
+		t.Fatal("the contract does not say what an agent sends when it reports an outcome")
+	}
+
+	var sent map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/operations/") {
+			_ = json.NewDecoder(r.Body).Decode(&sent)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "test-token", "0.1.0", false, false)
+	if err := client.CompleteOperation("agent-01", "operation-1", "succeeded", "it is active", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if sent == nil {
+		t.Fatal("the agent sent no body")
+	}
+	for _, field := range contract.CompletionFields {
+		if _, ok := sent[field]; !ok {
+			t.Errorf("the agent does not send %q, which the contract names", field)
+		}
+	}
+	for field := range sent {
+		if !slices.Contains(contract.CompletionFields, field) {
+			t.Errorf("the agent sends %q, which is not in the contract, so the server refuses the whole completion", field)
 		}
 	}
 }

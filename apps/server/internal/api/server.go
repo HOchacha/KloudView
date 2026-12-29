@@ -2971,7 +2971,14 @@ func (s *Server) completeOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "agent_not_found", "agent enrollment required")
 		return
 	}
-	var input struct{ Status, Result, Error string }
+	// Repeat says the agent was asked for a step it had already finished and
+	// is answering from its own ledger rather than acting again. readJSON
+	// refuses an unknown field, so this has to be here for a current agent's
+	// completion to be accepted at all: the server is deployed before agents.
+	var input struct {
+		Status, Result, Error string
+		Repeat                bool
+	}
 	if err := readJSON(r, &input); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
