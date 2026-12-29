@@ -34,6 +34,7 @@ type agentContract struct {
 	ProtectionStates            []string         `json:"protectionStates"`
 	ProtectionReasons           []string         `json:"protectionUnreadableReasons"`
 	ProtectionRoles             []string         `json:"protectionRoles"`
+	ProtectionEngines           []string         `json:"protectionEngines"`
 	ProtectionBackupTools       []string         `json:"protectionBackupTools"`
 	ProtectionFileStates        []string         `json:"protectionFileStates"`
 	ProtectionLimits            map[string]int64 `json:"protectionLimits"`
@@ -318,6 +319,16 @@ func protectionVocabularies(contract agentContract) []protectionVocabulary {
 				cluster.Primary, cluster.Standby = nil, &domain.ProtectionStandby{}
 			}
 			report.Databases = []domain.ProtectionDatabase{{ProtectionObservation: observation(domain.ProtectionRead, ""), Cluster: cluster}}
+			return report
+		},
+	}, {
+		name: "database engine", listed: contract.ProtectionEngines, served: domain.ProtectionEngines,
+		report: func(value string) domain.ProtectionReport {
+			report := base()
+			report.Databases = []domain.ProtectionDatabase{{
+				ProtectionObservation: observation(domain.ProtectionRead, ""),
+				Engine:                value, Cluster: primary(),
+			}}
 			return report
 		},
 	}, {

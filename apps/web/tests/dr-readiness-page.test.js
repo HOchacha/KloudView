@@ -356,6 +356,116 @@ test("a finding shows its reason, figures, evidence, next step and since when", 
   }
 });
 
+// MySQL and MariaDB measure how far a replica is behind in transactions,
+// because nothing in either engine says how many bytes lie between two global
+// transaction identifiers. A console that converted one unit into the other,
+// or that labelled transactions as bytes, would be showing a number no engine
+// gave it -- and this table used to send every figure it had no rule for
+// through the minutes formatter, so a byte count read as a length of time.
+test("a replica's distance is shown in the unit its engine measured it in", () => {
+  seed({ drReadinessExpanded: new Set(["pg1"]) });
+  state.liveDrReadiness = {
+    items: [
+      readiness({
+        events: [
+          event("server-failure", "unknown", [
+            item("freshness", "unknown", [
+              finding({
+                code: "replica.point-unknown",
+                verdict: "unknown",
+                figures: { behindTransactions: 2 },
+              }),
+              finding({
+                code: "replica.point-unknown",
+                verdict: "unknown",
+                figures: { behindBytes: 1536 },
+              }),
+            ]),
+          ]),
+          event("data-damage", "needs-work"),
+          event("site-disaster", "needs-work"),
+        ],
+      }),
+    ],
+  };
+  try {
+    const html = drReadinessPage();
+    assert.match(
+      html,
+      /<span>Distance behind its source<\/span> <span class="mono">2 transactions<\/span>/,
+    );
+    assert.match(
+      html,
+      /<span>Distance behind its primary<\/span> <span class="mono">1\.5 KB<\/span>/,
+    );
+    // The transaction count is never dressed as a size or as a length of time.
+    assert.doesNotMatch(
+      html,
+      /<span>Distance behind its source<\/span> <span class="mono">[^<]*(?: B| KB| MB| GB| TB|minute|hour|day)/,
+    );
+  } finally {
+    clear();
+  }
+});
+
+// A deliberate delay is seconds, and sync_binlog is neither a quantity nor a
+// duration but a value somebody set. Both travel as plain integers beside a
+// reason, so the unit each is written in has to be the one it was measured in.
+test("a replica's delay and a server's own settings are shown in their own units", () => {
+  seed({ drReadinessExpanded: new Set(["pg1"]) });
+  state.liveDrReadiness = {
+    items: [
+      readiness({
+        events: [
+          event("server-failure", "needs-work", [
+            item("freshness", "needs-work", [
+              finding({
+                code: "freshness.commit-not-durable",
+                verdict: "needs-work",
+                figures: { syncBinlog: 0, innodbFlushLogAtTrxCommit: 2 },
+              }),
+            ]),
+          ]),
+          event("data-damage", "not-recoverable", [
+            item("coverage", "not-recoverable", [
+              finding({
+                code: "coverage.replica-delayed-only",
+                event: "data-damage",
+                item: "coverage",
+                verdict: "not-recoverable",
+                figures: { delaySeconds: 900 },
+              }),
+            ]),
+          ]),
+          event("site-disaster", "needs-work"),
+        ],
+      }),
+    ],
+  };
+  try {
+    const html = drReadinessPage();
+    assert.match(
+      html,
+      /<span>Deliberate delay of this replica<\/span> <span class="mono">15m<\/span>/,
+    );
+    // A setting worth nought is the finding: it has to survive the filter and
+    // be shown as the 0 it is.
+    assert.match(
+      html,
+      /<span class="mono" data-i18n-skip>sync_binlog<\/span> <span class="mono">0<\/span>/,
+    );
+    assert.match(
+      html,
+      /<span class="mono" data-i18n-skip>innodb_flush_log_at_trx_commit<\/span> <span class="mono">2<\/span>/,
+    );
+    // The console writes its own sentence for each, never the server's.
+    assert.match(html, /<span>This database acknowledges commits it has not yet written to disk/);
+    assert.match(html, /<span>Only a deliberately delayed replica covers this service/);
+  } finally {
+    clear();
+  }
+});
+
 // A reader who cannot see every member is shown the group's real verdict: a
 // verdict computed over what they happen to be allowed to see is a verdict of
 // a group that does not exist.
@@ -789,6 +899,10 @@ test("every verdict, event and item label renders in both languages", () => {
     assert.equal(translateLive("Whether the copy is sound"), "사본 무결성");
     assert.equal(translateLive("Where the copy is"), "사본 위치");
     assert.equal(translateLive("Restore test"), "복구 시험");
+    // A figure carries a number, so its unit is translated by pattern. A
+    // transaction count stays a transaction count in both languages.
+    assert.equal(translateLive("2 transactions"), "트랜잭션 2개");
+    assert.equal(translateLive("1 transaction"), "트랜잭션 1개");
   } finally {
     setLang("en");
     clear();
@@ -845,6 +959,9 @@ test("every word the DR readiness page adds has Korean", async () => {
     "Recovery point objective",
     "Size of the newest copy",
     "Usual size of the earlier copies",
+    "Deliberate delay of this replica",
+    "Distance behind its primary",
+    "Distance behind its source",
     // What a piece of evidence was.
     "Protection report",
     "Backup copy",

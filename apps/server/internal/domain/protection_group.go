@@ -39,15 +39,25 @@ type Principal struct {
 	ID   string        `json:"id"`
 }
 
-// ProtectionSourceKind is what protects a group's data. The first four name a
-// thing an agent reports on; "other" is something an operator keeps outside
+// ProtectionSourceKind is what protects a group's data. All but the last name
+// a thing an agent reports on; "other" is something an operator keeps outside
 // this product, recorded so the group's cover is written down in full rather
 // than looking like a gap.
+//
+// A kind names the shape of the evidence, not the brand. MySQL and MariaDB
+// replicate by the same arrangement and are read by the same agent code, so
+// they share one kind and the agent's report says which engine answered;
+// likewise Percona XtraBackup and mariabackup, which write the same metadata
+// files under the same names. Asking an operator to know which fork they are
+// running in order to declare what protects their data would be asking them
+// to get it right for the product's convenience.
 type ProtectionSourceKind string
 
 const (
 	SourcePostgreSQLReplication ProtectionSourceKind = "postgresql-replication"
+	SourceMySQLReplication      ProtectionSourceKind = "mysql-replication"
 	SourcePgBackRest            ProtectionSourceKind = "pgbackrest"
+	SourceXtraBackup            ProtectionSourceKind = "xtrabackup"
 	SourceRestic                ProtectionSourceKind = "restic"
 	SourceResultFile            ProtectionSourceKind = "result-file"
 	SourceOther                 ProtectionSourceKind = "other"
@@ -56,7 +66,21 @@ const (
 // ProtectionSourceKinds are the kinds a source may carry, in the order the
 // console offers them.
 var ProtectionSourceKinds = []ProtectionSourceKind{
-	SourcePostgreSQLReplication, SourcePgBackRest, SourceRestic, SourceResultFile, SourceOther,
+	SourcePostgreSQLReplication, SourceMySQLReplication, SourcePgBackRest,
+	SourceXtraBackup, SourceRestic, SourceResultFile, SourceOther,
+}
+
+// IsReplication is whether this kind's evidence is a running copy of a
+// database rather than a copy taken and set down somewhere.
+//
+// Everything that follows from it follows for every engine: a replica holds
+// the current state of the data, so it answers a server failing and a site
+// going down and it never answers a deletion, and the reading that places it
+// in time is a position compared against its source's. Asking the kind rather
+// than naming each engine is what lets a new engine join by writing an agent
+// probe and a row in sourceDatabasePrograms.
+func (k ProtectionSourceKind) IsReplication() bool {
+	return k == SourcePostgreSQLReplication || k == SourceMySQLReplication
 }
 
 // Valid reports whether the kind is one this server stores.

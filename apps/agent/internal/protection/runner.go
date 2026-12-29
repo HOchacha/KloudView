@@ -45,6 +45,7 @@ type Runner struct {
 	readTimeout time.Duration
 	loader      Loader
 	postgres    PostgresReader
+	mysql       MySQLReader
 	backups     BackupReader
 	now         func() time.Time
 
@@ -87,7 +88,7 @@ func (r *Runner) round(ctx context.Context) {
 		ObservedAt: r.clock(),
 		Declaration: Declaration{
 			Path: r.path, State: declared.State, Digest: declared.Digest,
-			Reason: declared.Reason, Sources: len(declared.Postgres) + len(declared.Backups),
+			Reason: declared.Reason, Sources: len(declared.Postgres) + len(declared.MySQL) + len(declared.Backups),
 		},
 		Databases: []Database{},
 		Backups:   []Backup{},
@@ -101,6 +102,11 @@ func (r *Runner) round(ctx context.Context) {
 	for _, source := range declared.Postgres {
 		bounded, cancel := context.WithTimeout(ctx, r.readTimeout)
 		report.Databases = append(report.Databases, r.postgres.ReadDatabase(bounded, source))
+		cancel()
+	}
+	for _, source := range declared.MySQL {
+		bounded, cancel := context.WithTimeout(ctx, r.readTimeout)
+		report.Databases = append(report.Databases, r.mysql.ReadDatabase(bounded, source))
 		cancel()
 	}
 	for _, source := range declared.Backups {
