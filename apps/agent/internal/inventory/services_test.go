@@ -888,7 +888,7 @@ func TestADatabaseStartedWithoutADataDirectoryStillSaysItIsADatabase(t *testing.
 		// Exactly how the packages start them: a config file and nothing else.
 		{PID: 10, Name: "mysqld", Args: []string{"/usr/sbin/mysqld"}, Unit: "mysql.service"},
 		{PID: 20, Name: "mariadbd", Args: []string{"/usr/sbin/mariadbd"}, Unit: "mariadb.service"},
-		{PID: 30, Name: "redis-server", Args: []string{"redis-server", "127.0.0.1:6379"}, ContainerID: "cafe1234beef"},
+		{PID: 30, Name: "redis-server", Args: []string{"redis-server", "192.0.2.10:6379"}, ContainerID: "cafe1234beef"},
 		// Started with the directory named, which keeps working as it did.
 		{PID: 40, Name: "mongod", Args: []string{"mongod", "--dbpath", "/srv/mongo"}, Unit: "mongod.service"},
 		{PID: 50, Name: "postgres", Args: []string{"postgres", "--pgdata=/srv/pg"}, Unit: "postgresql.service"},
