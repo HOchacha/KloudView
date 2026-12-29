@@ -70,7 +70,7 @@ An alert is also closed, silently and with no notification, when the group itsel
 
 One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
 
-There are **59 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
+There are **66 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
 
 The tables below are in the Go table's own order. The **event(s)** column is the rule's `Events` field, and `all` means the field is empty and the rule fires for every event. **What it means** is the rule's own `Summary`, which is the one line the docs and the console both read, quoted as the code writes it.
 
@@ -121,12 +121,12 @@ The **basis** column is short for the documents below. Each citation was checked
 | Code | Event(s) | Item | Verdict | What it means | Basis |
 |---|---|---|---|---|---|
 | `freshness.no-rpo` | all | freshness | unknown | the group has no recovery point objective, so nothing says whether its newest recovery point is recent enough | N209 RA-SS-R6, G 제19조제2항제4호, G 별표 10 |
-| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable that this event leaves behind covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
+| `freshness.no-usable-copy` | all | freshness | not-recoverable | nothing usable covers this member, so there is no point to recover it to | N209 RA-SS-R1, G 제19조제3항, P |
 | `freshness.point-in-future` | all | freshness | unknown | the newest recovery point for this member is dated in the future, so nothing here says how old the newest real one is | P |
-| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member that this event leaves behind is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
-| `freshness.survival-unknown` | server-failure, site-disaster | freshness | unknown | a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known; the recovery point shown is the older one that certainly survives | N209 RA-SS-R6, N53 CP-9(5) |
-| `freshness.rpo-zero-asynchronous` | server-failure, site-disaster | freshness | misses-target | the group allows no data loss at all and its standby is asynchronous, which can never promise that however small the delay is now | N209 RA-SS-R6, P |
-| `freshness.point-approximate` | all | freshness | unknown | the copy this recovery point was read from records only when it finished, and its tool does not promise consistency at that moment, so the real point is earlier by however long the copy ran | N209 RA-SS-R6, P |
+| `freshness.over-rpo` | all | freshness | misses-target | the newest recovery point for this member is older than the group's recovery point objective | N209 RA-SS-R6, N53 CP-9(5), G 별표 10, G 별표 11 |
+| `freshness.survival-unknown` | server-failure, site-disaster | freshness | unknown | a newer copy exists and nothing records where it is kept, so whether this event leaves it behind is not known and the recovery point shown is the older one that certainly survives | N209 RA-SS-R6, N53 CP-9(5) |
+| `freshness.rpo-zero-asynchronous` | server-failure, site-disaster | freshness | misses-target | the group allows no data loss at all and its standby replicates asynchronously, which can never promise that however small the delay happens to be now | P, N209 RA-SS-R6 |
+| `freshness.point-approximate` | all | freshness | unknown | the copy this recovery point was read from records only when it finished, and its tool does not promise the data is consistent at that moment, so the real point is earlier by however long the copy ran | P, N209 RA-SS-R6 |
 | `freshness.result-file-stale` | all | freshness | needs-work | a backup wrote its last result longer ago than the window the operator themselves declared for it, which is evidence it stopped running | P, N209 RA-SS-R6 |
 | `freshness.archive-stalled` | data-damage | freshness | unknown | WAL archiving is on and has recorded no archived segment for longer than this group allows, which is what a hung archiver and an unwritten database look like alike | P, N53 CP-9 |
 | `freshness.archive-off` | data-damage | freshness | needs-work | WAL archiving is off on a primary this group protects, so there is no point in time to go back to between copies | P, N209 RA-SS-R6 |
@@ -166,6 +166,7 @@ Copies:
 | `copy.size-zero` | all | integrity | needs-work | a copy of zero bytes is not a copy, whatever the tool called it | P |
 | `copy.future-dated` | all | freshness | unknown | a copy is dated after the reading that found it, so a clock is wrong and no time on it can be trusted | P |
 | `copy.base-missing` | all | integrity | needs-work | an incremental or differential copy whose full base is not in the repository restores nothing | P |
+| `copy.chain-broken` | all | integrity | needs-work | an incremental copy that starts at a log sequence number no copy beside it ends at continues a chain that is not all there | P |
 
 Replicas, which here means a standby of a `postgresql-replication` source:
 
@@ -175,7 +176,7 @@ Replicas, which here means a standby of a `postgresql-replication` source:
 | `replica.catching-up` | server-failure, site-disaster | freshness | needs-work | the primary says this standby is not streaming yet, so it is not keeping up whatever its byte counts say | P |
 | `replica.identity-mismatch` | server-failure, site-disaster | freshness | not-recoverable | a standby's system identifier is not its primary's, so it is a copy of a different cluster | P |
 | `replica.absent` | server-failure, site-disaster | freshness | needs-work | a replica this group declares is in nobody's evidence: no standby reports for it and no primary sees it | P |
-| `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | N209 RA-SS-R6, P |
+| `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | P, N209 RA-SS-R6 |
 | `replica.semisync-fallen-back` | server-failure, site-disaster | freshness | needs-work | semi-synchronous replication is switched on and the source is not waiting for any replica, so a guarantee somebody configured is not being kept and nothing said so | P, N209 RA-SS-R6 |
 | `replica.membership-unread` | server-failure, site-disaster | freshness | unknown | this server is in a Group Replication group or a Galera cluster and its membership could not be read, so what replicates it is not known | P |
 | `replica.membership-degraded` | server-failure, site-disaster | freshness | needs-work | this server is a member of a group or cluster and is not in the state that group calls fully joined, so it is neither replicating normally nor absent from the group | P |
