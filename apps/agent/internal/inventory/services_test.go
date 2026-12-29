@@ -655,3 +655,29 @@ func mustDiscoverWith(t *testing.T, runner *fakeRunner, running []Container) []S
 	services, _ := discoverServices(runner.run, running)
 	return services
 }
+
+// Requires= is read as the units a recovery plan brings up first, so the
+// scaffolding every unit carries is dropped once here rather than by every
+// consumer. A specific mount is kept: a service that requires one particular
+// filesystem is exactly what the plan is for. RequiresMountsFor is the
+// meaningful list and is never filtered.
+func TestDependenciesDropScaffoldingAndKeepRealUnits(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("app.service", "loaded", "active", "running"),
+		show: `Id=app.service
+LoadState=loaded
+Transient=no
+Type=simple
+Requires=system.slice -.mount sysinit.target postgres.service app.socket srv-data.mount machine.slice
+RequiresMountsFor=/srv/data /var/tmp
+`,
+	}
+	app := byName(mustDiscover(t, runner))["app.service"]
+	want := []string{"sysinit.target", "postgres.service", "app.socket", "srv-data.mount"}
+	if !reflect.DeepEqual(app.DependsOn, want) {
+		t.Errorf("depends on %v, want %v", app.DependsOn, want)
+	}
+	if want := []string{"/srv/data", "/var/tmp"}; !reflect.DeepEqual(app.NeedsMounts, want) {
+		t.Errorf("needs mounts %v, want %v", app.NeedsMounts, want)
+	}
+}

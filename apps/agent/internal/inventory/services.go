@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -421,7 +422,7 @@ func keepUnit(record propertySet) bool {
 func describeUnit(service *Service, record propertySet) {
 	data, dataTruncated := cappedAt(record.servicePaths(unitDataProperties), serviceDataPathLimit)
 	config, configTruncated := cappedAt(record.servicePaths(unitConfigProperties), serviceConfigPathLimit)
-	depends, dependsTruncated := cappedAt(boundedFields(record.first("Requires"), serviceNameLimit), serviceRelationLimit)
+	depends, dependsTruncated := cappedAt(dependencies(record.first("Requires")), serviceRelationLimit)
 	needs, needsTruncated := cappedAt(boundedFields(record.first("RequiresMountsFor"), servicePathLimit), serviceRelationLimit)
 	service.DataPaths, service.ConfigPaths = data, config
 	service.DependsOn, service.NeedsMounts = depends, needs
@@ -510,6 +511,22 @@ func resolvePath(value, prefix string) (string, bool) {
 		return "", false
 	}
 	return path.Clean(value), true
+}
+
+// dependencies reads Requires= as the units a recovery plan has to bring up
+// first. A .slice is a resource group rather than something that runs, and
+// -.mount is the root filesystem, which every unit needs and which tells a
+// plan nothing; between them they are most of what Requires= holds, and on a
+// developer host they account for two of every unit's three or four entries.
+// Everything else stays verbatim, a specific .mount above all: a service that
+// requires one particular filesystem is exactly what a recovery plan is for.
+// Dropping them here rather than in the console keeps it one decision in one
+// place, instead of every later consumer repeating it over wire budget spent
+// on system.slice for every unit of every node.
+func dependencies(value string) []string {
+	return slices.DeleteFunc(boundedFields(value, serviceNameLimit), func(unit string) bool {
+		return unit == "-.mount" || strings.HasSuffix(unit, ".slice")
+	})
 }
 
 // boundedFields splits a space-separated property and drops any entry past
