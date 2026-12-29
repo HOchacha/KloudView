@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -223,6 +224,13 @@ func (s *Server) deleteProtectionGroup(w http.ResponseWriter, r *http.Request) {
 		s.writeProtectionWriteError(w, err, store.MemberConflict{})
 		return
 	}
+	// The group's verdict and its open alert go with it. A verdict for a group
+	// nobody can name is a row nothing will read, and an alert about one is a
+	// row nobody can act on or close.
+	if err := s.readiness.DeleteGroupReadiness(r.Context(), group.ID); err != nil {
+		slog.Warn("a deleted group's recovery verdict could not be removed", "groupId", group.ID, "error", err)
+	}
+	s.closeReadinessAlert(group.ID, time.Now().UTC())
 	s.recordProtectionGroup(r, domain.ProtectionGroup{ID: group.ID, Name: group.Name}, nil, &group, held, "deleted")
 	w.WriteHeader(http.StatusNoContent)
 }

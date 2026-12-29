@@ -144,7 +144,7 @@ func main() {
 		WithInstallOrigin(os.Getenv("KLOUDVIEW_PUBLIC_URL"), trustedProxies).
 		WithSiteTimezone(siteTimezone)
 	if database != nil {
-		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection())
+		apiServer.WithStorageHealth(database.Ping).WithMetricHistory(database.MetricRange).WithRecentMetrics(database.RecentMetrics).WithPeriodMetrics(database.PeriodMetrics).WithAuditLog(audit).WithLogHistory(database).WithJudgementSheets(database.Sheets()).WithProtection(database.Protection()).WithReadiness(database.Readiness()).WithDRSheets(database.DRSheets())
 		memory.KeepLogHistory()
 	}
 	server := &http.Server{Addr: addr, Handler: apiServer.Handler(), ReadHeaderTimeout: 5 * time.Second}
@@ -153,6 +153,11 @@ func main() {
 	go apiServer.WatchConnectivity(ctx)
 	go apiServer.SendHeartbeats(ctx, heartbeat)
 	go purgeAlertHistory(ctx, memory, alertPurgeInterval)
+	// Judged whether or not there is a database: a server with none keeps the
+	// verdicts in memory, as it keeps the evidence they are read from, so the
+	// DR readiness page answers rather than reading as a fleet nobody has
+	// judged. Only the daily sheets need a database, and they are wired above.
+	go apiServer.EvaluateReadiness(ctx, readinessInterval)
 	var persistDone chan struct{}
 	if statePath != "" || database != nil {
 		persistDone = make(chan struct{})
@@ -445,6 +450,12 @@ const (
 // time, so this is how late the sheet can be; every other pass finds the day
 // already judged and does nothing.
 const judgementSheetInterval = 10 * time.Minute
+
+// readinessInterval is how often every protection group is judged again. A
+// verdict is read from evidence the agents refresh every two minutes, and the
+// moment it was judged is on the screen beside it, so a minute is how stale the
+// answer to "can we recover this now" is ever allowed to be.
+const readinessInterval = 1 * time.Minute
 
 func purgeAlertHistory(ctx context.Context, memory *store.Memory, every time.Duration) {
 	ticker := time.NewTicker(every)
