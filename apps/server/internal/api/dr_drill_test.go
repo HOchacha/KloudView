@@ -265,3 +265,58 @@ func TestADrillThatLeftTheDataBehindIsNotReadAsOneThatWorked(t *testing.T) {
 		t.Errorf("a drill that left customer data on a host is read as one that worked: %s", response.Body.String())
 	}
 }
+
+// The whole path, once: a host files a drill, the judging pass reads it, and
+// the group's own restore-test item stops saying nothing has been read back.
+// Each half is tested on its own above and in the domain package; this is the
+// join, which is where a wiring mistake would leave a product that records
+// drills nobody's verdict reads.
+func TestADrillArrivingChangesTheGroupsVerdict(t *testing.T) {
+	f := newProtectionFixture(t)
+	group := f.create(f.coreGroup())
+	f.judge()
+
+	before, found := readinessFindingWithCode(f.readinessAs("admin")[0], "restore-test.not-recorded")
+	if !found {
+		t.Fatalf("a group with no drill does not say so: %v", findingCodes(f.readinessAs("admin")[0]))
+	}
+	if before.Verdict == domain.ReadinessReady {
+		t.Fatal("a group nobody has read a copy of reads as ready")
+	}
+
+	now := time.Now().UTC()
+	body := strings.NewReader(fmt.Sprintf(`{"nodeId":%q,"groupId":%q,"record":{
+  "drill":"main","tool":"pgbackrest","source":"main","copy":"20261229-120000F",
+  "requestedBy":"kim","approvedBy":"sujin",
+  "startedAt":%q,"finishedAt":%q,"status":"passed","stage":"done",
+  "seconds":{"restore":600,"recover":120,"total":730},
+  "dataBytes":1073741824,"serverVersion":"16.2","pointLsn":"0/3000158","pointAt":%q,
+  "checks":[{"check":"answers-a-query","target":"postgres","passed":true,
+             "detail":"the restored cluster answered; not that every table in it is sound"}],
+  "cleanup":"removed","cleanupProof":"the drill directory was read back and holds nothing"}}`,
+		f.nodeA, group.ID, now.Add(-20*time.Minute).Format(time.RFC3339Nano),
+		now.Format(time.RFC3339Nano), now.Add(-time.Minute).Format(time.RFC3339Nano)))
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agentA.Agent.ID+"/drills", body)
+	request.Header.Set("Authorization", "Bearer "+f.agentA.Credential)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("the drill was not filed: %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	f.judge()
+	after := f.readinessAs("admin")[0]
+	if _, still := readinessFindingWithCode(after, "restore-test.not-recorded"); still {
+		t.Errorf("after a drill was filed the group still says none has been: %v", findingCodes(after))
+	}
+	// The restore took 12 minutes against a 120 minute target, so nothing says
+	// it is too slow either.
+	if _, slow := readinessFindingWithCode(after, "restore-test.slower-than-the-target"); slow {
+		t.Error("a 12 minute restore against a 120 minute target reads as too slow")
+	}
+	// It ran beside the primary, so the site-disaster event alone still says
+	// nothing proves the copies can be read at the other site.
+	if _, elsewhere := readinessFindingWithCode(after, "restore-test.primary-site-only"); !elsewhere {
+		t.Errorf("a drill that only ran beside the primary is read as proving the recovery site: %v", findingCodes(after))
+	}
+}
