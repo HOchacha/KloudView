@@ -66,6 +66,13 @@ type Declaration struct {
 // reads. too-large: it is over MaxDeclarationBytes.
 var DeclarationStates = []string{"read", "missing", "unsafe-permissions", "malformed", "too-large"}
 
+const (
+	DeclarationMissing   = "missing"
+	DeclarationUnsafe    = "unsafe-permissions"
+	DeclarationMalformed = "malformed"
+	DeclarationTooLarge  = "too-large"
+)
+
 // Observation is when one reading was taken, where it came from, and why it
 // could not be taken. Every finding embeds one, so there is exactly one
 // place that says whether what follows is evidence.
