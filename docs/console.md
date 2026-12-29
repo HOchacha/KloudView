@@ -275,8 +275,10 @@ service looking as though nobody thought about it; a procedure that reads this a
 service being back is reading a check that did not run. A **switched-off** check reads the
 same way and never as a pass.
 
-Under the answer comes the server's own sentence, and then **what this did not prove**,
-*before* what it did and above the readings themselves. That order is the argument: a
+Under the answer comes the server's own sentence, and then **what this reading did not
+prove** (확인되지 않은 것), *before* what it did (확인된 것) and above the readings
+themselves. Those two labels are the check's own and not the fence's 증명 — a check
+proves far less than a fence does, and the weaker word is the honest one. That order is the argument: a
 reader who stops after the first green marker is the reader this screen is written for,
 and taking "it answered" for "the service is well" is the exact failure that list exists
 to prevent. The list is never empty — no check this server can make says a service is

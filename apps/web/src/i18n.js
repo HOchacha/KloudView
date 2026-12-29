@@ -3289,8 +3289,8 @@ export const ko = {
   "What it asks": "묻는 내용",
   "Where this server dials": "이 서버가 접속하는 곳",
   "What it asks for": "요청 내용",
-  "Statuses it accepts": "허용 상태 코드",
-  "Text the body must hold": "본문에 있어야 할 문자열",
+  "Statuses it accepts": "기대 상태 코드",
+  "Text the body must hold": "본문 포함 문자열",
   "Nothing, so the body is not fetched at all": "없음: 본문을 아예 가져오지 않습니다",
   "No TLS, so nothing authenticated who answered": "TLS 없음: 누가 응답했는지 아무것도 인증하지 않았습니다",
   "Nothing says how this service can be proved to answer":
@@ -3303,6 +3303,10 @@ export const ko = {
     "KloudView 서버 호스트의 자격 증명 디렉터리에 있는 파일 이름입니다. 사용자 이름과, 데이터베이스가 요구하는 경우의 비밀번호는 점검을 실행할 때 거기서 읽으며, 이 화면에도, 이 콘솔에도, 서버의 응답에도 절대 실리지 않습니다.",
   // One reading.
   "What this reading settled": "이 판독이 확정한 것",
+  // A check proves far less than a fence, so its two lists do not borrow the
+  // fence's word for it: what was confirmed, and what was not.
+  "What this reading proved": "확인된 것",
+  "What this reading did not prove": "확인되지 않은 것",
   "What was dialled": "실제로 접속한 곳",
   "What this reading says in one sentence": "이 판독을 한 문장으로",
   "What came back": "돌아온 값",
@@ -3316,8 +3320,8 @@ export const ko = {
   PORT: "포트",
   "HOW LONG ONE READING IS GIVEN": "판독 1회 허용 시간",
   "WHAT IT ASKS FOR": "요청 내용",
-  "STATUSES IT ACCEPTS": "허용 상태 코드",
-  "TEXT THE BODY MUST HOLD": "본문에 있어야 할 문자열",
+  "STATUSES IT ACCEPTS": "기대 상태 코드",
+  "TEXT THE BODY MUST HOLD": "본문 포함 문자열",
   "CLIENT CERTIFICATE FILE": "클라이언트 인증서 파일",
   "IS IT ASKED?": "묻습니까?",
   "WHY THIS IS THE RIGHT QUESTION": "이것이 옳은 질문인 이유",

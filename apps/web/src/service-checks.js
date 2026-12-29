@@ -377,12 +377,12 @@ export function checkResultView(result = {}) {
     }<div class="section-label"><span>What this reading says in one sentence</span></div><div class="muted mono wrap-any" data-i18n-skip>${escapeHTML(
       result.summary || "",
     )}</div>` +
-    `<div class="section-label"><span>What this did not prove</span></div>${
+    `<div class="section-label"><span>What this reading did not prove</span></div>${
       notProven.length
         ? sentences(notProven)
         : `<div class="warning-box"><span>The server sent no list of what this reading leaves open</span> <span>${NOT_PROVEN_RULE_TEXT}</span></div>`
     }<div class="field-hint">${NOT_PROVEN_RULE_TEXT}</div>` +
-    `<div class="section-label"><span>What this proved</span></div>${
+    `<div class="section-label"><span>What this reading proved</span></div>${
       proven.length ? sentences(proven) : `<div class="empty">Nothing was proved</div>`
     }` +
     `<div class="section-label"><span>What came back</span></div>${readingsTable(result.readings)}</div>`

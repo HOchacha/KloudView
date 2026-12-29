@@ -210,12 +210,12 @@ test("the legend says what each answer means, and what a check that did not run 
 // collapsed.
 test("what a reading did not prove is beside the answer, not behind a disclosure", () => {
   const html = checkResultView(resultOf());
-  assert.match(html, /<span>What this did not prove<\/span>/);
+  assert.match(html, /<span>What this reading did not prove<\/span>/);
   for (const line of resultOf().notProven)
     assert.ok(html.includes(`<li class="mono wrap-any" data-i18n-skip>${line}</li>`), line);
   // Before what it proved, and before the readings.
-  assert.ok(html.indexOf("What this did not prove") < html.indexOf("What this proved"));
-  assert.ok(html.indexOf("What this did not prove") < html.indexOf("<th>What was read</th>"));
+  assert.ok(html.indexOf("What this reading did not prove") < html.indexOf("What this reading proved"));
+  assert.ok(html.indexOf("What this reading did not prove") < html.indexOf("<th>What was read</th>"));
   // And nothing here is collapsed, so nothing here can be missed by a reader
   // who did not open it.
   assert.doesNotMatch(html, /<details|<summary|hidden/);
