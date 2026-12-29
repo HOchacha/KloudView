@@ -188,7 +188,28 @@ func readSourceLoss(source ProtectionSource, input LossInput) SourceLoss {
 	}
 	placed.Known = true
 	placed.PendingBytes = standby.PendingReplayBytes
-	if standby.LastTransactionReplayAgeMS != nil {
+	switch {
+	case standby.PendingReplayBytes != nil && *standby.PendingReplayBytes == 0:
+		// Nothing received is waiting to be replayed, so nothing committed and
+		// sent is missing here: the distance is nought.
+		//
+		// The age of the last replayed transaction is not that distance. On a
+		// group nobody has written to for a few minutes it is the age of the
+		// primary's last write, and reading it as a lag said a fully current
+		// standby was five minutes behind, over a five-minute objective.
+		// Measured on a real pair: a connected standby with nothing pending
+		// reported 322 seconds behind and overRPO, and starting a write client
+		// took it to nought within one reporting round. The cost of that
+		// reading was not a wrong number on a screen -- the plan warned that
+		// promoting would lose more than the group committed to, and
+		// standby.position would have stopped a real recovery to ask a person
+		// about a loss that was not there.
+		//
+		// What the primary wrote and had not yet sent is still not readable
+		// from here, and lossUnknowns says so for every reading.
+		zero := 0
+		placed.BehindSeconds = &zero
+	case standby.LastTransactionReplayAgeMS != nil:
 		seconds := int(*standby.LastTransactionReplayAgeMS / 1000)
 		placed.BehindSeconds = &seconds
 	}
@@ -252,6 +273,10 @@ func lossSummary(group ProtectionGroup, loss ExpectedLoss) string {
 	if loss.WorstBehindSeconds == nil {
 		return words + " is connected to its primary and has replayed everything it received, and there is no " +
 			"transaction time to measure the distance against"
+	}
+	if *loss.WorstBehindSeconds == 0 {
+		return words + " has replayed everything its primary sent it, so nothing that was committed and sent is " +
+			"missing there. What the primary had written and not yet sent is not readable from here"
 	}
 	behind := ageWords(time.Duration(*loss.WorstBehindSeconds) * time.Second)
 	if group.RPOMinutes == nil {

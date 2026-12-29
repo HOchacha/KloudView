@@ -147,6 +147,8 @@ They are sent by the server, in both languages, so that no screen can leave one 
 
 **A reminder may propose a drill. Nothing starts one.** A group past its year raises a readiness finding, the finding moves the verdict, and the verdict raises an alert that says to declare one. None of that declares anything: there is exactly one call in this whole server that creates a declaration, it is the route a person calls, it runs on that request's own context, and a test holds that shape. A product that could fail a bank's ledger over on a timer would do it while everybody who could stop it was asleep.
 
+**A drill stops and asks a person about the service address.** The old host is alive through the whole of a drill, so it is still answering for the service address when the recovery side comes to take it. The actuator on the recovery side probes for the address first and refuses to add a second holder, which is the thing standing between this product and two hosts on one address. No step takes the address off the old host: this product removes only what the same run added, so that no procedure it writes can take away an address or a hold somebody placed by hand. The plan says so before the drill starts, as `address-held-on-the-old-side` on the host that holds it. Whoever is running the drill takes the address off that host and chooses to send the move again, and the run records that they did. The same is true of a planned switch and of a failback. On a real disaster the old host's power is off and the address went with it, which is why this is a drill's problem and not a recovery's.
+
 **What the drill feeds.** Its record is read by the readiness page next to the restore drill: when it was, what it came to, the recovery time from the declaration to the service being confirmed normal as 행정안전부고시 제18조제4항 defines it, the recovery point from what the position check actually read, which servers were proven off and which were attested, and whether the way home succeeded. A real failover counts as one: 전자금융감독규정 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has done the thing a drill rehearses. See [the readiness page](dr-readiness.md#whether-it-has-ever-been-switched-over).
 
 ## The record
@@ -179,7 +181,7 @@ Where the profile names no figure, the record says so rather than treating the o
 
 ### What else is on it
 
-Who declared and who approved, in their own words, and plainly when those are one account; which servers could have been writing and how each was stopped, keeping proven and attested apart; the loss read at the promote, against the group's recovery point; every step with how long it took; and what the record cannot say — which is never an empty list.
+Who declared and who approved, in their own words, and plainly when those are one account; which servers could have been writing and how each was stopped, keeping proven and attested apart; the loss read at the promote, against the group's recovery point; every step with how long it took, and how many times it had to be sent where a person looked at the host and asked for it again; and what the record cannot say — which is never an empty list.
 
 A real failover is **not** reported as the year's exercise. 전자금융감독규정 제23조제10항 and 제24조제1항, and 행정안전부고시 제20조, oblige a yearly drill; an exercise is something chosen and planned, and a disaster is neither. A finished drill counts; a real disaster does not, and the record says why.
 

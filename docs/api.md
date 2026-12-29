@@ -2540,6 +2540,7 @@ will be refused on the night.
 | `no-declarers` | nobody on the group's list could declare today |
 | `address-not-declared` | the host declares no service address, so the plan adds none |
 | `address-ambiguous` | the host declares more than one and nothing says which is this group's. **An address this product guessed at is an address two hosts could end up holding** |
+| `address-held-on-the-old-side` | the host being stopped declares the same service address the recovery side would take, and no step takes it off that host |
 | `traffic-unset` | the group has no traffic settings, so nothing here moves customers |
 | `no-service-check` | no check asks the recovery side whether it answers, so nothing proves the service |
 | `engine-has-no-promotion` | the data is protected by MySQL or MariaDB replication, which this product does not promote |

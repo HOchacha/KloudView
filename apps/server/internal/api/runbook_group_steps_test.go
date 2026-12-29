@@ -110,9 +110,17 @@ func (f *groupStepFixture) standbyCutOff() {
 func (f *groupStepFixture) reportStandby(nodeID string, connected bool, behindSeconds *int) {
 	f.t.Helper()
 	now := time.Now().UTC()
-	pending := int64(0)
+	// A standby that is behind has bytes it has received and has not replayed.
+	// Nothing pending means it has replayed everything it was sent, whatever
+	// the age of the last transaction in it -- on an idle primary that age is
+	// how long since anybody wrote, and reading it as a lag said a current
+	// standby was minutes behind.
+	pending, replayLSN := int64(0), "0/3000000"
+	if behindSeconds != nil && *behindSeconds > 0 {
+		pending, replayLSN = int64(*behindSeconds)*1_000_000, "0/2000000"
+	}
 	standby := &domain.ProtectionStandby{
-		ReceiveLSN: "0/3000000", ReplayLSN: "0/3000000", PendingReplayBytes: &pending,
+		ReceiveLSN: "0/3000000", ReplayLSN: replayLSN, PendingReplayBytes: &pending,
 		Upstream: domain.ProtectionUpstream{Configured: true, Connected: connected},
 	}
 	if behindSeconds != nil && *behindSeconds >= 0 {

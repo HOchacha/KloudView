@@ -201,6 +201,11 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		if step.Error != "" {
 			line("       problem: %s", step.Error)
 		}
+		if step.Reruns > 0 {
+			line("       this step did not take the first time. It was sent %d times, %d of them because a person",
+				step.Attempts, step.Reruns)
+			line("       looked at the host and asked for it again. What it said each time is on this run's timeline")
+		}
 		if step.Decision != "" {
 			line("       a person decided: %s", step.Decision)
 		}

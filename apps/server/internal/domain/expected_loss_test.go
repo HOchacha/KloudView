@@ -152,9 +152,13 @@ func TestTheWorstSourceIsTheOneReported(t *testing.T) {
 	input := withReplayAge(lossInput(), 10_000, 0)
 	// A second database on the same node, much further behind. A group is as
 	// current as its worst member, not its average.
+	//
+	// It has bytes received and not replayed, because that is what being
+	// behind is. A standby with nothing pending has replayed everything it was
+	// sent, whatever the age of the last transaction in it.
 	report := input.Reports[newPrimary]
 	behind := int64(600_000)
-	pending := int64(0)
+	pending := int64(512_000_000)
 	report.Databases = append(report.Databases, ProtectionDatabase{
 		ProtectionObservation: ProtectionObservation{Name: "reporting", State: ProtectionRead, ObservedAt: planTime()},
 		Engine:                ProtectionEnginePostgreSQL,
@@ -189,5 +193,38 @@ func TestEvidenceThatIsOldIsReportedWithItsAge(t *testing.T) {
 	}
 	if loss.Sources[0].AgeSeconds != 540 {
 		t.Fatalf("evidence read nine minutes ago reports an age of %d seconds", loss.Sources[0].AgeSeconds)
+	}
+}
+
+// Found by running the product. A connected standby with nothing waiting to be
+// replayed reported 322 seconds behind over a five-minute objective, because
+// the age of the last replayed transaction on a group nobody has written to
+// for a few minutes is the age of the primary's last write and not a lag.
+// Starting a write client took it to nought within one reporting round.
+func TestAStandbyWithNothingPendingIsNotBehindHoweverOldItsLastTransactionIs(t *testing.T) {
+	loss := ReadExpectedLoss(withReplayAge(lossInput(), 322_000, 0))
+	if !loss.Known {
+		t.Fatalf("a connected standby placed nothing: %+v", loss)
+	}
+	if loss.WorstBehindSeconds == nil || *loss.WorstBehindSeconds != 0 {
+		t.Fatalf("it has replayed everything it received and the figure reads %v", loss.WorstBehindSeconds)
+	}
+	if loss.OverRPO {
+		t.Fatal("a standby that is missing nothing was called further behind than the objective, which is how a " +
+			"real recovery stops to ask a person about a loss that is not there")
+	}
+	if !strings.Contains(loss.Summary, "replayed everything") {
+		t.Errorf("the summary does not say what it read: %q", loss.Summary)
+	}
+	// And the caveat is still there, because what the primary had written and
+	// not yet sent is not readable from here.
+	found := false
+	for _, unknown := range loss.Unknowns {
+		if strings.Contains(unknown, "managed to send") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("nothing says what a standby's position does not cover: %+v", loss.Unknowns)
 	}
 }

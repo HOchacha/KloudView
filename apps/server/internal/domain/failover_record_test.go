@@ -479,3 +479,26 @@ func generalTier() string {
 	}
 	panic("the general profile has no tier with a ceiling any more")
 }
+
+// A step that failed, handed the run to a person and succeeded when they sent
+// it again is the one event an examiner asks about first, and the record
+// dropped it: it read [succeeded] with one duration and said nothing else.
+// Found by running a real failover whose address move was refused because the
+// old host still answered for the address.
+func TestAStepAPersonHadToSendAgainIsOnTheRecord(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	run.Steps[3].Attempts, run.Steps[3].Reruns = 2, 1
+	record := recordOf(run, &declaration)
+	step := record.Steps[3]
+	if step.Attempts != 2 || step.Reruns != 1 {
+		t.Fatalf("the record says the promote was sent %d times, %d of them again: %+v", step.Attempts, step.Reruns, step)
+	}
+	if !step.Person {
+		t.Error("a step somebody had to look at the host for does not count as one a person answered")
+	}
+	// And a step that took the first time carries neither, so a reader is never
+	// told about a handover that did not happen.
+	if first := record.Steps[1]; first.Reruns != 0 {
+		t.Errorf("a step that took the first time reports %d reruns", first.Reruns)
+	}
+}

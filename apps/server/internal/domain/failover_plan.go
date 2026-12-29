@@ -69,6 +69,7 @@ const (
 	GapNoDeclarers          = "no-declarers"
 	GapAddressNotDeclared   = "address-not-declared"
 	GapAddressAmbiguous     = "address-ambiguous"
+	GapAddressHeldOnOldSide = "address-held-on-the-old-side"
 	GapTrafficUnset         = "traffic-unset"
 	GapNoServiceCheck       = "no-service-check"
 	GapEngineHasNoPromotion = "engine-has-no-promotion"
@@ -279,7 +280,7 @@ func BuildFailoverPlan(input PlanInput) FailoverPlan {
 	plan.Gaps = append(plan.Gaps, planShapeGaps(input, stopping, starting)...)
 	plan.Gaps = append(plan.Gaps, planFenceGaps(input, stopping)...)
 	plan.Gaps = append(plan.Gaps, planPromoteGaps(input, starting)...)
-	plan.Gaps = append(plan.Gaps, planTrafficGaps(input, starting)...)
+	plan.Gaps = append(plan.Gaps, planTrafficGaps(input, stopping, starting)...)
 	plan.Gaps = append(plan.Gaps, planStandingGaps(input)...)
 
 	plan.Fenceable, plan.NotFenceable = fenceable(input, stopping)
@@ -616,8 +617,9 @@ func planPromoteGaps(input PlanInput, starting []string) []FailoverGap {
 
 // planTrafficGaps is everything that would stop customers reaching the
 // recovery side, or stop anybody proving they do.
-func planTrafficGaps(input PlanInput, starting []string) []FailoverGap {
+func planTrafficGaps(input PlanInput, stopping, starting []string) []FailoverGap {
 	gaps := []FailoverGap{}
+	gaps = append(gaps, planAddressHeldGaps(input, stopping, starting)...)
 	if input.Traffic == nil {
 		gaps = append(gaps, FailoverGap{
 			Code: GapTrafficUnset, Severity: GapWarning, Subject: input.Group.ID,
@@ -658,6 +660,63 @@ func planTrafficGaps(input PlanInput, starting []string) []FailoverGap {
 			Close: "write a service check for the recovery side's services, not only for the originals. A listening " +
 				"socket a node reported about itself was never a service answering",
 		})
+	}
+	return gaps
+}
+
+// planAddressHeldGaps says that nothing in this procedure takes the service
+// address off the host being stopped.
+//
+// Found by running a failover with the old host alive. The actuator on the
+// recovery side probes for the address before it adds it, found the old host
+// still answering for it, and refused -- correctly, and that refusal is the
+// thing standing between this product and two hosts on one address. But no
+// step anywhere takes it off, so the run stopped and asked a person, and
+// nothing had said beforehand that it would.
+//
+// No generated plan writes a vip.remove. The rule is that this product only
+// ever lifts what the same run put down, so that a procedure cannot take away
+// an address or a hold somebody placed by hand, and a step that removed an
+// address the plan merely assumes is this group's would break it. Saying so is
+// what is left, and for a planned switch, a failback or a drill it is not a
+// maybe: the old host is alive by definition, so this happens every time.
+func planAddressHeldGaps(input PlanInput, stopping, starting []string) []FailoverGap {
+	taking := map[string]bool{}
+	for _, node := range starting {
+		if declaration, ok := input.Actuators[node]; ok && len(declaration.Addresses) == 1 {
+			taking[declaration.Addresses[0]] = true
+		}
+	}
+	if len(taking) == 0 {
+		return nil
+	}
+	certain := input.Kind != PlanFailover || input.Drill
+	gaps := []FailoverGap{}
+	for _, node := range sortedCopy(stopping) {
+		declaration, ok := input.Actuators[node]
+		if !ok {
+			continue
+		}
+		for _, address := range declaration.Addresses {
+			if !taking[address] {
+				continue
+			}
+			will := "if that host is still answering for it, the move is refused on purpose and this run stops and " +
+				"asks a person"
+			if certain {
+				will = "that host is alive through this whole procedure, so the move will be refused and this run " +
+					"will stop and ask a person"
+			}
+			gaps = append(gaps, FailoverGap{
+				Code: GapAddressHeldOnOldSide, Severity: GapWarning, Subject: node,
+				Problem: fmt.Sprintf("%s declares the same service address the recovery side would take, and no step "+
+					"here takes it off that host: %s", input.name(node), will),
+				Close: "take the address off that host yourself before answering, and then choose to send the move " +
+					"again. On a host whose power is off the address went with it and there is nothing to do. This " +
+					"product removes only what the same run added, so no procedure it writes takes an address away",
+			})
+			break
+		}
 	}
 	return gaps
 }

@@ -639,3 +639,59 @@ func TestAHostThatDeclaredItsAddressStillGetsTheMove(t *testing.T) {
 		t.Error("the plan calls a host that reported unreported")
 	}
 }
+
+// Measured on a real pair, with the old host alive: the recovery side's
+// actuator probed for the address, found the old host answering for it, and
+// refused. The refusal is right. Nothing having said so beforehand was not.
+func TestAPlanSaysNothingTakesTheAddressOffTheOldHost(t *testing.T) {
+	input := postgresPair()
+	// Both hosts declare the one address, which is what a real pair looks
+	// like: the address moves between them and each host's file names it.
+	plan := BuildFailoverPlan(input)
+	gap, ok := gapNamed(plan.Gaps, GapAddressHeldOnOldSide)
+	if !ok {
+		t.Fatalf("the plan does not say the old host still holds the address: %+v", plan.Gaps)
+	}
+	if gap.Subject != oldPrimary {
+		t.Errorf("the gap is about %s, and the host that holds it is %s", gap.Subject, oldPrimary)
+	}
+	if !strings.Contains(gap.Problem, "asks a person") {
+		t.Errorf("the gap does not say what happens: %q", gap.Problem)
+	}
+	// An unplanned failover may find the old host off, so it is a maybe.
+	if strings.Contains(gap.Problem, "will be refused") {
+		t.Errorf("an unplanned failover is told the move will certainly be refused: %q", gap.Problem)
+	}
+}
+
+// For a planned switch, a failback or a drill it is not a maybe. The old host
+// is alive through the whole procedure, so this happens every time -- which is
+// what makes a failover drill need a person in the middle of it.
+func TestAPlannedSwitchIsToldTheAddressMoveWillBeRefused(t *testing.T) {
+	for _, kind := range []string{PlanPlannedSwitch, PlanFailover} {
+		input := postgresPair()
+		input.Kind = kind
+		input.Drill = kind == PlanFailover
+		plan := BuildFailoverPlan(input)
+		gap, ok := gapNamed(plan.Gaps, GapAddressHeldOnOldSide)
+		if !ok {
+			t.Fatalf("%s: the plan does not say the old host holds the address: %+v", kind, plan.Gaps)
+		}
+		if !strings.Contains(gap.Problem, "will be refused") {
+			t.Errorf("%s: the plan calls a certainty a maybe: %q", kind, gap.Problem)
+		}
+	}
+}
+
+// And a group whose hosts declare different addresses, or none, is not told
+// about a collision that cannot happen.
+func TestAHostThatDeclaresADifferentAddressIsNotWarnedAboutIt(t *testing.T) {
+	input := postgresPair()
+	declaration := input.Actuators[oldPrimary]
+	declaration.Addresses = []string{"something-else"}
+	input.Actuators[oldPrimary] = declaration
+	plan := BuildFailoverPlan(input)
+	if gap, ok := gapNamed(plan.Gaps, GapAddressHeldOnOldSide); ok {
+		t.Fatalf("a host declaring another address is warned about this one: %q", gap.Problem)
+	}
+}

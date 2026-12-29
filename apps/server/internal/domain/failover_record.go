@@ -218,6 +218,16 @@ type FailoverRecordStep struct {
 	Evidence string `json:"evidence,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Decision string `json:"decision,omitempty"`
+	// Attempts is how many times this step was sent and Reruns how many of
+	// those a person asked for after looking at the host.
+	//
+	// A step that failed, handed the run to a person, and succeeded when they
+	// sent it again reads [succeeded] with one duration, and without these two
+	// the record said nothing at all about the one moment somebody took
+	// responsibility. That is the event an examiner asks about first, and it
+	// was the only thing this account dropped.
+	Attempts int `json:"attempts,omitempty"`
+	Reruns   int `json:"reruns,omitempty"`
 	// Person is true where a person had to answer this step, because the
 	// minutes a recovery spends waiting for a person are the minutes an
 	// examiner asks about.
@@ -302,7 +312,9 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 			Index: step.Index, Name: step.Name, Kind: step.Kind, Operation: step.Operation,
 			Status: step.Status, StartedAt: step.StartedAt, FinishedAt: step.FinishedAt,
 			Evidence: step.Evidence, Error: step.Error, Decision: step.Decision,
-			Person: step.Kind == RunStepApproval || step.Decision != "" || step.Status == RunStepUnknown,
+			Attempts: step.Attempts, Reruns: step.Reruns,
+			Person: step.Kind == RunStepApproval || step.Decision != "" ||
+				step.Status == RunStepUnknown || step.Reruns > 0,
 		}
 		if step.Index < len(run.Procedure) {
 			account.TargetID = run.Procedure[step.Index].TargetID

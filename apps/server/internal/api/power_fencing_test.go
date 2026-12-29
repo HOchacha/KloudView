@@ -679,3 +679,50 @@ func TestTheSecondReadingOfAFailbackHasATimeLimitOfItsOwn(t *testing.T) {
 			attempt.Outcome, domain.FencePoweredOn, attempt.Proven, attempt.Unproven)
 	}
 }
+
+// The gap tells an operator to run a check, and before this the check could
+// not close it: the reading was thrown away here and the plan looked for a
+// stored reading, so controller-unproven stood for ever on a controller that
+// had been checked and had answered. Found by checking one and watching the
+// warning stay exactly where it was.
+func TestAControllerAnswersForItselfOnceAndIsThenProven(t *testing.T) {
+	f := newFenceFixture(t)
+	if standing := f.server.controllerStanding(f.nodeID); standing.Proven {
+		t.Fatal("a controller nobody has checked reads as proven")
+	}
+	if got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/check", ""); got.Code != http.StatusOK {
+		t.Fatalf("check = %d %s", got.Code, got.Body.String())
+	}
+	standing := f.server.controllerStanding(f.nodeID)
+	if !standing.Proven {
+		t.Fatalf("the controller answered and proved it belongs to this node, and it still reads unproven: %+v", standing)
+	}
+	if standing.Reason != "" {
+		t.Errorf("a proven controller carries a reason: %q", standing.Reason)
+	}
+}
+
+// And readings do not bury the attempts that changed something: one reading is
+// held per node and a new one replaces it, which is why keeping them is safe.
+func TestReadingThePowerManyTimesKeepsOneReadingAndEveryRealAttempt(t *testing.T) {
+	f := newFenceFixture(t)
+	for range 5 {
+		if got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/check", ""); got.Code != http.StatusOK {
+			t.Fatalf("check = %d %s", got.Code, got.Body.String())
+		}
+	}
+	reads, others := 0, 0
+	for _, attempt := range f.memory.FenceAttempts(f.nodeID) {
+		if attempt.Action == domain.PowerActionRead {
+			reads++
+		} else {
+			others++
+		}
+	}
+	if reads != 1 {
+		t.Errorf("five checks left %d readings; one is held per node", reads)
+	}
+	if others != 0 {
+		t.Errorf("a check left %d attempts that were not readings", others)
+	}
+}

@@ -606,11 +606,14 @@ func (s *Server) powerAction(w http.ResponseWriter, r *http.Request, action, gra
 		return
 	}
 	attempt := s.powerAttempt(r.Context(), resource, controller, action, strings.TrimSpace(request.RunID), s.subjectFromRequest(r), strings.TrimSpace(request.Reason))
-	// A reading is not kept as an attempt: it changed nothing, and a history of
-	// readings would bury the three or four attempts that matter.
-	if action != domain.PowerActionRead {
-		s.store.PutFenceAttempt(attempt)
-	}
+	// Kept, readings included. The store holds one reading per node and
+	// replaces it, so a history of readings still cannot bury the three or four
+	// attempts that matter -- and a check now actually proves the controller,
+	// which is what this product has been telling operators to run it for. It
+	// did not before: the reading was thrown away here and the plan's
+	// controller-unproven gap looked for a stored reading, so the gap could
+	// never be closed and no message anywhere said why.
+	s.store.PutFenceAttempt(attempt)
 	s.recordFenceAttempt(s.subjectFromRequest(r), r.Header.Get("X-KloudView-Scope"), r.RemoteAddr, resource, attempt)
 	status := http.StatusOK
 	if attempt.Outcome == domain.FenceRefused {
