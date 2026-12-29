@@ -113,6 +113,7 @@ The **basis** column is short for the documents below. Each citation was checked
 | `coverage.data-directory-unknown` | all | coverage | unknown | a member runs a database whose data directory nothing found, so nobody can say whether it is covered | P |
 | `coverage.member-missing` | all | coverage | unknown | a service this group protects is not in its node's service list | P |
 | `coverage.replica-only` | data-damage | coverage | not-recoverable | every source covering this member is replication, and a replica copies a deletion as faithfully as it copies everything else | P, G 제19조제1항 |
+| `coverage.replica-delayed-only` | data-damage | coverage | not-recoverable | the only cover for this member is a deliberately delayed replica, which holds a deletion off for the length of its delay and is not a point anybody can restore to | P, G 제19조제1항 |
 | `coverage.source-other` | all | coverage | needs-work | the only cover for this member is a source outside this product, which it cannot read | P |
 
 ### `freshness` — how far back would a recovery have to go?
@@ -131,6 +132,8 @@ The **basis** column is short for the documents below. Each citation was checked
 | `freshness.archive-off` | data-damage | freshness | needs-work | WAL archiving is off on a primary this group protects, so there is no point in time to go back to between copies | P, N209 RA-SS-R6 |
 | `freshness.archive-failing` | data-damage | freshness | needs-work | WAL archiving is on and failing, which is worse than off because somebody believes it works | P, N209 RA-SS-R6 |
 | `freshness.no-point-in-time` | data-damage | freshness | needs-work | there is a copy and nothing proves WAL archiving works, so the newest copy is the only point to go back to | P, N209 RA-SS-R6 |
+| `freshness.binary-log-off` | data-damage | freshness | needs-work | the binary log is off on a MySQL or MariaDB server this group protects, so there is no point in time to go back to between copies | P, N209 RA-SS-R6 |
+| `freshness.commit-not-durable` | server-failure, site-disaster | freshness | needs-work | this server acknowledges commits it has not yet written to disk, so losing the host loses transactions the application was told had succeeded | P, N209 RA-SS-R6 |
 
 ### `integrity` — is the copy sound, and does anybody know?
 
@@ -173,6 +176,9 @@ Replicas, which here means a standby of a `postgresql-replication` source:
 | `replica.identity-mismatch` | server-failure, site-disaster | freshness | not-recoverable | a standby's system identifier is not its primary's, so it is a copy of a different cluster | P |
 | `replica.absent` | server-failure, site-disaster | freshness | needs-work | a replica this group declares is in nobody's evidence: no standby reports for it and no primary sees it | P |
 | `replica.point-unknown` | server-failure, site-disaster | freshness | unknown | nothing in the evidence places this standby's recovery point in time, so how much a failover would lose is not known | N209 RA-SS-R6, P |
+| `replica.semisync-fallen-back` | server-failure, site-disaster | freshness | needs-work | semi-synchronous replication is switched on and the source is not waiting for any replica, so a guarantee somebody configured is not being kept and nothing said so | P, N209 RA-SS-R6 |
+| `replica.membership-unread` | server-failure, site-disaster | freshness | unknown | this server is in a Group Replication group or a Galera cluster and its membership could not be read, so what replicates it is not known | P |
+| `replica.membership-degraded` | server-failure, site-disaster | freshness | needs-work | this server is a member of a group or cluster and is not in the state that group calls fully joined, so it is neither replicating normally nor absent from the group | P |
 
 A disconnected standby is never a recovery point, whatever its byte counts say. `replica.identity-mismatch` is `not-recoverable` rather than `unknown` because it is positive evidence that what an operator believes protects them is a copy of something else. It is not "we could not tell"; it is "we told you, and it is not yours". How far back a connected standby would actually recover to is the next section.
 
@@ -207,6 +213,87 @@ A copy is always in the past and a replica always has something in flight, so an
 - A standby the primary calls `async` raises `freshness.rpo-zero-asynchronous` **instead of** `freshness.over-rpo`, because telling an operator the same thing twice in two sentences is telling them neither.
 - A standby whose kind nobody reported falls through to the ordinary comparison, which an objective of zero loses by however old the point is.
 - Data damage never reaches this rule. A replica is no recovery point for a deletion, so an objective of zero against one is a figure the copies miss and the arithmetic says so.
+
+### One engine's reading or another's, the same rules
+
+This engine judges PostgreSQL, MySQL and MariaDB with one set of rules, not three. What varies is the reading each engine can offer; what the rules make of a reading does not vary at all. A new engine is an agent probe, a row in `sourceDatabasePrograms`, and nothing else.
+
+The source kinds that name an engine protect that engine's services and no other's: `pgbackrest` and `postgresql-replication` cover a `postgres` or `postmaster` service, `xtrabackup` and `mysql-replication` cover a `mysqld` or `mariadbd` one. `restic`, `result-file` and `other` name no engine and cover whatever they were declared over, as they always did. Declaring pgBackRest over a MySQL service is therefore read as **not covering it**, rather than as covering it by default: a cover that does not exist reading as one is the failure this product is built to prevent, and it costs nothing to be exact where the engine is known.
+
+One kind covers MySQL and MariaDB together, and one covers Percona XtraBackup and mariabackup together, because the agent detects which engine answered and an operator should not have to get a fork's name right for the product's convenience.
+
+**A reading with no engine is PostgreSQL.** Every report written before this product read more than one engine carries no `engine` field, and empty must go on being judged exactly as it was. Nothing that touches a position, a log or a durability setting may read it as anything else, because the units and the vocabulary differ by engine and a figure read in the wrong unit is a verdict better than the truth.
+
+Four places are genuinely engine-specific, and each is specific for a stated reason:
+
+| Question | PostgreSQL | MySQL and MariaDB |
+|---|---|---|
+| Is this replica a copy of the cluster this group protects? | The standby's own system identifier, which a physical copy shares with its primary. | What the replica says it **follows**. A MySQL replica is its own server with its own UUID, which differs from its source's by design: reading it PostgreSQL's way would report every healthy replica in the world as a copy of a different cluster. |
+| Which of a primary's standbys is this one? | `application_name`, set in `primary_conninfo`. | The identity the source reports for it, falling back to the name and then to being the only one. Neither engine has anything an operator can set to the name this product knows a replica by. |
+| How far behind is it? | Bytes of write-ahead log, and the primary's own `replay_lag` in time. | **Transactions.** Nothing in either engine says how many bytes lie between two global transaction identifiers, and neither engine has a counterpart of `pg_stat_replication.replay_lag` at all: a source can say which replicas are connected and nothing about where any of them has got to. The two units live in separate fields, so a distance cannot be read in the wrong one. |
+| Is there a point between copies to go back to? | `pg_stat_archiver` and `archive_mode`. | The binary log. There is no archiver to ask, because neither engine ships one. |
+
+The transaction distance is the difference between the source's own count of its executed set and the replica's count of what it has received, both counted by the agent before either set is clipped for reporting. Subtracting two counts is sound only while the replica's received set is contained in the source's, and three things hold that up: the received set is what came from this connection and not the replica's own `gtid_executed`, so transactions the replica ran itself are not in it; a replica following a different server is refused earlier by the identity rule, so the two sets name the same history; and where the arithmetic comes out negative the sets are not comparable — the source was reset or purged below what the replica holds — and the answer is that nothing is known, never that nothing is behind.
+
+### A group or cluster member is not a server nobody replicates
+
+A member of a Group Replication group or a Galera cluster has no replica thread and no standby list: it is replicated by the group. Every reading this product makes of a replica comes back empty on it.
+
+So membership is read, and a member the group calls fully joined — `ONLINE` for Group Replication, `Synced` for Galera — satisfies the question `replica.absent` asks. Without that, every member of a healthy three-node group would read as unprotected, which is a verdict worse than the truth on a site that has done the work. What the membership does not say is where any member stands relative to this one, so nothing places a recovery point from it and `replica.point-unknown` says so.
+
+Membership that could not be read raises `replica.membership-unread` at `unknown`, and is never taken for an absence. A member in any other state raises `replica.membership-degraded`: a member that is recovering, donating or partitioned holds some of the data and serves none of it, and rejoining it is a different operation from failing over to it.
+
+### A deliberately delayed replica, and why the verdict does not move
+
+A replica copies a deletion as faithfully as it copies everything else, which is why `coverage.replica-only` is `not-recoverable` against data damage. A replica deliberately held behind its source is the one exception anybody builds on purpose: for the length of its delay, the deletion has not reached it.
+
+It gets its own rule and the **same verdict**, and the sameness is the decision:
+
+- The delay buys **time to notice** a deletion and stop the replica before it applies one. Nothing in the evidence proves anybody would notice inside it. Reading "recoverable with work" off the existence of a delay would be a verdict better than the truth, which is the one thing this product must never give.
+- A delayed replica is not a point anybody can restore **to**. An operator cannot choose a moment; they can only stop the replica before the delay elapses, and then they hold one moment, the one the delay happens to be sitting on.
+- Once the delay elapses the deletion is applied like anything else, and the window closes without a sound.
+
+What changes is what the operator is **told**, because an operator who built a delayed replica for exactly this reason deserves to hear what it does and does not buy them, rather than the sentence written for an ordinary replica. The finding carries `delaySeconds`, so the console can say how long the window is.
+
+Where an ordinary replica stands beside a delayed one, the delay buys nothing: the ordinary one applies the deletion at once, so the plain sentence is the true one and it is the plain sentence that is raised.
+
+### Semi-synchronous replication, and the guarantee that stops quietly
+
+Semi-synchronous replication is the only arrangement on MySQL or MariaDB that could meet an objective of zero, and it meets it only while every one of these holds at once: it is enabled, the source is **waiting right now**, the wait point is `AFTER_SYNC`, and this particular replica is one of the ones being waited for.
+
+The second is the one that fails quietly. When the timeout elapses with no replica answering, the source falls back to asynchronous replication on its own, writes a line in its error log, and goes on accepting commits. Nothing tells the application, and nothing tells a monitoring system that reads only whether semi-synchronous replication is *enabled* — which it goes on reporting as true for as long as the server runs. `replica.semisync-fallen-back` is the finding that catches it.
+
+The fourth needs both ends. A source that is waiting for acknowledgements is not waiting for every replica: with `rpl_semi_sync_source_wait_for_replica_count` below the number of replicas, one replica is acknowledged before the commit and another is not, and nothing on the source says which. The replica's own `Rpl_semi_sync_replica_status` is what says it is one of them. So this product calls a MySQL replica synchronous only where **both** ends say so, asynchronous where either end denies it, and nothing where nobody said — which leaves the ordinary comparison to answer, and the ordinary comparison misses an objective of zero rather than meeting it.
+
+`AFTER_COMMIT`, the other wait point, does not count: under it another client can read a transaction that a failover would still lose. MariaDB has no such setting and commits after the wait, which is `AFTER_SYNC` in effect, so it reports no wait point and an empty wait point is read as the promise **only on MariaDB**. On MySQL an empty wait point is a reading that did not happen.
+
+### A copy is placed where it is certain, not where it stopped
+
+A copy made by a tool that reads files while they change is placed at the moment it **began**: anything written during the run may be in it and may not, so the finish time is a recovery point newer than anything the copy can deliver.
+
+pgBackRest is placed at its finish, and the reason is the tool's own promise rather than this product's opinion: the backup carries the write-ahead log needed to make the cluster consistent at its stop point.
+
+XtraBackup and mariabackup promise the same thing, and only for a copy somebody has **prepared**. The tools copy data files while they change and write the redo log beside them; applying that log is a separate command, run afterwards, by hand or by a script. Until it has been run the copy restores to nothing at all, so there is no question of which end of the run to place it at.
+
+So the rule is a property of the copy and not of the tool:
+
+| Evidence | Recovery point | Why |
+|---|---|---|
+| `tool: pgbackrest` | when it finished | The backup carries the log that makes it consistent there. |
+| `tool: xtrabackup`, `xtrabackup.prepared: true` | when it finished | The redo log has been applied, so the copy is consistent as of the run's end. |
+| `tool: xtrabackup`, `xtrabackup.prepared: false` | when it began | The log is sitting beside the copy unapplied. Placed at the finish, a copy that will not start at all would be reported as the freshest thing on the node. |
+| `tool: xtrabackup`, no `prepared` at all | when it began | A `backup_type` from a release nobody taught the agent. The safer reading of a word this product does not know is the one that promises less. |
+| anything else | when it began | Including every tool this product does not know. |
+
+A prepared copy is still only **necessary**. `compressed`, `encrypted` or `partial` each mean somebody has more work to do before the copy is data, and nothing in the verdict reads a prepared copy as a copy that has been restored: `restore-test.not-recorded` fires on every group regardless, because applying a redo log is not reading a copy back.
+
+### Acknowledging a commit is not the same as keeping it
+
+`sync_binlog` and `innodb_flush_log_at_trx_commit` are what a MySQL or MariaDB server promises about a commit it has **already told the client succeeded**. Only one and one mean that commit survives the host losing power. Anything else means some acknowledged commits go with the machine — a recovery point objective the server chose and nobody declared.
+
+This is `freshness.commit-not-durable`, and it is raised for losing the server and losing the site, which are the events where the host is what is lost. It matters more than it looks: **MariaDB ships `sync_binlog=0`** where MySQL ships `1`, so on MariaDB this is the default rather than a choice anybody made.
+
+Both settings unread is not both settings relaxed, and raises nothing.
 
 ### The stability rule: bad news at once, good news on proof
 

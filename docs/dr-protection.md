@@ -29,9 +29,17 @@ install -m 0644 -o root -g root /dev/null /etc/kloudview/protection.json
       "user": "kloudview_monitor"
     }
   ],
+  "mysql": [
+    {
+      "name": "card-switch",
+      "socket": "/var/run/mysqld/mysqld.sock",
+      "user": "kloudview_monitor"
+    }
+  ],
   "backups": [
     { "name": "ledger-pitr", "tool": "pgbackrest", "stanza": "ledger" },
     { "name": "files", "tool": "restic", "repositoryFile": "/etc/restic/repo", "passwordFile": "/etc/restic/password" },
+    { "name": "card-switch", "tool": "xtrabackup", "directory": "/var/backups/mysql" },
     { "name": "tape", "tool": "result-file", "path": "/var/lib/kloudview/backup-results/tape.json", "maxAgeSeconds": 93600 }
   ]
 }
@@ -46,12 +54,22 @@ install -m 0644 -o root -g root /dev/null /etc/kloudview/protection.json
 | `postgres[].port` | 1 to 65535, 5432 by default. |
 | `postgres[].database` | The database to connect to. Its size is reported; the rest of the readings are cluster-wide. |
 | `postgres[].user` | The least-privilege role. |
-| `backups[].tool` | `pgbackrest`, `restic` or `result-file`. |
+| `mysql[].name` | The name this server's readings are labelled with. Same grammar as `postgres[].name`, and the two share one name space: a name used by a PostgreSQL entry may not be reused by a MySQL one, because the report keys its databases by name. |
+| `mysql[].socket` | Absolute path of the local socket file. Preferred, and for the same reason: see [MySQL and MariaDB](#mysql-and-mariadb). |
+| `mysql[].host` | Used only when `socket` is empty. |
+| `mysql[].port` | 1 to 65535, 3306 by default. |
+| `mysql[].user` | The least-privilege account. There is no password field and no password file: see [Why there is no password](#why-there-is-no-password). |
+| `backups[].tool` | `pgbackrest`, `restic`, `xtrabackup` or `result-file`. |
 | `backups[].stanza` | pgBackRest stanza. |
 | `backups[].configPath` | pgBackRest configuration file, absolute. |
 | `backups[].repositoryFile`, `backups[].passwordFile` | restic, absolute. The agent passes the paths to restic and never reads their contents. |
+| `backups[].directory` | Where XtraBackup or mariabackup leaves its copies, one subdirectory each, absolute. The whole of what this tool is told: no command, no server, no credential. |
 | `backups[].path` | The result file to read, absolute. |
 | `backups[].maxAgeSeconds` | How old a result file may be before it is reported as stale. 93600 (26 hours) by default, which covers a nightly run that drifted. |
+
+There is no `mysql[].database`. The one reading it would serve is the database's size, and `information_schema.tables` shows only the tables the account may see, so a least-privilege account would be answered nought bytes by a two-terabyte database. A figure that is wrong in the safe-looking direction is worse than no figure, so there is none.
+
+At most sixteen databases across both engines together, so that the worst round this agent can take stays inside the [timing](#timing) the server's staleness limit is derived from.
 
 A bad name, a relative path, an unknown field, an unknown tool, a port out of range, a duplicate name or a field belonging to another tool refuses the **whole** document rather than the one entry. Half a declaration would be a node reporting on some of what it should protect and silently not the rest.
 
@@ -96,6 +114,63 @@ A role without `pg_monitor` is not refused. It is answered, and the answer looks
 
 Taken at face value that is a cluster with a complete identity, a real size, and a standby whose every figure happens to be absent. So the agent asks first whether the role may read the statistics at all, and a role that may not makes the whole cluster `unreadable` for `no-permission`, naming `pg_monitor` in the detail. Nothing is reported from a cluster whose answers cannot be trusted.
 
+### MySQL and MariaDB
+
+The same rule holds and is harder to keep: the agent holds no database credential here either. MySQL and MariaDB have no peer authentication, so what stands in for it is a socket authentication plugin, which authenticates the operating system account connecting over the local socket.
+
+**MySQL** does not ship the plugin loaded. Load it on **every server in the topology**, then create the account:
+
+```sql
+-- On every server, including every replica. See below for why.
+INSTALL PLUGIN auth_socket SONAME 'auth_socket.so';
+
+CREATE USER 'kloudview_monitor'@'localhost' IDENTIFIED WITH auth_socket AS 'kloudview';
+GRANT REPLICATION CLIENT, PROCESS ON *.* TO 'kloudview_monitor'@'localhost';
+GRANT SELECT ON performance_schema.* TO 'kloudview_monitor'@'localhost';
+```
+
+**MariaDB** builds `unix_socket` in and needs no `INSTALL PLUGIN`, and its privilege names are not MySQL's:
+
+```sql
+CREATE USER 'kloudview_monitor'@'localhost' IDENTIFIED VIA unix_socket USING 'kloudview';
+GRANT BINLOG MONITOR, REPLICA MONITOR, PROCESS ON *.* TO 'kloudview_monitor'@'localhost';
+```
+
+`kloudview` in both is the account the agent's systemd unit runs as; `AS` and `USING` are each engine's spelling of the same mapping, and both engines do support it, so the database account can be called what this product calls it rather than being named after the operating system user.
+
+**Grant them in that order, plugin before account.** `CREATE USER ... IDENTIFIED WITH auth_socket` replicates like any other statement. Create the monitoring account on a source whose replicas have not loaded the plugin and every one of them stops its applier with error 1524, `Plugin 'auth_socket' is not loaded`, on that statement. A monitoring account that breaks replication is the worst possible way to begin watching whether replication works. This is not hypothetical: it is what happened the first time this product's own test harness stood a pair up, and the harness now loads the plugin as part of starting a server for exactly that reason.
+
+**`REPLICATION CLIENT` is not the same privilege on the two engines.** On MariaDB it is an alias for `BINLOG MONITOR`, which reaches `SHOW BINLOG STATUS` and `SHOW BINARY LOGS` and **does not reach `SHOW REPLICA STATUS`**. Granting MySQL's line verbatim on MariaDB fails on precisely the statement that matters most, and fails by being answered: `SHOW GRANTS` will show the account holding `BINLOG MONITOR` and look correct. `REPLICA MONITOR` is what reads a replica's status, and MariaDB renames it to `SLAVE MONITOR` when it echoes it back.
+
+`PROCESS` is granted for one reading: which replicas are connected to a source. It is the counterpart of what `pg_monitor` already carries on PostgreSQL — `pg_read_all_stats` shows every user's `pg_stat_activity.query` — so it widens nothing this product did not already ask for.
+
+#### What this product refuses to ask for
+
+A source can be asked outright which servers replicate from it, and on both engines the answer costs too much:
+
+| Statement | Privilege it needs | What that privilege is |
+|---|---|---|
+| `SHOW REPLICAS` (MySQL) | `REPLICATION SLAVE` | Permission to stream the binary log: every row of every table, continuously. |
+| `SHOW SLAVE HOSTS` (MariaDB) | `REPLICATION MASTER ADMIN` | An administrative privilege over replication. |
+
+Neither is worth a replica's UUID, so neither is in the grant above. The statement is still attempted — a site that has granted it for its own reasons gets the fuller answer — and where it is refused the agent falls back to reading which binary log senders are connected, from `performance_schema.threads` on MySQL and `information_schema.PROCESSLIST` on MariaDB. That says a replica is connected and from where, and never which server it is.
+
+What the fallback must never do is come back empty. A source with a replica reported as a source with none is the kind of wrong this product exists to prevent, so where the list could not be read the reason travels with it, in `primary.standbysReason`. An empty list beside a reason means *nobody told us*; an empty list with no reason means *this server has no replicas*. MariaDB also counts its connected replicas in `Slaves_connected`, which needs no privilege at all, so even an account that may read nothing else can still say the list is not empty.
+
+The cost of that refusal is real and is stated rather than hidden: with the documented grant, a source names its replicas by the address they connect from and not by which server each one is. Where a group has more than one replica of one source, the server cannot tie a reading of a particular replica to the source's view of it.
+
+#### Why there is no password
+
+The declaration has no `password` and no `passwordFile`, and the client in this agent is built so that it cannot send one: it is a hand-written implementation of the MySQL protocol whose handshake writes an empty authentication response, and whose answer to any plugin that would need a secret is to refuse the connection and name the plugin in the reason. A server that asks for `mysql_clear_password`, or for the full `caching_sha2_password` exchange, is reported `unreadable` rather than answered.
+
+This was a decision, and the alternative was a root-owned file readable only by the agent. It was not taken:
+
+- The stated invariant of this whole collection is that the agent holds no database credential. There is nothing to steal from the agent and nothing it could log. A password file would end that, on every node this product is installed on, to serve a case no site has asked for.
+- A credential on all of an estate's nodes is a credential in all of an estate's backups, configuration management, and disk images.
+- Socket authentication is strictly better where it is available, and it is available on both engines.
+
+A site that can only be reached with a password reports `unreadable` with a reason naming what would fix it. If such a site appears, the shape that would be added is a root-owned `0400` file read by the agent at connect time and never logged — **never** a password on a command line, where it is visible in `/proc`, and never one in the environment, where it is visible to anything that can read the process.
+
 ### Read-only
 
 The session is opened with `default_transaction_read_only=on`, so the server itself refuses a write on it. Read-only is a property of the connection and not a promise about the agent's SQL. Every statement goes through the extended query protocol, which carries exactly one statement, and no value from the declaration is ever part of a statement.
@@ -103,6 +178,42 @@ The session is opened with `default_transaction_read_only=on`, so the server its
 ### What is never read
 
 `primary_conninfo` holds the replication password on most installations, and `pg_stat_wal_receiver.conninfo` is that string as written. Neither is selected. The agent asks `current_setting('primary_conninfo') <> ''`, which the server evaluates and answers with one boolean, so the password never crosses the socket. `archive_command` is treated the same way: on a host archiving to object storage it is the line that holds the repository key, so only `archive_mode` is read.
+
+On MySQL and MariaDB the same shape of hazard is in different places, and the readings are chosen field by field rather than taken whole:
+
+- `SHOW REPLICA STATUS` returns both `Source_Host` and `Source_User`. The host is reported, as `pg_stat_wal_receiver.sender_host` is for PostgreSQL, because an operator needs to know which server a replica follows. **`Source_User` is dropped**: the account replication runs as is half of a credential and answers no question a verdict turns on.
+- `mysql.slave_master_info` holds the replication password. It is never selected, and nor is `mysql.user` or `mysql.global_priv`.
+- **A replica hands the account back inside its own error text**, and dropping `Source_User` does nothing about that on its own. Both engines write the replication account into `Last_IO_Error` whenever a connection is refused, which is the commonest reason a replica is broken and so the commonest reading this product will ever take. Measured on MySQL 8.4.13 and MariaDB 11.8.10:
+
+  What MySQL 8.4.13 wrote, measured by taking a working pair and changing the password out from under the replica — the account appears twice, in two different spellings:
+
+  ```
+  Error connecting to source 'kvrepl@127.0.0.1:36989'. This was attempt 1/10, with a
+  delay of 60 seconds between attempts. Message: Access denied for user
+  'kvrepl'@'localhost' (using password: YES)
+  ```
+
+  and MariaDB 11.8.10, which words the same failure differently — a third shape neither the code nor its fixtures knew about, handled correctly because the rule does not try to know:
+
+  ```
+  error connecting to master 'kvrepl@127.0.0.1:35251' - retry-time: 60
+  maximum-retries: 100000 message: Access denied for user 'kvrepl'@'localhost'
+  (using password: YES)
+  ```
+
+  and what reaches the report:
+
+  ```
+  Error connecting to source [account]. This was attempt 1/10, with a delay of 60
+  seconds between attempts. Message: Access denied for user [account] (using
+  password: YES)
+  ```
+
+  Every whitespace-separated word in `Last_IO_Error` and `Last_SQL_Error` holding an `@` is replaced with `[account]` before the text reaches the report. The message is the server's own prose and there is no grammar to parse, so no attempt is made to understand it: a scrubber that knew only `'user'@'host'` and `user@host` would leak the next shape either engine grows. The error **number** is always reported, the rest of the sentence survives, and so does `using password: YES`, which is not a credential but the fact that one was offered — often the only clue which of two misconfigurations an operator is looking at. The cost of the rule being blunt is a lost hostname in a sentence that still names the error.
+- Settings and status counters are read from a fixed allowlist of names, which is passed to the server as the names to return rather than used to filter what comes back, so a setting nobody listed never crosses the socket. No reading is `SHOW VARIABLES` whole.
+- An XtraBackup metadata file records `tool_command`, the command line the operator ran, which carries `--password=` on many sites. It is not read, not logged and not reported.
+
+
 
 ## Reading a standby's position
 
@@ -122,16 +233,97 @@ So three facts are reported side by side, and a reader needs all three:
 
 `upstream.lastMessageReceiptAt` moves on the keepalive interval, which is `wal_sender_timeout / 2` and so 30 seconds by default. It is not a freshness signal at a finer grain than that.
 
+## Reading a MySQL or MariaDB replica's position
+
+`Seconds_Behind_Source` is the figure every monitoring system reaches for and the one most likely to mislead a reader of this report. Measured on MySQL 8.4.13 and MariaDB 11.8.10, against a real source and replica, in each case that matters:
+
+| Case | What it reads | What that means |
+|---|---|---|
+| Healthy, source being written to | `0` | True. |
+| Healthy, source idle | `0` on MariaDB; on MySQL 8.4.13 it was measured at **`13`** on a replica that was byte-for-byte current | An idle source writes no transactions, so there is nothing recent to compare against, and MySQL goes on counting from the last one. |
+| Receiving thread stopped | **`NULL`** on MariaDB. On MySQL 8.4.13 it kept returning a figure, measured at **`13`** in one run and **`0`** in another | This is the worst of the lot, and worse than `NULL`: a replica that is **cut off entirely** reports a small, plausible lag, and in one run of this repository's own end-to-end test it reported being exactly **0 seconds behind**. Nothing in the figure says the replica is receiving nothing. |
+| Applier stopped on an error (duplicate key, 1062) | `NULL` on both engines in earlier measurement; the replica is instead shown to be holding **4 transactions** on MySQL and **3** on MariaDB that it has received and not applied | The reading that would say how far behind it is disappears at the moment it starts mattering, and the transaction count is what does not. |
+| Delayed replica, 30 s delay | Climbs `0, 5, 10, … 30` and resets | A replica working perfectly reports its whole delay as lag. |
+
+The receiving-thread row is why `upstream.connected` — read from the thread's own state, not inferred from any figure — is the gate, and why no verdict in this product is ever placed from `Seconds_Behind_Source`. A reader who treated a small figure as a small lag would call a severed replica current.
+
+So what it can prove is narrow: that the transaction this replica applied *last* was written on its source about this long ago, by the replica's own clock against a timestamp its source wrote. What it cannot prove is most of what people read into it — it is measured against what the replica has *received* and not against what the source has written, so a replica whose receiving thread has fallen behind applies what little it has promptly and reports a small figure while being far behind.
+
+Nothing in a verdict places a recovery point from it alone. These are read beside it:
+
+| Reading | What it settles |
+|---|---|
+| `applier.ioThread`, `applier.sqlThread` | The server's own words: `Yes`, `No` or `Connecting`. Kept as words, because `Connecting` is neither of the other two: a replica that is retrying is not cut off for good and is not receiving either. With the receiving thread stopped this is the **only** in-band evidence, because the transaction sets freeze rather than diverge — nothing was received. |
+| `applier.pendingTransactions` | What has been received and not yet applied, counted from the replica's own two transaction sets. With the applier stopped these do diverge, and this is the figure that shows it. |
+| `applier.received` against the source's `primary.gtid` | The only reading that measures a replica against its source. Neither engine has a counterpart of `pg_stat_replication.replay_lag`: a source can say which replicas are connected and **nothing at all** about where any of them has got to. |
+| `applier.delaySeconds`, `applier.remainingDelaySeconds` | What separates a deliberately delayed replica from a broken one. The first is static; the second counts down and is `null` when nothing is being held back. |
+| `upstream.lastMessageReceiptAt` | MySQL only, from `performance_schema.replication_connection_status`. A heartbeat received proves the source was alive at that moment. |
+
+Distances are in **transactions**, not bytes or seconds. Nothing in either engine says how many bytes lie between two global transaction identifiers, and nothing anywhere says how large a transaction is, so the two units are carried in separate fields rather than one field with a unit beside it — a distance read in the wrong unit is exactly the mistake this product cannot afford.
+
+### What MariaDB does not have
+
+| MySQL | MariaDB | Consequence |
+|---|---|---|
+| `@@server_uuid` | nothing equivalent | Identity is `@@server_id`, which an operator sets and can set wrongly. |
+| `@@gtid_mode`, `@@super_read_only` | neither | Reported as *this engine has no such setting*, which is not the same answer as *off*. |
+| `performance_schema.replication_connection_status` | the table does not exist | **A MariaDB replica has nothing that places its recovery point in time on its own.** It counts heartbeats without timing them. The fix is to declare its source as well, where the two readings together place it; until then such a replica is reported with its recovery point `unknown`, and the verdict says so. |
+| `Executed_Gtid_Set`, `Retrieved_Gtid_Set` in replica status | `Gtid_IO_Pos`, and `@@gtid_slave_pos` | Read from those instead. |
+| `Auto_Position`, `1` or `0` | `Using_Gtid`, one of `No`, `Slave_Pos`, `Current_Pos` | Not a boolean. Read as one, every MariaDB replica in the field reports that it does **not** follow identifiers, which is the opposite of the truth for the two values that are not `No`. |
+| `binlog_expire_logs_seconds`, 2592000 by default | `expire_logs_days`, **0** by default | Nought means *keep every file ever written*, not *expire after no time*. So the retention and whether the server purges at all are reported as two things, and a MariaDB server out of the box reports a retention that does not expire. |
+| `SOURCE_DELAY` | `MASTER_DELAY` | Only matters to the test harness; the agent reads the resulting state, not the statement. |
+
+MariaDB also ships `performance_schema=0` by default, where all of its five replication tables return **zero rows** — which looks exactly like replication not being configured. The agent reads none of them on MariaDB for that reason.
+
+### Statement dialects
+
+MySQL 8.4 removed the old spellings and MariaDB 11.8 never had the new ones, so each statement is tried in both forms and the engine's own parse error, 1064, is what selects the other. The agent does no version arithmetic to decide: a server that refuses one spelling is asked the other.
+
+MariaDB accepts `SHOW REPLICA STATUS` as a pure alias and **answers it with the old column names** — `Slave_IO_Running`, `Seconds_Behind_Master`, `Master_Host`. A reader that asks for `Replica_IO_Running` is answered nothing while the statement itself succeeds, which is why every column in this agent is read by name with both spellings given.
+
 ## Backups
 
 Only fixed commands with fixed arguments are run. There is no shell, and no command or argument comes from the declaration. The binary is taken from a fixed list of absolute paths in the agent, never from `PATH`, so a writable directory on the search path cannot substitute one. A tool that is not installed is reported as `tool-absent`, which reads differently from every other failure because it is the one that is not an incident.
 
-Nothing in this collection may start, change, expire, verify or delete a backup. Only `pgbackrest info --output=json` and `restic snapshots --json` are ever run.
+Nothing in this collection may start, change, expire, verify or delete a backup. Only `pgbackrest info --output=json` and `restic snapshots --json` are ever run. For XtraBackup and mariabackup nothing is run at all: both tools write their own account of a copy beside it, and reading a file needs no command and no credential.
 
 What an operator must grant:
 
 - **pgBackRest** with a local repository: the repository is usually `postgres:postgres` and mode `0750`, so the agent account needs the `postgres` group — `usermod -aG postgres kloudview`. The agent's own privileges are not widened for this; the group is granted by the operator and only the operator.
 - **restic**: read access to the repository file and the password file. The agent reads neither; it passes the paths to restic, which reads them as the agent account.
+- **XtraBackup and mariabackup**: read access to the declared directory and to the two small metadata files inside each copy. A copy directory is usually `mysql:mysql`, so the agent account needs the `mysql` group — `usermod -aG mysql kloudview`. Nothing else: the data files themselves are never opened.
+
+### A copy that will not start
+
+The declared directory holds one subdirectory per copy, and in each the two documents the tool wrote: `xtrabackup_checkpoints` and `xtrabackup_info`, or `mariadb_backup_checkpoints` and `mariadb_backup_info`, which recent MariaDB writes instead with the same grammar. Both spellings are read, because a MariaDB upgrade changes the names and leaves the copies taken before it where they are.
+
+`backup_type` in the checkpoints document is why this reader exists. A copy that has been taken and not prepared is a complete directory of data files with the redo log written beside them and not applied, so InnoDB refuses to open it. On disk it is the same size, the same shape and the same files as a copy that would start.
+
+| `backup_type` | `copies[].xtrabackup.prepared` | What it means for a recovery |
+|---|---|---|
+| `full-backuped` | `false` | A whole copy that nobody has prepared. There is no recovery an operator could perform from it today. |
+| `full-prepared`, `log-applied` | `true` | The redo log has been applied. Necessary, and not sufficient: the copy still has to be whole, decompressed and decrypted. |
+| `incremental` | `false` | Needs its base and every incremental between, applied in order. |
+| anything else | absent | A word from a release this agent was not written against. It claims nothing, because reading an unknown word as prepared would report a copy as better than it is. |
+
+`from_lsn` and `to_lsn` are reported for every copy, which is how a chain is checked: an incremental's `from_lsn` is its base's `to_lsn`, so a chain with a copy gone from the middle is one no copy ends where the next begins. **Nothing reads them yet**, and this is the one place in this collection where the evidence is better than the verdict built on it: a node holding an orphaned incremental reports the two figures that prove it is orphaned, and is judged as though its base were there. The equivalent check for pgBackRest exists (`integrity.base-missing`) and is built on that tool's label convention, which an XtraBackup id does not use. Until an LSN chain check is written, treat `fromLsn` and `toLsn` on an incremental as something to read yourself. `compressed`, `encrypted` and `partial` each say the copy cannot be restored as it stands even where `prepared` is true. `binlog_pos` gives the file, offset and identifier set the copy ends at, which is what makes a point between two copies reachable.
+
+**`tool_command` is never read.** It is the command line the operator ran, and on a great many sites it carries `--password=`. It is not read into the report, not logged, and not quoted in any detail; the guard is an allowlist of keys, so a value this agent does not read never reaches a variable at all. Its binary log coordinates are the only part of that document's unlisted lines that is reported, and they are coordinates rather than secrets.
+
+A metadata file that is truncated, carries a figure that is not a number, or is over its cap makes the **whole source** `unreadable`. One copy this agent could only half read is not a shorter list of copies: the other copies are readable, so reporting them would be reporting a source that looks smaller and healthy. A subdirectory holding neither document is not a copy and is not a failure, because a backup directory is often a mount point and `lost+found` is in it.
+
+**`xtrabackup_binlog_info` is not read.** Both tools also write the binary log coordinates into a file of their own beside the copy, and the `binlog_pos` line of the info document says the same thing. One source of a fact is read rather than two, because two that could disagree is reader load for nothing and a question nobody wants to answer at three in the morning. A site that keeps the separate file and deletes the info document gets a copy read as malformed rather than a copy read from the other file, and a site whose tooling writes **only** the separate file gets a copy with no binary log coordinates at all — the reader is silent about that rather than failing, so the copy reads as a copy that recorded none.
+
+`start_time` and `end_time` are a wall clock with no zone on them, so they are read in the zone of the host the agent runs on, which is the host that wrote them. Read as UTC instead, a copy on a node west of UTC would look fresher than it is.
+
+**Where that is wrong and this product cannot tell**: a copy directory on an NFS mount written by a host in another zone is read in the reading host's zone, and nothing in either document says which zone wrote it — there is no zone, no UTC marker and no second timestamp to cross-check against. The error is the offset between the two zones, and the direction decides whether it is dangerous:
+
+| The host that wrote the copy | The copy reads as | |
+|---|---|---|
+| east of the agent | **older** than it is | safe: the verdict understates how fresh the copy is, and an understated verdict is the one this product is built to prefer |
+| west of the agent | **fresher** than it is | **not safe**: this is a verdict better than the truth, by the offset |
+
+There is no evidence here to fix it with, so it is written down rather than guessed at. A site that keeps copies from several zones on one mount should expect freshness to be out by the offset, and should care most about the copies written to the west of the node that reads them.
 
 ### The result file
 
@@ -192,11 +384,15 @@ Worth knowing before this is trusted at a site, because the readings are not all
 | Reading | Proven against |
 |---|---|
 | Every PostgreSQL reading | A real primary and a real standby, 17.2, in the test suite. Caught up, behind, idle-and-caught-up, standby stopped, upstream gone, archiving failing, and permission denied are each a test that starts real clusters. |
+| Every MySQL and MariaDB reading | A real source and a real replica, **MySQL 8.4.13** and **MariaDB 11.8.10**, in the test suite. Official upstream Linux tarballs, checksum and signature verified, unpacked and run as an unprivileged user in temporary directories — no system package was installed and no database already on the host was touched. Healthy and busy, idle, receiving thread stopped, applier stopped on a real duplicate-key error, far behind, deliberately delayed, following the wrong server, permission denied, binary log off, socket absent, and an account the server does not have are each a test that starts real servers. |
 | The result file, and the example script | Real files and the real script, including an unreadable one, an oversized one, and every malformed shape. |
 | The declaration permission check | Real files and real directories, both refused and accepted. |
 | The command runner | Real processes, proving no shell expands an argument. |
 | **pgBackRest** | **Captured output only.** Neither pgBackRest nor restic was installed where this was built, so the parsing of their JSON comes from their documented output, not from a run. The argv is asserted, and the commands are read-only by inspection, but the first site to install this is the first to run them. |
 | **restic** | **Captured output only.** As above. `--repository-file` needs restic 0.9.6 or newer. |
+| **XtraBackup and mariabackup** | **Documented metadata only.** Neither tool was installed where this was built and neither was run. The fixtures are their documented `key = value` output, written into a temporary directory by the tests, which cover a prepared copy, an unprepared one, an incremental with and without its base, both spellings of the file names, every malformed shape, and `tool_command` carrying a password. No command is run for these, so there is no argv to assert and nothing to go wrong in a shell; what the first site proves is the grammar. |
+
+One caveat on the MySQL tarball's provenance, recorded because it is the kind of thing that should not be discovered later: the published MD5 matched and the detached GPG signature verified cryptographically, but Oracle's signing key declares an expiry of 2025-10-22 while the signature is dated 2026-11-10, and no refreshed key has been published. MariaDB's signature verified against a key that has not expired.
 
 Before relying on either tool's readings, run the agent once on a host that has it and compare the report against the tool's own output.
 
