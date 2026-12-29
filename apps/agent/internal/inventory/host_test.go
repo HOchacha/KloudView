@@ -131,19 +131,22 @@ func TestACommandSaysWhetherItIsInstalledAndWhetherItRan(t *testing.T) {
 // the restart. It reports and never widens: the list goes on the wire sorted,
 // de-duplicated and bounded, and nothing here or on the server can add to it.
 func TestTheRestartAllowListIsReportedSortedDeduplicatedAndBounded(t *testing.T) {
-	got := allowedServiceNames([]string{"redis.service", "nginx.service", "redis.service", " postgresql.service "})
+	got, truncated := allowedServiceNames([]string{"redis.service", "nginx.service", "redis.service", " postgresql.service "})
 	want := []string{"nginx.service", "postgresql.service", "redis.service"}
 	if !slices.Equal(got, want) {
 		t.Errorf("allowed services = %v, want %v", got, want)
+	}
+	if truncated {
+		t.Error("three names reported as cut at a cap of 64")
 	}
 
 	// A name past the unit-name cap is dropped whole rather than cut: a cut
 	// name is a different unit, and the server compares these by name.
 	long := strings.Repeat("a", serviceNameLimit+1) + ".service"
-	if got := allowedServiceNames([]string{"nginx.service", long}); !slices.Equal(got, []string{"nginx.service"}) {
+	if got, _ := allowedServiceNames([]string{"nginx.service", long}); !slices.Equal(got, []string{"nginx.service"}) {
 		t.Errorf("with an over-long name = %v, want nginx.service alone", got)
 	}
-	if got := allowedServiceNames([]string{strings.Repeat("a", serviceNameLimit)}); len(got) != 1 {
+	if got, _ := allowedServiceNames([]string{strings.Repeat("a", serviceNameLimit)}); len(got) != 1 {
 		t.Errorf("a name exactly at the cap was dropped: %v", got)
 	}
 
@@ -154,12 +157,33 @@ func TestTheRestartAllowListIsReportedSortedDeduplicatedAndBounded(t *testing.T)
 	for i := range allowedServiceLimit + 10 {
 		many = append(many, fmt.Sprintf("unit-%03d.service", i))
 	}
-	capped := allowedServiceNames(many)
+	capped, cut := allowedServiceNames(many)
 	if len(capped) != allowedServiceLimit {
 		t.Fatalf("%d names reported from %d, want %d", len(capped), len(many), allowedServiceLimit)
 	}
 	if capped[0] != "unit-000.service" || !slices.IsSorted(capped) {
 		t.Errorf("the capped list is not the sorted head: %v", capped[:3])
+	}
+	// A dropped name reads to the console as a service this host will not
+	// restart. Unreported, it would send an operator to widen a list that
+	// already holds the service in front of them.
+	if !cut {
+		t.Errorf("%d names were dropped and nothing said so", len(many)-len(capped))
+	}
+	// Collect is what puts the answer on the wire, so the flag is read back
+	// off a host Collect built. Asserting it on a Host assembled here would
+	// pass with the wiring removed, which is how this test was first written
+	// and how a mutation caught it.
+	row := hostRow(t, Collect(many))
+	if row["allowedServicesTruncated"] != true {
+		t.Errorf("allowedServicesTruncated = %v, want true", row["allowedServicesTruncated"])
+	}
+	if list, ok := row["allowedServices"].([]any); !ok || len(list) != allowedServiceLimit {
+		t.Errorf("allowedServices length = %v, want %d", row["allowedServices"], allowedServiceLimit)
+	}
+	row = hostRow(t, Collect([]string{"nginx.service"}))
+	if _, present := row["allowedServicesTruncated"]; present {
+		t.Error("a list that fits reported itself as cut")
 	}
 }
 
@@ -177,13 +201,15 @@ func TestAnAgentThatDoesNotSayItsAllowListSendsNullRatherThanNothing(t *testing.
 
 	// This agent always knows its own list, so a host with nothing allowed
 	// says so with an empty list rather than with silence.
-	row = hostRow(t, Host{Hostname: "node-01", AllowedServices: allowedServiceNames(nil)})
+	empty, _ := allowedServiceNames(nil)
+	row = hostRow(t, Host{Hostname: "node-01", AllowedServices: empty})
 	list, ok := row["allowedServices"].([]any)
 	if !ok || len(list) != 0 {
 		t.Errorf("allowedServices = %v, want an empty list", row["allowedServices"])
 	}
 
-	row = hostRow(t, Host{Hostname: "node-01", AllowedServices: allowedServiceNames([]string{"nginx.service"})})
+	one, _ := allowedServiceNames([]string{"nginx.service"})
+	row = hostRow(t, Host{Hostname: "node-01", AllowedServices: one})
 	if list, ok := row["allowedServices"].([]any); !ok || len(list) != 1 || list[0] != "nginx.service" {
 		t.Errorf("allowedServices = %v, want nginx.service", row["allowedServices"])
 	}

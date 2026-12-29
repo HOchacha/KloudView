@@ -264,11 +264,12 @@ const (
 // wire is reserved for an agent too old to report one at all, and the server
 // reads that as unknown rather than as no.
 //
-// Past the cap the sorted tail is dropped and nothing says so. A host with
-// more than 64 allowed services would have the console answer "this host does
-// not allow that" for a service it does allow, which is a refusal an operator
-// can see and widen, not a recovery that goes ahead on a wrong answer.
-func allowedServiceNames(configured []string) []string {
+// Past the cap the sorted tail is dropped, and the second result says so, as
+// every other cap on this report does. It matters more here than elsewhere: a
+// dropped name reads to the console as a service this host will not restart,
+// and an operator sent to widen a list that already holds the service has been
+// told the wrong thing. Reported, the console can say the list was cut instead.
+func allowedServiceNames(configured []string) ([]string, bool) {
 	names := make([]string, 0, len(configured))
 	for _, name := range configured {
 		if name = strings.TrimSpace(name); name != "" && len(name) <= serviceNameLimit {
@@ -276,8 +277,7 @@ func allowedServiceNames(configured []string) []string {
 		}
 	}
 	slices.Sort(names)
-	bounded, _ := cappedAt(slices.Compact(names), allowedServiceLimit)
-	return bounded
+	return cappedAt(slices.Compact(names), allowedServiceLimit)
 }
 
 // cappedAt stops a list at the cap it was given and says whether it did.

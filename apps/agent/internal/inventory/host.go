@@ -46,9 +46,14 @@ type Host struct {
 	// agent did not say, which is an agent older than this, and [] means it
 	// said nothing is allowed. Unknown is not no, and the server decides
 	// differently on each.
-	AllowedServices []string         `json:"allowedServices"`
-	VMs             []VirtualMachine `json:"vms"`
-	Containers      []Container      `json:"containers"`
+	AllowedServices []string `json:"allowedServices"`
+	// AllowedServicesTruncated says the list above stopped at its cap, so a
+	// service missing from it may still be one this host allows. Without it the
+	// console would send an operator to widen a list that already holds the
+	// service they are looking at.
+	AllowedServicesTruncated bool             `json:"allowedServicesTruncated,omitempty"`
+	VMs                      []VirtualMachine `json:"vms"`
+	Containers               []Container      `json:"containers"`
 	// ContainerRuntimesUnreadable are the container runtimes installed on this
 	// node whose containers the agent could not list: a daemon that is down, a
 	// socket it is refused. Their output is empty either way, so without this
@@ -189,7 +194,8 @@ func Collect(allowedServices []string) Host {
 	machineID := readTrimmed("/etc/machine-id")
 	running, runtimesUnreadable := containers(runCommand)
 	service, servicesTruncated := discoverServices(commandOutput, table, running)
-	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, AllowedServices: allowedServiceNames(allowedServices), VMs: virtualMachines(), Containers: running, ContainerRuntimesUnreadable: runtimesUnreadable, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
+	allowedNames, allowedTruncated := allowedServiceNames(allowedServices)
+	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, AllowedServices: allowedNames, AllowedServicesTruncated: allowedTruncated, VMs: virtualMachines(), Containers: running, ContainerRuntimesUnreadable: runtimesUnreadable, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 
 func osName() string {
