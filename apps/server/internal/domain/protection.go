@@ -308,7 +308,7 @@ type ProtectionBackup struct {
 }
 
 // ProtectionBackupTools are every value a backup's Tool takes.
-var ProtectionBackupTools = []string{"pgbackrest", "restic", "result-file"}
+var ProtectionBackupTools = []string{"pgbackrest", "xtrabackup", "restic", "result-file"}
 
 // ProtectionCopy is one backup copy, with every time as the tool recorded
 // it. A time the tool did not record is nil, not the zero time.
@@ -326,6 +326,70 @@ type ProtectionCopy struct {
 	// Deletable is nil when nothing said, which is not the same as no.
 	Deletable    *bool                   `json:"deletable,omitempty"`
 	Verification *ProtectionVerification `json:"verification,omitempty"`
+	// XtraBackup is what an XtraBackup or mariabackup copy's own metadata
+	// recorded, and nil for every other tool. It has to exist here even
+	// though only one rule reads it, because the protection endpoint decodes
+	// with DisallowUnknownFields: a copy carrying a field this type does not
+	// have makes the whole report a 400, and the whole report is every
+	// database reading on that node as well as its backups.
+	XtraBackup *ProtectionXtraBackupCopy `json:"xtrabackup,omitempty"`
+}
+
+// ProtectionXtraBackupCopy is what XtraBackup or mariabackup recorded about
+// one physical copy. See docs/contracts/agent-server.json; the agent writes
+// it in apps/agent/internal/protection.
+type ProtectionXtraBackupCopy struct {
+	// Prepared says the redo log has been applied. A copy that is complete
+	// and not prepared will not start, and on disk it is indistinguishable
+	// from one that would, so this is the difference between a backup and a
+	// directory of files. Nil, never false, on a backup_type nobody has
+	// taught the agent, because reading an unknown word as prepared would
+	// report a copy as better than it is.
+	Prepared *bool `json:"prepared,omitempty"`
+	// FromLSN and ToLSN are the log sequence numbers this copy spans, and are
+	// how a chain is checked: an incremental's FromLSN is its base's ToLSN.
+	// Nil where the metadata gave no figure, never 0, which is a real LSN.
+	FromLSN    *int64 `json:"fromLsn,omitempty"`
+	ToLSN      *int64 `json:"toLsn,omitempty"`
+	LastLSN    *int64 `json:"lastLsn,omitempty"`
+	FlushedLSN *int64 `json:"flushedLsn,omitempty"`
+	// Where in the binary log this copy ends, which is what makes a moment
+	// between copies reachable. Coordinates, not secrets.
+	BinlogFile     string `json:"binlogFile,omitempty"`
+	BinlogPosition *int64 `json:"binlogPosition,omitempty"`
+	BinlogGTIDSet  string `json:"binlogGtidSet,omitempty"`
+	// Each says the copy cannot be restored as it stands even where Prepared
+	// is true. Nil where the metadata said nothing, which is not no.
+	Compressed *bool `json:"compressed,omitempty"`
+	Encrypted  *bool `json:"encrypted,omitempty"`
+	Partial    *bool `json:"partial,omitempty"`
+	// Format is file or xbstream; an xbstream copy is one archive and has to
+	// be extracted before it can be prepared at all.
+	Format string `json:"format,omitempty"`
+	// ToolName is xtrabackup or mariabackup. The two are not interchangeable,
+	// so this decides which command an operator runs.
+	ToolName      string `json:"toolName,omitempty"`
+	ServerVersion string `json:"serverVersion,omitempty"`
+	UUID          string `json:"uuid,omitempty"`
+}
+
+// restorable reports whether this copy could be restored as it stands, and
+// whether the metadata said enough to tell. Prepared is necessary and is not
+// sufficient: a prepared copy that is still compressed, encrypted or partial
+// is a copy somebody has more work to do on before it is data.
+func (x *ProtectionXtraBackupCopy) restorable() (bool, bool) {
+	if x == nil || x.Prepared == nil {
+		return false, false
+	}
+	if !*x.Prepared {
+		return false, true
+	}
+	for _, blocked := range []*bool{x.Compressed, x.Encrypted, x.Partial} {
+		if blocked != nil && *blocked {
+			return false, true
+		}
+	}
+	return true, true
 }
 
 // ProtectionCovers is what a copy would restore.

@@ -160,6 +160,7 @@
   ],
   "protectionBackupTools": [
     "pgbackrest",
+    "xtrabackup",
     "restic",
     "result-file"
   ],

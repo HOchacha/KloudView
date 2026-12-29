@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -821,5 +822,137 @@ func mysqlReadinessMutations() []mysqlReadinessMutation {
 			report.Report.Backups = nil
 			in.Evidence[readyBackup] = ReadinessNodeEvidence{Status: "ok", Online: true, Report: report}
 		}},
+	}
+}
+
+// A real agent report carrying an XtraBackup copy has to decode. The
+// protection endpoint decodes with DisallowUnknownFields, so a field the
+// agent writes and this package does not have makes the whole report a 400 --
+// and the whole report is every database reading on that node as well as its
+// backups. Nothing else tests this, and the failure would be invisible until
+// a node with a MySQL backup reported for the first time.
+func TestReadinessAnXtraBackupCopyFromTheAgentDecodesWholeAndIsAccepted(t *testing.T) {
+	const body = `{
+	  "schema": 1, "observedAt": "2026-12-29T09:00:00Z",
+	  "declaration": {"state": "read", "digest": "0123456789abcdef"},
+	  "databases": [],
+	  "backups": [{
+	    "name": "card-switch-backup", "tool": "xtrabackup", "state": "read",
+	    "observedAt": "2026-12-29T09:00:00Z",
+	    "copies": [{
+	      "id": "2026-12-29_02-00-00",
+	      "type": "full-prepared",
+	      "startedAt": "2026-12-29T02:00:00Z",
+	      "finishedAt": "2026-12-29T02:41:12Z",
+	      "sizeBytes": 884736000,
+	      "covers": {"database": "switch"},
+	      "location": {"site": "dc-a", "medium": "disk"},
+	      "xtrabackup": {
+	        "prepared": true,
+	        "fromLsn": 0, "toLsn": 48217334, "lastLsn": 48217334, "flushedLsn": 48217001,
+	        "binlogFile": "binlog.000037", "binlogPosition": 4412,
+	        "binlogGtidSet": "68531c40-0385-11f2-8191-1e007601152e:1-9044",
+	        "compressed": false, "encrypted": false, "partial": false,
+	        "format": "file", "toolName": "xtrabackup", "serverVersion": "8.4.13",
+	        "uuid": "a2f1e0c4-0385-11f2-9d10-1e007601152e"
+	      }
+	    }]
+	  }]
+	}`
+	decoder := json.NewDecoder(strings.NewReader(body))
+	decoder.DisallowUnknownFields()
+	var report ProtectionReport
+	if err := decoder.Decode(&report); err != nil {
+		t.Fatalf("the agent's own XtraBackup copy does not decode, so the whole report would be a 400: %v", err)
+	}
+	if err := CheckProtectionReport(report); err != nil {
+		t.Fatalf("an XtraBackup report is refused: %v", err)
+	}
+	copied := report.Backups[0].Copies[0]
+	if copied.XtraBackup == nil {
+		t.Fatal("the xtrabackup section decoded into nothing")
+	}
+	// A nought LSN is a real LSN -- it is what a full backup starts from --
+	// so it must arrive as a figure and not as an absence.
+	if copied.XtraBackup.FromLSN == nil || *copied.XtraBackup.FromLSN != 0 {
+		t.Errorf("fromLsn reads %v, want a figure of 0", copied.XtraBackup.FromLSN)
+	}
+	if copied.XtraBackup.BinlogFile != "binlog.000037" {
+		t.Errorf("the binary log coordinates did not survive: %q", copied.XtraBackup.BinlogFile)
+	}
+}
+
+// A complete copy nobody prepared will not start, and on disk it is
+// indistinguishable from one that would. So its recovery point is when it
+// began, not when it finished: the redo log that would have carried it to the
+// finish is sitting there unapplied.
+func TestReadinessAnUnpreparedCopyIsPlacedWhereItBeganAndNotWhereItEnded(t *testing.T) {
+	began := time.Date(2026, 12, 29, 2, 0, 0, 0, time.UTC)
+	ended := began.Add(41 * time.Minute)
+	for _, one := range []struct {
+		name       string
+		xtrabackup *ProtectionXtraBackupCopy
+		wantFinish bool
+	}{
+		{"prepared", &ProtectionXtraBackupCopy{Prepared: boolOf(true)}, true},
+		{"complete but never prepared", &ProtectionXtraBackupCopy{Prepared: boolOf(false)}, false},
+		// A backup_type from a release nobody taught the agent. The safer
+		// reading of a word this product does not know is the one that
+		// promises less.
+		{"a backup_type nobody knows", &ProtectionXtraBackupCopy{}, false},
+		{"no metadata at all", nil, false},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			copied := ProtectionCopy{
+				ID: "c", StartedAt: &began, FinishedAt: &ended, XtraBackup: one.xtrabackup,
+			}
+			at, approximate, ok := copyRecoveryPoint("xtrabackup", copied)
+			if !ok {
+				t.Fatal("a copy with both times placed nowhere")
+			}
+			if approximate {
+				t.Error("a copy with both times reads as approximate")
+			}
+			want := began
+			if one.wantFinish {
+				want = ended
+			}
+			if !at.Equal(want) {
+				t.Errorf("placed at %s, want %s", at.Format(time.RFC3339), want.Format(time.RFC3339))
+			}
+		})
+	}
+	// And pgBackRest is untouched by any of it.
+	at, _, ok := copyRecoveryPoint("pgbackrest", ProtectionCopy{ID: "c", StartedAt: &began, FinishedAt: &ended})
+	if !ok || !at.Equal(ended) {
+		t.Errorf("pgBackRest's copy now places at %s, want its finish %s", at.Format(time.RFC3339), ended.Format(time.RFC3339))
+	}
+}
+
+// Prepared is necessary and is not sufficient. A prepared copy still
+// compressed, encrypted or partial is one somebody has more work to do on
+// before it is data, and saying nothing about those is not saying no.
+func TestReadinessAPreparedCopyStillInAnArchiveIsNotRestorableAsItStands(t *testing.T) {
+	for _, one := range []struct {
+		name      string
+		copy      *ProtectionXtraBackupCopy
+		want      bool
+		wantKnown bool
+	}{
+		{"prepared and plain", &ProtectionXtraBackupCopy{Prepared: boolOf(true)}, true, true},
+		{"prepared and compressed", &ProtectionXtraBackupCopy{Prepared: boolOf(true), Compressed: boolOf(true)}, false, true},
+		{"prepared and encrypted", &ProtectionXtraBackupCopy{Prepared: boolOf(true), Encrypted: boolOf(true)}, false, true},
+		{"prepared and partial", &ProtectionXtraBackupCopy{Prepared: boolOf(true), Partial: boolOf(true)}, false, true},
+		{"prepared, and the metadata said nothing about the rest", &ProtectionXtraBackupCopy{Prepared: boolOf(true)}, true, true},
+		{"not prepared", &ProtectionXtraBackupCopy{Prepared: boolOf(false)}, false, true},
+		{"nobody knows", &ProtectionXtraBackupCopy{}, false, false},
+		{"nothing there", nil, false, false},
+	} {
+		t.Run(one.name, func(t *testing.T) {
+			got, known := one.copy.restorable()
+			if got != one.want || known != one.wantKnown {
+				t.Errorf("reads restorable=%v known=%v, want %v and %v", got, known, one.want, one.wantKnown)
+			}
+		})
 	}
 }

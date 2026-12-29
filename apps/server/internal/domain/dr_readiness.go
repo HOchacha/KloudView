@@ -1845,7 +1845,7 @@ func copyDatedAfter(copied ProtectionCopy, observedAt time.Time) *time.Time {
 // approximate, because the real point is earlier by however long the run took
 // and nothing in the evidence says how long that was.
 func copyRecoveryPoint(tool string, copied ProtectionCopy) (at time.Time, approximate, ok bool) {
-	if toolConsistentAtFinish(tool) {
+	if copyConsistentAtFinish(tool, copied) {
 		if copied.FinishedAt != nil {
 			return *copied.FinishedAt, false, true
 		}
@@ -1863,12 +1863,36 @@ func copyRecoveryPoint(tool string, copied ProtectionCopy) (at time.Time, approx
 	return time.Time{}, false, false
 }
 
-// toolConsistentAtFinish is a tool whose copy is consistent at the moment it
-// finished. pgBackRest is the only one this product knows to promise it; every
-// other tool, and every tool this product does not know, is read as copying
-// files while they change.
-func toolConsistentAtFinish(tool string) bool {
-	return strings.EqualFold(strings.TrimSpace(tool), "pgbackrest")
+// copyConsistentAtFinish is a copy that restores to the moment it finished,
+// rather than one whose newest certain data is from when it began.
+//
+// It is a property of the copy and not only of the tool, which is what reading
+// a second engine taught. pgBackRest promises it for every backup: the backup
+// carries the write-ahead log needed to make the cluster consistent at its
+// stop point.
+//
+// XtraBackup and mariabackup promise it only for a copy somebody has
+// prepared. The tool copies data files while they change and writes the redo
+// log alongside them, and applying that log is a separate command an operator
+// runs afterwards. Until it has been run the copy is a directory of
+// inconsistent files that will not start, and on disk it looks exactly like
+// one that would. So an unprepared copy is read as copying files while they
+// change -- which is what it did -- and a copy whose backup_type nobody has
+// taught the agent is read the same way, because the safer reading of a word
+// this product does not know is the one that promises less.
+//
+// Every other tool, and every tool this product does not know, is read as
+// copying files while they change.
+func copyConsistentAtFinish(tool string, copied ProtectionCopy) bool {
+	switch strings.ToLower(strings.TrimSpace(tool)) {
+	case "pgbackrest":
+		return true
+	case "xtrabackup":
+		prepared := copied.XtraBackup != nil && copied.XtraBackup.Prepared != nil &&
+			*copied.XtraBackup.Prepared
+		return prepared
+	}
+	return false
 }
 
 // copyBaseLabel is the full backup an incremental was taken against, which
@@ -3272,7 +3296,7 @@ func (e *readinessEval) recoveryPoint(member readinessMember, covering []readine
 // copyPointWords says which of a copy's two times the recovery point was read
 // from, so a reader checking the verdict knows which number to look at.
 func copyPointWords(tool string, copied ProtectionCopy) string {
-	if toolConsistentAtFinish(tool) {
+	if copyConsistentAtFinish(tool, copied) {
 		return "this copy's recovery point is when it finished: " + tool +
 			" carries the write-ahead log that makes the cluster consistent at that moment"
 	}
