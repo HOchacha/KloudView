@@ -56,8 +56,25 @@ var unitProperties = []string{
 const settleTimeout = 100 * time.Second
 
 // etcUnitDir is where an ordinary mask puts its symlink. A unit whose own file
-// is already in there cannot be masked the ordinary way.
+// is already at that exact path cannot be masked the ordinary way.
 const etcUnitDir = "/etc/systemd/system/"
+
+// controlUnitDir is the first entry in systemd's unit load path, above
+// /etc/systemd/system, and the second place a mask can be put. It is where
+// `systemctl set-property` keeps what it writes; nothing else on a host puts a
+// unit file there, which is what makes a symlink to /dev/null in it a hold
+// this helper can recognise as its own later.
+//
+// Verified in systemd's own documentation and source for 239, 249, 252 and
+// 255: systemd.unit(5) "Table 1: Load path when running in system mode" lists
+// it first in all four, src/basic/path-lookup.c (src/shared in 239) puts
+// persistent_control ahead of "/etc/systemd/system" in all four, and the
+// masking decision in unit_load_fragment is an fstat of the opened fragment
+// against /dev/null with no directory special-cased, in all four.
+const controlUnitDir = "/etc/systemd/system.control"
+
+// devNull is what a mask of either kind points at.
+const devNull = "/dev/null"
 
 // hostOps is the real machine. Its fields are the seams a test replaces: the
 // programs it runs, where it reads cgroups and sockets, and its clock.
@@ -67,8 +84,12 @@ type hostOps struct {
 	run         func(ctx context.Context, path string, args ...string) (string, error)
 	cgroupRoots []string
 	procNet     string
-	fences      *fenceStore
-	now         func() time.Time
+	// controlDir is systemd's highest-precedence unit directory, where a hold
+	// goes for a unit an ordinary mask cannot reach. A field so a test writes
+	// into a scratch directory and the real symlink code is what runs.
+	controlDir string
+	fences     *fenceStore
+	now        func() time.Time
 	// settle is how long a fence waits for the last process to go, and
 	// promoteFor how long a promote waits for the cluster to open. Fields
 	// rather than constants so a test can drive the giving-up branch of each
@@ -86,6 +107,7 @@ func newHostOps(fences *fenceStore, now func() time.Time) *hostOps {
 		run:         runCommand,
 		cgroupRoots: []string{"/sys/fs/cgroup", "/sys/fs/cgroup/systemd"},
 		procNet:     "/proc/net",
+		controlDir:  controlUnitDir,
 		fences:      fences,
 		now:         now,
 		settle:      settleTimeout,
@@ -252,60 +274,296 @@ func (h *hostOps) ServiceFence(ctx context.Context, service DeclaredService) (ma
 	if before["LoadState"] == "not-found" {
 		return nil, refuse("%s is not a unit on this host", service.Unit)
 	}
-	wasMasked := strings.HasPrefix(before["UnitFileState"], "masked")
-	// A mask is a symlink at /etc/systemd/system/<unit>. When the unit's own
-	// file is already that path -- one an operator wrote by hand, or one a
-	// product installed there -- systemd will not put the symlink over it, and
-	// there is no second place to put it: /etc/systemd/system outranks
-	// /run/systemd/system, so a runtime mask of such a unit has no effect at
-	// all. Both were measured on a live host, systemd 255.
-	//
-	// So this unit cannot be held down, and the fence says so before it
-	// changes anything. A service stopped with nothing holding it is worse
-	// than a refusal: a timer, a dependency or Restart= brings it back
-	// seconds later while the procedure carries on believing it is down.
-	// kloudview-actuator check reports this at install time, which is where
-	// an operator should find it rather than during a failover.
-	if !wasMasked && strings.HasPrefix(before["FragmentPath"], etcUnitDir) {
-		return nil, refuse("%s cannot be held down and was left alone: its own unit file is %s, which is the path a mask would use, and systemd will not mask over it. "+
-			"Move the unit to /usr/lib/systemd/system and keep only a drop-in in /etc/systemd/system/%s.d/, then fence it",
-			service.Unit, before["FragmentPath"], service.Unit)
+	// systemd answers about a unit under its own name whichever of its names
+	// was asked about. A hold put on an alias holds the alias: systemd keeps
+	// loading the unit as its real name and a start by that name still runs
+	// the service. Measured on a live host, systemd 255.
+	if id := strings.TrimSpace(before["Id"]); id != "" && id != service.Unit {
+		return nil, refuse("%s cannot be held down and was left alone: systemd calls this unit %s and %s is one of its other names, "+
+			"and a hold put on %s would leave %s startable. Declare %s instead and fence that",
+			service.Unit, id, service.Unit, service.Unit, id, id)
 	}
-	record := FenceRecord{
-		Unit: service.Unit, At: fenceNow(h.now),
-		WasUnitFileState: before["UnitFileState"], WasMasked: wasMasked,
-		MaskedByUs:      !wasMasked,
-		WasFragmentPath: before["FragmentPath"],
+	record, alreadyHeld := h.fences.get(service.Unit)
+	if alreadyHeld && record.hasHold(HoldUnknown) {
+		return h.fenceOnAnUnreadableRecord(ctx, service, before)
 	}
-	// The record goes down before the mask. A kill between the two leaves a
-	// record of a fence that did nothing, which an unfence handles; the other
-	// order would leave a masked unit nobody recorded.
-	if err := h.fences.put(record); err != nil {
-		return nil, fmt.Errorf("what this fence would change could not be written down, so it was not carried out: %v", err)
+	at := fenceNow(h.now)
+	if alreadyHeld {
+		// The record a fence finds is the record it keeps. What an unfence
+		// puts back is the state from before the FIRST fence, and this fence
+		// is looking at a unit its own predecessor masked.
+		record.Fences++
+		record.LastAt = at
+	} else {
+		record = FenceRecord{
+			Unit: service.Unit, At: at, LastAt: at, Fences: 1,
+			WasUnitFileState: before["UnitFileState"],
+			WasMasked:        strings.HasPrefix(before["UnitFileState"], "masked"),
+			WasFragmentPath:  before["FragmentPath"],
+		}
 	}
-	// Mask before stop, in that order: between a stop and a mask there is a
+	// Hold before stop, in that order: between a stop and a hold there is a
 	// window in which a dependency, a timer or systemd's own Restart= brings
 	// the service straight back.
-	if !wasMasked {
-		if _, err := h.run(ctx, h.systemctl, "mask", "--", service.Unit); err != nil {
-			return nil, fmt.Errorf("%s could not be masked, so it was not fenced: %v", service.Unit, err)
+	if err := h.holdDown(ctx, service.Unit, &record, before); err != nil {
+		var refusal Refusal
+		if errors.As(err, &refusal) {
+			return nil, err // nothing was written and nothing was touched
 		}
+		return map[string]string{"outcome": "not-fenced", "hold": record.HoldSummary()}, err
 	}
 	if _, err := h.run(ctx, h.systemctl, "stop", "--", service.Unit); err != nil {
 		// Reported, not returned: the proofs below are what decide, and a stop
 		// that complained about a unit that is already down is not a failure.
 		slog := fmt.Sprintf("the stop reported: %v", err)
-		facts, proofErr := h.proveFenced(ctx, service, record)
+		facts, proofErr := h.proveFenced(ctx, service, record, alreadyHeld)
 		facts["stopReported"] = clip(slog)
 		return facts, proofErr
 	}
-	return h.proveFenced(ctx, service, record)
+	return h.proveFenced(ctx, service, record, alreadyHeld)
+}
+
+// heldByAMask is systemd's own answer to "would I load a mask for this unit".
+// LoadState and not UnitFileState: a mask systemd accepted but is shadowed by
+// a file higher in the load path reads as masked in the second and as loaded
+// in the first, and the first is the one that decides whether the service can
+// still be started.
+func heldByAMask(properties map[string]string) bool {
+	return properties["LoadState"] == "masked"
+}
+
+// holdPlan is the ways this unit can be held down, in the order to try them,
+// or the refusal that says there are none. Asked before anything is written
+// and anything is touched, because a service stopped with nothing holding it
+// is worse than a refusal: a timer, a dependency or Restart= brings it back
+// seconds later while the procedure carries on believing it is down.
+func (h *hostOps) holdPlan(unit string, before map[string]string) ([]string, error) {
+	// An ordinary mask is a symlink at /etc/systemd/system/<unit>, and systemd
+	// will not put one over a file already at that exact path, nor over a
+	// symlink an operator put there. The unit's own file being somewhere else
+	// under /etc is not in the way: a template's file is at
+	// /etc/systemd/system/<template>@.service and an instance masks normally.
+	// Both measured on a live host, systemd 255.
+	inTheWay := before["FragmentPath"] == etcUnitDir+unit || strings.HasPrefix(before["UnitFileState"], "masked")
+	control, controlErr := h.controlDirUsable()
+	switch {
+	case !inTheWay && control:
+		return []string{HoldMask, HoldControlMask}, nil
+	case !inTheWay:
+		return []string{HoldMask}, nil
+	case control:
+		return []string{HoldControlMask}, nil
+	}
+	return nil, refuse("%s cannot be held down and was left alone: its own unit file is %s, which is the path an ordinary mask would use, "+
+		"and the one directory systemd reads above that one is not usable here: %v. "+
+		"Run the agent installer again with --actuator, which creates it, then fence this unit",
+		unit, orNone(before["FragmentPath"]), controlErr)
+}
+
+// controlDirUsable says whether a hold can be put in systemd's own
+// highest-precedence unit directory. The installer creates it and the
+// actuator's unit grants write to it and to nothing else under /etc.
+func (h *hostOps) controlDirUsable() (bool, error) {
+	info, err := os.Stat(h.controlDir)
+	switch {
+	case err != nil:
+		return false, fmt.Errorf("%s could not be read: %w", h.controlDir, err)
+	case !info.IsDir():
+		return false, fmt.Errorf("%s is not a directory", h.controlDir)
+	}
+	return true, nil
+}
+
+// holdPath is the file one kind of hold is.
+func (h *hostOps) holdPath(hold, unit string) string {
+	switch hold {
+	case HoldMask:
+		return etcUnitDir + unit
+	case HoldControlMask:
+		return filepath.Join(h.controlDir, unit)
+	}
+	return ""
+}
+
+// holdDown puts a hold on the unit unless a mask already holds it, records
+// every hold before it puts it on, and keeps going down the plan until systemd
+// itself reports the unit as masked. A hold systemd accepted and is not acting
+// on holds nothing, and the whole point of a fence is that a dependency, a
+// timer or a reboot cannot start the service.
+func (h *hostOps) holdDown(ctx context.Context, unit string, record *FenceRecord, before map[string]string) error {
+	if heldByAMask(before) {
+		// A mask is already in force, this actuator's own or a person's. There
+		// is nothing to put on, and the record still goes down so this fence's
+		// time and count are on disk before the stop.
+		return h.writeRecord(*record)
+	}
+	plan, err := h.holdPlan(unit, before)
+	if err != nil {
+		return err
+	}
+	var tried []string
+	for _, hold := range plan {
+		record.addHold(hold)
+		// Written, and synced, before the hold goes on. A kill between the two
+		// leaves a record of a hold that is not there, which an unfence and
+		// the next fence both handle; the other order leaves a held unit
+		// nobody recorded.
+		if err := h.writeRecord(*record); err != nil {
+			return err
+		}
+		if err := h.applyHold(ctx, hold, unit); err != nil {
+			tried = append(tried, fmt.Sprintf("the %s was refused: %v", hold, err))
+			continue
+		}
+		after, err := h.unitFacts(ctx, unit)
+		if err != nil {
+			return fmt.Errorf("%s could not be read after the %s, so nothing proves the hold is in force: %v", unit, hold, err)
+		}
+		if heldByAMask(after) {
+			return nil
+		}
+		tried = append(tried, fmt.Sprintf("the %s was accepted and systemd still reports %s as %q, so it holds nothing",
+			hold, unit, orNone(after["LoadState"])))
+	}
+	return fmt.Errorf("%s was not held down, so it was not fenced and it was not stopped: %s", unit, strings.Join(tried, "; "))
+}
+
+func (h *hostOps) writeRecord(record FenceRecord) error {
+	if err := h.fences.put(record); err != nil {
+		return fmt.Errorf("what this fence would change could not be written down, so it was not carried out: %v", err)
+	}
+	return nil
+}
+
+// applyHold puts one hold on.
+func (h *hostOps) applyHold(ctx context.Context, hold, unit string) error {
+	switch hold {
+	case HoldMask:
+		_, err := h.run(ctx, h.systemctl, "mask", "--", unit)
+		return err
+	case HoldControlMask:
+		return h.controlMask(ctx, unit)
+	}
+	return fmt.Errorf("%q is not a hold this build puts on", clip(hold))
+}
+
+// releaseHold takes one hold off. Each is written so that running it twice,
+// or running it on a hold somebody already removed, is a success: an unfence
+// has to work whatever happened in between.
+func (h *hostOps) releaseHold(ctx context.Context, hold, unit string) error {
+	switch hold {
+	case HoldMask:
+		_, err := h.run(ctx, h.systemctl, "unmask", "--", unit)
+		return err
+	case HoldControlMask:
+		return h.controlUnmask(ctx, unit)
+	}
+	return fmt.Errorf("%q is not a hold this build takes off", clip(hold))
+}
+
+// controlMask writes the symlink and then asks systemd to read it. The write
+// is through a temporary name and a rename with the directory synced, so a
+// power cut leaves either the hold or nothing, and never half a symlink.
+func (h *hostOps) controlMask(ctx context.Context, unit string) error {
+	path := filepath.Join(h.controlDir, unit)
+	switch ours, err := isDevNullLink(path); {
+	case err != nil:
+		return err
+	case !ours:
+		if err := symlinkDurably(devNull, path); err != nil {
+			return fmt.Errorf("%s could not be written: %w", path, err)
+		}
+	}
+	// systemd reads its unit directories when it is told to, so the symlink is
+	// not a hold until this returns. `systemctl mask` makes the same call for
+	// the same reason.
+	_, err := h.run(ctx, h.systemctl, "daemon-reload")
+	return err
+}
+
+// controlUnmask removes the symlink, and only the symlink this helper writes.
+// Anything else at that path is left alone and named: the directory is also
+// where `systemctl set-property` keeps what an operator asked for.
+func (h *hostOps) controlUnmask(ctx context.Context, unit string) error {
+	path := filepath.Join(h.controlDir, unit)
+	switch ours, err := isDevNullLink(path); {
+	case err != nil:
+		return err
+	case !ours:
+		if _, missing := os.Lstat(path); errors.Is(missing, fs.ErrNotExist) {
+			return nil // somebody already took it off, which is the end state wanted
+		}
+		return fmt.Errorf("%s is not the symbolic link to %s that this helper writes, so it was left alone", path, devNull)
+	}
+	if err := os.Remove(path); err != nil {
+		return fmt.Errorf("%s could not be removed: %w", path, err)
+	}
+	if err := syncDirectory(filepath.Dir(path)); err != nil {
+		return err
+	}
+	_, err := h.run(ctx, h.systemctl, "daemon-reload")
+	return err
+}
+
+// isDevNullLink says whether a path is a symbolic link to /dev/null, which is
+// what both kinds of mask are. A path that is not there is not one; a path
+// that is something else is reported as an error only when the caller cares.
+func isDevNullLink(path string) (bool, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("%s could not be read: %w", path, err)
+	case info.Mode()&fs.ModeSymlink == 0:
+		return false, nil
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return false, fmt.Errorf("%s could not be read: %w", path, err)
+	}
+	return target == devNull, nil
+}
+
+// symlinkDurably puts a symbolic link at path and makes the directory entry
+// survive a power cut.
+func symlinkDurably(target, path string) error {
+	temp := path + ".tmp"
+	_ = os.Remove(temp)
+	if err := os.Symlink(target, temp); err != nil {
+		return err
+	}
+	if err := os.Rename(temp, path); err != nil {
+		_ = os.Remove(temp)
+		return err
+	}
+	return syncDirectory(filepath.Dir(path))
+}
+
+// fenceOnAnUnreadableRecord answers a fence of a unit whose record does not
+// parse. Nothing is written over it: the record is the only account of what
+// the unit's state was before anybody fenced it, and a fresh one would lose
+// that for good. What can still be done is to read the unit and say honestly
+// whether it is held.
+func (h *hostOps) fenceOnAnUnreadableRecord(ctx context.Context, service DeclaredService, before map[string]string) (map[string]string, error) {
+	path := h.fences.path(service.Unit)
+	if !heldByAMask(before) {
+		return nil, refuse("%s was left alone: %s is the record of a fence of this unit and it does not read back, so nothing says whether a mask on this unit is this actuator's or a person's. "+
+			"Holding it now would overwrite that record. Read %s, which names every fence this host carried out, decide whose any mask is, remove %s, and fence it again",
+			service.Unit, path, filepath.Join(filepath.Dir(filepath.Dir(path)), journalName), path)
+	}
+	record, _ := h.fences.get(service.Unit)
+	facts, err := h.proveFenced(ctx, service, record, true)
+	facts["recordUnreadable"] = path
+	facts["note"] = fmt.Sprintf("this unit is held down and %s does not read back, so nothing here says whose mask it is. The hold was left exactly as it was found and no record was written. "+
+		"An unfence of this unit will report the same thing rather than guess", path)
+	return facts, err
 }
 
 // proveFenced is the four proofs, read after the stop. Each one is a fact in
 // the answer whether it holds or not, so an operator is told what is true
 // rather than only whether the word "fenced" came back.
-func (h *hostOps) proveFenced(ctx context.Context, service DeclaredService, record FenceRecord) (map[string]string, error) {
+func (h *hostOps) proveFenced(ctx context.Context, service DeclaredService, record FenceRecord, alreadyHeld bool) (map[string]string, error) {
 	// The processes are given until the unit's own stop timeout to go. Nothing
 	// else is waited for: the mask, the state and the ports are read once the
 	// processes have.
@@ -336,6 +594,11 @@ func (h *hostOps) proveFenced(ctx context.Context, service DeclaredService, reco
 	facts := unitReport(properties)
 	facts["wasUnitFileState"] = record.WasUnitFileState
 	facts["maskedByActuator"] = strconv.FormatBool(record.MaskedByUs)
+	facts["hold"] = record.HoldSummary()
+	facts["fences"] = strconv.Itoa(record.Fences)
+	if alreadyHeld {
+		facts["alreadyHeld"] = "true"
+	}
 
 	alive := []string{}
 
@@ -347,12 +610,26 @@ func (h *hostOps) proveFenced(ctx context.Context, service DeclaredService, reco
 
 	// The hold has to be one systemd is acting on, not one that was merely
 	// accepted. LoadState is systemd's own answer to that: it reads "masked"
-	// only when the unit it would load is the mask. FragmentPath is not the
-	// test -- on systemd 255 it is the symlink's own path and never /dev/null,
-	// which a live host settled.
-	masked := properties["LoadState"] == "masked"
+	// only when the unit it would load is the mask, whichever directory the
+	// mask is in. FragmentPath is not the test -- on systemd 255 it is the
+	// symlink's own path and never /dev/null, which a live host settled.
+	//
+	// Nothing here tries to start the unit. A start attempt that a hold did
+	// not stop is the harm this whole action exists to prevent, and systemd's
+	// own state answers the question without taking that chance.
+	masked := heldByAMask(properties)
 	facts["proofHeld"] = strconv.FormatBool(masked)
 	facts["fragmentPath"] = properties["FragmentPath"]
+	if last := lastHold(record); last != "" {
+		// Where this actuator's own hold is, which is what an unfence removes.
+		// It is also what the operator looks at when systemd loaded something
+		// else: both files are then named rather than one inferred.
+		facts["holdPath"] = h.holdPath(last, service.Unit)
+		if masked && properties["FragmentPath"] != facts["holdPath"] {
+			facts["holdNote"] = fmt.Sprintf("the mask systemd loaded is %s and this actuator's own hold is %s; both are in place and the unfence takes off only the second",
+				orNone(properties["FragmentPath"]), facts["holdPath"])
+		}
+	}
 	if !masked {
 		alive = append(alive, fmt.Sprintf("the hold is not in force: systemd reports this unit as %q with unit file state %q, so a dependency, a timer or a reboot can still start it",
 			orNone(properties["LoadState"]), orNone(properties["UnitFileState"])))
@@ -402,33 +679,33 @@ func (h *hostOps) ServiceUnfence(ctx context.Context, service DeclaredService) (
 		return nil, err
 	}
 	record, held := h.fences.get(service.Unit)
-	if !held {
-		properties, err := h.unitFacts(ctx, service.Unit)
-		if err != nil {
-			return map[string]string{"outcome": "not-fenced"}, fmt.Errorf("%s could not be read: %v", service.Unit, err)
-		}
-		facts := unitReport(properties)
-		facts["outcome"] = "not-fenced"
-		facts["note"] = "this actuator is not holding this unit down, so there was nothing to release"
-		return facts, nil
+	if !held || record.hasHold(HoldUnknown) {
+		return h.unfenceWithoutAUsableRecord(ctx, service, held)
 	}
-	if record.MaskedByUs {
-		if _, err := h.run(ctx, h.systemctl, "unmask", "--", service.Unit); err != nil {
-			return nil, fmt.Errorf("%s could not be unmasked, so it is still held down: %v", service.Unit, err)
+	// Every hold this actuator put on, taken off in turn. A fence that had to
+	// escalate put two on; taking off only the last would leave the first.
+	for _, hold := range record.Holds {
+		if err := h.releaseHold(ctx, hold, service.Unit); err != nil {
+			return nil, fmt.Errorf("the %s on %s could not be taken off, so it is still held down: %v", hold, service.Unit, err)
 		}
 	}
 	properties, err := h.unitFacts(ctx, service.Unit)
 	if err != nil {
-		return nil, fmt.Errorf("%s could not be read after the unmask, so nothing proves the hold is gone: %v", service.Unit, err)
+		return nil, fmt.Errorf("%s could not be read after the release, so nothing proves the hold is gone: %v", service.Unit, err)
 	}
 	facts := unitReport(properties)
 	facts["wasUnitFileState"] = record.WasUnitFileState
 	facts["maskedByActuator"] = strconv.FormatBool(record.MaskedByUs)
-	if record.MaskedByUs && strings.HasPrefix(properties["UnitFileState"], "masked") {
+	facts["hold"] = record.HoldSummary()
+	// A unit that was masked before the fence staying masked is right. One
+	// this actuator masked and that is still masked is a hold that did not
+	// come off, and the answer must not call that released.
+	if heldByAMask(properties) && !record.WasMasked {
 		facts["outcome"] = "still-held"
-		return facts, fmt.Errorf("%s is still masked after the unmask, so the hold is not gone", service.Unit)
+		return facts, fmt.Errorf("%s is still masked after the %s was taken off, so the hold is not gone; systemd loads %s for it",
+			service.Unit, record.HoldSummary(), orNone(properties["FragmentPath"]))
 	}
-	if !record.MaskedByUs {
+	if len(record.Holds) == 0 {
 		facts["note"] = fmt.Sprintf("this unit was already %s before the fence, so its state is left exactly as the person who set it left it", orNone(record.WasUnitFileState))
 	}
 	if err := h.fences.clear(service.Unit); err != nil {
@@ -436,15 +713,91 @@ func (h *hostOps) ServiceUnfence(ctx context.Context, service DeclaredService) (
 		return facts, fmt.Errorf("%s was released but the record of the fence could not be removed, so a later unfence will try again: %v", service.Unit, err)
 	}
 	facts["outcome"] = "released"
-	// What the service is doing now, read rather than assumed. A fence that
-	// never managed to stop it leaves it running, and saying it is stopped
-	// would be the one sentence an operator must not be given.
+	return h.unfenceState(facts, properties), nil
+}
+
+// unfenceState says what the service is doing now, read rather than assumed. A
+// fence that never managed to stop it leaves it running, and "the service is
+// still stopped" is the one sentence an operator must not be handed then.
+func (h *hostOps) unfenceState(facts, properties map[string]string) map[string]string {
 	if properties["ActiveState"] == "inactive" || properties["ActiveState"] == "failed" {
 		facts["note2"] = "the hold is gone and the service is still stopped; start it with service.start"
 	} else {
 		facts["note2"] = fmt.Sprintf("the hold is gone and the service is %s; nothing here stopped it", properties["ActiveState"])
 	}
-	return facts, nil
+	return facts
+}
+
+// lastHold is the hold this actuator put on most recently, which is the file
+// an unfence removes and the one an operator is pointed at.
+func lastHold(record FenceRecord) string {
+	for index := len(record.Holds) - 1; index >= 0; index-- {
+		if record.Holds[index] != HoldUnknown {
+			return record.Holds[index]
+		}
+	}
+	return ""
+}
+
+// unfenceWithoutAUsableRecord answers an unfence of a unit this actuator has
+// no readable record for: the record was never written, a restored disk is
+// missing it, somebody cleared the directory, or it does not parse.
+//
+// The one thing it must never do is say "not fenced" about a unit that is
+// held. That unit cannot be started, and an operator who is told nothing holds
+// it is the one who brings a second primary up beside it.
+//
+// There is one hold it can still own with certainty. A symlink to /dev/null at
+// /etc/systemd/system.control/<unit> is written by this helper and by nothing
+// else on a host, so finding one is proof the hold is this actuator's, record
+// or no record, and it is taken off. A mask at /etc/systemd/system/<unit> is
+// what `systemctl mask` writes, so it may be a person's; that one is left
+// exactly as it is and the answer says what a person has to decide and how.
+func (h *hostOps) unfenceWithoutAUsableRecord(ctx context.Context, service DeclaredService, recorded bool) (map[string]string, error) {
+	properties, err := h.unitFacts(ctx, service.Unit)
+	if err != nil {
+		return map[string]string{"outcome": "unknown"}, fmt.Errorf("%s could not be read, so nothing says whether it is held: %v", service.Unit, err)
+	}
+	ours, lookErr := isDevNullLink(filepath.Join(h.controlDir, service.Unit))
+	if ours {
+		if err := h.controlUnmask(ctx, service.Unit); err != nil {
+			return unitReport(properties), fmt.Errorf("the control-mask on %s could not be taken off, so it is still held down: %v", service.Unit, err)
+		}
+		properties, err = h.unitFacts(ctx, service.Unit)
+		if err != nil {
+			return nil, fmt.Errorf("%s could not be read after the release, so nothing proves the hold is gone: %v", service.Unit, err)
+		}
+	}
+	facts := unitReport(properties)
+	switch {
+	case ours:
+		facts["outcome"] = "released"
+		facts["hold"] = HoldControlMask
+		facts["note"] = fmt.Sprintf("there is no readable record of this fence, and the hold was a symlink to %s at %s, which this helper writes and nothing else does, so it was taken off",
+			devNull, filepath.Join(h.controlDir, service.Unit))
+		return h.unfenceState(facts, properties), nil
+	case !heldByAMask(properties):
+		facts["outcome"] = "not-fenced"
+		facts["note"] = "this actuator is not holding this unit down, so there was nothing to release"
+		if lookErr != nil {
+			facts["note"] += "; " + lookErr.Error()
+		}
+		return facts, nil
+	}
+	// Held, by a mask that could be a person's.
+	facts["outcome"] = "held-unknown-origin"
+	facts["holdPath"] = properties["FragmentPath"]
+	record := h.fences.path(service.Unit)
+	because := "this actuator has no record of fencing it"
+	if recorded {
+		because = fmt.Sprintf("the record of the fence at %s does not read back", record)
+	}
+	facts["note"] = fmt.Sprintf("%s is masked and cannot be started, and %s, so nothing here says whether the mask is this actuator's or a person's. It was left exactly as it was found. "+
+		"Read %s, which names every fence this host carried out and whose mask each one put on. To let it go once that is settled: `systemctl unmask %s` for a mask at %s<unit>, "+
+		"or `rm %s` for one at %s; then `systemctl daemon-reload`",
+		service.Unit, because, filepath.Join(filepath.Dir(filepath.Dir(record)), journalName),
+		service.Unit, etcUnitDir, filepath.Join(h.controlDir, service.Unit), h.controlDir)
+	return facts, fmt.Errorf("%s is held down and nothing says by whom, so it was left alone: %s", service.Unit, facts["note"])
 }
 
 // unitProcesses is every process still in a unit's control group, the group

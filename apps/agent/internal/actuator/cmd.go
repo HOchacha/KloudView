@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -107,7 +108,7 @@ func serveMain(args []string, stderr io.Writer) int {
 			"declaration", *declaration, "state", declared.State, "reason", declared.reasonOrDefault())
 	}
 	for _, record := range HeldFences(*state) {
-		slog.Warn("this host is holding a unit stopped", "unit", record.Unit, "since", record.At, "maskedByActuator", record.MaskedByUs)
+		slog.Warn("this host is holding a unit stopped", "unit", record.Unit, "since", record.At, "hold", record.HoldSummary())
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -205,23 +206,23 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	if declared.Reason != "" {
 		fmt.Fprintf(stdout, "reason: %s\n", declared.Reason)
 	}
-	// Whether each declared unit can actually be held down, asked of systemd
-	// now rather than found out during a failover. A unit whose own file is at
-	// /etc/systemd/system/<unit> cannot be masked, so it cannot be fenced, and
-	// the operator has to move it before the declaration means what it says.
+	// How each declared unit would be held down, asked of systemd now rather
+	// than found out during a failover. Which of the two holds a unit gets
+	// depends on where its own unit file is, and an operator should be able to
+	// read that off the check rather than infer it from a fence's answer.
+	host := checkHost(*state)
 	cannotHold := []string{}
-	inTheWay := false
 	for _, service := range declared.Services {
 		fmt.Fprintf(stdout, "service: %s %v", service.Unit, service.Verbs())
 		if service.Fence {
 			fmt.Fprintf(stdout, " ports=%s", orNone(joinInts(service.FencePorts())))
-			if path, reason := fenceObstacle(service.Unit); reason != "" {
+			how, reason := fenceReadiness(host, service.Unit)
+			switch {
+			case reason != "":
 				fmt.Fprintf(stdout, " CANNOT BE HELD (%s)", reason)
-				line := service.Unit + ": " + reason
-				if path != "" {
-					line, inTheWay = fmt.Sprintf("%s: its own unit file %s is where the mask would go", service.Unit, path), true
-				}
-				cannotHold = append(cannotHold, line)
+				cannotHold = append(cannotHold, service.Unit+": "+reason)
+			case how != "":
+				fmt.Fprintf(stdout, " hold=%s", how)
 			}
 		}
 		fmt.Fprintln(stdout)
@@ -234,7 +235,7 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	}
 	held := HeldFences(*state)
 	for _, record := range held {
-		fmt.Fprintf(stdout, "held: %s since %s (masked by the actuator: %t)\n", record.Unit, record.At, record.MaskedByUs)
+		fmt.Fprintf(stdout, "held: %s since %s, hold=%s\n", record.Unit, record.At, record.HoldSummary())
 	}
 	if len(declared.Services) == 0 && len(declared.Postgres) == 0 && len(declared.VIPs) == 0 {
 		fmt.Fprintln(stdout, "this host allows nothing; every action will be refused")
@@ -243,11 +244,6 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "\nThese units are declared for fencing and cannot be held down:\n")
 		for _, line := range cannotHold {
 			fmt.Fprintf(stdout, "  %s\n", line)
-		}
-		if inTheWay {
-			fmt.Fprintf(stdout, "A hold is a mask, which is a symlink at %s<unit>, and systemd will not put\n"+
-				"one over the unit's own file. Move such a unit to /usr/lib/systemd/system and keep\n"+
-				"only a drop-in in %s<unit>.d/, then run this again.\n", etcUnitDir, etcUnitDir)
 		}
 		fmt.Fprintln(stdout, "Until then a fence of these units is refused and the host is left as it was.")
 	}
@@ -259,13 +255,18 @@ func checkMain(args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-// fenceObstacle is what stands between a unit and a hold, asked of systemd. It
-// answers the unit's own file and a reason when there is one, and two empty
-// strings when the unit can be held or when systemd cannot be reached at all:
-// a check that could not ask is not a check that found a problem.
-func fenceObstacle(unit string) (string, string) {
-	// No fence record is read or written here: this only reads a unit.
-	host := newHostOps(&fenceStore{}, time.Now)
+// checkHost is the seam a test replaces. The check reads each declared unit
+// from the real systemd, and a test needs one whose answers it writes.
+var checkHost = func(state string) *hostOps {
+	// No fence record is read or written through this one: it only reads units.
+	return newHostOps(&fenceStore{dir: stateFenceDir(state)}, time.Now)
+}
+
+// fenceReadiness is how a unit would be held down and what, if anything,
+// stands in the way, asked of systemd. Both answers are empty when systemd
+// cannot be reached at all: a check that could not ask is not a check that
+// found a problem.
+func fenceReadiness(host *hostOps, unit string) (how string, reason string) {
 	if host.systemctlReady() != nil {
 		return "", ""
 	}
@@ -276,13 +277,24 @@ func fenceObstacle(unit string) (string, string) {
 	if properties["LoadState"] == "not-found" {
 		return "", "systemd does not know this unit"
 	}
-	if strings.HasPrefix(properties["UnitFileState"], "masked") {
-		return properties["FragmentPath"], ""
+	if id := strings.TrimSpace(properties["Id"]); id != "" && id != unit {
+		return "", fmt.Sprintf("systemd calls this unit %s, and a hold put on %s would leave %s startable; declare %s instead", id, unit, id, id)
 	}
-	if strings.HasPrefix(properties["FragmentPath"], etcUnitDir) {
-		return properties["FragmentPath"], "its own unit file is where the mask would go"
+	if heldByAMask(properties) {
+		return "none needed: it is already masked, and a fence will leave that mask exactly as it is", ""
 	}
-	return "", ""
+	plan, err := host.holdPlan(unit, properties)
+	if err != nil {
+		return "", err.Error()
+	}
+	switch {
+	case len(plan) == 1 && plan[0] == HoldControlMask:
+		return fmt.Sprintf("%s, a symlink to %s at %s, because its own unit file %s is where an ordinary mask would go",
+			HoldControlMask, devNull, filepath.Join(host.controlDir, unit), properties["FragmentPath"]), ""
+	case len(plan) > 1:
+		return fmt.Sprintf("%s, and %s if systemd does not act on it", plan[0], plan[1]), ""
+	}
+	return plan[0], ""
 }
 
 // releaseMain lets go of every unit this actuator is holding down. The
@@ -301,22 +313,28 @@ func releaseMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fences := &fenceStore{dir: stateFenceDir(*state)}
+	return releaseAll(newHostOps(fences, time.Now), fences, stdout, stderr)
+}
+
+// releaseAll lets go of every hold in the record, whichever kind each one is.
+// A hold whose origin the record cannot settle is left in place and named: the
+// one thing this must never do is take away a mask a person set.
+func releaseAll(host *hostOps, fences *fenceStore, stdout, stderr io.Writer) int {
 	held := fences.held()
 	if len(held) == 0 {
 		fmt.Fprintln(stdout, "no unit is being held stopped by this actuator")
 		return 0
 	}
-	host := newHostOps(fences, time.Now)
 	status := 0
 	for _, record := range held {
 		facts, err := host.ServiceUnfence(context.Background(), DeclaredService{Unit: record.Unit, Fence: true})
 		if err != nil {
-			fmt.Fprintf(stderr, "WARNING: %s is still held down: %v\n", record.Unit, err)
+			fmt.Fprintf(stderr, "WARNING: %s is still held down (hold: %s): %v\n", record.Unit, record.HoldSummary(), err)
 			status = 1
 			continue
 		}
-		fmt.Fprintf(stdout, "%s: the hold is gone and the service is still stopped (%s). Start it with: systemctl start %s\n",
-			record.Unit, facts["outcome"], record.Unit)
+		fmt.Fprintf(stdout, "%s: the %s is gone and the service is still stopped (%s). Start it with: systemctl start %s\n",
+			record.Unit, record.HoldSummary(), facts["outcome"], record.Unit)
 	}
 	return status
 }
