@@ -72,7 +72,7 @@ type configuration struct {
 }
 
 func (f configuration) client() *Client {
-	return New("http://localhost", "token", "0.0.0", f.terminal, f.logs).WithRunbookLedger(f.runbook)
+	return New("http://localhost", "token", "0.0.0", f.terminal, f.logs, Trust{}).WithRunbookLedger(f.runbook)
 }
 
 // everyConfiguration is every combination of those flags, so a capability no
@@ -160,7 +160,7 @@ func TestTheAgentReportsAnOutcomeWithExactlyTheContractsFields(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := New(server.URL, "test-token", "0.1.0", false, false)
+	client := New(server.URL, "test-token", "0.1.0", false, false, Trust{})
 	if err := client.CompleteOperation("agent-01", "operation-1", "succeeded", "it is active", "", true, false); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestTheAgentTagsItsReportsWithTheContractsHeader(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
-	client := New(server.URL, "test-token", "0.1.0", false, false)
+	client := New(server.URL, "test-token", "0.1.0", false, false, Trust{})
 
 	if err := client.Inventory("agent-01", inventory.Host{Hostname: "node-01"}, "2026-12-20T09:00:00Z"); err != nil {
 		t.Fatal(err)

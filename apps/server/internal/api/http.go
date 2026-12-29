@@ -186,12 +186,23 @@ func requestScheme(r *http.Request, readForwarded bool) string {
 	return "http"
 }
 
-func securityHeaders(next http.Handler) http.Handler {
+// hstsMaxAge is a year, the value a browser is expected to be told. It only
+// ever applies to a console served over https: sent over plain http it would
+// be ignored by the browser and, where it was not, would lock operators out of
+// a console that has no https to go to.
+const hstsMaxAge = "max-age=31536000"
+
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; connect-src 'self' http: ws: wss:; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
+		// The same scheme the origin check and the session cookie read, so a
+		// TLS proxy in front is accounted for in one place.
+		if requestScheme(r, s.forwardedProtoTrusted(r)) == "https" {
+			w.Header().Set("Strict-Transport-Security", hstsMaxAge)
+		}
 		next.ServeHTTP(w, r)
 	})
 }

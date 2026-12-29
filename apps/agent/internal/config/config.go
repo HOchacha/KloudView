@@ -27,6 +27,15 @@ type Config struct {
 	// remembers, so a redelivered step is answered instead of run again; 0
 	// keeps none, which also stops the agent advertising "runbook" at all.
 	RunbookLedgerMax int
+	// ServerCAPath is the PEM of the CA that signed the server's certificate.
+	// Set, it is the only root the agent will accept, so a public CA cannot
+	// vouch for something standing in for the server. Empty uses the system
+	// roots.
+	ServerCAPath string
+	// AllowInsecureHTTP lets the agent start against an http:// server. It is
+	// off, because on that connection anyone on the path can read the agent's
+	// credential and hand it commands or a binary.
+	AllowInsecureHTTP bool
 }
 
 func Load() Config {
@@ -53,7 +62,7 @@ func Load() Config {
 	if err != nil || ledgerMax < 0 {
 		ledgerMax = 2000
 	}
-	return Config{SpoolMaxBytes: spoolMB << 20, RunbookLedgerMax: ledgerMax, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false")}
+	return Config{SpoolMaxBytes: spoolMB << 20, RunbookLedgerMax: ledgerMax, ServerURL: getenv("KLOUDVIEW_SERVER_URL", "http://127.0.0.1:8080"), EnrollmentToken: os.Getenv("KLOUDVIEW_ENROLLMENT_TOKEN"), StatePath: getenv("KLOUDVIEW_STATE_PATH", "/var/lib/kloudview/agent.json"), Interval: interval, AllowedServices: services, TerminalEnabled: strings.EqualFold(os.Getenv("KLOUDVIEW_TERMINAL_ENABLED"), "true"), TerminalUser: os.Getenv("KLOUDVIEW_TERMINAL_USER"), AutoUpdate: strings.EqualFold(os.Getenv("KLOUDVIEW_AUTO_UPDATE"), "true"), LogStreamEnabled: !strings.EqualFold(os.Getenv("KLOUDVIEW_LOG_STREAM"), "false"), ServerCAPath: strings.TrimSpace(os.Getenv("KLOUDVIEW_SERVER_CA")), AllowInsecureHTTP: strings.EqualFold(os.Getenv("KLOUDVIEW_ALLOW_INSECURE_HTTP"), "true")}
 }
 
 func getenv(key, fallback string) string {

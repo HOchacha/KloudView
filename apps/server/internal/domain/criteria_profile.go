@@ -163,7 +163,7 @@ const (
 	noMinutes   int = 0
 )
 
-func at(value int) *int { return &value }
+func minutesOf(value int) *int { return &value }
 
 // CriteriaProfiles is every version of every built-in profile, newest version
 // last. Validation, the API, the console form and docs/api.md all read this
@@ -189,7 +189,7 @@ var CriteriaProfiles = []CriteriaProfile{
 				Name: "core", Label: "Core business function", ForCoreBusiness: true,
 				// 제23조제9항: 핵심업무의 복구목표시간은 3시간 이내로 하되.
 				RTO: CriteriaTarget{
-					Minutes: at(threeHours), MaxMinutes: at(threeHours), Text: "3시간 이내",
+					Minutes: minutesOf(threeHours), MaxMinutes: minutesOf(threeHours), Text: "3시간 이내",
 					Source: CriteriaSource{Document: documentFinance, Article: "제23조제9항"},
 				},
 				// The regulation sets no recovery point anywhere, so this
@@ -201,7 +201,7 @@ var CriteriaProfiles = []CriteriaProfile{
 				Name: "insurance-core", Label: "Core business function of an insurance company", ForCoreBusiness: true,
 				// 제23조제9항: 「보험업법」에 의한 보험회사의 핵심업무의 경우에는 24시간 이내로 한다.
 				RTO: CriteriaTarget{
-					Minutes: at(oneDay), MaxMinutes: at(oneDay), Text: "24시간 이내",
+					Minutes: minutesOf(oneDay), MaxMinutes: minutesOf(oneDay), Text: "24시간 이내",
 					Source: CriteriaSource{Document: documentFinance, Article: "제23조제9항"},
 				},
 				RPO: CriteriaTarget{Text: "정한 바 없음", Source: CriteriaSource{Document: documentFinance}},
@@ -263,18 +263,18 @@ var CriteriaProfiles = []CriteriaProfile{
 				// as an obligation the annex does not make.
 				Name: "a1", Label: "A1", Approach: "Active-Active (재해복구 목표를 충족하면 Active-Standby 가능)",
 				RTO: CriteriaTarget{
-					Minutes: at(oneHour), MaxMinutes: at(oneHour), Text: "실시간~1시간 內",
+					Minutes: minutesOf(oneHour), MaxMinutes: minutesOf(oneHour), Text: "실시간~1시간 內",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
 				RPO: CriteriaTarget{
-					Minutes: at(noMinutes), MaxMinutes: at(noMinutes), Text: "0(실시간)",
+					Minutes: minutesOf(noMinutes), MaxMinutes: minutesOf(noMinutes), Text: "0(실시간)",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
 			},
 			{
 				Name: "a2", Label: "A2", Approach: "Active-Standby",
 				RTO: CriteriaTarget{
-					Minutes: at(threeHours), MinMinutes: at(threeHours), MaxMinutes: at(twelveHours), Text: "3~12시간 內",
+					Minutes: minutesOf(threeHours), MinMinutes: minutesOf(threeHours), MaxMinutes: minutesOf(twelveHours), Text: "3~12시간 內",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
 				// 수 분: the annex names minutes without saying how many.
@@ -283,7 +283,7 @@ var CriteriaProfiles = []CriteriaProfile{
 			{
 				Name: "a3", Label: "A3", Approach: "스토리지 DR",
 				RTO: CriteriaTarget{
-					Minutes: at(oneDay), MinMinutes: at(oneDay), MaxMinutes: at(fiveDays), Text: "1~5일 內",
+					Minutes: minutesOf(oneDay), MinMinutes: minutesOf(oneDay), MaxMinutes: minutesOf(fiveDays), Text: "1~5일 內",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
 				RPO: CriteriaTarget{Text: "수 분", Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"}},
@@ -291,11 +291,11 @@ var CriteriaProfiles = []CriteriaProfile{
 			{
 				Name: "a4", Label: "A4", Approach: "원격지 소산",
 				RTO: CriteriaTarget{
-					Minutes: at(threeWeeks), MaxMinutes: at(threeWeeks), Text: "3주 內",
+					Minutes: minutesOf(threeWeeks), MaxMinutes: minutesOf(threeWeeks), Text: "3주 內",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
 				RPO: CriteriaTarget{
-					Minutes: at(oneDay), MinMinutes: at(oneDay), MaxMinutes: at(sevenDays), Text: "1~7일",
+					Minutes: minutesOf(oneDay), MinMinutes: minutesOf(oneDay), MaxMinutes: minutesOf(sevenDays), Text: "1~7일",
 					Source: CriteriaSource{Document: documentGeneral, Article: "별표 10"},
 				},
 			},

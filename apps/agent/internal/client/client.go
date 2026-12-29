@@ -25,7 +25,12 @@ type Client struct {
 	baseURL, enrollmentToken, credential, version string
 	terminalEnabled, logStreamEnabled             bool
 	runbookLedger                                 bool
-	http                                          *http.Client
+	// http carries the API calls, which are short enough for one deadline.
+	// stream carries the release download, which a heartbeat's ten seconds
+	// would cut off mid-binary, and the terminal websocket beside it. Both
+	// clients are built on one transport, so who the server is gets decided
+	// once rather than per path.
+	http, stream *http.Client
 }
 
 const protocolVersion = "1"
@@ -88,8 +93,19 @@ type enrollmentResponse struct {
 	Credential string `json:"credential"`
 }
 
-func New(baseURL, token, version string, terminalEnabled, logStreamEnabled bool) *Client {
-	return &Client{baseURL: strings.TrimRight(baseURL, "/"), enrollmentToken: token, version: version, terminalEnabled: terminalEnabled, logStreamEnabled: logStreamEnabled, http: &http.Client{Timeout: 10 * time.Second}}
+// New builds the agent's one connection to the server. trust decides what
+// verifies that server; its zero value is the system roots.
+func New(baseURL, token, version string, terminalEnabled, logStreamEnabled bool, trust Trust) *Client {
+	transport := trust.transport()
+	return &Client{
+		baseURL:          strings.TrimRight(baseURL, "/"),
+		enrollmentToken:  token,
+		version:          version,
+		terminalEnabled:  terminalEnabled,
+		logStreamEnabled: logStreamEnabled,
+		http:             &http.Client{Timeout: 10 * time.Second, Transport: transport, CheckRedirect: followRedirect},
+		stream:           &http.Client{Transport: transport, CheckRedirect: followRedirect},
+	}
 }
 
 // WithRunbookLedger says the agent has a ledger of the procedure steps it has
@@ -169,14 +185,17 @@ func (c *Client) Heartbeat(agentID, nodeID string, host inventory.Host) (Heartbe
 	return response, err
 }
 
-// DownloadRelease fetches a build; the caller verifies its checksum.
+// DownloadRelease fetches a build; the caller verifies its checksum. It goes
+// through the agent's own client, not http.DefaultClient: a pinned CA that did
+// not cover the one transfer that writes an executable to disk would be worth
+// little.
 func (c *Client) DownloadRelease(release selfupdate.Release) (io.ReadCloser, error) {
 	request, err := http.NewRequest(http.MethodGet, c.baseURL+release.URL, nil)
 	if err != nil {
 		return nil, err
 	}
 	request.Header.Set("Authorization", "Bearer "+c.credential)
-	response, err := http.DefaultClient.Do(request)
+	response, err := c.stream.Do(request)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +395,7 @@ func (c *Client) TerminalStream(ctx context.Context, agentID string, serve func(
 	streamURL = strings.Replace(streamURL, "https://", "wss://", 1)
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+c.credential)
-	conn, response, err := websocket.Dial(ctx, streamURL+"/api/v1/agents/"+agentID+"/terminal/stream", &websocket.DialOptions{HTTPHeader: header})
+	conn, response, err := websocket.Dial(ctx, streamURL+"/api/v1/agents/"+agentID+"/terminal/stream", &websocket.DialOptions{HTTPHeader: header, HTTPClient: c.stream})
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
 	}

@@ -467,5 +467,47 @@
     "diskWriteBytes",
     "processes",
     "vcpus"
-  ]
+  ],
+  "_releaseSignatureComment": [
+    "The bytes an offline release key signs, as a worked example. An agent does",
+    "not trust the sha256 and size a heartbeat sends it: it rebuilds this exact",
+    "byte string from them, takes os and arch from its own build, and verifies",
+    "the signature over the result. So a server that edits any signed field is",
+    "caught, and the digest it then checks the download against is one the key",
+    "holder attested to.",
+    "",
+    "Fields, each line ending in \\n, in this order and no other:",
+    "  kloudview-agent-release-v1",
+    "  version=vX.Y.Z   no leading zeros, no pre-release or build suffix",
+    "  os=<goos>        lowercase letters and digits",
+    "  arch=<goarch>    lowercase letters and digits",
+    "  sha256=<64 lowercase hex>",
+    "  size=<decimal, greater than zero, no leading zeros>",
+    "",
+    "The signature is ed25519.Sign over those bytes, 64 bytes, carried in",
+    "standard base64. apps/agent/internal/selfupdate and tools/release-sign are",
+    "separate programs that cannot import each other; both read this vector, so",
+    "neither can change the format alone.",
+    "",
+    "THE KEY BELOW IS A TEST KEY. Its seed is published here, so anyone can",
+    "sign anything with it. No shipped agent may trust it:",
+    "apps/agent/internal/selfupdate.TestTheTestVectorKeyIsNotTrusted fails if",
+    "it ever appears in the embedded key list. The seed is the 32 ASCII bytes",
+    "kloudview-release-signing-TEST-1, and 'binary' is a body whose sha256 and",
+    "length are the ones signed, so a verifier can be driven end to end without",
+    "a real build."
+  ],
+  "releaseSignature": {
+    "prefix": "kloudview-agent-release-v1",
+    "seed": "a2xvdWR2aWV3LXJlbGVhc2Utc2lnbmluZy1URVNULTE=",
+    "publicKey": "WE/9wKn/DqraVZf8NGF8yYC9PuCv924eEpW6FPsa18E=",
+    "version": "v1.2.3",
+    "os": "linux",
+    "arch": "amd64",
+    "sha256": "99d76f9707110c912c3e283755c254d7548dfc988a46b1a0159cdeea72d2eff6",
+    "size": 35,
+    "binary": "kloudview-agent-release-test-binary",
+    "payload": "kloudview-agent-release-v1\nversion=v1.2.3\nos=linux\narch=amd64\nsha256=99d76f9707110c912c3e283755c254d7548dfc988a46b1a0159cdeea72d2eff6\nsize=35\n",
+    "signature": "j3aLQY0yFZbw4ITX/8u4aq+NwQG8Rqg71zt+ZCAp/9GnI+4LjIAAg3c3Bz17XMjaleg04gxAU4dxoswGEeXjCg=="
+  }
 }

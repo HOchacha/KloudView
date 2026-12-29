@@ -1,7 +1,14 @@
-.PHONY: env build agent-binaries verify-agent-binaries openapi openapi-check test test-race test-web test-e2e run-server
+.PHONY: env build agent-binaries verify-agent-binaries openapi openapi-check test test-race test-tools test-web test-e2e run-server
 
 VERSION ?= dev
 AGENT_ARCHES ?= amd64 arm64
+# The agent build image, pinned by digest. A customer verifying a signed
+# release offline may rebuild the binary from the tag and compare its sha256
+# with the signed one; a floating tag moves to a new Go patch release and the
+# hashes stop matching for a reason nobody can see. This digest is the
+# multi-arch index of golang:1.24-alpine, so it resolves on any runner.
+# To move it: docker buildx imagetools inspect golang:1.24-alpine
+AGENT_BUILD_IMAGE ?= golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191
 # Where agent builds are published. A test run points this somewhere of its own:
 # writing into a directory a server is serving replaces the build it published
 # under a version stamp that no longer describes it.
@@ -20,7 +27,7 @@ agent-binaries:
 	@# another, and an agent that updates and still does not match the target
 	@# updates again, every beat.
 	printf '%s\n' '$(VERSION)' > $(AGENT_DIST)/VERSION
-	docker run --rm --user $$(id -u):$$(id -g) -e GOCACHE=/tmp/go-cache -v $(CURDIR):/src -w /src/apps/agent golang:1.24-alpine sh -ec 'for arch in $(AGENT_ARCHES); do CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -buildvcs=false -trimpath -tags netgo,osusergo -ldflags "-s -w -buildid= -X main.version=$(VERSION)" -o /src/$(AGENT_DIST)/kloudview-agent-linux-$$arch ./cmd/kloudview-agent; done'
+	docker run --rm --user $$(id -u):$$(id -g) -e GOCACHE=/tmp/go-cache -v $(CURDIR):/src -w /src/apps/agent $(AGENT_BUILD_IMAGE) sh -ec 'for arch in $(AGENT_ARCHES); do CGO_ENABLED=0 GOOS=linux GOARCH=$$arch go build -buildvcs=false -trimpath -tags netgo,osusergo -ldflags "-s -w -buildid= -X main.version=$(VERSION)" -o /src/$(AGENT_DIST)/kloudview-agent-linux-$$arch ./cmd/kloudview-agent; done'
 
 verify-agent-binaries: agent-binaries
 	@for arch in $(AGENT_ARCHES); do file $(AGENT_DIST)/kloudview-agent-linux-$$arch | grep -q 'statically linked' || { echo "$(AGENT_DIST)/kloudview-agent-linux-$$arch is not static"; exit 1; }; done
@@ -29,6 +36,14 @@ verify-agent-binaries: agent-binaries
 	@# it disagrees with KLOUDVIEW_AGENT_TARGET_VERSION, because an agent that
 	@# updates and still does not match the target updates again, every beat.
 	printf '%s\n' '$(VERSION)' > $(AGENT_DIST)/VERSION
+
+# The repository tools, which are standard library only and sit outside both
+# modules. release-sign holds the private half of the release-signing scheme,
+# so its round trip and its agreement with docs/contracts/agent-server.json are
+# the only things standing between a signed release and one no agent accepts.
+test-tools:
+	GO111MODULE=off go test ./tools/release-sign/
+	GO111MODULE=off go vet ./tools/release-sign/
 
 openapi:
 	docker run --rm --user $$(id -u):$$(id -g) -e GOCACHE=/tmp/go-cache -v $(CURDIR):/src -w /src golang:1.24-alpine sh -ec 'GO111MODULE=off go run ./tools/openapi/main.go -output docs/openapi.json'
@@ -83,6 +98,7 @@ test-e2e: agent-binaries
 		docker run -d --name $(E2E_PROJECT)-agent-$$name --hostname e2e-node-$$name \
 			-v $(CURDIR)/dist-e2e/kloudview-agent-linux-amd64:/agent:ro \
 			-e KLOUDVIEW_SERVER_URL=http://172.17.0.1:$(E2E_PORT) \
+			-e KLOUDVIEW_ALLOW_INSECURE_HTTP=true \
 			-e KLOUDVIEW_ENROLLMENT_TOKEN=e2e-enrollment-token \
 			-e KLOUDVIEW_STATE_PATH=/tmp/agent.json -e KLOUDVIEW_INTERVAL=5s \
 			-e KLOUDVIEW_TERMINAL_ENABLED=true \

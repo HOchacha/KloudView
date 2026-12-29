@@ -37,7 +37,7 @@ func (s *Server) agentInstallScript(w http.ResponseWriter, r *http.Request) {
 }
 
 func installScript(origin, digests string) string {
-	return fmt.Sprintf(installScriptTemplate, shellQuote(origin), installOptionsScript+persistJournalScript+remoteControlScript, digests)
+	return fmt.Sprintf(installScriptTemplate, shellQuote(origin), installOptionsScript+persistJournalScript+remoteControlScript+serverCAScript, digests)
 }
 
 // shellQuote single-quotes value for sh. The origin is validated before it
@@ -163,12 +163,23 @@ const installScriptTemplate = `#!/bin/sh
 #   --auto-update     let the server replace the agent binary
 #
 # --no-terminal and --no-auto-update are still accepted and keep them off.
+#
+# The CA that signed the server's certificate. Installed, it becomes the only
+# authority this agent accepts for the server, so no public CA can vouch for
+# anything standing in its place:
+#
+#   --ca-file <path>  a PEM already on this host
+#   --ca-url <url>    fetch the PEM from here. That fetch is the one that would
+#                     need the CA it is fetching, so it is not verified by TLS
+#                     and --ca-sha256 is required with it
+#   --ca-sha256 <hex> the PEM's sha256, checked before the file is installed or
+#                     used. A mismatch installs nothing and stops.
 set -eu
 server_url=%s
 %s
 parse_options "$@"
 [ -n "$token" ] || token="${KLOUDVIEW_ENROLLMENT_TOKEN:-}"
-[ -n "$token" ] || { echo "usage: sh -s -- <enrollment-token> [--no-logs] [--no-containers] [--no-vms] [--no-persistent-journal] [--terminal] [--auto-update]" >&2; exit 2; }
+[ -n "$token" ] || { echo "usage: sh -s -- <enrollment-token> [--no-logs] [--no-containers] [--no-vms] [--no-persistent-journal] [--terminal] [--auto-update] [--ca-file <path>|--ca-url <url>] [--ca-sha256 <hex>]" >&2; exit 2; }
 [ "$(id -u)" = "0" ] || { echo "run as root" >&2; exit 2; }
 arch=$(uname -m)
 case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
@@ -187,9 +198,16 @@ if ! id -u kloudview >/dev/null 2>&1; then
 fi
 install -d -o kloudview -g kloudview -m 0755 /var/lib/kloudview/bin
 
+# Before the download, because the download is what it verifies.
+install_server_ca ""
+
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL -o "$tmp" "$server_url/api/v1/agent-releases/$arch"
+if [ -n "$server_ca" ]; then
+  curl -fsSL --cacert "$server_ca" -o "$tmp" "$server_url/api/v1/agent-releases/$arch"
+else
+  curl -fsSL -o "$tmp" "$server_url/api/v1/agent-releases/$arch"
+fi
 got=$(sha256sum "$tmp" | cut -d' ' -f1)
 [ "$got" = "$want" ] || { echo "checksum mismatch: $got != $want" >&2; exit 1; }
 # Rename rather than overwrite: replacing a running executable in place fails
@@ -248,13 +266,18 @@ chmod 0755 /var/lib/kloudview/bin/grant-collection-groups
 
 install -d -m 0755 /etc/kloudview
 remote_control "" "$server_url"
+insecure_http_optin "$server_url"
 cat > /etc/kloudview/agent.env <<ENV
 KLOUDVIEW_SERVER_URL=$server_url
 KLOUDVIEW_ENROLLMENT_TOKEN=$token
 KLOUDVIEW_AUTO_UPDATE=$([ "$want_auto_update" = 1 ] && echo true || echo false)
 KLOUDVIEW_LOG_STREAM=$([ "$want_logs" = 1 ] && echo true || echo false)
 KLOUDVIEW_TERMINAL_ENABLED=$([ "$want_terminal" = 1 ] && echo true || echo false)
+KLOUDVIEW_ALLOW_INSECURE_HTTP=$allow_insecure_http
 ENV
+# Only when there is one: an empty value would read as a CA path of "" and
+# stop the agent, which is the opposite of what this install wants.
+[ -z "$server_ca" ] || echo "KLOUDVIEW_SERVER_CA=$server_ca" >> /etc/kloudview/agent.env
 chown root:kloudview /etc/kloudview/agent.env
 chmod 0640 /etc/kloudview/agent.env
 
@@ -313,6 +336,7 @@ echo "kloudview-agent $(/var/lib/kloudview/bin/kloudview-agent --version) instal
 echo "groups granted: ${extra:-none}"
 echo "terminal: $([ "$want_terminal" = 1 ] && echo on || echo off)"
 echo "auto-update: $([ "$want_auto_update" = 1 ] && echo on || echo off)"
+echo "server CA: ${server_ca:-none pinned; the system roots verify the server}"
 [ -z "$remote_notes" ] || printf '%%s' "$remote_notes" >&2
 if [ -n "$missing" ]; then
   echo "WARNING: no such group on this host:$missing" >&2
@@ -339,7 +363,22 @@ parse_options() {
   want_terminal=0
   want_auto_update=0
   want_persistent_journal=1
+  want_ca_file=""
+  want_ca_url=""
+  want_ca_sha256=""
+  # The CA options take a value, as --ca-file=<path> or --ca-file <path>.
+  # awaiting holds which option a separated value belongs to.
+  awaiting=""
   for arg in "$@"; do
+    if [ -n "$awaiting" ]; then
+      case "$awaiting" in
+        ca-file) want_ca_file=$arg ;;
+        ca-url) want_ca_url=$arg ;;
+        ca-sha256) want_ca_sha256=$arg ;;
+      esac
+      awaiting=""
+      continue
+    fi
     case "$arg" in
       --no-logs) want_logs=0 ;;
       --no-containers) want_containers=0 ;;
@@ -349,10 +388,20 @@ parse_options() {
       --auto-update) want_auto_update=1 ;;
       --no-auto-update) want_auto_update=0 ;;
       --no-persistent-journal) want_persistent_journal=0 ;;
+      --ca-file=*) want_ca_file=${arg#*=} ;;
+      --ca-url=*) want_ca_url=${arg#*=} ;;
+      --ca-sha256=*) want_ca_sha256=${arg#*=} ;;
+      --ca-file) awaiting=ca-file ;;
+      --ca-url) awaiting=ca-url ;;
+      --ca-sha256) awaiting=ca-sha256 ;;
       -*) echo "unknown option: $arg" >&2; exit 2 ;;
       *) token="$arg" ;;
     esac
   done
+  [ -z "$awaiting" ] || { echo "--$awaiting needs a value" >&2; exit 2; }
+  # A fingerprint is pasted by hand, so it is taken however it was copied:
+  # openssl prints it upper case and colon separated.
+  want_ca_sha256=$(printf '%s' "$want_ca_sha256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
 }
 `
 
@@ -434,6 +483,71 @@ remote_control() {
   fi
   remote_turned_off "$1" TERMINAL_ENABLED terminal "$want_terminal"
   remote_turned_off "$1" AUTO_UPDATE auto-update "$want_auto_update"
+  return 0
+}
+`
+
+// serverCAScript installs the CA that signs the server's certificate, and
+// settles whether this host's agent is allowed to talk plain http at all. Both
+// are functions of the root they work under, like the rest, so a test can run
+// them against a scratch directory.
+const serverCAScript = `
+# install_server_ca root: settles server_ca, the path the agent verifies the
+# server with, and leaves it empty when no CA was given. Nothing is installed
+# and nothing is downloaded with it until the fingerprint the operator pasted
+# matches, so a PEM that arrived over a channel nobody trusts still cannot
+# become a root on this host.
+install_server_ca() { # root
+  server_ca=""
+  if [ -z "$want_ca_file" ] && [ -z "$want_ca_url" ]; then
+    [ -z "$want_ca_sha256" ] || { echo "--ca-sha256 needs --ca-file or --ca-url" >&2; exit 2; }
+    return 0
+  fi
+  [ -z "$want_ca_file" ] || [ -z "$want_ca_url" ] || { echo "--ca-file and --ca-url are alternatives" >&2; exit 2; }
+  ca_tmp=$(mktemp)
+  if [ -n "$want_ca_url" ]; then
+    [ -n "$want_ca_sha256" ] || { rm -f "$ca_tmp"; echo "--ca-url needs --ca-sha256: without it the download trusts whatever answered" >&2; exit 2; }
+    # Deliberately unverified. This is the fetch that would need the CA it is
+    # fetching; the fingerprint below is what makes it safe.
+    curl -fsSL --insecure -o "$ca_tmp" "$want_ca_url" ||
+      { rm -f "$ca_tmp"; echo "cannot fetch the CA from $want_ca_url" >&2; exit 1; }
+  else
+    cat "$want_ca_file" > "$ca_tmp" ||
+      { rm -f "$ca_tmp"; echo "cannot read the CA at $want_ca_file" >&2; exit 1; }
+  fi
+  if [ -n "$want_ca_sha256" ]; then
+    got=$(sha256sum "$ca_tmp" | cut -d' ' -f1)
+    if [ "$got" != "$want_ca_sha256" ]; then
+      rm -f "$ca_tmp"
+      echo "CA fingerprint mismatch: $got != $want_ca_sha256. Nothing was installed and no download used it." >&2
+      exit 1
+    fi
+  else
+    echo "WARNING: no --ca-sha256, so this CA is trusted for being where it was put rather than for being checked" >&2
+  fi
+  grep -q 'BEGIN CERTIFICATE' "$ca_tmp" ||
+    { rm -f "$ca_tmp"; echo "the CA holds no PEM certificate" >&2; exit 1; }
+  install -d -m 0755 "$1/etc/kloudview"
+  # The installer runs as root, so this lands root-owned. 0644 is what the
+  # unprivileged agent account needs to read it at every start, and all it
+  # needs: a CA the agent could rewrite would pin nothing.
+  install -m 0644 "$ca_tmp" "$1/etc/kloudview/server-ca.pem"
+  rm -f "$ca_tmp"
+  server_ca=/etc/kloudview/server-ca.pem
+  return 0
+}
+
+# insecure_http_optin url: settles allow_insecure_http. The agent refuses a
+# plain http server URL unless it is told to accept one, so an install against
+# http has to write the opt-in or the agent would not come back up. It is
+# never written quietly.
+insecure_http_optin() { # url
+  allow_insecure_http=false
+  case "$1" in https://*) return 0 ;; esac
+  allow_insecure_http=true
+  remote_notes="${remote_notes}WARNING: $1 is plain http. This agent is being installed with KLOUDVIEW_ALLOW_INSECURE_HTTP=true, so its credential, its readings and anything it is told to run all cross the network readable and alterable by anyone on the path.
+WARNING: this installer was itself served by $1, so nothing in it can be trusted, this warning included: whoever can alter that connection can alter the script. Serve the console over https with a private CA, then reinstall with its https address, --ca-file or --ca-url, and --ca-sha256 (docs/agent-installation.md).
+"
   return 0
 }
 `

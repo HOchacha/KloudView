@@ -250,6 +250,38 @@ offset derived from its own id, rather than fetching it in the same second. The 
 counts from when the build was published, so a canary already on the version before it
 became the target does not hand the fleet a window that has expired.
 
+### Signed agent releases
+
+Each entry in `releases` carries `signature`: an ed25519 signature over the build, in
+standard base64, read from the `.sig` file published beside the binary and relayed
+unchanged. The server holds no key, so it can neither produce one of these nor check
+one; that is what makes the check hold when the server itself is taken over.
+
+The agent does not trust the `sha256` and `size` it is sent. It rebuilds the signed
+byte string from them, takes `os` and `arch` from its own build, verifies the signature
+against keys committed in `apps/agent/internal/selfupdate/keys.go`, and only then
+downloads. So a server that edits any signed field is caught before a byte moves, and
+the digest the download is checked against is one the key holder attested to.
+`docs/contracts/agent-server.json` holds the payload format and a worked vector;
+`docs/release-signing.md` holds the key custody and verification procedures.
+
+An agent refuses, and logs `agent update refused` with the reason, when: this build
+embeds no release key (`no_release_key`), the build carries no signature
+(`unsigned`), the signature verifies under no embedded key (`bad_signature`), the
+target is older than the running version (`downgrade`), a field it must rebuild or
+check has the wrong shape (`malformed`), the running version has no place on the
+version line such as `dev` (`unparsable_current`), or the download was not the signed
+length or digest (`size_mismatch`, `digest_mismatch`). Each build is reported once, so
+a server that keeps advertising one costs neither a log line nor a transfer every beat.
+The binary on disk is untouched after every refusal.
+
+With a target version configured, a build published without a `.sig` beside it is
+withheld from every agent: `GET /api/v1/agents/rollout` reports `withheld` with
+`unsigned` set, and no agent is offered a build. The same binaries are still served to
+the installer, which fetches the script and the binary from this server anyway and
+cannot be helped by a signature. `GET /api/v1/agent-releases` lists what is on disk,
+signature included; the rollout is what says whether agents are being offered it.
+
 ### Collection config
 
 Some rules need the agent to collect something it does not read on its own: a `sysctl` rule's keys and a ping rule's target. The server sends them in the heartbeat response. There is no other channel and no listening port on the agent.

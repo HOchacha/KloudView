@@ -3,6 +3,37 @@
     name: curl
     state: present
 
+# Said out loud rather than refused: the fleet runs on http today and has to
+# keep being deployable while it moves. The installer writes the agent's
+# KLOUDVIEW_ALLOW_INSECURE_HTTP=true for this URL, without which the agent it
+# installs refuses to start.
+- name: Say what a plain http server URL costs
+  ansible.builtin.debug:
+    msg:
+      - >-
+        WARNING: {{ kloudview_agent_server_url }} is plain http. This agent is
+        installed with KLOUDVIEW_ALLOW_INSECURE_HTTP=true, so its credential,
+        its readings and anything it is told to run cross the network readable
+        and alterable by anyone on the path.
+      - >-
+        WARNING: the installer itself is fetched over that connection, so
+        nothing in it can be trusted either. Serve the server over https with a
+        private CA, set kloudview_public_url to its https address, and set
+        kloudview_agent_server_ca and kloudview_agent_server_ca_sha256
+        (docs/deployment.md).
+  when: not (kloudview_agent_server_url | default('')).startswith('https://')
+
+- name: Stage the server CA for the installer to check
+  ansible.builtin.copy:
+    src: "{{ kloudview_agent_server_ca }}"
+    dest: "{{ kloudview_agent_server_ca_staged }}"
+    owner: root
+    group: root
+    mode: "0600"
+  when: kloudview_agent_server_ca | length > 0
+
+# With a private CA the host's system roots do not know the server, so this
+# fetch is verified against the staged PEM rather than skipping verification.
 - name: Fetch the installer from the server
   ansible.builtin.get_url:
     url: "{{ kloudview_agent_server_url }}/api/v1/agent-install.sh"
@@ -12,6 +43,7 @@
     mode: "0700"
     force: true
     validate_certs: "{{ kloudview_agent_validate_certs }}"
+    ca_path: "{{ kloudview_agent_server_ca_staged if kloudview_agent_server_ca | length > 0 else omit }}"
 
 # The token goes through the environment, which the installer falls back to,
 # so it shows up in neither the process list nor the task output.
@@ -20,16 +52,21 @@
     argv: "{{ ['sh', '/root/kloudview-agent-install.sh'] + kloudview_agent_options
       + ([] if kloudview_agent_persistent_journal | bool else ['--no-persistent-journal'])
       + (['--terminal'] if kloudview_agent_terminal | bool else [])
-      + (['--auto-update'] if kloudview_agent_auto_update | bool else []) }}"
+      + (['--auto-update'] if kloudview_agent_auto_update | bool else [])
+      + (['--ca-file', kloudview_agent_server_ca_staged] if kloudview_agent_server_ca | length > 0 else [])
+      + (['--ca-sha256', kloudview_agent_server_ca_sha256] if kloudview_agent_server_ca_sha256 | length > 0 else []) }}"
     creates: "{{ omit if kloudview_agent_reinstall | bool else '/var/lib/kloudview/agent.json' }}"
   environment:
     KLOUDVIEW_ENROLLMENT_TOKEN: "{{ kloudview_enrollment_token }}"
   no_log: true
   register: kloudview_agent_install
 
-- name: Show what the installer granted
+# Both streams: everything the installer warns about, an unchecked CA and a
+# collection group this host does not have included, it says on stderr. Showing
+# stdout alone left those invisible to whoever ran the play.
+- name: Show what the installer granted and warned about
   ansible.builtin.debug:
-    msg: "{{ kloudview_agent_install.stdout_lines | default([]) }}"
+    msg: "{{ (kloudview_agent_install.stdout_lines | default([])) + (kloudview_agent_install.stderr_lines | default([])) }}"
   when: not (kloudview_agent_install.skipped | default(false))
 
 - name: Check the agent is running

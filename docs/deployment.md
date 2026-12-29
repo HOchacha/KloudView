@@ -81,8 +81,8 @@ path until one is given.
 | `KLOUDVIEW_DEV_HEADER_AUTH` | `false` | Accepts `X-KloudView-Subject` in place of a session. Local development and tests only |
 | `KLOUDVIEW_ADMIN_PASSWORD` | `admin` | Initial `admin` account password (change before production) |
 | `KLOUDVIEW_CORS_ORIGIN` | same-origin | Specify a single origin to allow a separate Web origin |
-| `KLOUDVIEW_AGENT_RELEASE_PATH` | `/opt/kloudview/releases` | Directory of `kloudview-agent-linux-*` builds offered to agents |
-| `KLOUDVIEW_AGENT_TARGET_VERSION` | unset | Version agents should run; no update is advertised while unset |
+| `KLOUDVIEW_AGENT_RELEASE_PATH` | `/opt/kloudview/releases` | Directory of `kloudview-agent-linux-*` builds, and the `.sig` beside each, offered to agents |
+| `KLOUDVIEW_AGENT_TARGET_VERSION` | unset | Version agents should run; no update is advertised while unset. A build with no `.sig` beside it is withheld from every agent ([release signing](release-signing.md)) |
 
 ## Working without a colleague
 
@@ -224,6 +224,9 @@ actually use and the check will confirm it is `https://`.
 - [ ] Change `KLOUDVIEW_ADMIN_PASSWORD` to a strong value
 - [ ] `KLOUDVIEW_ENROLLMENT_TOKEN` (≥16 chars) and `KLOUDVIEW_AGENT_CREDENTIAL_KEY` (≥32 chars) are random and differ from each other. `tools/gen-env.sh` produces both; the server refuses to start on the `.env.example` placeholders or the compose defaults, since both are published here
 - [ ] Place a **TLS-terminating reverse proxy** (nginx/traefik, etc.) in front of 8080 and serve the console over HTTPS. The proxy must pass `X-Forwarded-Proto`, which is how the server knows the browser used HTTPS: without it every same-origin request is refused as cross-origin and the console loads blank. Agents reach the server on `KLOUDVIEW_PUBLIC_URL` too, and the heartbeat response tells each agent what to collect (kernel parameter keys and ping targets). Over plain `http://`, anyone on the same network path can rewrite that response and point agents at other keys or targets. The agent bounds the damage: it reads at most 64 KiB of a heartbeat response and fails the heartbeat on more, keeping the config it had; it reads at most 128 keys, only under `/proc/sys`, never `kernel.random`, a key naming a secret or one ending in `_key`; it pings at most 8 IPv4 addresses, 5 echoes each at most every 30 seconds; and it refuses a document it does not fully understand. Serve the agent URL over HTTPS as well
+- [ ] Pin the CA that signs the server's certificate on every agent with `KLOUDVIEW_SERVER_CA`, so no public CA can vouch for something standing in for the server. See [A private CA for the agents](#a-private-ca-for-the-agents)
+- [ ] No agent is running with `KLOUDVIEW_ALLOW_INSECURE_HTTP=true`. Each one that is says so in its own journal at startup, and the server offers it no build while it reaches the server in the clear. See [Moving agents from http to https](#moving-agents-from-http-to-https)
+- [ ] Close the plaintext port once the fleet is on https: `KLOUDVIEW_PORT=127.0.0.1:8080`
 - [ ] Establish a PostgreSQL backup policy (state and metrics are persisted in the `kloudview` DB)
 - [ ] Automate large-scale group management with **Dynamic groups → Auto-group by label** (minimize manual mapping)
 
@@ -277,3 +280,89 @@ The sign-in limit counts failures by the connection's address and never reads
 from the proxy's address, so 20 failures from anyone in 10 minutes refuse sign-in to
 everyone for the rest of that window. The per-username limit still works. See
 docs/api.md for the limits.
+
+## A private CA for the agents
+
+Agents verify the server against the host's system roots by default, which means
+any public CA — or anyone who can get a certificate mis-issued through one — can
+stand in for the server. On a private network, pin a CA of your own instead:
+`KLOUDVIEW_SERVER_CA` names a PEM, and a certificate chaining to it is then the
+only one the agent accepts, for the API, the release download and the terminal
+stream alike. A file the agent cannot read, or that holds no certificate, stops
+it starting; it never quietly falls back to the system roots, which would read
+as pinned and not be.
+
+Pin the CA rather than the server's own certificate, so the leaf can be renewed
+without touching 43 hosts.
+
+```bash
+# On an offline or admin machine. The CA key never leaves it.
+openssl ecparam -name prime256v1 -genkey -out server-ca.key
+openssl req -x509 -new -key server-ca.key -sha256 -days 3650 \
+  -subj "/CN=kloudview-ca" -out server-ca.pem
+
+# A leaf for the address agents use. Name it in subjectAltName, not only CN:
+# an agent checks the SAN and nothing else.
+openssl ecparam -name prime256v1 -genkey -out server.key
+openssl req -new -key server.key -subj "/CN=kloudview.example.com" -out server.csr
+printf 'subjectAltName=DNS:kloudview.example.com,IP:192.0.2.10\nextendedKeyUsage=serverAuth\n' > server.ext
+openssl x509 -req -in server.csr -CA server-ca.pem -CAkey server-ca.key \
+  -CAcreateserial -days 365 -sha256 -extfile server.ext -out server.pem
+
+sha256sum server-ca.pem   # the fingerprint the installer checks
+```
+
+Give the leaf and its key to the reverse proxy, and `server-ca.pem` — never the
+key — to the agents.
+
+## Moving agents from http to https
+
+An agent refuses to start on an `http://` server URL unless
+`KLOUDVIEW_ALLOW_INSECURE_HTTP=true` is set, and says so in its journal with the
+line to add. A fleet already running on http therefore has an order to follow.
+
+Nothing here takes an agent offline on its own: the server offers no agent build
+over plain http, so an agent on an http URL cannot update itself onto a build
+that would then refuse that URL. Installing or reinstalling is what moves a
+host, and the installer and the Ansible role write the opt-in for an http URL
+themselves.
+
+1. **Server first.** Put the TLS proxy in front of it with the leaf above,
+   passing `X-Forwarded-Proto` and `X-Forwarded-Host`, and the websocket upgrade
+   for `/api/v1/agents/*/terminal/stream` and the console stream. Set
+   `KLOUDVIEW_PUBLIC_URL` to the `https://` address and name the proxy in
+   `KLOUDVIEW_TRUSTED_PROXIES`. Leave the http port reachable. Both ports now
+   answer, so nothing has moved yet.
+2. **Distribute the CA**, ahead of flipping any URL. An agent with
+   `KLOUDVIEW_SERVER_CA` set and an http URL starts and warns that the CA is not
+   verifying anything yet, so this step is safe on its own and the file is in
+   place for the next one.
+3. **One canary host.** Reinstall it against the https address with the CA and
+   its fingerprint, then confirm in the console that it is online, that its
+   heartbeats arrive, and — where the terminal is enabled — that a session
+   opens. `ss -tnp | grep kloudview-agent` should show the https port only.
+   As a negative check, point the canary at a certificate your CA did not sign
+   and confirm the journal says `unknown authority`.
+4. **The rest of the fleet**, serially.
+5. **Close the http port.** With every agent on https, set
+   `KLOUDVIEW_PORT=127.0.0.1:8080` so the compose mapping binds loopback only.
+   Nothing on the network can then reach plaintext. This is a configuration
+   change, not an image change.
+
+To roll back, reopen the http port, reinstall the affected hosts against the
+http address — the installer writes `KLOUDVIEW_ALLOW_INSECURE_HTTP=true` and
+warns — and leave `KLOUDVIEW_SERVER_CA` in place, where it is inert. One thing
+does not roll back cleanly: while the console was served over https it sent
+`Strict-Transport-Security: max-age=31536000`, so browsers that saw it will
+refuse its http address for up to a year. Serve `max-age=0` over https from the
+proxy before going back, or the operators' own browsers will hold them to https.
+
+### What the console gets from https
+
+- The session cookie is marked `Secure`, so it is never sent back over plain
+  http. Over http it is not, because a browser would then refuse to return the
+  cookie it was just given and nobody could sign in. The scheme is read from
+  `X-Forwarded-Proto`, the same reading the origin check uses, so the proxy has
+  to pass it.
+- `Strict-Transport-Security` goes out on https responses only, for the reason
+  in the rollback note above.
