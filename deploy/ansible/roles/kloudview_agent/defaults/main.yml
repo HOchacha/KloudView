@@ -5,6 +5,26 @@ kloudview_agent_state: present
 kloudview_agent_server_url: "{{ kloudview_public_url }}"
 kloudview_agent_validate_certs: true
 
+# The CA that signed the server's certificate, as a path on the control
+# machine. Set, it is staged on the host and becomes the only authority the
+# agent accepts for the server, so no public CA can vouch for anything standing
+# in its place. The fingerprint is checked on the host before the PEM is
+# installed or used by any download; without it the PEM is trusted for being
+# where Ansible put it, and the installer says so.
+#
+#   kloudview_agent_server_ca: files/server-ca.pem
+#   kloudview_agent_server_ca_sha256: 9f86d081...   # sha256sum server-ca.pem
+#
+# Moving a host that is already enrolled onto https needs
+# kloudview_agent_reinstall=true: agent.env is written by the installer, and
+# without a reinstall the host keeps the URL it has.
+kloudview_agent_server_ca: ""
+kloudview_agent_server_ca_sha256: ""
+
+# Where the PEM is staged before the installer checks it. Not /etc/kloudview,
+# which is where the installer puts it once it has.
+kloudview_agent_server_ca_staged: /root/kloudview-server-ca.pem
+
 # Installer options, each turning one collection off:
 # --no-logs, --no-containers, --no-vms.
 kloudview_agent_options: []

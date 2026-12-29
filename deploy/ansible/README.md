@@ -27,6 +27,22 @@ it is missing, leaving any `Storage=` the host already sets. Set
 `kloudview_agent_persistent_journal: false` to leave journald alone. See
 [Reboot logs](../../docs/agent-installation.md#reboot-logs).
 
+To pin the CA that signs the server's certificate, put the PEM beside the
+inventory and name it with its fingerprint:
+
+```yaml
+kloudview_public_url: https://kloudview.example.com
+kloudview_agent_server_ca: files/server-ca.pem
+kloudview_agent_server_ca_sha256: "{{ lookup('pipe', 'sha256sum files/server-ca.pem') .split()[0] }}"
+```
+
+The PEM is staged on each host, the installer checks the fingerprint before
+anything uses it, and the agent then accepts no other authority for the server.
+Moving hosts that are already enrolled onto https needs
+`-e kloudview_agent_reinstall=true`: `agent.env` is written by the installer,
+so without a reinstall a host keeps the URL it has. See
+[Moving agents from http to https](../../docs/deployment.md#moving-agents-from-http-to-https).
+
 `test/run-tests.sh` runs the release mode and `rollback.yml` against fake
 docker and curl; it needs `ansible-playbook` and touches no host.
 
