@@ -17,6 +17,7 @@
 // views and fails when one of them has no Korean.
 import { card, icon, pageHead } from "./components.js";
 import { formatDateTime, formatSpan, formatWhen } from "./i18n.js";
+import { fenceAttestationCards } from "./power-fencing.js";
 import { escapeHTML } from "./ui.js";
 
 // A run's own state. Only the four classes styles.css gives a glyph may be
@@ -369,7 +370,11 @@ function stoppedCard(run) {
 // recovery record, which only a run that says what it was about has; it is
 // drawn only when it belongs to this run, so a record left over from the run
 // read a moment ago is never shown against this one.
-export function runbookRunPage(run, id = "", record = null) {
+//
+// `fenceWords` is where each server this run touches stands on two people's
+// word that it is off, for a procedure with a step that rests on one. It is
+// filtered to this run for the same reason the record is.
+export function runbookRunPage(run, id = "", record = null, fenceWords = []) {
   const crumb = `<div class="breadcrumb"><button class="link" data-page="runbook-runs">Runs</button> / <span data-i18n-skip>${escapeHTML(
     run?.id || id,
   )}</span></div>`;
@@ -420,6 +425,7 @@ export function runbookRunPage(run, id = "", record = null) {
     (record && record.run?.id === run.id
       ? recoveryRecordCard(record, run.id) + `<div style="height:12px"></div>`
       : "") +
+    fenceAttestationCards(fenceWords, run.id) +
     card(
       "Steps",
       list.length

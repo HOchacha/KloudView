@@ -101,8 +101,10 @@ one is set, and then watches it.
 
 A port check is a check that something is listening on the port, and nothing more. It
 is not a reply: a service can hold its socket open while answering every request with an
-error. Even a health check declared as HTTP is checked this way, because nothing in the
-product makes a request of a service yet. The step says so in its own name.
+error. Even a health check declared as HTTP is checked this way, because a recovery
+procedure makes no request of a service. The step says so in its own name. To ask a service
+whether it answers, use a [service check](api.md#service-checks), which is separate from
+these procedures.
 
 The watch is the step that matters. A service that starts and dies again is not
 recovered, so the last step waits until the service has been continuously active

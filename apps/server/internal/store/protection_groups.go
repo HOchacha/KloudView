@@ -195,12 +195,23 @@ func (s *Memory) DeleteProtectionGroup(id string, expected []domain.ProtectionMe
 	if !sameMembers(s.protectionMembersLocked(id), expected) {
 		return ErrChanged
 	}
+	// An attempt nobody has settled is the only record that this group's
+	// traffic may be moving. It cannot go with the group while it is open.
+	for _, attempt := range s.trafficAttempts {
+		if attempt.GroupID == id && attempt.Open() {
+			return ErrTrafficInFlight
+		}
+	}
 	delete(s.protectionGroups, id)
 	for key, member := range s.protectionMembers {
 		if member.GroupID == id {
 			delete(s.protectionMembers, key)
 		}
 	}
+	// A traffic switch is a standing instruction to move a named group's
+	// traffic, so it goes with the group rather than being left behind as a
+	// record nothing can reach and nobody will review.
+	s.deleteTrafficSwitchLocked(id)
 	return nil
 }
 

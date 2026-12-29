@@ -86,6 +86,18 @@ services:
       KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS: ${KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS:-}
       KLOUDVIEW_RUN_TIMEOUT_SECONDS: ${KLOUDVIEW_RUN_TIMEOUT_SECONDS:-}
       KLOUDVIEW_RUN_APPROVAL_SECONDS: ${KLOUDVIEW_RUN_APPROVAL_SECONDS:-}
+      # Where the controller logins, TSIG keys and webhook tokens this server
+      # holds are kept, one file per credential, mounted read-only from the
+      # host. Not the database: it is snapshotted, replicated and exported.
+      #
+      # This is the path INSIDE the container and is deliberately fixed: the
+      # bind mount below always lands the credentials here, whatever directory
+      # they come from on the host. To keep them somewhere else on the host,
+      # set KLOUDVIEW_CREDENTIAL_HOST_DIR, which is the mount's source. Driving
+      # both from one setting made every credential fail by name the moment an
+      # operator moved the directory, because the server then looked for a host
+      # path that does not exist inside the container.
+      KLOUDVIEW_CREDENTIAL_DIR: /etc/kloudview/credentials
       KLOUDVIEW_AUDIT_MAX_EVENTS: ${KLOUDVIEW_AUDIT_MAX_EVENTS:-}
       KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS: ${KLOUDVIEW_AUDIT_MAX_MACHINE_EVENTS:-}
       # Heartbeat to a dead-man's-switch check URL or a messenger webhook, so
@@ -112,6 +124,10 @@ services:
     volumes:
       - ${KLOUDVIEW_AGENT_DIST:-../../dist}:/opt/kloudview/releases:ro
       - kloudview-data:/var/lib/kloudview
+      # The credential directory, read-only. On the host it is owned by root
+      # with the group this server runs as, the directory 0750 and each file
+      # 0640. Host path on the left, the container's fixed path on the right.
+      - ${KLOUDVIEW_CREDENTIAL_HOST_DIR:-/etc/kloudview/credentials}:/etc/kloudview/credentials:ro
     depends_on:
       postgres:
         condition: service_healthy

@@ -91,6 +91,26 @@ func validateRole(role access.Role) error {
 		"confirm": true,
 		// Elevated grant that lets a subject approve its own terminal request.
 		"approve-self": true,
+		// Cutting a failed server's power, and switching it on again. Two
+		// grants, because a power cut is the one thing in this product that
+		// cannot be taken back, and a failback is a decision somebody makes on
+		// purpose rather than the other half of a fence.
+		"fence": true, "power-on": true,
+		// Putting your name to a server being off when its power could not be
+		// cut or cutting it proved nothing. It is a person's word on the
+		// record, so it is not something a read grant carries.
+		"attest": true,
+		// Changing who may declare a disaster, and anything a declaration would
+		// reach: a group's declarers, a node's management controller, a group's
+		// traffic settings, the credential references any of them name.
+		// Separate from editing the group, because somebody who may correct a
+		// group's description is not thereby somebody who may decide which
+		// server gets switched off.
+		"declare-authority": true,
+		// Moving a group's traffic off the failed site, and looking from
+		// outside to settle whether it moved. Separate from changing where the
+		// traffic is to go, which is declare-authority.
+		"switch-traffic": true,
 	}
 	seen := map[string]bool{}
 	for _, permission := range role.Permissions {
@@ -949,9 +969,10 @@ func validateRunbookStep(runbook domain.Runbook, step domain.RunbookStep) error 
 			return fmt.Errorf("the message is longer than %d characters", ruleValueLimit)
 		}
 	case domain.RunStepServer:
-		// Declared so a procedure can name the step a later item will add. It
-		// is refused rather than stored as a step the engine would skip.
-		return fmt.Errorf("a server step is declared but not yet carried out; it cannot be stored")
+		// Work the KloudView server does itself, from outside a host that may
+		// not be answering, named in the step's operation field. The vocabulary
+		// and the parameter checks are in domain/runbook_server_steps.go.
+		return domain.ValidateServerStep(step)
 	default:
 		return fmt.Errorf("%s is not a step kind", kind)
 	}

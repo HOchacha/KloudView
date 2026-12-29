@@ -103,6 +103,10 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Agent | `/api/v1/agents`, `/inventories` | Enrollment, heartbeat, inventory, and fleet management |
 | Sites | `/api/v1/sites` | Where nodes run: site records, their roles, and which nodes each holds |
 | Protection | `/api/v1/protection-groups`, `/criteria-profiles` | What fails over together, how fast and how completely it must come back, and what protects its data |
+| Power fencing | `/api/v1/power-controllers`, `/runbook-runs/{id}/fence-attestations` | Cutting a failed server's power, what that proved, and two people's word where it proved nothing |
+| Declarers | `GET /api/v1/protection-groups/{id}/declarers` | Who may declare a disaster for a group, and where each of them stands now |
+| Traffic switch | `/api/v1/protection-groups/{id}/traffic-switch` | Moving a group's traffic by webhook and DNS, and looking from outside to see whether it moved |
+| Service checks | `/api/v1/service-checks` | How a service can be proved to answer, from outside its node, by the KloudView server itself, and one reading of it now |
 | Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
 | Protection | `/api/v1/agents/{id}/protection`, `/api/v1/protection` | A node's recovery evidence: what the agent read of PostgreSQL replication and of the backups taken, and since when it has read the same |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
@@ -741,7 +745,7 @@ A site says where nodes run and a service list says which of them holds data. A 
 
 `coreBusinessFunction` is the operator declaring that this group carries a core business function (핵심업무). Only they can know it, and under 전자금융감독규정 제23조제9항 it is the declaration the recovery time limit hangs on.
 
-`owner` and `declarers` are existing users or teams, `{"kind": "user"|"team", "id": "..."}`. A name typed into a box is nobody to call at three in the morning, so each is checked against the fleet's accounts. **Declaring a disaster is not implemented in this phase**; `declarers` is recorded now so the people are agreed before the day it matters.
+`owner` and `declarers` are existing users or teams, `{"kind": "user"|"team", "id": "..."}`. A name typed into a box is nobody to call at three in the morning, so each is checked against the fleet's accounts. **Declaring a disaster is not implemented yet**; `declarers` is recorded now so the people are agreed before the day it matters. Changing `declarers` needs `protection-groups:declare-authority` as well: see [Who may declare a disaster](#who-may-declare-a-disaster).
 
 `members` are the services the group holds, with the order a recovery would start them in; services that start together share an order. They ride the body the way a site carries `nodeIds`, and a `PUT` writes the whole list: a service left out of it is in no group afterwards. **A service is in at most one group.** That is structural rather than a rule: membership is kept as one record per service, keyed by node and service name, and that map cannot hold two groups for one service. Naming a service another group holds is refused with `409 service_in_other_group`, naming that group, the service and the node by name rather than moving it. Nothing is written when one service is refused, so a group is never left half assigned.
 
@@ -877,7 +881,9 @@ The alternative — deleting anyway and marking the group — was not taken. A g
 | `400 invalid_source`, `400 too_many_sources` | an unknown kind, no name, a source covering neither a path nor a database, a path that is not absolute, a retention over 3650 days, or more than 64 sources |
 | `400 node_not_found` | a node id the fleet does not have, or one that is not a node or hypervisor and so runs no services |
 | `403 access_denied` | the group's tags are outside the caller's scope, or a node the write names, adds or releases is |
+| `403 declare_authority_required` | the write changes `declarers` and the caller does not hold `protection-groups:declare-authority`. It is also the refusal for [adding yourself](#who-may-declare-a-disaster) |
 | `409 service_in_other_group` | another group holds that service; the message names that group, the service and the node by name |
+| `409 traffic_switch_in_flight` | on `DELETE`, an attempt to move this group's traffic is still open; settle it with `observe` first |
 | `409 protection_group_changed` | the group changed since it was read: its record, its sources or its services; read it again and retry |
 
 ### Audit
@@ -1397,12 +1403,56 @@ because a node left half undone is the one case somebody has to look at.
 true or its time runs out. `verify` checks a condition once. `approval` stops for a
 person. `branch` chooses the next step from a condition or the step before it, and may
 only point forwards, so a procedure always ends. `notify` sends to a route and never
-fails the run. A `server` kind is reserved and refused: nothing server-side is carried out
-yet.
+fails the run. `server` is work this server does itself: see [Server steps](#server-steps).
 
 A step's parameters are validated against a per-action allow list. There is no shell, no
 command string and no script text anywhere in a procedure, and none can be stored:
 `POST /api/v1/runbooks` refuses a parameter the action does not declare.
+
+### Server steps
+
+A `server` step is work this server does itself, from outside a host that may not be answering. It
+names what it does in `operation`, and is about the run's own target.
+
+| `operation` | What it does | `parameters` |
+|---|---|---|
+| `power.fence` | Cuts the target's power and finishes only when that is [proven](#what-a-fence-proves) | none |
+| `fence.attested` | Waits for [two people's word](#two-peoples-word), recorded as attested and never proven | `state`, optional: `off` or `isolated`. Absent takes either |
+
+```json
+{"name": "Cut the power", "kind": "server", "operation": "power.fence"}
+```
+
+**`power.fence` does not ask for the `power-fencing:fence` grant.** Whoever may start a run of a
+procedure that holds one can cut the power, at any `risk`, and the run does not wait for anybody
+unless the procedure says so. **Put an `approval` step before every `power.fence`.**
+
+A fence that proved nothing leaves the step `unknown` and the run in `needs_person`. A server step is
+never sent again: `again` is refused with `409 run_refused`, so the choice is `continue` or `stop`.
+**`continue` carries the run past a fence nobody proved.** The step stays `unknown` and its decision
+names who said so.
+
+`fence.attested` rests in `waiting` until both words stand. Its limit is the step's
+`timeoutSeconds`, at most 3600, and `KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS`, five minutes, where it has
+none. Give it as long as a walk to the rack takes. Past the limit the step is `unknown` and the run
+asks a person.
+
+Where the step asks for one `state`, every word on record for that server has to say it, one that has
+run out included. If somebody gave the other answer, they correct it by giving their word again.
+
+A procedure that asks for people only when the fence was not proven puts a `branch` between the two.
+A step that is not proven takes `onFalse`:
+
+```json
+[{"name": "Go ahead", "kind": "approval"},
+ {"name": "Cut the power", "kind": "server", "operation": "power.fence"},
+ {"name": "Was it proven", "kind": "branch", "branch": {"onTrue": "Fenced", "onFalse": "Two people look"}},
+ {"name": "Two people look", "kind": "server", "operation": "fence.attested", "timeoutSeconds": 1800},
+ {"name": "Fenced", "kind": "approval"}]
+```
+
+The run stops in `needs_person` after an unproven fence, and reaches the two people once somebody
+chooses `continue`. There is no server step for a traffic switch or a service check.
 
 ### Conditions
 
@@ -1804,3 +1854,657 @@ loop — go through the redaction the product already applies, and are read unde
 permissions the product already has. The agent reads only the fixed sources in its own
 allow list and there is no per-unit source among them, so the capture is the node's error
 log for the window rather than the unit's own journal, and the step's name says which.
+
+## Outbound addresses and credentials
+
+The sections from here to the end are what the KloudView server does itself on a disaster
+day, when the failed host does not answer and its agent cannot help: cut the power, record
+two people's word, move traffic, and ask a service whether it answers. They share two
+rules. An operator's guide to using them in order is
+[Switching to the recovery site](disaster-switch.md).
+
+### Outbound addresses
+
+A management controller, a DNS server, a resolver, a webhook and a checked service are all
+addresses an operator typed and this server dials. Every one goes through the same rules,
+when it is written down and again when the connection is made.
+
+Refused: unspecified (`0.0.0.0`, `::`), loopback, multicast, link-local, carrier-grade NAT
+(`100.64.0.0/10`), broadcast, and `192.0.0.0/24`. The IPv4-mapped and NAT64 forms of those
+are refused as the address they carry. **Private addresses are allowed by design**, because
+a management controller lives on a management network. What is refused is every address that
+would reach this server itself, its host's own link or a cloud metadata service. No setting
+widens the list.
+
+A name is resolved once and the connection goes to the address that was checked, so a
+resolver cannot answer differently in between. **One refused answer refuses the whole name.**
+No redirect is followed and no proxy from the environment is used.
+
+A name that does not resolve at all is refused for a controller. A traffic switch and a
+service check keep it, because names are one of the things that move on a disaster day.
+
+### Credentials
+
+A controller's login, a TSIG key, a webhook's token and a database login are files in
+`KLOUDVIEW_CREDENTIAL_DIR` on the server's own host. A record holds a **reference**, which is
+the file's name: 1 to 64 lowercase letters, digits, `_` and `-`, starting with a letter or a
+digit. [Where the credentials live](disaster-switch.md#where-the-credentials-live) has the
+contents of each kind and how to put one in place.
+
+Nothing read from a file reaches an API answer, a log, an audit record, an export or an error
+message. What the API says is the reference and whether it resolves:
+
+```json
+{"ref": "bmc-seoul", "resolves": false,
+ "problem": "credential bmc-seoul is not in /etc/kloudview/credentials"}
+```
+
+**`resolves: true` says the file can be read. It does not say the file is right.** It means a
+plain file, with an acceptable mode, no larger than 64 KiB. A login with no password in it, or
+a certificate authority holding no certificate, resolves and fails on the day it is used.
+For a controller, `POST .../check` is what proves the login works.
+
+## Power fencing
+
+Before a replacement server starts, somebody has to know the old one cannot write any more.
+When the old one does not answer, its own agent cannot say so. **Power fencing** cuts the
+server's power through its management controller, which is a separate computer, and says what
+that proved.
+
+| Route | Permission | What it does |
+|---|---|---|
+| `GET /api/v1/power-controllers` | `power-fencing:read` | The controllers of the nodes the caller may see |
+| `GET /api/v1/power-controllers/{nodeId}` | `power-fencing:read` | One node's controller |
+| `PUT /api/v1/power-controllers/{nodeId}` | `protection-groups:declare-authority` | Records or replaces it |
+| `DELETE /api/v1/power-controllers/{nodeId}` | `protection-groups:declare-authority` | Removes the record |
+| `POST /api/v1/power-controllers/{nodeId}/check` | `power-fencing:read` | Reads the power state once. Changes nothing |
+| `POST /api/v1/power-controllers/{nodeId}/fence` | `power-fencing:fence` | Cuts the power and says what that proved |
+| `POST /api/v1/power-controllers/{nodeId}/power-on` | `power-fencing:power-on` | Switches the server on |
+| `GET /api/v1/power-controllers/{nodeId}/attempts` | `power-fencing:read` | The last 20 fences and power-ons, newest first |
+
+Every route also needs the grant for the node itself. Recording a controller carries the same
+grant as changing who may declare a disaster, because somebody who can repoint a controller
+can decide which server gets switched off.
+
+**`fence` acts at once, on a server that is running as readily as on one that is dead.** It
+asks for no second person and does not look for a declaration. Give the grant accordingly.
+
+### Management controllers
+
+```json
+{"kind": "redfish", "address": "bmc-r1n10.example.com", "systemId": "1",
+ "verify": "ca", "caRef": "bmc-seoul-ca", "serverName": "bmc-r1n10.example.com",
+ "credentialRef": "bmc-seoul", "note": "rack 12, slot 3"}
+```
+
+| Field | |
+|---|---|
+| `kind` | `redfish` or `ipmi`. Required |
+| `address` | A host or an address with an optional `:port`, 443 when absent. No scheme and no path. Required, at most 253 characters. Write IPv6 in brackets, `[2001:db8::10]` or `[2001:db8::10]:443`; a bare `2001:db8::10` is taken as the address with the default port |
+| `systemId` | Which server, on a controller that manages several, such as a blade chassis. At most 64 characters. Absent means the controller has exactly one, and one with more is not guessed at |
+| `verify` | `ca` checks the certificate against an authority; `pin` accepts one certificate. Required |
+| `caRef` | The credential holding the authority. Required with `ca`, cleared with `pin` |
+| `pin` | `sha256:` and the 64 hex characters of the certificate's SHA-256. Required with `pin`, cleared with `ca` |
+| `serverName` | The name on the certificate where it is not the address. With `ca` only |
+| `credentialRef` | The credential holding the login. Required |
+| `note` | At most 1000 characters |
+
+**There is no way to record a controller whose certificate is not checked.**
+
+A read adds `nodeId`, `nodeName`, `updatedBy`, `updatedAt`, `cutsPower`, `whyNoPower` where it
+does not, and the state of `credential` and, with `ca`, of `authority`. Those derived fields
+are not accepted back: a `PUT` that carries `nodeName`, `cutsPower`, `whyNoPower`,
+`credential` or `authority` is `400 invalid_request`. A new record answers `201`, a replaced
+one `200`, a delete `204`. The last write wins; there is no `409` for two people editing one
+controller.
+
+Neither file is read when the record is saved. Read `credential` and `authority` in the answer,
+then run a check.
+
+**Redfish acts. IPMI is recorded and never acted on.** An IPMI record is accepted in full, so
+that the gap is on a screen, and carries `cutsPower: false`. Every power action through it
+answers `409` with nothing sent. Reaching an IPMI controller means running `ipmitool`, which
+takes its password on a command line or in its environment, and nothing here has been proven
+against a real one. Record the server's Redfish controller instead, or cut the power by hand
+and have two people say so.
+
+### An attempt
+
+`check`, `fence` and `power-on` take `{"reason": "...", "runId": "..."}` and answer with an
+attempt. `reason` is required for `fence` and `power-on`, at most 1000 characters. `runId` is
+optional, and is recorded as given: nothing checks that such a run exists.
+
+```json
+{"id": "fence-1767000664118000000", "nodeId": "node-r1n10", "action": "power.off",
+ "outcome": "fenced",
+ "identity": {"proven": true, "matched": "001b21aabbcc",
+              "evidence": "the controller reports 00:1b:21:aa:bb:cc, which node-r1n10 has also reported"},
+ "reads": [{"at": "2026-12-29T02:11:05Z", "state": "Off"},
+           {"at": "2026-12-29T02:11:15Z", "state": "Off"}],
+ "proven": ["the controller belongs to this server: ...",
+            "the controller took the request to switch the server off hard",
+            "the controller reported the power off twice, the last of them 10s after the request",
+            "this server has said nothing for 2m4s, which is past the 30s this product calls a node offline"],
+ "unproven": [], "requestedBy": "sujin", "reason": "node-r1n10 does not answer",
+ "startedAt": "...", "finishedAt": "..."}
+```
+
+`action` is `power.read`, `power.off` or `power.on`. A reading in `reads` with no `state`
+carries an `error`: the controller did not answer.
+
+| `outcome` | What it is |
+|---|---|
+| `fenced` | The power is off and proven. **The only one that says a replacement may start** |
+| `unknown` | Everything that is not proof. A person decides what happens next |
+| `refused` | Nothing was sent. Answered with `409` |
+| `powered_on` | The controller reports the server on |
+
+**A `409` from these three routes carries the attempt, not the usual `error` object.** The
+reason is in `unproven`. It happens for an IPMI record, a credential that cannot be used, an
+address the rules refuse, and a controller that was not proven to belong to this server. A
+controller that is down, slow or refuses the login is `200` with `unknown`.
+
+### What a fence proves
+
+A fence is a hard power cut, never a shutdown, because a shutdown asks the operating system
+that is not answering. It is `fenced` only when all four of these hold:
+
+1. **The controller belongs to this server.** A network address (MAC) it reports is one the
+   node's own agent has reported. A node that has never sent an inventory cannot be fenced,
+   and nothing is sent to a controller that does not match.
+2. **It read `Off` after the request.**
+3. **It read `Off` again**, ten seconds later.
+4. **The server itself has been silent for 30 seconds**, and has said nothing since the request.
+   A server that has never had a heartbeat passes this.
+
+A request the controller accepted is not on the list. It is recorded in `proven` as what it
+is, and proves nothing about the power.
+
+**A lost answer is settled by asking again.** A controller that already reports the power off
+is sent nothing: the fence is proven from the readings. So a fence that came out `unknown`
+only because the server had been heard a few seconds before is repeated safely once 30 seconds
+have passed. If the controller reports the server **on** again, a second fence does cut it again.
+
+**A controller that shares its server's power supply cannot prove a fence.** It goes quiet when
+the server does, and a controller that stopped answering reads exactly like a server that is off.
+That is `unknown`, however likely it is that the server is off.
+
+What `fenced` does not say: anything about a second server holding the same data, or that the
+power will stay off. Somebody can switch the server on again a minute later.
+
+`check` reads once and never answers `fenced`. **A check that finds the power off is
+`unknown`**, because one reading is not a fence. It is audited, and not kept among the attempts.
+
+`power-on` is `powered_on` when the controller reads `On` ten seconds after the request. The
+request and that reading share one 20-second limit, so a slow controller can leave a server that
+did come on reading `unknown`. Run a check.
+
+### Two people's word
+
+When the power cannot be cut, or cutting it proved nothing, two people go and look.
+`POST /api/v1/runbook-runs/{id}/fence-attestations` (`power-fencing:attest`) records one
+person's word for one server in one run, and
+`GET /api/v1/runbook-runs/{id}/fence-attestations?nodeId=` (`power-fencing:read`) reads where
+that server stands. Both answer with the same body, the `POST` with `201`.
+
+```json
+{"nodeId": "node-r1n10", "state": "off", "method": "pdu",
+ "checked": "outlet B14 on pdu-r12-b reads 0 W"}
+```
+
+`state` is `off` (its power is off) or `isolated` (it may still run, and can reach neither its
+storage nor its network). `method` is `at-the-rack`, `pdu`, `switch-port`, `storage-fabric` or
+`controller-console`. `checked` is required, at most 500 characters: the record is worth what
+somebody can weigh afterwards.
+
+```json
+{"runId": "run-7", "nodeId": "node-r1n10", "attested": true, "proven": false,
+ "words": "attested by 2 people, which is not proven: ...",
+ "by": ["minho", "sujin"], "expiresAt": "2026-12-29T02:39:12Z",
+ "attestations": [{"id": "attest-1767000552000000000", "runId": "run-7", "nodeId": "node-r1n10",
+                   "state": "off", "method": "pdu", "checked": "outlet B14 on pdu-r12-b reads 0 W",
+                   "by": "sujin", "at": "2026-12-29T02:09:12Z", "expiresAt": "2026-12-29T02:39:12Z"}],
+ "counted": [{"id": "attest-1767000552000000000", "...": "the same shape"}],
+ "validitySeconds": 1800, "wanted": 2}
+```
+
+**`proven` is always `false`.** It is in the answer so that no screen can show a person's word as
+proof by accident.
+
+- **Two different people.** The name is the signed-in account's and is not in the body. One
+  person speaking twice corrects their own word.
+- **Thirty minutes.** Each word runs out 30 minutes after it was given, and `expiresAt` is when
+  the first of the two does. `expired` lists the ones that have. Where no word stands,
+  `expiresAt` is `0001-01-01T00:00:00Z`.
+- **One run and one server.** A word given in another run, or about another server, does not
+  count, and a finished run takes none.
+- `attestations` is every word on record, expired ones and corrected ones included: it is the
+  history, for a screen that shows what each person checked.
+- `counted` is the subset this verdict rests on -- the live, newest word from each person.
+  Anything deciding whether these words are enough reads `counted`; reading `attestations`
+  instead counts a word that ran out an hour ago, or somebody's corrected first attempt. A
+  `fence.attested` step that asks for a particular `state` matches it against `counted` only.
+
+An attestation finishes a `fence.attested` step and does nothing else. It never turns a fence
+into `fenced` and never satisfies a `power.fence` step.
+
+**A procedure is not a way round a grant.** `POST /api/v1/runbook-runs` is refused with `403
+access_denied` when the procedure carries a `power.fence` step and the person asking does not
+hold `power-fencing:fence` on every target, and the step itself refuses again when it runs, for
+a run whose requester has since lost the grant. Somebody refused at
+`/api/v1/power-controllers/{nodeId}/fence` is refused by both roads.
+
+### Refusals
+
+| Refusal | Why |
+|---|---|
+| `400 invalid_request` | a body that is not JSON or has an unknown field, or a reason over 1000 characters |
+| `400 invalid_controller` | any field of the record outside the table above, or an address the rules refuse |
+| `400 fields_required` | no reason for a fence or a power-on, no `checked` on a word, or no `nodeId` on a read of them |
+| `400 invalid_attestation` | a `state` or `method` not on the list, or `checked` over 500 characters |
+| `403 access_denied` | the grant is missing, or the node is outside the caller's scope |
+| `404 not_found` | no such node, one that runs no services, no controller to delete, or no such run |
+| `404 no_power_controller` | the node has no controller recorded |
+| `409`, with an attempt | the action was refused and nothing was sent |
+| `409 run_finished` | a word about a run that has ended |
+| `502 runs_unreadable`, `503 runs_unavailable` | the runs could not be read, or this server keeps no database |
+
+### Audit
+
+Each action is a `power-fencing` event with who, why, the outcome and what was and was not
+proven. A fence inside a procedure is recorded as the person who asked for the run. Each word is a
+`fence-attestation` event, whose `standing` reads `attested by a person, never proven by this
+product`. A change to a controller is a `declare-authority` event, field by field.
+
+## Who may declare a disaster
+
+A protection group's `declarers` are the people and teams who may declare a disaster for it.
+**The declaration itself is not implemented yet.** Nothing on this page asks whether a disaster
+was declared: a fence and a traffic switch are held to their own grants, and being a declarer
+grants neither.
+
+`GET /api/v1/protection-groups/{id}/declarers` (`protection-groups:read`) says where each of them
+stands now, because a list is written months before the day.
+
+```json
+{"groupId": "pg-1767000000000000000", "groupName": "Core banking",
+ "declarers": [{"kind": "user", "id": "user-1767000000000000000", "name": "Sujin", "mayDeclare": true},
+               {"kind": "user", "id": "user-1767000000000000001", "name": "Minho", "mayDeclare": false,
+                "reason": "this account is disabled, so Minho cannot declare until it is enabled again"},
+               {"kind": "team", "id": "team-dba", "name": "DBA", "mayDeclare": true,
+                "members": ["user-1767000000000000000"]}],
+ "nobody": false, "authority": "declare-authority"}
+```
+
+`mayDeclare` is false, with a `reason`, for an account or team that is gone, a disabled account,
+and a team with no active member. `members` lists a team's active members. **`nobody: true` means
+no one on the list could declare today**, and an empty list reads the same.
+
+Changing the list is part of writing the group, and needs `protection-groups:declare-authority`
+beside the group's own grant. An edit that leaves the list as it was needs only the group's own.
+Without the grant the write is `403 declare_authority_required`, and nothing in the group changes.
+
+**The rule is that nobody adds themselves, and today it does not hold.** Adding yourself, or a team
+you are in, is meant to be the same `403`. The check compares the account's `id` in the list with the
+username of whoever is signed in. Those are different values for every account created in KloudView,
+so the check never matches and the write goes through. Until that is fixed, whoever holds
+`protection-groups:declare-authority` can put themselves on the list. Give the grant to people you
+would accept there, and read the `declare-authority` audit events.
+
+The rule would not cover a team already on the list either. Whoever holds `teams:update` can put
+themselves in it.
+
+A change is a `declare-authority` audit event beside the group's own. The route's refusals are
+`404 not_found` for no such group and `403 access_denied` for one outside the caller's scope.
+
+## Traffic switch
+
+A protection group may carry one **traffic switch**: how its traffic is moved off the failed
+site, written down and reviewed before the day it is used. It is a webhook, an RFC 2136 DNS
+update, or both. **What it did is read by asking the resolvers the operator declared, and from
+nothing else.** A DNS server can accept an update and go on answering with the old address.
+
+| Route, under `/api/v1/protection-groups/{id}` | Permission | What it does |
+|---|---|---|
+| `GET /traffic-switch` | `protection-groups:read` | The switch, its credentials and its attempts |
+| `PUT /traffic-switch` | `protection-groups:declare-authority` | Writes it down or replaces it |
+| `DELETE /traffic-switch` | `protection-groups:declare-authority` | Removes it and every attempt recorded against it. Refused while one is open |
+| `POST /traffic-switch/switch` | `protection-groups:switch-traffic` | Sends it, then looks |
+| `POST /traffic-switch/observe` | `protection-groups:switch-traffic` | Looks, and sends nothing |
+
+Saying where traffic goes and moving it are two grants, and `protection-groups:update` carries
+neither.
+
+### Writing it down
+
+```json
+{"note": "the Seoul row moves to Busan",
+ "dns": {"server": "192.0.2.53:53", "zone": "example.com", "tsigRef": "tsig-core",
+         "records": [{"name": "core.example.com", "type": "A", "value": "203.0.113.10", "ttl": 60}],
+         "resolvers": ["198.51.100.53", "198.51.100.54"], "timeoutSeconds": 5},
+ "webhook": {"method": "POST", "url": "https://lb-api.example.com/v1/failover",
+             "trustMode": "ca", "caRef": "lb-ca",
+             "headers": [{"name": "Authorization", "credentialRef": "lb-token", "field": "token"}],
+             "bodyTemplate": "{\"group\":\"{{group.name}}\",\"records\":{{json.records}}}",
+             "timeoutSeconds": 10}}
+```
+
+One of `dns` and `webhook` is required. `note` is at most 1000 characters.
+
+| `dns` | |
+|---|---|
+| `server` | Where the update is sent, `host` or `host:port`, port 53 when absent |
+| `zone` | The zone the records are in |
+| `tsigRef` | The credential holding the TSIG key. Required: an unsigned update is never sent |
+| `records` | 1 to 32. `name` inside the zone and no wildcard, `type` `A` or `AAAA`, one `value`, `ttl` 0 to 86400. One entry per name and type |
+| `resolvers` | 1 to 8, asked for the result. Name the ones clients really use, not the server the update goes to, which would only agree with itself |
+| `timeoutSeconds` | For each exchange, up to 60. 5 when absent |
+
+**The update replaces every address the name has with the one given.** A name clients should find
+at two addresses cannot be moved this way, and one that answers with two never reads as moved. The
+new `value` is not held to the outbound address rules, because this server never dials it.
+
+| `webhook` | |
+|---|---|
+| `method` | `POST` or `PUT` |
+| `url` | `https://`, or `http://`, with no login in it. **A `headers` entry over `http://` is refused**: nothing authenticates the far end, and the credential would cross the network as typed. A plain http webhook that names no credential is allowed |
+| `trustMode` | Required for `https`: `ca` with `caRef`, `pin` with `pin`, or `system` for this host's own authorities |
+| `serverName` | The name on the certificate where it is not the URL's. Has no effect with `pin` |
+| `headers` | At most 8. Each takes its value from one `field` of one credential, never from the record. `Host`, `Content-Type` and the other transport headers are refused |
+| `bodyTemplate` | At most 8192 characters and must make valid JSON. Absent sends the whole payload |
+| `timeoutSeconds` | Up to 60. 10 when absent |
+
+A template may use `group.id`, `group.name`, `group.tier`, `group.coreBusinessFunction`,
+`primarySite`, `recoverySite`, `switchedAt`, `title`, `text`, `message`, `json`, `json.group` and
+`json.records`.
+
+A new switch answers `201` and a replaced one `200`; the last write wins. The TSIG key and the
+certificate authority are read when the switch is saved. **A header's credential is not**, so
+look at `credentials` in the answer. A file read by a header may hold only the fields that
+headers of this switch name.
+
+A read adds `credentials`, `attempts` (newest first, up to 50 finished ones), `openAttempt` where
+there is one, `outcomeNames`, `groupId` and `updated`. The first four are not accepted back in a
+`PUT`. Names come back in lowercase with a trailing dot.
+
+### What an attempt says
+
+`switch` and `observe` both answer `200` with an attempt, **whatever the outcome was**.
+
+```json
+{"id": "ts-1767000000000000000", "groupId": "pg-1767000000000000000", "outcome": "unknown",
+ "summary": "the update for core.example.com was accepted and whether it took effect is unknown: 198.51.100.54 still answers core.example.com with 192.0.2.10, which it may be holding from before the update for another 4 minutes; look again after that",
+ "dns": {"server": "192.0.2.53:53", "zone": "example.com.", "accepted": true, "rcode": "NOERROR", "answerLost": false,
+         "records": [{"name": "core.example.com.", "type": "A", "value": "203.0.113.10", "ttl": 60,
+           "oldValues": ["192.0.2.10"], "oldTtlKnown": true, "oldTtlSeconds": 240, "oldTtlFromZone": true,
+           "oldTtlSummary": "clients may keep the old address for up to 4 minutes: that is the TTL this record carried before the update",
+           "observations": [{"resolver": "198.51.100.53", "at": "...", "values": ["203.0.113.10"], "agrees": true, "summary": "..."},
+                            {"resolver": "198.51.100.54", "at": "...", "values": ["192.0.2.10"], "agrees": false, "problem": "...", "summary": "..."}],
+           "outcome": "unknown", "summary": "..."}]},
+ "settledFromOutside": false, "startedBy": "sujin", "startedAt": "...", "sentAt": "...", "finishedAt": "..."}
+```
+
+| `outcome` | What it is |
+|---|---|
+| `took-effect` | Every name answered with exactly the new address at every declared resolver |
+| `did-not-take-effect` | Every name answered at every resolver, and with something else, and the webhook, where there is one, was answered and did not accept |
+| `unknown` | Everything else: a resolver that did not answer, resolvers that disagree, an old answer still inside its TTL, a webhook that was accepted, and **anything that was sent and never answered** |
+
+`took-effect` says what those resolvers answered at that moment. It does not say that any client
+has moved, or that anything answers at the new address: that is a
+[service check](#service-checks). `accepted` and `rcode` are what the DNS server said, and are
+never the verdict.
+
+**`oldTtlSummary` answers "how long may clients keep the old address".** The only honest answer is
+the TTL the record had before the update. Where the zone's own server would not say, it is the most
+a resolver still held, which is a lower bound and is labelled one. Where the name did not resolve
+beforehand it is unknown. The new `ttl` is never offered instead. A TTL of 0 is `oldTtlKnown: true`
+with no `oldTtlSeconds`.
+
+**A webhook never proves traffic moved.** A 2xx says the far end received a request, so a switch
+that has a webhook never answers `took-effect`, even when every name did. Read `dns.records` for
+the names.
+
+**A request that was sent and never answered is `answerLost: true` and `unknown`,** on
+`webhook.answerLost` or `dns.answerLost`. It is not `did-not-take-effect`: the far end holds the
+request and may have carried it out, and nothing visible from here tells that apart from a request
+that never arrived. A request that never left -- no connection, a certificate this server would
+not accept, a redirect it would not follow -- is not a lost answer, because nothing is in flight.
+
+The webhook is sent after the DNS update whether or not the update was accepted.
+
+### Looking again
+
+`observe` asks the resolvers and sends nothing.
+
+It carries the window the last send read: `sentAt` and each record's `oldValues`, `oldTtlSeconds`
+and `oldTtlSummary` come from the newest attempt that sent anything, whenever that was. So a look
+taken while clients may still hold the old address answers `unknown` and says how long is left,
+rather than reporting a failure about a switch that worked a minute ago. Once that window has
+passed the same answer is `did-not-take-effect`.
+
+A look on a group that has never sent a switch claims no window: `oldTtlKnown` is false, and what
+it reports is simply what the names answer now.
+
+### A lost answer
+
+Every credential is read before anything is sent, so `400 traffic_switch_refused` means nothing
+left this server. Then the attempt is opened, with what each name answered a moment before in it,
+the update is sent once, and the resolvers are asked.
+
+**An attempt whose answer was lost stays open.** Nothing more is sent, the outcome is `unknown`, and
+`summary` says the far end may have carried the request out. While it is open:
+
+- another `switch` is `409 traffic_switch_in_flight`,
+- a `DELETE` is `409 traffic_switch_in_flight` as well, because the open attempt is the only record
+  saying an update may be in flight,
+- `observe` settles it by resolving the names, with `settledFromOutside: true`. A switch with no
+  DNS half has nothing to resolve, so `observe` closes it as `unknown` and says why.
+
+One limit remains. Attempts ride the state snapshot, which is written every five seconds, so a
+machine that loses power inside that window comes back with no record of the attempt and refuses
+nothing. A process that is restarted, or a request that was cut off, is covered; a power cut in
+those few seconds is not. Before you send a switch after an unplanned stop, `observe` first.
+
+### Refusals
+
+| Refusal | Why |
+|---|---|
+| `400 invalid_request` | a body that is not JSON or has an unknown field |
+| `400 fields_required` | neither `dns` nor `webhook`, or no `server`, `records` or `resolvers` |
+| `400 invalid_note`, `400 invalid_timeout` | a note over 1000 characters, or a DNS limit outside 0 to 60 seconds |
+| `400 invalid_webhook` | any `webhook` field outside the table above, a certificate authority that cannot be read, or an address the rules refuse |
+| `400 invalid_body_template` | a template over 8192 characters, naming an unknown variable, or that does not make JSON |
+| `400 invalid_zone`, `400 invalid_record`, `400 invalid_resolver` | a zone, record or resolver outside the table above, or listed twice |
+| `400 invalid_tsig` | no `tsigRef`, a key that cannot be read, or an algorithm that is not HMAC-SHA224, 256, 384 or 512 |
+| `400 invalid_address` | a DNS server or resolver with a bad port, or at an address the rules refuse |
+| `400 traffic_switch_refused` | on `switch`, a credential could not be read, or it would have travelled over plain http; nothing was sent |
+| `403 access_denied` | the grant is missing, or the group is outside the caller's scope |
+| `404 not_found` | no such group, or it has no traffic switch |
+| `409 traffic_switch_in_flight` | on `switch` or `DELETE`, an attempt is still open; settle it with `observe` |
+
+Every change is a `traffic-switch` audit event, field by field, and so is every switch and look,
+with its verdict in `outcome`. The event's own result is `succeeded` whatever the verdict was.
+
+## Service checks
+
+Until this, the only answer the product had to "is the service back?" was the node's own
+agent reporting a listening socket. A port being open is not a service answering: a process
+can hold a socket and never reply, a database can be up and refuse every write, and an agent
+reporting at all means the node it runs on is the node that was supposed to be dead. A
+**service check** is a person writing down how a service can be proved to answer, and the
+KloudView server going and asking, over the network, from outside the node.
+
+`GET /api/v1/service-checks` returns `{"items": [...]}`, `[]` when none exist, filtered by
+`?nodeId=` and `?service=`, or by `?groupId=` for every check of a protection group's
+members. `POST`, `PUT /api/v1/service-checks/{id}` and `DELETE /api/v1/service-checks/{id}`
+take and return the same body; a delete answers `204`. `POST /api/v1/service-checks/{id}/run`
+takes one reading now and returns it.
+
+The grants are `protection-groups:read` for reading a declaration and for taking a reading,
+and `protection-groups:update` for writing, changing or deleting one — plus, in every case,
+the grant for the node the check names. Writing one is `:update` because the address it names
+is the address this server will dial. Taking a reading is `:read` because a reader can only
+ask for an address somebody with `:update` already wrote down; what keeps a reader from
+turning it into load is the bound on how many readings run at once, not a permission.
+
+```json
+{"id": "sc-1767000000000000000", "nodeId": "node-r1n10", "service": "postgresql.service",
+ "name": "accepts writes", "kind": "postgresql",
+ "address": "192.0.2.10", "port": 5432, "timeoutSeconds": 10,
+ "note": "the front-office database; the console reads from the replica",
+ "database": {"database": "kloudview", "credentialRef": "pg-check",
+              "clientCertificateRef": "pg-check-cert",
+              "trust": {"mode": "ca", "caRef": "pg-ca", "serverName": "db.example.com"}},
+ "disabled": false,
+ "credentials": [{"ref": "pg-check", "resolves": true},
+                 {"ref": "pg-check-cert", "resolves": true},
+                 {"ref": "pg-ca", "resolves": false,
+                  "problem": "credential pg-ca is not in /etc/kloudview/credentials"}],
+ "groupId": "pg-1767000000000000000",
+ "createdAt": "...", "updatedAt": "..."}
+```
+
+`kind` is `postgresql`, `mysql`, `http` or `tcp`, strongest evidence first.
+
+A check belongs to **the service on the node**, not to the protection group. How to prove that
+the database on node-r1n10 answers does not stop being true because somebody reorganised which
+group that node fails over with, and the permission to write one is already decided per node.
+`groupId` is derived on every read, never stored, and a group's checks are its members'
+checks. One service carries at most 4 checks, each with a name of its own, because "the second
+postgresql check" is not something anybody can act on at three in the morning.
+
+`address` goes through the same rules every outbound call on a disaster day goes through (see
+[Outbound addresses](#outbound-addresses)): loopback, link-local, carrier-grade NAT,
+multicast, broadcast and 192.0.0.0/24 are refused, RFC 1918 is allowed by design, and a name
+is resolved once and the connection pinned to the address that passed. A name that resolves to
+a refused address is `400 invalid_address` naming both the name and the address. A name
+nothing answers for yet is **kept**: on a disaster day the name is one of the things that
+moves, so refusing the declaration would refuse exactly the check a failover needs. The rules
+are applied again when the connection is made.
+
+`timeoutSeconds` bounds the whole reading — dial, handshake, query and all — from 1 to 30,
+default 5. This server takes at most 4 readings at once, and never two of one check at once,
+so a procedure walking a group of fifty services cannot become a load generator against a
+database that is still replaying its log.
+
+`disabled: true` is a check kept but not run. A gap an operator has recorded is better on the
+screen than deleted, and a reading of a switched-off check is `unknown`, never a pass.
+
+An `http` check carries `http`:
+
+```json
+{"method": "GET", "path": "/healthz", "acceptStatus": [200],
+ "bodyContains": "\"status\":\"ok\"",
+ "trust": {"mode": "ca", "caRef": "service-ca", "serverName": "app.example.com"}}
+```
+
+`method` is `GET` or `HEAD` and nothing else: a check is a read, and this server does not POST
+into a customer's service to find out whether it is up. `acceptStatus` defaults to `[200]`, at
+most 8 codes. `bodyContains` is up to 256 characters; **without it the body is not fetched at
+all**, which is what makes a check against a load balancer's canned 200 worth so much less. A
+`HEAD` with `bodyContains` is refused: a HEAD asks for no body. `trust.mode` is `ca`, `pin`,
+`system`, or absent for a check that uses no TLS. There is no mode that skips the check. A
+check with no trust mode reaches the service over plain HTTP, which is allowed because a
+bank's internal service often answers that way and refusing to check it would keep the gap off
+the screen — and every reading taken that way says in so many words that nothing authenticated
+who answered.
+
+A `postgresql` or `mysql` check carries `database`. A `postgresql` check must name the
+database to connect to and a `mysql` one must not. A block that belongs to another kind is
+refused rather than ignored, because an ignored block is an expectation the operator believes
+is being checked. `credentialRef` is required and names a file in
+`KLOUDVIEW_CREDENTIAL_DIR` holding `username =` and, where the database asks for one,
+`password =`. The authentication shapes, in the order to prefer them:
+
+1. **the database's own host-based rules.** The credential names a user and no secret at all,
+   and `pg_hba.conf` decides, by this server's address, whether it may connect. Nothing this
+   server holds can be stolen from it.
+2. **a client certificate**, named by `clientCertificateRef`, a credential holding the
+   certificate and its private key, for `pg_hba.conf`'s `cert` method. Still no password.
+3. **a password.** Refused with `invalid_database` where the check uses no TLS, because the
+   password would cross the network in the open. **That is decided when the check is saved and
+   not again when it runs**, so do not add a password later to the file of a check that uses
+   no TLS.
+
+The role the check connects as needs **nothing beyond the right to connect**: every reading it
+takes is a server setting, not a table. A credential that can write to a bank's database is a
+much larger thing to hold than one that can ask two settings.
+
+A `tcp` check carries nothing. It opens a connection and reads nothing but whether it stayed
+open.
+
+### What a reading says
+
+`POST /api/v1/service-checks/{id}/run`:
+
+```json
+{"checkId": "sc-1767000000000000000", "nodeId": "node-r1n10",
+ "service": "postgresql.service", "name": "accepts writes", "kind": "postgresql",
+ "target": "192.0.2.10:5432", "outcome": "answered",
+ "summary": "PostgreSQL 17.2 at 192.0.2.10:5432 answered as a primary whose sessions are not read-only",
+ "proven": ["this server connected to PostgreSQL 17.2 at 192.0.2.10:5432, authenticated, and ran one read",
+            "the session it was given is not in recovery and is not read-only, so a write in that session would not be refused for either of those two reasons"],
+ "notProven": ["no write was attempted, and none will be: ...", "..."],
+ "readings": [{"name": "inRecovery", "value": "false"},
+              {"name": "transactionReadOnly", "value": "off"},
+              {"name": "serverVersion", "value": "17.2"}],
+ "startedAt": "...", "finishedAt": "..."}
+```
+
+`outcome` is three-valued, for the same reason every other verdict in this product is: a bank
+cannot act on "probably".
+
+| `outcome` | 한국어 | What it is |
+|---|---|---|
+| `answered` | 응답함 | It answered as the declaration expects |
+| `not-as-expected` | 기대와 다름 | An answer came back and is not the one asked for: the wrong status, the text missing, a database in recovery or read-only, or a connection refused outright by a host that is up |
+| `unknown` | 확인 불가 | Nothing was concluded: a timeout, a redirect, a certificate that is not the expected one, a credential that would not resolve, a body longer than the read limit, a connection accepted and dropped |
+
+**Silence is never success.** The outcome starts `unknown` and only a reading that matched what
+the declaration asked for moves it. A connection refused is the one network error that is
+itself a finding — the host answered, and nothing is listening on that port. A timeout, a reset
+or a host that is not there is `unknown`, because a network that is not working is not a
+service that is down.
+
+`proven` and `notProven` are what the reading establishes and what it leaves open, in plain
+words, for the person deciding whether to start a replacement server. **`notProven` is never
+empty**: no check this server can make says a service is well. For a database it is the longest
+list in the product on purpose — no write was attempted and none will be, nothing is known
+about the privileges an application writes with, nothing about whether the disk has room,
+nothing about whether another server is answering the same way at another address, and nothing
+about whether replication to a standby is running.
+
+A result is **returned and never stored**. A check is a read, so the answer to "was this true a
+minute ago" is to ask again; a stored verdict would be a second place that could disagree with
+the service. The one place a reading is written down is the audit log (`service-check-run`),
+after it has finished, with who asked, the target, the outcome and the summary. A change to a
+declaration is audited field by field as `service-check`.
+
+Nothing a credential holds — a password, and the user name a database client puts into its own
+error text — reaches an answer, a stored record, an audit record or an error. What this server
+says about a credential is its reference and whether it resolves, which is the `credentials`
+array on every read. `resolves` says the file is there, with the right mode, and readable. It
+does not say that what the file holds is right.
+
+### MySQL is declarable and not checked
+
+`kind: "mysql"` is accepted and stored, and **every reading of it is `unknown`** with "MySQL
+was not checked". MySQL and MariaDB answer the same question through `@@read_only`,
+`@@super_read_only` and `@@innodb_read_only`, and the reading would be worth as much as the
+PostgreSQL one; what is missing is a MySQL client in this server. The kind is kept so that an
+operator writing down how their MySQL would be checked puts the gap on a screen, rather than
+the service looking as though it has no check at all. A procedure that reads this as a service
+being back is reading a check that did not run.
+
+### Refusals
+
+| Status | Codes |
+|---|---|
+| `400` | `fields_required`, `invalid_service`, `invalid_kind`, `invalid_port`, `invalid_timeout`, `invalid_address`, `invalid_http`, `invalid_database`, `invalid_trust`, `invalid_credential`, `invalid_note`, `invalid_name`, `too_many_checks`, `node_not_found`, `invalid_request` |
+| `403` | `access_denied`: the node this check names is outside the caller's scope |
+| `404` | `not_found`: no such check |
+| `409` | `service_check_changed`: the check changed since it was read; read it again and retry |
+
+`POST /api/v1/service-checks/{id}/run` always answers `200` with a result when the check exists
+and the caller may see its node: a reading that concluded nothing is an answer, not an error.

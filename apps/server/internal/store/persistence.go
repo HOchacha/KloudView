@@ -105,6 +105,22 @@ type snapshot struct {
 	ServiceDecisions  map[string]domain.ServiceDecision  `json:"serviceDecisions,omitempty"`
 	ProtectionGroups  map[string]domain.ProtectionGroup  `json:"protectionGroups,omitempty"`
 	ProtectionMembers map[string]domain.ProtectionMember `json:"protectionMembers,omitempty"`
+	// A node's management controller, and the words people have given for a
+	// server they looked at themselves. Neither holds a secret: a controller
+	// names a credential by reference.
+	PowerControllers  map[string]domain.PowerController  `json:"powerControllers,omitempty"`
+	FenceAttestations map[string]domain.FenceAttestation `json:"fenceAttestations,omitempty"`
+	// A group's traffic switch and the attempts at it. The switch holds
+	// credential references and no credential, so this document carries no
+	// secret; see store/traffic_switch.go. The attempts are here because an
+	// attempt whose answer was lost has to outlive the restart that lost it.
+	TrafficSwitches map[string]domain.TrafficSwitch        `json:"trafficSwitches,omitempty"`
+	TrafficAttempts map[string]domain.TrafficSwitchAttempt `json:"trafficSwitchAttempts,omitempty"`
+	// ServiceChecks is how each service can be proved to answer from outside
+	// its node. Written down by a person, changed rarely, and holding no
+	// secret: a check names a credential by reference and the credential
+	// itself is never in this document.
+	ServiceChecks map[string]domain.ServiceCheck `json:"serviceChecks,omitempty"`
 }
 
 func NewPersistent(path string) (*Memory, error) {
@@ -151,7 +167,8 @@ func (s *Memory) MarshalState(includeMetrics bool) ([]byte, error) {
 
 func (s *Memory) marshalState(includeMetrics, includeResources, includeInventories bool) ([]byte, error) {
 	s.mu.RLock()
-	state := snapshot{Agents: persistAgents(s.agents), Resources: s.resources, Groups: s.groups, Relations: s.relations, Members: s.members, Metrics: s.metrics, Alerts: s.alerts, Incidents: s.incidents, IncidentEvents: s.incidentEvents, Operations: s.operations, Batches: s.batches, AlertRules: s.alertRules, AlertSilences: s.alertSilences, AlertInhibitions: s.alertInhibitions, NotificationChannels: s.notificationChannels, NotificationRoutes: s.notificationRoutes, NotificationDeliveries: s.notificationDeliveries, Runbooks: s.runbooks, Executions: s.executions, Terminals: s.terminals, TerminalCommands: s.terminalCommands, TerminalRecordings: s.terminalRecordings, EnrollmentTokens: persistEnrollmentTokens(s.enrollmentTokens), Audit: s.audit.all(), Inventories: s.inventories, Users: s.users, Teams: s.teams, Sites: s.sites, SiteNodes: s.siteNodes, ServiceDecisions: s.serviceDecisions, ProtectionGroups: s.protectionGroups, ProtectionMembers: s.protectionMembers}
+	state := snapshot{Agents: persistAgents(s.agents), Resources: s.resources, Groups: s.groups, Relations: s.relations, Members: s.members, Metrics: s.metrics, Alerts: s.alerts, Incidents: s.incidents, IncidentEvents: s.incidentEvents, Operations: s.operations, Batches: s.batches, AlertRules: s.alertRules, AlertSilences: s.alertSilences, AlertInhibitions: s.alertInhibitions, NotificationChannels: s.notificationChannels, NotificationRoutes: s.notificationRoutes, NotificationDeliveries: s.notificationDeliveries, Runbooks: s.runbooks, Executions: s.executions, Terminals: s.terminals, TerminalCommands: s.terminalCommands, TerminalRecordings: s.terminalRecordings, EnrollmentTokens: persistEnrollmentTokens(s.enrollmentTokens), Audit: s.audit.all(), Inventories: s.inventories, Users: s.users, Teams: s.teams, Sites: s.sites, SiteNodes: s.siteNodes, ServiceDecisions: s.serviceDecisions, ProtectionGroups: s.protectionGroups, ProtectionMembers: s.protectionMembers, PowerControllers: s.powerControllers, FenceAttestations: s.fenceAttestations, TrafficSwitches: s.trafficSwitches, TrafficAttempts: s.trafficAttempts}
+	state.ServiceChecks = s.serviceChecks
 	if !includeMetrics {
 		state.Metrics = nil
 	}
@@ -283,6 +300,21 @@ func (s *Memory) restore(state snapshot) {
 	}
 	if state.ProtectionMembers != nil {
 		s.protectionMembers = state.ProtectionMembers
+	}
+	if state.PowerControllers != nil {
+		s.powerControllers = state.PowerControllers
+	}
+	if state.FenceAttestations != nil {
+		s.fenceAttestations = state.FenceAttestations
+	}
+	if state.TrafficSwitches != nil {
+		s.trafficSwitches = state.TrafficSwitches
+	}
+	if state.TrafficAttempts != nil {
+		s.trafficAttempts = state.TrafficAttempts
+	}
+	if state.ServiceChecks != nil {
+		s.serviceChecks = state.ServiceChecks
 	}
 	if state.Inventories != nil {
 		s.inventories = state.Inventories

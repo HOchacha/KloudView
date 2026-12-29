@@ -351,6 +351,9 @@ func (s *Server) stepRun(ctx context.Context, run *domain.RunbookRun, now time.T
 		switch step.Kind {
 		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
 			return advanced(s.pollCondition(ctx, run, step, now))
+		case domain.RunStepServer:
+			// A server step waiting on people rather than on a host.
+			return advanced(s.pollServerStep(run, step, now))
 		}
 		return runAdvance{}
 	default:
@@ -374,6 +377,10 @@ func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *do
 		return s.openApproval(ctx, run, step, now)
 	case domain.RunStepNotify:
 		return advanced(s.sendNotify(run, step, declared, now))
+	case domain.RunStepServer:
+		// Work this server does itself, from outside a host that may not be
+		// answering. See runbook_server_steps.go.
+		return advanced(s.runServerStep(ctx, run, step, declared, now))
 	default:
 		step.Error = step.Kind + " is not a step kind the engine carries out"
 		return advanced(s.failStep(ctx, run, step, declared, now, step.Error), true)
