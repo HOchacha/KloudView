@@ -454,6 +454,12 @@ type fleetService struct {
 	NodeName string `json:"nodeName"`
 	SiteID   string `json:"siteId"`
 	SiteName string `json:"siteName"`
+	// GroupID and GroupName are the protection group this service is in, and
+	// are empty for one in none. A service that holds data and is in no group
+	// is the first thing a customer has to see, so the row says which it is
+	// rather than leaving the console to join two lists.
+	GroupID   string `json:"groupId"`
+	GroupName string `json:"groupName"`
 	domain.NodeService
 }
 
@@ -473,6 +479,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		offset = 0
 	}
 	site := r.URL.Query().Get("site")
+	group := r.URL.Query().Get("group")
 	kind := r.URL.Query().Get("kind")
 	stateful := r.URL.Query().Get("stateful")
 	state := r.URL.Query().Get("state")
@@ -485,6 +492,11 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	siteNames := map[string]string{}
 	for _, stored := range s.store.ListSites() {
 		siteNames[stored.ID] = stored.Name
+	}
+	serviceGroups := s.store.ServiceProtectionGroups()
+	groupNames := map[string]string{}
+	for _, stored := range s.store.ListProtectionGroups() {
+		groupNames[stored.ID] = stored.Name
 	}
 	items, unknown := []fleetService{}, 0
 	for _, resource := range s.store.ListResources() {
@@ -503,7 +515,14 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 			if !matchesServiceFilters(service, kind, stateful, state, query, resource) {
 				continue
 			}
-			items = append(items, fleetService{NodeID: resource.ID, NodeName: resource.DisplayName(), SiteID: siteID, SiteName: siteNames[siteID], NodeService: service})
+			groupID := serviceGroups[domain.ProtectionMemberKey(resource.ID, service.Name)]
+			if !matchesGroupFilter(group, groupID) {
+				continue
+			}
+			items = append(items, fleetService{
+				NodeID: resource.ID, NodeName: resource.DisplayName(), SiteID: siteID, SiteName: siteNames[siteID],
+				GroupID: groupID, GroupName: groupNames[groupID], NodeService: service,
+			})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -522,6 +541,20 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 		response["nextOffset"] = end
 	}
 	writeJSON(w, http.StatusOK, response)
+}
+
+// matchesGroupFilter applies the group filter to one row. "none" is the one
+// that matters: a service that holds data and no group protects is what an
+// operator opens this list to find.
+func matchesGroupFilter(filter, groupID string) bool {
+	switch filter {
+	case "":
+		return true
+	case "none":
+		return groupID == ""
+	default:
+		return groupID == filter
+	}
 }
 
 // matchesServiceFilters applies the fleet list's filters to one row. stateful

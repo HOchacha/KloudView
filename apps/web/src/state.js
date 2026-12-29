@@ -177,6 +177,18 @@ export const state = {
   // Sites: where nodes are, and which site recovers for which. Needs its read
   // permission; an identity without it sees none rather than an error.
   liveSites: [],
+  // Protection groups: which services fail over together, how fast and how
+  // completely they must come back, and what protects their data. Each needs
+  // its own read permission, so an identity without one sees none rather than
+  // an error.
+  liveProtectionGroups: [],
+  // The criteria profiles a group's targets come from, one entry per version
+  // of each standard. The form reads its tiers and their figures from here.
+  liveCriteriaProfiles: [],
+  // Services that hold data and no protection group protects, as the fleet
+  // service list answers them: { items, total, unknownNodes }. unknownNodes
+  // above zero means some nodes could not answer and the list is partial.
+  liveUnprotectedServices: { items: [], total: 0, unknownNodes: 0 },
   // Timeline entries from before the incident was declared are folded away:
   // the default question is "what have we done about this", and the evidence
   // from before is one click behind it.

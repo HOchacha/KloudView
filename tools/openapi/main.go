@@ -151,7 +151,37 @@ var documentedResponses = map[string]map[string]any{
 	"delete /api/v1/sites/{id}": {
 		"403": map[string]any{"description": "access_denied: the site's tags, or a node the delete would release, is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such site"},
-		"409": map[string]any{"description": "site_changed: the site's nodes changed since they were read; nothing was written"},
+		"409": map[string]any{"description": "site_changed or in_protection_group: the site's nodes changed since they were read, or a protection group runs in or recovers to this site and is named in the message; nothing was written"},
+	},
+	"delete /api/v1/agents/{id}": {
+		"403": map[string]any{"description": "access_denied: the agent's node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such agent"},
+		"409": map[string]any{"description": "in_protection_group: a protection group names this agent's node as a member or a protection source, and is named in the message; nothing was removed"},
+	},
+	"delete /api/v1/resources/{id}": {
+		"403": map[string]any{"description": "access_denied: the resource is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such resource"},
+		"409": map[string]any{"description": "agent_managed_resource or in_protection_group: an agent owns this resource, or a protection group names it; nothing was removed"},
+	},
+	"post /api/v1/protection-groups": {
+		"400": map[string]any{"description": "fields_required, invalid_description, invalid_tags, site_not_found, invalid_recovery_site, invalid_profile, invalid_tier, invalid_owner, invalid_declarer, invalid_target, invalid_members, too_many_members, invalid_source, too_many_sources or node_not_found: a group with no name, owner, site or profile, a tier the profile does not have, a target outside 0 to 525600 minutes, a profile version this server does not define, a source that covers nothing, or a node id the fleet does not have. A target looser than the profile allows is not refused: it is saved and reported in findings"},
+		"403": map[string]any{"description": "access_denied: the group's tags, or a node this group names, is outside the caller's scope"},
+		"409": map[string]any{"description": "service_in_other_group: another group holds a service this one names, and is named in the message; nothing was written"},
+	},
+	"put /api/v1/protection-groups/{id}": {
+		"400": map[string]any{"description": "as for creating a group"},
+		"403": map[string]any{"description": "access_denied: the group's tags, or a node this write names, adds or releases, is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group"},
+		"409": map[string]any{"description": "service_in_other_group or protection_group_changed: another group holds a service this one names, or the group's services changed since they were read; nothing was written"},
+	},
+	"delete /api/v1/protection-groups/{id}": {
+		"403": map[string]any{"description": "access_denied: the group's tags, or a node the delete would release, is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group"},
+		"409": map[string]any{"description": "protection_group_changed: the group's services changed since they were read; nothing was written"},
+	},
+	"get /api/v1/criteria-profiles/{id}": {
+		"400": map[string]any{"description": "invalid_request: version is not a number"},
+		"404": map[string]any{"description": "not_found: no such profile, or no such version of it"},
 	},
 	"put /api/v1/resources/{id}/services/{service}": {
 		"400": map[string]any{"description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"},

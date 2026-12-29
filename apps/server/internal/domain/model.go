@@ -684,6 +684,13 @@ const AuditAlertRule = "alert-rule"
 // fields the operator corrected is what the recovery model rests on.
 const AuditServiceDecision = "service-decision"
 
+// AuditProtectionGroup is the action of an event that records a change to a
+// protection group: what fails over together, how fast it must come back, and
+// what protects its data. It sits beside the request's own event, which says
+// only that a PUT succeeded, because what a group commits to is what the
+// customer is examined on, field by field.
+const AuditProtectionGroup = "protection-group"
+
 // AuditJudgementSheet is the action of an event that records a judgement sheet
 // being generated or signed off. The date it is about is in the metadata.
 const AuditJudgementSheet = "judgement-sheet"

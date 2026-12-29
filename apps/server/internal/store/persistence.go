@@ -100,9 +100,11 @@ type snapshot struct {
 	// Sites, their node assignments and the operators' service decisions are
 	// low-churn operator records, so they ride this document as groups, teams
 	// and runbooks do rather than taking a table of their own.
-	Sites            map[string]domain.Site            `json:"sites,omitempty"`
-	SiteNodes        map[string]string                 `json:"siteNodes,omitempty"`
-	ServiceDecisions map[string]domain.ServiceDecision `json:"serviceDecisions,omitempty"`
+	Sites             map[string]domain.Site             `json:"sites,omitempty"`
+	SiteNodes         map[string]string                  `json:"siteNodes,omitempty"`
+	ServiceDecisions  map[string]domain.ServiceDecision  `json:"serviceDecisions,omitempty"`
+	ProtectionGroups  map[string]domain.ProtectionGroup  `json:"protectionGroups,omitempty"`
+	ProtectionMembers map[string]domain.ProtectionMember `json:"protectionMembers,omitempty"`
 }
 
 func NewPersistent(path string) (*Memory, error) {
@@ -149,7 +151,7 @@ func (s *Memory) MarshalState(includeMetrics bool) ([]byte, error) {
 
 func (s *Memory) marshalState(includeMetrics, includeResources, includeInventories bool) ([]byte, error) {
 	s.mu.RLock()
-	state := snapshot{Agents: persistAgents(s.agents), Resources: s.resources, Groups: s.groups, Relations: s.relations, Members: s.members, Metrics: s.metrics, Alerts: s.alerts, Incidents: s.incidents, IncidentEvents: s.incidentEvents, Operations: s.operations, Batches: s.batches, AlertRules: s.alertRules, AlertSilences: s.alertSilences, AlertInhibitions: s.alertInhibitions, NotificationChannels: s.notificationChannels, NotificationRoutes: s.notificationRoutes, NotificationDeliveries: s.notificationDeliveries, Runbooks: s.runbooks, Executions: s.executions, Terminals: s.terminals, TerminalCommands: s.terminalCommands, TerminalRecordings: s.terminalRecordings, EnrollmentTokens: persistEnrollmentTokens(s.enrollmentTokens), Audit: s.audit.all(), Inventories: s.inventories, Users: s.users, Teams: s.teams, Sites: s.sites, SiteNodes: s.siteNodes, ServiceDecisions: s.serviceDecisions}
+	state := snapshot{Agents: persistAgents(s.agents), Resources: s.resources, Groups: s.groups, Relations: s.relations, Members: s.members, Metrics: s.metrics, Alerts: s.alerts, Incidents: s.incidents, IncidentEvents: s.incidentEvents, Operations: s.operations, Batches: s.batches, AlertRules: s.alertRules, AlertSilences: s.alertSilences, AlertInhibitions: s.alertInhibitions, NotificationChannels: s.notificationChannels, NotificationRoutes: s.notificationRoutes, NotificationDeliveries: s.notificationDeliveries, Runbooks: s.runbooks, Executions: s.executions, Terminals: s.terminals, TerminalCommands: s.terminalCommands, TerminalRecordings: s.terminalRecordings, EnrollmentTokens: persistEnrollmentTokens(s.enrollmentTokens), Audit: s.audit.all(), Inventories: s.inventories, Users: s.users, Teams: s.teams, Sites: s.sites, SiteNodes: s.siteNodes, ServiceDecisions: s.serviceDecisions, ProtectionGroups: s.protectionGroups, ProtectionMembers: s.protectionMembers}
 	if !includeMetrics {
 		state.Metrics = nil
 	}
@@ -275,6 +277,12 @@ func (s *Memory) restore(state snapshot) {
 	}
 	if state.ServiceDecisions != nil {
 		s.serviceDecisions = state.ServiceDecisions
+	}
+	if state.ProtectionGroups != nil {
+		s.protectionGroups = state.ProtectionGroups
+	}
+	if state.ProtectionMembers != nil {
+		s.protectionMembers = state.ProtectionMembers
 	}
 	if state.Inventories != nil {
 		s.inventories = state.Inventories

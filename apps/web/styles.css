@@ -2333,6 +2333,27 @@ td.num,
 .member-option .muted {
   font-size: 11px;
 }
+/* The order a recovery starts a picked service in, at the end of its row. It
+   is a number of at most four digits, so it takes a box and not the rest of
+   the row; `.form-row input` would stretch it to the dialog width. */
+.form-row .member-option .picker-order {
+  width: 64px;
+  margin-left: auto;
+  text-align: right;
+}
+/* What a group does not meet, one block per finding: the sentence, whether a
+   document obliges it, the limit, and where it is written. */
+.finding {
+  border-left: 2px solid var(--line);
+  padding-left: 8px;
+  margin-bottom: 6px;
+}
+.finding.critical {
+  border-left-color: var(--red);
+}
+.finding.warn {
+  border-left-color: var(--amber);
+}
 :root[data-theme="light"] .relation-node {
   background: var(--panel);
 }

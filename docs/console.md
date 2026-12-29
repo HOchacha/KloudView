@@ -54,6 +54,61 @@ nodes its reader may see and counts the rest as nodes outside their scope: savin
 the form keeps those where they are, and the form says so, because the list it
 posts cannot name them.
 
+**Protection groups** (보호 그룹) — an operator saying three things at once: these
+services fail over together, this is how fast and how completely they must come
+back, and this is what protects their data. The list gives one row per group: its
+primary site and the site it recovers to, the standard and tier its figures came
+from, its recovery time and recovery point as a person reads them ("3 hours", "5
+minutes"), how many services it holds, and what it does not meet. A target of 0 is
+an answer — a recovery point of 0 is continuous replication — and a target nobody
+has set reads as *Not set*, never as zero.
+
+What a group does not meet is the console's own sentence per finding, written from
+the code and the figures beside it: the server's own English sentence carries a
+number and cannot be translated as a whole. A *requirement* is a document obliging
+its reader and is toned and worded as a breach; a *suggestion* is a figure a
+document proposes, or a silence somebody still has to fill, and reads as a
+difference from the chosen tier. Each quotes the article it comes from, shown as
+the document writes it. A finding never blocks a save: a group recording what it
+has today is how a gap becomes visible. A group pinned to a version of its standard
+this server no longer defines says so and is judged against nothing, because
+reading it against the newest version is exactly what pinning prevents. A group
+lists the services and protection sources its reader may see and counts the rest as
+outside their scope, as a site counts its nodes.
+
+Under the list, **services holding data in no protection group**, from the fleet
+service list filtered to the stateful ones in no group: the node, the service, and
+the paths that make it hold data, with a button to put it in a group. It is on the
+page rather than behind a filter because it is the first thing a customer has to
+see. An empty list says every service that holds data is in a group, and a list
+drawn while some nodes could not answer says so and counts them, so "nothing here"
+is never confused with "nobody said". The server answers one page of services, and
+where more hold data than the table lists the card says how many, because on this
+list the number left out is itself the news.
+
+The form writes the whole group down: name, description, primary and recovery site
+(which may be *Not chosen yet*, since a group with nowhere to go is worth recording),
+the standard, the tier, both targets, whether it carries a core business function,
+who answers for it, who may declare a disaster, the services it takes with the order
+a recovery starts them in, and one row per protection source. Choosing a standard
+rebuilds the tier list, and choosing a tier fills both targets from the table that
+tier's standard publishes and shows how the source writes the figure and the article
+it is in; where the source names no number the field is left empty and the form says
+the choice is the operator's. Each target field says in a line what it is: how long
+the services may be down before they are back, and how much recent data a recovery
+may lose. A service belongs to one group, and one another group holds is refused by
+name rather than moved. The tags that decide who may see and change a group are sent
+back as they were, as a site's are.
+
+An edit posts the version of the standard the form showed figures for, so a group
+stays pinned where it was through any edit about anything else. A group behind the
+newest version says so and carries one tick that moves it; ticking it refills both
+targets from the newest version's table, so what is on screen is what gets saved. A
+group whose pinned version this server no longer defines opens with that tick
+already set, because there is no other version to save it against.
+See [Protection groups and recovery criteria](api.md#protection-groups-and-recovery-criteria)
+for the criteria tables and the finding codes.
+
 **Resources** — the inventory: type, health, group, agent, and last update. Search
 matches name, id, type, and tags on the server. A row opens the resource detail. The
 *Terminated* chip shows VMs, containers, and processes that stopped being reported;

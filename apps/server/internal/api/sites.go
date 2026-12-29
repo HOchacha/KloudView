@@ -228,11 +228,16 @@ func changedAssignments(held, wanted []string) []string {
 // under the caller and a node another site holds are the same kind of answer:
 // read the site again and decide against what it says now.
 func (s *Server) writeSiteWriteError(w http.ResponseWriter, err error, conflict store.SiteConflict) {
+	var use *store.ProtectionUse
 	switch {
 	case errors.Is(err, store.ErrChanged):
 		writeError(w, http.StatusConflict, "site_changed", "this site's nodes changed since it was read; read it again and retry")
 	case errors.Is(err, store.ErrConflict):
 		s.writeNodeConflict(w, conflict)
+	case errors.As(err, &use):
+		// A site a protection group runs in or recovers to is not deleted out
+		// from under it; the refusal names the group to change first.
+		writeProtectionUse(w, use)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "site not found")
 	}
