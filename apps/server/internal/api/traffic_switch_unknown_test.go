@@ -359,8 +359,8 @@ func TestARestartInTheMiddleOfASwitchKeepsWhatTheNamesAnsweredBefore(t *testing.
 // and which file.
 func TestAWebhookCredentialIsRefusedOverPlainHTTP(t *testing.T) {
 	f := newTrafficFixture(t, nil, 0)
-	body := fmt.Sprintf(`{"webhook":{"method":"POST","url":"http://lb-api.example.com/failover",
-		"headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}]}}`)
+	body := `{"webhook":{"method":"POST","url":"http://lb-api.example.com/failover",
+		"headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}]}}`
 	got := f.call(http.MethodPut, f.path(""), body)
 	if got.Code != http.StatusBadRequest {
 		t.Fatalf("save = %d %s", got.Code, got.Body.String())
@@ -373,7 +373,7 @@ func TestAWebhookCredentialIsRefusedOverPlainHTTP(t *testing.T) {
 	// A plain http webhook that carries no credential is still allowed: a load
 	// balancer's API on a management network often speaks it, and there is
 	// nothing on the wire for anybody to take.
-	plain := fmt.Sprintf(`{"webhook":{"method":"POST","url":"http://lb-api.example.com/failover"}}`)
+	plain := `{"webhook":{"method":"POST","url":"http://lb-api.example.com/failover"}}`
 	if got := f.call(http.MethodPut, f.path(""), plain); got.Code != http.StatusCreated && got.Code != http.StatusOK {
 		t.Fatalf("a plain http webhook with no credential = %d %s", got.Code, got.Body.String())
 	}
@@ -408,9 +408,9 @@ func TestNoWayOfNotKnowingCarriesASecret(t *testing.T) {
 	collect("delete refused", f.call(http.MethodDelete, f.path(""), ""))
 	collect("second switch refused", f.call(http.MethodPost, f.path("/switch"), ""))
 	collect("settled from outside", f.call(http.MethodPost, f.path("/observe"), ""))
-	collect("credential over plain http", f.call(http.MethodPut, f.path(""), fmt.Sprintf(
+	collect("credential over plain http", f.call(http.MethodPut, f.path(""),
 		`{"webhook":{"method":"POST","url":"http://lb.example.com/x",
-		  "headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}]}}`)))
+		  "headers":[{"name":"Authorization","credentialRef":"switch-token","field":"token"}]}}`))
 	collect("audit", f.call(http.MethodGet, "/api/v1/audit-events?limit=200", ""))
 	state, err := f.memory.MarshalState(false)
 	if err != nil {
