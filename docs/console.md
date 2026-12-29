@@ -175,6 +175,135 @@ somebody who may decide which server gets switched off — and says plainly that
 can add themselves, through a team or any other way, so that "add yourself and declare
 alone" has no first step.
 
+The row carries two more buttons, each opening the one group in front of the reader
+rather than loading every group's plan on every refresh: **Traffic switch** and
+**Service checks**.
+
+**Traffic switch** (트래픽 전환) — **Where this group's traffic goes**
+(`protection-groups:read`) is the one request and the one DNS update an operator wrote
+down beforehand, so that moving a bank's traffic
+is a reviewed action rather than something typed at three in the morning. A group with
+nothing written down says so in a box and offers **Write one down**, because a group
+whose traffic nobody has planned is the thing a recovery finds out about on the worst
+possible day.
+
+The screen shows the request as it will be sent — method, URL, how the endpoint's
+certificate is checked, which header takes its value from which **file**, the body, the
+time it is given — and the DNS update: the server it is sent to, the zone, the TSIG key
+**file**, each name with what it must answer with and its new TTL, and the resolvers the
+result will be checked at. The resolvers are the point of the whole feature and the hint
+says so: a server answering its own update agrees with itself and proves nothing. Every
+credential is a file name on the KloudView server's own host, shown with whether this
+server can read it today, and there is no field anywhere on these screens that could
+carry a secret. An https endpoint's certificate is checked against a named authority,
+against one pinned certificate, or against this host's own authorities; the form offers
+those three and nothing else, and a plain `http` URL carries none of them because there
+is no certificate to check.
+
+**An accepted request is never traffic that moved**, and the screen is built so that
+cannot be misread. What the far end answered is drawn under its own label, *What the far
+end answered*, as *It accepted the request, which settles nothing* or *It refused the
+request* — never with an outcome marker — and the sentence saying why is repeated beside
+it. The verdict comes only from resolving the names at the declared resolvers. It is one
+of three answers, told apart without any reliance on colour: each carries its own **word**
+(*Traffic moved*, *Traffic did not move*, *Not known*), its own **text marker** in
+brackets of its own (`[TRAFFIC MOVED]`, `{TRAFFIC DID NOT MOVE}`, `<NOT KNOWN>`), its own
+border shape on that marker, and its own glyph on the status dot (`✓`, `✕`, `?`). The
+colour is the fourth signal and never the only one — in Korean as well, where the
+brackets are kept and only the words inside them change. A legend card says what each
+answer means for the decision in front of you.
+
+Directly under the answer, and again beside every name, is **how long clients may keep
+the old address**, in the server's own sentence. It is the one thing on this screen an
+operator acts on — a switch that worked still looks broken for as long as the old TTL —
+so it is never a row further down and never behind a disclosure. Beside the number is
+where it came from: the server that holds the zone, which is the longest a client may
+hold it, or a resolver's own cache, which is a lower bound and marked as one. A name
+that did not resolve before the update says the old TTL is **not known** rather than
+offering the new TTL as though it answered the question.
+
+**Move the traffic now** (`protection-groups:switch-traffic`) names what it is about to
+send before it sends it, and the answer replaces the question in the same dialog, because
+what the names answer from outside is the whole point of having pressed the button and a
+toast cannot carry it. The second press closes the dialog; it never sends a second update.
+**Look from outside** (same grant) sends nothing: it resolves the names and says what they
+answer. Writing, editing or deleting what is written down needs
+`protection-groups:declare-authority`, the same grant as changing who may declare, because
+somebody who may repoint a name can decide which site a customer reaches.
+
+A switch that was started and never heard an answer may already have changed the zone. The
+screen draws that attempt in a box of its own, offers **Look from outside** and nothing
+else, and says in words that the update is never sent a second time. A 409
+`traffic_switch_in_flight` is answered the same way: the refusal is drawn with the look
+that settles it, and there is no "try again" anywhere on it.
+
+**Service checks** (서비스 점검) — **How these services can be proved to answer**
+(`protection-groups:read`) is the other half of "is the service back?". Until this,
+the only answer the product had was the
+node's own agent reporting a listening socket, and the panel says what is wrong with
+that in its first line: a port being open is not a service answering, and an agent
+reporting at all means the node it runs on is the node that was supposed to be dead. A
+check is this server going and asking, over the network, from outside the node.
+
+The panel is one card per service the group protects, with every check declared for it:
+its name, kind, whether it is asked, where this server dials, what it asks, and the
+credential **files** it names with whether this server can read them. **A service with
+no check at all gets a card of its own saying so**, because "nothing says how this
+service can be proved to answer" is the gap a procedure walks past.
+
+A reading is **Check it now** (`protection-groups:read` — a reader can only ask for an
+address somebody with `protection-groups:update` already wrote down, and what keeps a
+reader from turning it into load is the server's bound on how many readings run at once).
+Writing, correcting or removing a check needs `protection-groups:update`, because the
+address it names is the address this server will dial.
+
+What a reading concluded is one of three answers, told apart without colour the same way:
+its own **word** (*It answered* 응답함, *Not what was asked for* 기대와 다름, *Nothing was
+concluded* 확인 불가), its own **text marker** (`[IT ANSWERED]`, `{NOT AS EXPECTED}`,
+`<NOTHING CONCLUDED>`), its own border shape, and its own dot glyph (`✓`, `✕`, `?`). Two
+more markers belong to the declaration rather than to a reading, because neither is a
+pass and a reader skimming a list has to see them at a glance: `(NEVER CHECKED)`
+점검 안 함 and `/SWITCHED OFF/`. Five markers, five opening characters, five border
+shapes.
+
+**MySQL is declarable and never checked.** `kind: mysql` is stored and every reading of it
+is *Nothing was concluded* with the server's sentence "MySQL was not checked". The
+declaration row carries `(NEVER CHECKED)` and the reason in full, and every reading of
+one repeats it in a warning box above the answer. The kind is kept so that an operator who
+writes down how their MySQL would be proved puts the gap on a screen, rather than the
+service looking as though nobody thought about it; a procedure that reads this as a
+service being back is reading a check that did not run. A **switched-off** check reads the
+same way and never as a pass.
+
+Under the answer comes the server's own sentence, and then **what this did not prove**,
+*before* what it did and above the readings themselves. That order is the argument: a
+reader who stops after the first green marker is the reader this screen is written for,
+and taking "it answered" for "the service is well" is the exact failure that list exists
+to prevent. The list is never empty — no check this server can make says a service is
+well — and it is never behind a disclosure. Where the server somehow sends none, the
+screen says so in a box rather than drawing a reading with nothing beside it. Then the
+readings themselves, named the way the engine that produced them names them, because an
+examiner asks what was read and not what was concluded from it.
+
+`summary`, `proven` and `notProven` are the server's own English prose and are shown
+exactly as sent, under a Korean label, like the fence's two lists and `CriteriaFinding`.
+
+The form follows the kind: a `postgresql` check asks for the database and the credential,
+`mysql` for the credential alone, `http` for the method, path, statuses and the string the
+body must hold, and `tcp` for nothing. Only the block the kind asks for is sent, because
+the server refuses a block belonging to another kind rather than ignoring it, and a block
+that is ignored is an expectation the operator believes is being checked. An `http` check
+asks with GET or HEAD and the form offers nothing else: a check is a read, and this server
+does not POST into a customer's service to find out whether it is up. A check with no
+string to look for in the body says in words that the body is then not fetched at all,
+which is what makes a check against a load balancer's canned 200 worth so much less.
+Nothing on the form could carry a secret: the user name and any password live in a file on
+the KloudView server's own host and are named by reference, and the hint says to prefer a
+credential with no password at all and let the database decide by its own host-based
+rules.
+
+See [the API reference](api.md) for both features' request shapes and refusal codes.
+
 **Power fencing** (전원 차단 제어) — the last page under *Infrastructure*: each server's
 management controller, what reading or cutting its power proved, and what two people's
 word amounts to when there is no controller to ask.
@@ -430,8 +559,12 @@ and delivery), and the Audit log.
 - **Status without colour** — every status dot carries a glyph for its tone (`✓` ok,
   `!` warning, `✕` critical, `?` unknown, `▸` information), and a verdict is a word
   before it is a colour. Where telling two answers apart decides whether a replacement
-  may be started — the four answers a fence can end on — the console adds a bracketed
-  text marker and a border shape of its own, so a printed page carries the difference.
+  may be started — the four answers a fence can end on, the three a traffic switch can,
+  the three a service check can, and the two markers for a check that is declared and
+  not asked — the console adds a bracketed text marker whose opening character differs
+  and a border shape of its own, so a printed page carries the difference. The markers
+  share one class, `.fence-mark`, because there is one way this console draws a verdict
+  and a reader who has learnt one marker has learnt them all.
 - **Scope** — taken at sign-in from the paths `auth/me` reports for the identity, and
   sent on every request. A remembered choice is kept while it is still one of them.
 - **LIVE / OFFLINE** — reachability, not permission: the badge turns only when nothing
@@ -458,6 +591,8 @@ and delivery), and the Audit log.
 | `src/state.js` | The single mutable state object |
 | `src/runbook-runs.js` | Run views, the recovery proposal and the recovery record, and their vocabulary |
 | `src/power-fencing.js` | Management-controller views, the four fence answers and their markers, attestation and declarer views |
+| `src/traffic-switch.js` | A group's traffic switch: the plan, the three answers and their markers, and what each name answers from outside |
+| `src/service-checks.js` | How a group's services are proved to answer: the declarations, the three answers and the two markers for a check that is not asked |
 | `src/policy.js` | Action-to-permission mapping |
 | `src/api.js` | Fetch wrapper and cursor-following collection loader |
 | `src/i18n.js` | Korean dictionary and dynamic patterns |
