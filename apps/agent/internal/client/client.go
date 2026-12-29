@@ -342,6 +342,21 @@ func (c *Client) Protection(agentID, nodeID string, report protection.Report) er
 	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/protection", map[string]any{"nodeId": nodeID, "report": report}, nil)
 }
 
+// Drill ships one restore drill record. Its own route, like protection's, and
+// for a sharper reason: a step's evidence is flattened to one key=value line
+// on its way through this agent, and a drill record is a document -- every
+// stage it timed, every question it asked and what each answer proves. An
+// operator reading "passed=true" about a restore of a bank's ledger is exactly
+// the claim this feature exists to make checkable.
+//
+// The record is forwarded as the actuator wrote it. This agent does not parse
+// it, add to it or decide anything about it: what a drill proved is the
+// privileged helper's to record and the server's to judge.
+func (c *Client) Drill(agentID, nodeID, groupID string, record json.RawMessage) error {
+	return c.do(http.MethodPost, "/api/v1/agents/"+agentID+"/drills",
+		map[string]any{"nodeId": nodeID, "groupId": groupID, "record": record}, nil)
+}
+
 func (c *Client) ClaimOperation(agentID string) (*Operation, error) {
 	request, err := http.NewRequest(http.MethodPost, c.baseURL+"/api/v1/agents/"+agentID+"/operations/claim", nil)
 	if err != nil {

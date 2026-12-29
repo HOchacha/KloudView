@@ -198,13 +198,14 @@ const (
 	EvidenceService     = "service"
 	EvidenceGroup       = "group"
 	EvidenceAgent       = "agent"
+	EvidenceDrill       = "drill"
 	EvidenceNone        = "none"
 )
 
 // ReadinessEvidenceKinds are every kind a piece of evidence carries.
 var ReadinessEvidenceKinds = []string{
 	EvidenceReport, EvidenceCopy, EvidenceReplica, EvidenceArchive,
-	EvidenceDeclaration, EvidenceService, EvidenceGroup, EvidenceAgent, EvidenceNone,
+	EvidenceDeclaration, EvidenceService, EvidenceGroup, EvidenceAgent, EvidenceDrill, EvidenceNone,
 }
 
 // ReadinessFinding is one rule that fired, about one thing.
@@ -306,6 +307,13 @@ type ReadinessInput struct {
 	Nodes map[string]ReadinessNode
 	// Evidence is each node's protection evidence, by node id.
 	Evidence map[string]ReadinessNodeEvidence
+	// Drills are this group's restore drill records, newest or oldest first as
+	// the store gave them. A group with none has had none recorded; a group
+	// whose records could not be read is DrillsUnreadable instead, because
+	// "none" and "could not be read" are different answers and only one of
+	// them is the operator's to fix.
+	Drills           []DrillRecord
+	DrillsUnreadable bool
 	// Previous is the group's last stored answer, or nil for a group nothing
 	// has judged yet. The stability rule is the only thing that reads it, and
 	// it reads nothing else, so this stays a function of its input: the same
@@ -920,15 +928,118 @@ var ReadinessRules = []ReadinessRule{
 		},
 	},
 
-	// --- the fence ---------------------------------------------------------
+	// --- the restore drill -------------------------------------------------
+	//
+	// The basis of every rule here was checked against the four documents, and
+	// four citations this item used to carry were taken off it. 전자금융감독규정
+	// 제23조제10항 asks for a drill that "재해복구센터로 실제 전환" -- actually
+	// switches over to the recovery centre. 제24조제1항 asks for a 비상대응훈련
+	// run against a 행동매뉴얼, a manual people follow. 행정안전부고시 제20조
+	// defines its three drill forms as switching the live service over,
+	// simulating it, or walking a scenario through with the people who would
+	// do it. NIST SP 800-53 CP-4 tests "the plan" and "the readiness to
+	// execute the plan". A restore drill does none of those, so citing them
+	// here would tell a bank its yearly obligation was moving when it was not.
+	//
+	// What is cited instead is what actually asks for a copy to be read back:
+	// CP-9(1), which stands on its own ("Test backup information … to verify
+	// media reliability and information integrity"); CP-10(4), for restoring
+	// within a time period; RA-SS-R5 ("Perform a periodic test restore … and
+	// that it meets the required timeframe"); DP-SS-R3(b), which asks for "a
+	// complete recovery of the dataset to a sandbox recovery environment";
+	// 전자금융감독규정 제13조제1항제7호 ("주요 백업 전산자료에 대하여 정기적으로
+	// 검증할 것"); and 행정안전부고시 제19조제4항, which asks for the result to
+	// be confirmed and the confirmation kept. CP-9(2) is kept where a drill
+	// restores "selected system functions", with the note that its own words
+	// put it inside contingency plan testing.
 	{
-		Code: "restore-test.not-recorded", Item: ItemRestoreTest, Verdict: ReadinessNeedsWork,
-		Summary:  "nothing records a recovery drill yet, so no group reaches ready and no recovery time is confirmed",
-		NextStep: "Rehearse a recovery of this group and record it. A recovery nobody has rehearsed is not a recovery anybody has.",
+		// Unknown and not needs-work, and the reason is the rule this whole
+		// engine is held to: taking evidence away must never improve an
+		// answer. restore-test.setup-changed and
+		// restore-test.point-not-measured are unknown, because neither can
+		// say whether a recovery works; if the absence of a drill ranked
+		// better than either of them, deleting the drill record of a group
+		// whose setup had moved on would make that group look better than it
+		// was. Nothing has read a copy of this group back, so nothing here
+		// can answer the question: that is what unknown means.
+		Code: "restore-test.not-recorded", Item: ItemRestoreTest, Verdict: ReadinessUnknown,
+		Summary:  "nothing records a restore drill of this group, so no copy of it has been read back",
+		NextStep: "Run a restore drill of this group and record it. A copy nobody has read back is not a copy anybody has.",
 		Basis: []ReadinessBasis{
-			productRule(), nist53("CP-4"), nist53("CP-9(2)"), nist209("RA-SS-R5"),
-			generalRule("제20조"), financeRule("제23조제10항"), financeRule("제24조제1항"),
+			productRule(), nist53("CP-9(1)"), nist209("RA-SS-R5"), nist209("DP-SS-R3"),
+			generalRule("제19조제4항"), financeRule("제13조제1항제7호"),
 		},
+	},
+	{
+		Code: "restore-test.failed", Item: ItemRestoreTest, Verdict: ReadinessNotRecoverable,
+		Summary: "a restore drill of this group was run and the copy did not come back",
+		NextStep: "Read the drill's own reason and fix what it found before anything else: " +
+			"every other item here infers from what a backup tool said about its own files, and this is the one that read a copy back.",
+		Basis: []ReadinessBasis{
+			productRule(), nist53("CP-9(1)"), nist53("CP-9(2)"), nist209("RA-SS-R5"),
+			financeRule("제13조제1항제7호"),
+		},
+	},
+	{
+		Code: "restore-test.unreadable", Item: ItemRestoreTest, Verdict: ReadinessUnknown,
+		Summary:  "this group's restore drill records did not read back, so what the last drill came to is not known",
+		NextStep: "Check the server's own logs for what failed to read. A drill record that cannot be read is not a drill that failed, and it is not one that passed either.",
+		Basis:    []ReadinessBasis{productRule(), generalRule("제19조제4항")},
+	},
+	{
+		Code: "restore-test.left-data-behind", Item: ItemRestoreTest, Verdict: ReadinessNeedsWork,
+		Summary: "a restore drill left what it restored on the host",
+		NextStep: "Remove what the drill restored from that host and check the drill directory by hand. " +
+			"A drill restores real customer data, and 전자금융감독규정 제13조제1항제8호 asks for test data to be deleted as soon as the test ends.",
+		Basis: []ReadinessBasis{
+			productRule(), financeRule("제13조제1항제8호"), nist209("DP-SS-R3"),
+		},
+	},
+	{
+		Code: "restore-test.stale", Item: ItemRestoreTest, Verdict: ReadinessNeedsWork,
+		Summary:  "the last restore drill of this group that worked is older than a copy of it has to be read back",
+		NextStep: "Run a restore drill of this group again. What the last one proved was about the setup it ran against, and setups move.",
+		Basis: []ReadinessBasis{
+			nist209("DP-SS-R3"), nist209("RA-SS-R5"), nist53("CP-9(1)"), financeRule("제13조제1항제7호"),
+		},
+	},
+	{
+		Code: "restore-test.setup-changed", Item: ItemRestoreTest, Verdict: ReadinessUnknown,
+		Summary:  "the last restore drill that worked no longer describes what this group holds now",
+		NextStep: "Run a restore drill against the setup as it is now. A drill is evidence about the version, the tool and the amount of data it ran against.",
+		Basis: []ReadinessBasis{
+			productRule(), nist209("RA-SS-R5"), nist209("RA-SS-R12"),
+		},
+	},
+	{
+		Code: "restore-test.primary-site-only", Item: ItemRestoreTest, Verdict: ReadinessNeedsWork,
+		// Only where a site disaster is the event: a drill beside the primary
+		// answers a server failure and data damage perfectly well, and it is
+		// the day the primary site is gone that it says nothing about.
+		Events:   []RecoveryEvent{EventSiteDisaster},
+		Summary:  "no restore drill of this group has run at its recovery site, so nothing proves the copies can be read there",
+		NextStep: "Run a restore drill on a host at the recovery site. A copy that restores beside the primary has not been shown to restore where it would have to.",
+		Basis: []ReadinessBasis{
+			productRule(), nist209("RA-SS-R5"), nist53("CP-9(1)"), financeRule("제23조제8항"),
+		},
+	},
+	{
+		Code: "restore-test.slower-than-the-target", Item: ItemRestoreTest, Verdict: ReadinessMissesTarget,
+		// Data damage is the one event where a restore is always the recovery,
+		// so the restore's own time is the floor under the whole recovery
+		// rather than one branch of it.
+		Events:   []RecoveryEvent{EventDataDamage},
+		Summary:  "restoring this group took longer than its recovery time target, before anything else a recovery needs",
+		NextStep: "Either shorten the restore -- more parallelism, a closer repository, a smaller chain -- or raise the target to one this restore can meet. The measured time is the restore alone.",
+		Basis: []ReadinessBasis{
+			nist209("RA-SS-R5"), nist53("CP-10(4)"), financeRule("제23조제9항"),
+		},
+	},
+	{
+		Code: "restore-test.point-not-measured", Item: ItemRestoreTest, Verdict: ReadinessUnknown,
+		Summary:  "the restore drill reached a write-ahead log position the restored database could put no time against",
+		NextStep: "Nothing is wrong on the host. Read this with the freshness item: the drill proves the copy restores, and the recovery point comes from the backup's own records rather than from the drill.",
+		Basis:    []ReadinessBasis{productRule(), nist209("RA-SS-R5")},
 	},
 }
 
@@ -4211,32 +4322,300 @@ func locationWords(location ProtectionLocation) string {
 // The fence
 // ---------------------------------------------------------------------------
 
-// judgeRestoreTest is the fencing rule. Nothing records a drill yet, so no
-// group reaches ready and no recovery time is confirmed. It is this product's
-// own rule: a recovery nobody has rehearsed is not a recovery anybody has.
+// judgeRestoreTest reads this group's restore drills.
+//
+// A drill is one host restoring one backup into a dedicated directory,
+// starting the database from it, asking it whether the data came back,
+// measuring how long that took and removing it again. Nothing else in this
+// product answers "can this group actually be recovered" with anything but an
+// inference from what a backup tool said about its own files.
+//
+// It is not the recovery drill a financial regulator asks for, and the rules
+// below never say it is. 전자금융감독규정 제23조제10항 asks for an exercise of
+// the contingency plan; this measures a restore. Both are cited where the
+// obligation to verify a copy is restorable is the part a drill answers, and
+// nowhere does a passed drill mark a yearly exercise as done.
 func (e *readinessEval) judgeRestoreTest() {
-	e.addStep("restore-test.not-recorded", e.groupSubject(),
-		fmt.Sprintf("nothing records a recovery drill of %s, so this product cannot confirm that a recovery works or how long it takes",
-			e.groupSubject()),
-		e.drillNextStep(), nil,
-		[]ReadinessEvidence{{Kind: EvidenceNone, Name: e.in.Group.Name,
-			Detail: "no drill record exists for any group: recording them is not built yet"}})
+	if e.in.DrillsUnreadable {
+		e.add("restore-test.unreadable", e.groupSubject(),
+			fmt.Sprintf("this product holds restore drill records for %s that it could not read, so what the last drill came to is not known here", e.groupSubject()),
+			nil, []ReadinessEvidence{{Kind: EvidenceDrill, Name: e.groupSubject(),
+				Detail: "the drill records of this group did not read back"}})
+		return
+	}
+	drills := e.in.Drills
+	newest, anyFinished := NewestFinishedDrill(drills)
+	passed, anyPassed := NewestPassedDrill(drills)
+
+	if !anyFinished {
+		e.addStep("restore-test.not-recorded", e.groupSubject(),
+			fmt.Sprintf("nothing records a restore drill of %s, so this product cannot confirm that a backup of it can be restored or how long that takes",
+				e.groupSubject()),
+			e.drillNextStep(), nil,
+			[]ReadinessEvidence{{Kind: EvidenceNone, Name: e.groupSubject(),
+				Detail: "no drill has been recorded for this group"}})
+		return
+	}
+
+	// A drill that failed is the strongest thing this engine can read. Every
+	// other item infers from what a tool said about its own files; this is the
+	// one case where a copy was read back and did not come back.
+	//
+	// The newest drill decides, and an older one that worked does not cover
+	// for it: the older drill is evidence about an older copy, and the copy
+	// somebody would restore today is the one that did not come back.
+	if !newest.Passed() {
+		e.add("restore-test.failed", e.groupSubject(),
+			fmt.Sprintf("the last restore drill of %s failed at the %s stage: %s", e.groupSubject(),
+				orWord(newest.Stage, "unrecorded"), orWord(newest.Reason, "no reason was recorded")),
+			map[string]int64{"ageDays": int64(newest.Age(e.in.Now).Hours() / 24)},
+			e.drillEvidence(newest, "this drill failed"))
+		if !anyPassed {
+			// Nothing else can be said: every rule below reads the newest
+			// drill that worked, and there is none.
+			return
+		}
+	}
+
+	// A drill that worked and left the data on the host is not one anybody
+	// should be told passed, and the agent records it as failed; a newer
+	// unfinished or failed drill after a passed one is still worth saying.
+	if newest.Cleanup == DrillCleanupFailed {
+		e.add("restore-test.left-data-behind", e.drillSubject(newest),
+			fmt.Sprintf("a restore drill of %s left what it restored on %s: %s", e.groupSubject(),
+				orWord(newest.NodeName, newest.NodeID), orWord(newest.CleanupProof, "the host did not say what is left")),
+			nil, e.drillEvidence(newest, "this drill's clean-up did not prove the data was removed"))
+	}
+
+	age := passed.Age(e.in.Now)
+	days := int64(age.Hours() / 24)
+	if days > ReadinessDrillCurrentDays {
+		e.add("restore-test.stale", e.groupSubject(),
+			fmt.Sprintf("the last restore drill of %s that worked was %d days ago, past the %d days this product counts as current, so what it proved is about a setup that may have moved on",
+				e.groupSubject(), days, ReadinessDrillCurrentDays),
+			map[string]int64{"ageDays": days, "limitDays": ReadinessDrillCurrentDays},
+			e.drillEvidence(passed, "the newest drill that worked"))
+	}
+
+	// What the drill restored against what this group holds now. A drill is
+	// evidence about the setup it ran against, and a setup that has moved on
+	// since makes it evidence about something else.
+	if reason, moved := e.drillSetupMoved(passed); moved {
+		e.add("restore-test.setup-changed", e.groupSubject(), reason, nil,
+			e.drillEvidence(passed, "the newest drill that worked"))
+	}
+
+	if e.in.Group.RecoverySiteID != "" && !e.anyDrillOnTheRecoverySite(drills) {
+		e.add("restore-test.primary-site-only", e.groupSubject(),
+			fmt.Sprintf("every restore drill of %s that worked ran beside the primary, so nothing proves the recovery site can read these copies or how long it takes there",
+				e.groupSubject()),
+			nil, e.drillEvidence(passed, "the newest drill that worked, and it did not run at the recovery site"))
+	}
+
+	// The measured restore against the recovery time the operator set. Only on
+	// data damage: that is the one event where a restore is always the
+	// recovery, and where the restore's own time is therefore the floor under
+	// the whole recovery rather than one branch of it.
+	if e.in.Group.RTOMinutes != nil {
+		target := int64(*e.in.Group.RTOMinutes) * 60
+		measured := int64(passed.MeasuredSeconds())
+		if target > 0 && measured > target {
+			e.add("restore-test.slower-than-the-target", e.groupSubject(),
+				fmt.Sprintf("restoring %s took %s in the last drill that worked, past the %d minutes this group set as its recovery time, and that is the restore alone: deciding, approving, switching over and checking the service are all still to come",
+					e.groupSubject(), readinessDuration(measured), *e.in.Group.RTOMinutes),
+				map[string]int64{"measuredSeconds": measured, "targetSeconds": target,
+					"dataBytes": passed.DataBytes},
+				e.drillEvidence(passed, "the newest drill that worked"))
+		}
+	}
+
+	// And what the drill could not measure. A drill that read a position and
+	// no moment proves the copy restores and says nothing about how much data
+	// a recovery from it would lose.
+	if !passed.PointMeasured() {
+		e.add("restore-test.point-not-measured", e.groupSubject(),
+			fmt.Sprintf("the last restore drill of %s restored to write-ahead log position %s and the restored database reported no commit time there, so this product cannot say what moment a recovery from that copy would reach",
+				e.groupSubject(), orWord(passed.PointLSN, "an unrecorded position")),
+			nil, e.drillEvidence(passed, "the newest drill that worked"))
+	}
 }
 
+// ReadinessDrillCurrentDays is how recently a restore drill has to have worked
+// for what it proved to still be about this group.
+//
+// Thirty-one days, and the figure is quoted rather than chosen. NIST SP
+// 800-209 DP-SS-R3(b) is the only one of the four documents that gives a
+// number for this at all: "Periodically test backups (at least monthly for
+// critical data) to verify their integrity and their ability to be restored."
+// Every group this product is for holds critical data, so monthly it is, and
+// thirty-one days is monthly without a finding that fires on the long months.
+//
+// What the other documents say, for the reader who expects a yearly figure
+// here: 전자금융감독규정 제13조제1항제7호 and 행정안전부고시 제19조제4항 both
+// ask for verification "정기적으로" and give no interval. The yearly figures in
+// 전자금융감독규정 제23조제10항, 제24조제1항 and 행정안전부고시 제20조 are for the
+// switchover and emergency-response drills, which a restore drill is not.
+const ReadinessDrillCurrentDays = 31
+
 // drillNextStep names the drill this group's own profile asks for, where its
-// profile asks for one.
+// profile asks for one. The wording is careful: the profile's own requirement
+// is an exercise of a contingency plan, and a restore drill is a step towards
+// being able to pass one rather than the thing itself.
 func (e *readinessEval) drillNextStep() string {
 	for _, code := range []string{"failover-drill", "emergency-drill", "recovery-drill"} {
 		for _, requirement := range e.in.Profile.Requirements {
 			if requirement.Code != code || requirement.Source.Article == "" {
 				continue
 			}
-			return fmt.Sprintf("Rehearse a recovery of this group and record it. %s asks of this group: %s",
+			return fmt.Sprintf("Run a restore drill of this group and record it. %s separately asks of this group: %s -- a restore drill does not answer that, and recording one does not mark it done.",
 				requirement.Source.Article, requirement.Text)
 		}
 	}
 	rule, _ := ReadinessRuleFor("restore-test.not-recorded")
 	return rule.NextStep
+}
+
+// readinessDuration is a number of seconds in words an operator reads.
+func readinessDuration(seconds int64) string {
+	switch {
+	case seconds < 60:
+		return fmt.Sprintf("%d seconds", seconds)
+	case seconds < 3600:
+		return fmt.Sprintf("%d minutes", (seconds+30)/60)
+	default:
+		return fmt.Sprintf("%.1f hours", float64(seconds)/3600)
+	}
+}
+
+// readinessBytes is a size in words, in the units a storage figure is read in.
+func readinessBytes(bytes int64) string {
+	const unit = 1024
+	if bytes < unit {
+		return fmt.Sprintf("%d B", bytes)
+	}
+	value, exponent := float64(bytes)/unit, 0
+	for value >= unit && exponent < 4 {
+		value /= unit
+		exponent++
+	}
+	return fmt.Sprintf("%.1f %sB", value, []string{"Ki", "Mi", "Gi", "Ti", "Pi"}[exponent])
+}
+
+// drillSubject names the host a drill ran on, for the findings that are about
+// that host rather than about the group.
+func (e *readinessEval) drillSubject(record DrillRecord) string {
+	if record.NodeName != "" {
+		return record.NodeName
+	}
+	if record.NodeID != "" {
+		return record.NodeID
+	}
+	return e.groupSubject()
+}
+
+// drillEvidence is one drill as a piece of evidence. It carries the node id so
+// a reader whose scope covers only some nodes is shown only what they may see,
+// and it says what the drill was rather than what it found: the findings say
+// that.
+func (e *readinessEval) drillEvidence(record DrillRecord, detail string) []ReadinessEvidence {
+	where := "on " + e.drillSubject(record)
+	if record.SiteName != "" {
+		where += " at " + record.SiteName
+	}
+	return []ReadinessEvidence{{
+		Kind: EvidenceDrill, Name: record.Drill, NodeID: record.NodeID,
+		Detail: fmt.Sprintf("%s: %s restored %s from %s %s", detail, record.Tool,
+			orWord(record.Copy, "a copy"), orWord(record.Source, "its repository"), where),
+	}}
+}
+
+// anyDrillOnTheRecoverySite is whether any drill that worked ran on a host at
+// the group's recovery site.
+func (e *readinessEval) anyDrillOnTheRecoverySite(drills []DrillRecord) bool {
+	for _, record := range drills {
+		if record.Passed() && record.OnRecoverySite {
+			return true
+		}
+	}
+	return false
+}
+
+// drillSetupMoved is whether what this group holds now is no longer what the
+// drill restored, and in what way. Only things this engine can actually read
+// are compared: the database major version the copy came up under, the tool
+// the copies are taken with, and how much bigger the newest copy is than the
+// one the drill restored. Anything else a change could be -- a different
+// repository, a re-keyed one, a schema nobody drilled -- is not readable from
+// here and is not claimed.
+func (e *readinessEval) drillSetupMoved(record DrillRecord) (string, bool) {
+	versions, tools, newestCopyBytes := e.groupSetupNow()
+	if major := record.MajorVersion(); major != "" && len(versions) > 0 && !slices.Contains(versions, major) {
+		return fmt.Sprintf("the last restore drill of %s came up under PostgreSQL %s and this group now runs %s, so what that drill proved was about a different major version",
+			e.groupSubject(), major, strings.Join(versions, ", ")), true
+	}
+	if record.Tool != "" && len(tools) > 0 && !slices.Contains(tools, record.Tool) {
+		return fmt.Sprintf("the last restore drill of %s restored with %s and this group's copies are now taken with %s, so nothing has read back a copy made the way these are",
+			e.groupSubject(), record.Tool, strings.Join(tools, ", ")), true
+	}
+	// Four times is this product's own figure, and the reason is the clock
+	// rather than the bytes: a restore that was measured against a quarter of
+	// today's data says nothing useful about how long today's would take.
+	if record.DataBytes > 0 && newestCopyBytes > record.DataBytes*readinessDrillGrowthFactor {
+		return fmt.Sprintf("the last restore drill of %s restored %s and this group's newest copy is %s, more than %d times as much, so the time that drill measured is not the time a recovery would take now",
+			e.groupSubject(), readinessBytes(record.DataBytes), readinessBytes(newestCopyBytes), readinessDrillGrowthFactor), true
+	}
+	return "", false
+}
+
+// readinessDrillGrowthFactor is how much bigger this group's data may get
+// before a drill's measured time stops meaning anything.
+const readinessDrillGrowthFactor = 4
+
+// groupSetupNow is what this group's own evidence says it is made of today:
+// the database major versions, the backup tools, and the size of the biggest
+// copy anything reported.
+func (e *readinessEval) groupSetupNow() (versions, tools []string, newestCopyBytes int64) {
+	for _, id := range e.nodeIDs() {
+		report := e.in.Evidence[id].Report
+		if report == nil {
+			continue
+		}
+		for _, database := range report.Report.Databases {
+			// Only PostgreSQL: a drill restores a PostgreSQL cluster, and
+			// comparing its major version with a MySQL server's would be
+			// comparing two different numbers that happen to look alike.
+			if database.Cluster == nil || (database.Engine != "" && database.Engine != ProtectionEnginePostgreSQL) {
+				continue
+			}
+			major, _, found := strings.Cut(database.Cluster.Version, ".")
+			if !found {
+				major = database.Cluster.Version
+			}
+			if major = strings.TrimSpace(major); major != "" && !slices.Contains(versions, major) {
+				versions = append(versions, major)
+			}
+		}
+		for _, backup := range report.Report.Backups {
+			if backup.Tool != "" && !slices.Contains(tools, backup.Tool) {
+				tools = append(tools, backup.Tool)
+			}
+			for _, copy := range backup.Copies {
+				if copy.SizeBytes != nil && *copy.SizeBytes > newestCopyBytes {
+					newestCopyBytes = *copy.SizeBytes
+				}
+			}
+		}
+	}
+	slices.Sort(versions)
+	slices.Sort(tools)
+	return versions, tools, newestCopyBytes
+}
+
+func orWord(value, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return value
 }
 
 // nodeStateFor re-gates one node without writing its findings again, for the

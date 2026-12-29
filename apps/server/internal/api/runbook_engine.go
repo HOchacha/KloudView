@@ -111,9 +111,25 @@ func (r runRefusal) Error() string { return r.Reason }
 // checkRunPrerequisites is every reason a run would be refused before a step
 // runs, in the order an operator would want to hear them. It reads and writes
 // nothing, so the dry run calls exactly the same function as the start.
-func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbook, targetIDs []string, now time.Time) []runRefusal {
+func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbook, input runRequest, now time.Time) []runRefusal {
 	refusals := []runRefusal{}
 	limits := s.runLimitsOf()
+	targetIDs := input.TargetIDs
+
+	// A procedure stored before a drill needed an approval step, or one
+	// written against a server that did not ask for it, is refused here
+	// rather than part way through: the dry run calls this same function, so
+	// an operator reads it before they start anything.
+	if reason := domain.DrillApprovalRefusal(runbook.Steps); reason != "" {
+		refusals = append(refusals, runRefusal{Limit: "drill_approval", Reason: reason})
+	}
+	// And a drill about a group following the finance profile is not asked for
+	// until the person asking has recorded on what basis a copy of real
+	// customer data may be restored. The rule is in the refusal rather than
+	// behind a link, because the point of asking is that they read it: the dry
+	// run calls this same function, so it is on the screen before anything
+	// starts.
+	refusals = append(refusals, s.drillCustomerDataRefusals(runbook, input.CustomerDataBasis)...)
 
 	for _, target := range targetIDs {
 		// A host whose agent cannot honour an idempotency key could be given a
@@ -252,8 +268,9 @@ func procedureActions(steps []domain.RunbookStep) []string {
 // this moment and never recomputes it: a run outlives the reading it was
 // started from, and a record that cannot say what was decided on is not a
 // record.
-func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedBy, reason, service string, now time.Time) domain.RunbookRun {
+func (s *Server) buildRun(runbook domain.Runbook, input runRequest, requestedBy string, now time.Time) domain.RunbookRun {
 	version := domain.RunbookVersion(runbook)
+	targetIDs, reason, service := input.TargetIDs, input.Reason, input.Service
 	run := domain.RunbookRun{
 		ID:                 fmt.Sprintf("run-%d", now.UnixNano()),
 		RunbookID:          runbook.ID,
@@ -266,6 +283,7 @@ func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedB
 		Status:             domain.RunRunning,
 		RequestedBy:        requestedBy,
 		Reason:             reason,
+		CustomerDataBasis:  input.CustomerDataBasis,
 		CreatedAt:          now,
 		UpdatedAt:          now,
 	}

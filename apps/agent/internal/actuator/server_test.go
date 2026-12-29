@@ -76,6 +76,15 @@ func (h *fakeHost) VIPAdd(_ context.Context, v DeclaredVIP) (map[string]string, 
 func (h *fakeHost) VIPRemove(_ context.Context, v DeclaredVIP) (map[string]string, error) {
 	return h.record("vip.remove " + v.Name)
 }
+func (h *fakeHost) DrillStart(_ context.Context, d DeclaredDrill, _ DrillParameters) (map[string]string, error) {
+	return h.record("drill.start " + d.Name)
+}
+func (h *fakeHost) DrillStatus(_ context.Context, d DeclaredDrill) (map[string]string, error) {
+	return h.record("drill.status " + d.Name)
+}
+func (h *fakeHost) DrillRelease(_ context.Context, d DeclaredDrill) (map[string]string, error) {
+	return h.record("drill.release " + d.Name)
+}
 
 const testDeclaration = `{"version":1,
  "services":[
@@ -83,7 +92,17 @@ const testDeclaration = `{"version":1,
    {"unit":"kv-dract-plain.service","restart":true}
  ],
  "postgres":[{"cluster":"pg-main","systemIdentifier":"7312345678901234567","socketDir":"/var/run/postgresql","user":"kv_promote"}],
- "vips":[{"name":"pg-vip","address":"192.0.2.50/24","interface":"kv-dract-a"}]}`
+ "vips":[{"name":"pg-vip","address":"192.0.2.50/24","interface":"kv-dract-a"}],
+ "drills":[
+   {"name":"ledger-drill","tool":"pgbackrest","stanza":"ledger","directory":"/var/lib/kv-dract-drill/ledger",
+    "account":"kv_drill","binDir":"/usr/lib/postgresql/17/bin","port":55432,"role":"postgres",
+    "systemIdentifier":"7312345678901234567","maxBytes":1073741824,"maxSeconds":600,
+    "limits":{"cpuPercent":25,"ioWeight":10,"memoryMaxBytes":536870912}},
+   {"name":"files-drill","tool":"restic","directory":"/var/lib/kv-dract-drill/files",
+    "account":"kv_drill","repositoryFile":"/etc/restic/repo","passwordFile":"/etc/restic/password",
+    "sample":["/srv/ledger/config/ledger.yaml"],"maxBytes":1073741824,"maxSeconds":600,
+    "limits":{"cpuPercent":25,"ioWeight":10,"memoryMaxBytes":536870912}}
+ ]}`
 
 // testActuator builds an actuator over a temporary state directory and a
 // declaration the test wrote, with the machine faked.

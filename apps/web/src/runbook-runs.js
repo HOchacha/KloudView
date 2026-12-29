@@ -278,7 +278,7 @@ function approvalCard(run) {
         approval.requestedBy || run.requestedBy || "—",
       )}</div><div class="card-body">${
         run.reason ? fact("Why this run is needed", run.reason) : ""
-      }<button class="btn btn-primary" data-action="approve-runbook-run" data-run-id="${escapeHTML(run.id || "")}">Approve this run</button></div>`,
+      }${customerDataBasisFact(run)}<button class="btn btn-primary" data-action="approve-runbook-run" data-run-id="${escapeHTML(run.id || "")}">Approve this run</button></div>`,
     ) + `<div style="height:12px"></div>`
   );
 }
@@ -403,7 +403,9 @@ export function runbookRunPage(run, id = "", record = null, fenceWords = []) {
     )}${specAt("Deadline", formatDateTime(run.deadlineAt))}${
       at >= 0 && list[at] ? spec(stepMark(run, at), list[at].name || "") : ""
     }${next >= 0 && list[next] ? spec(STEP_MARKS.next, list[next].name || "") : ""}</div>${
-      run.reason ? `<div class="card-body">${fact("Why this run is needed", run.reason)}</div>` : ""
+      run.reason || run.customerDataBasis
+        ? `<div class="card-body">${run.reason ? fact("Why this run is needed", run.reason) : ""}${customerDataBasisFact(run)}</div>`
+        : ""
     }`,
   );
   return (
@@ -553,6 +555,59 @@ export function approveRunConfirm(run) {
   );
 }
 
+// What the person who asked for a drill recorded about restoring a copy of
+// real customer data, shown wherever the approver and the reader of the record
+// see why the run was asked for. It is somebody's own words about a rule this
+// product does not interpret, so it is escaped, marked and shown as given.
+export const customerDataBasisFact = (run) =>
+  run?.customerDataBasis
+    ? fact("Basis for restoring customer data (제13조제1항제8호)", run.customerDataBasis)
+    : "";
+
+// Whether a procedure starts a restore drill, read off the steps the server
+// sent. A drill is the one action that writes a copy of real customer data
+// onto a host, and the form asks a question about that before it is asked for.
+export const procedureStartsADrill = (runbook) =>
+  (runbook?.steps || []).some((step) => step?.operation === "drill.start");
+
+// What 전자금융감독규정 제13조제1항제8호 says, in the words the server refuses a
+// drill with, and the question this product asks instead of answering it.
+//
+// The rule is shown here rather than linked, because the point of asking is
+// that it is read. Both languages are written out: the Korean is not a
+// translation of the English made at render time, it is the rule in the
+// language its own readers are held to it in, and the dictionary carries
+// neither -- i18n.js would have to hold a paragraph.
+export const CUSTOMER_DATA_RULE =
+  "전자금융감독규정 제13조제1항제8호 forbids using customer information in a test, allowing it only for a corporate " +
+  "customer who has consented as the 금융감독원장 prescribes, or where the use is unavoidable and the information is " +
+  "converted before use and deleted the moment the test ends. A restore drill restores real customer data, " +
+  "unconverted, and deletes it when the drill finishes. 제13조제1항제7호 of the same article obliges this institution " +
+  "to verify its important backup data periodically, which is what a drill does. " +
+  "Whether a restore drill is a test under 제8호 is for this institution and its regulator to decide, and KloudView " +
+  "does not decide it. Record below, in your own words, on what basis this drill is allowed. " +
+  "What you write is kept on the run, on the drill record and in the audit log, and nothing here reads it.";
+
+export const CUSTOMER_DATA_RULE_KOREAN =
+  "전자금융감독규정 제13조제1항제8호는 테스트 시 이용자 정보 사용을 금지하며, 법인인 이용자가 금융감독원장이 정하는 바에 따라 동의한 경우와, " +
+  "사용이 불가피하여 이용자 정보를 변환해 쓰고 테스트 종료 즉시 삭제하는 경우만 예외로 둡니다. 복원 훈련은 실제 이용자 정보를 변환 없이 " +
+  "복원하고 훈련이 끝나면 삭제합니다. 제13조제1항제7호는 주요 백업 전산자료를 정기적으로 검증하도록 의무화하며, 복원 훈련이 하는 일이 그것입니다. " +
+  "복원 훈련이 제8호의 테스트에 해당하는지는 해당 금융회사와 감독기관이 판단할 사항이며 KloudView는 판단하지 않습니다. " +
+  "이 훈련이 어떤 근거로 허용되는지 아래에 직접 적어 주십시오. 적어 주신 내용은 실행 기록·훈련 기록·감사 로그에 그대로 남으며, " +
+  "이 제품은 그 내용을 읽거나 평가하지 않습니다.";
+
+// The block the request form carries when the procedure starts a drill. It is
+// hidden rather than absent for a procedure that does not, so the one listener
+// the dialog wires can show it without rebuilding the form.
+export const customerDataFields = (hidden) =>
+  `<div class="form-row" id="run-customer-data" ${hidden ? "hidden" : ""}>` +
+  `<label>CUSTOMER DATA</label>` +
+  `<div class="warning-box"><div>This restores a copy of real customer data</div>` +
+  `<div class="run-fact"><span data-i18n-skip>${escapeHTML(CUSTOMER_DATA_RULE)}</span></div>` +
+  `<div class="run-fact"><span data-i18n-skip>${escapeHTML(CUSTOMER_DATA_RULE_KOREAN)}</span></div></div>` +
+  `<textarea id="run-customer-data-basis" maxlength="1000" placeholder="On what basis is this drill allowed?"></textarea>` +
+  `</div>`;
+
 // The form a run is asked for with, shared by the request and the dry run.
 export function requestRunFields(runbooks = [], targets = []) {
   const options = (items) =>
@@ -567,7 +622,8 @@ export function requestRunFields(runbooks = [], targets = []) {
     `<div class="form-row"><label>TARGETS</label><select id="run-targets" multiple size="6">${options(
       targets,
     )}</select></div>` +
-    `<div class="form-row"><label>REASON</label><textarea id="run-reason" maxlength="500" placeholder="Why this run is needed"></textarea></div>`
+    `<div class="form-row"><label>REASON</label><textarea id="run-reason" maxlength="500" placeholder="Why this run is needed"></textarea></div>` +
+    customerDataFields(!procedureStartsADrill(runbooks[0]))
   );
 }
 
@@ -749,6 +805,9 @@ export const RUNBOOK_STEP_PARAMETERS = {
   "postgres.promote": ["cluster", "systemIdentifier", "minReceiveLsn"],
   "vip.add": ["vip"],
   "vip.remove": ["vip"],
+  "drill.start": ["drill", "systemIdentifier", "group"],
+  "drill.status": ["drill", "group"],
+  "drill.release": ["drill", "group"],
 };
 
 // The actions the host carries out through its privileged helper. Every one of
@@ -764,6 +823,13 @@ export const HOST_CHANGING_OPERATIONS = new Set([
   "postgres.promote",
   "vip.add",
   "vip.remove",
+  // A drill writes a copy of real customer data onto the host, which is more
+  // than any of the others does. It is also the only action the server holds
+  // to carrying an approval step before it: risk is what an approver reads,
+  // and only an approval step stops and waits for one.
+  "drill.start",
+  "drill.status",
+  "drill.release",
 ]);
 
 // Whether a procedure's steps, or any undo they declare, reach the host. A
@@ -789,6 +855,11 @@ export const RUNBOOK_OPERATION_TEXT = {
     "Promotes the standby this entry names. A cluster that has accepted writes cannot be put back, so this has no undo.",
   "vip.add": "Brings up the address this entry names, on the interface the host's own file gives it.",
   "vip.remove": "Takes down the address this entry names.",
+  "drill.start":
+    "Restores the backup this entry names into its own directory on the host, starts the database from it, checks the data came back, measures how long it took and removes it. It writes a copy of real customer data onto the host, so a person has to approve it first. It is not a recovery switchover drill.",
+  "drill.status": "Reads what the drill came to, from the host's own record. It changes nothing.",
+  "drill.release":
+    "Ends the drill and removes what it restored, whatever state it is in. This is what undoes starting one.",
 };
 
 // The instants a recovery is measured by, in the order they happen.

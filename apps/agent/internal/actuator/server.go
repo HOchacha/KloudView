@@ -70,6 +70,9 @@ type Host interface {
 	PostgresPromote(context.Context, DeclaredCluster, PromoteParameters) (map[string]string, error)
 	VIPAdd(context.Context, DeclaredVIP) (map[string]string, error)
 	VIPRemove(context.Context, DeclaredVIP) (map[string]string, error)
+	DrillStart(context.Context, DeclaredDrill, DrillParameters) (map[string]string, error)
+	DrillStatus(context.Context, DeclaredDrill) (map[string]string, error)
+	DrillRelease(context.Context, DeclaredDrill) (map[string]string, error)
 }
 
 // Config is how an actuator is built. Every field has a real default; the
@@ -160,8 +163,22 @@ func New(config Config) (*Actuator, error) {
 	return act, nil
 }
 
-// Close releases what New opened.
-func (a *Actuator) Close() {}
+// Close releases what New opened, and ends a drill this process is running.
+// A drill left behind by a process that stopped is a directory full of
+// customer data with nothing watching it, so stopping is the one moment this
+// helper has to clean up before it goes.
+func (a *Actuator) Close() {
+	if ops, ok := a.host.(*hostOps); ok {
+		ops.drills.stopWorker("")
+	}
+}
+
+// DrillRunning reports whether this process is running a drill, which is what
+// keeps the idle timer from stopping it in the middle of one.
+func (a *Actuator) DrillRunning() bool {
+	ops, ok := a.host.(*hostOps)
+	return ok && ops.drills.Running()
+}
 
 // Serve answers connections until ctx is done. One request per connection:
 // the answer is written and the connection closed, so there is no session to
@@ -375,6 +392,8 @@ type target struct {
 	cluster DeclaredCluster
 	promote PromoteParameters
 	vip     DeclaredVIP
+	drill   DeclaredDrill
+	start   DrillParameters
 }
 
 // resolve turns a request into the declared entry it may act on, or the
@@ -421,6 +440,44 @@ func (a *Actuator) resolve(declared Declared, request Request) (target, error) {
 			return target{}, refuse("%q is not a write-ahead log position", clip(params.MinReceiveLSN))
 		}
 		return target{action: request.Action, cluster: cluster, promote: params}, nil
+	case ActionDrillStart:
+		var params DrillParameters
+		if err := decodeParameters(request.Parameters, &params); err != nil {
+			return target{}, err
+		}
+		drill, err := declared.Drill(params.Drill)
+		if err != nil {
+			return target{}, Refusal{Reason: err.Error()}
+		}
+		// A drill of a database names the cluster it believes this backup is
+		// of, as a promote does, and for the same reason: a copy of a
+		// different database restored under this group's name and counted as
+		// a passed drill is a false ready.
+		if drill.Restores() {
+			if params.SystemIdentifier == "" {
+				return target{}, refuse("a drill of a database has to name the system identifier it expects; without one a copy of any database would count as a passed drill")
+			}
+			if params.SystemIdentifier != drill.SystemIdentifier {
+				return target{}, refuse("the drill expects system identifier %s and %s declares a different one, so this is not the database the procedure was written for",
+					clip(params.SystemIdentifier), DeclarationPath)
+			}
+		} else if params.SystemIdentifier != "" {
+			return target{}, refuse("the drill %s restores files and not a database, so there is no system identifier for it to match", drill.Name)
+		}
+		return target{action: request.Action, drill: drill, start: params}, nil
+	case ActionDrillStatus, ActionDrillRelease:
+		var params DrillNameParameters
+		if err := decodeParameters(request.Parameters, &params); err != nil {
+			return target{}, err
+		}
+		// A release is allowed by the same entry that allowed the start, as an
+		// unfence is: a host whose declaration was narrowed after a drill began
+		// must still be able to remove what it restored.
+		drill, err := declared.Drill(params.Drill)
+		if err != nil {
+			return target{}, Refusal{Reason: err.Error()}
+		}
+		return target{action: request.Action, drill: drill}, nil
 	case ActionVIPAdd, ActionVIPRemove:
 		var params VIPParameters
 		if err := decodeParameters(request.Parameters, &params); err != nil {
@@ -452,6 +509,12 @@ func (a *Actuator) run(ctx context.Context, t target) (map[string]string, error)
 		return a.host.VIPAdd(ctx, t.vip)
 	case ActionVIPRemove:
 		return a.host.VIPRemove(ctx, t.vip)
+	case ActionDrillStart:
+		return a.host.DrillStart(ctx, t.drill, t.start)
+	case ActionDrillStatus:
+		return a.host.DrillStatus(ctx, t.drill)
+	case ActionDrillRelease:
+		return a.host.DrillRelease(ctx, t.drill)
 	}
 	return nil, refuse("%q is not an action this actuator carries out", clip(t.action))
 }

@@ -98,6 +98,9 @@ type hostOps struct {
 	promoteFor time.Duration
 	connect    func(ctx context.Context, cluster DeclaredCluster) (pgSession, error)
 	arp        arpProber
+	// drills is the half of this that runs restore drills: its own record
+	// store, its own programs and the one drill a host may be running.
+	drills *drillRunner
 }
 
 func newHostOps(fences *fenceStore, now func() time.Time) *hostOps {
@@ -114,7 +117,44 @@ func newHostOps(fences *fenceStore, now func() time.Time) *hostOps {
 		promoteFor:  promoteWait,
 		connect:     dialCluster,
 		arp:         linkARP{},
+		drills: &drillRunner{
+			store:      &drillStore{dir: drillDirFor(fences)},
+			pgBackRest: firstExisting(pgBackRestCandidates),
+			restic:     firstExisting(resticCandidates),
+			systemdRun: firstExisting(systemdRunCandidates),
+			env:        firstExisting(envCandidates),
+			unitPrefix: DrillUnitPrefix,
+			startWait:  drillStartWait,
+			// A restore of a real database replays as much write-ahead log as
+			// the backup carries, which is the backup's business. The whole
+			// drill is bounded by its own declared maxSeconds and this is the
+			// slice the recovery gets of it.
+			recoverWait: 30 * time.Minute,
+			pressure:    func() (map[string]float64, error) { return readPressure("/proc/pressure") },
+			connect:     dialDrillCluster,
+		},
 	}
+}
+
+// Program paths for the two tools a drill restores with, and for systemd-run.
+// A fixed list of the places these live on the supported distributions, never
+// PATH: a privileged helper that ran the first pgbackrest on an inherited PATH
+// would be running whatever the caller's environment chose.
+var (
+	pgBackRestCandidates = []string{"/usr/bin/pgbackrest", "/usr/local/bin/pgbackrest", "/bin/pgbackrest"}
+	resticCandidates     = []string{"/usr/bin/restic", "/usr/local/bin/restic", "/bin/restic"}
+	systemdRunCandidates = []string{"/usr/bin/systemd-run", "/bin/systemd-run"}
+)
+
+// DrillUnitPrefix is what the transient units a drill runs in are called. A
+// prefix nothing else on a host uses, so a unit of this name is this helper's
+// and an operator reading systemctl knows what it is.
+const DrillUnitPrefix = "kloudview-drill-"
+
+// drillDirFor is the drill record directory beside a fence store's, which is
+// how newHostOps gets one without being handed the state directory twice.
+func drillDirFor(fences *fenceStore) string {
+	return filepath.Join(filepath.Dir(fences.dir), drillName)
 }
 
 func firstExisting(candidates []string) string {

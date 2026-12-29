@@ -177,6 +177,15 @@ type runRequest struct {
 	// Service is the unit a built-in procedure is about. A diagnosis is about
 	// one service on one node, so a built-in request without it is refused.
 	Service string `json:"service"`
+	// CustomerDataBasis is what the person asking recorded about why this
+	// procedure may restore a copy of real customer data onto a host. It is
+	// asked for only where a group following the finance profile is involved,
+	// it is kept verbatim on the run, on the drill record and in the audit log,
+	// and nothing here reads it: whether a restore drill is a test under
+	// 전자금융감독규정 제13조제1항제8호 is the customer's reading of the rule and
+	// their regulator's, and a product that graded the answer would be
+	// deciding it.
+	CustomerDataBasis string `json:"customerDataBasis"`
 }
 
 // resolveRunRequest validates a request and answers with the procedure it
@@ -292,7 +301,7 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	limits := s.runLimitsOf()
-	refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, now)
+	refusals := s.checkRunPrerequisites(r.Context(), runbook, input, now)
 	steps := make([]runPlanStep, 0, len(runbook.Steps))
 	for index, step := range runbook.Steps {
 		timeout := int(limits.StepTimeout.Seconds())
@@ -358,18 +367,18 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	if refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, now); len(refusals) > 0 {
+	if refusals := s.checkRunPrerequisites(r.Context(), runbook, input, now); len(refusals) > 0 {
 		writeJSON(w, http.StatusConflict, map[string]any{
 			"error":    map[string]string{"code": "run_refused", "message": refusals[0].Reason},
 			"refusals": refusals,
 		})
 		return
 	}
-	run := s.buildRun(runbook, input.TargetIDs, s.subjectFromRequest(r), input.Reason, input.Service, now)
+	run := s.buildRun(runbook, input, s.subjectFromRequest(r), now)
 	events := []domain.RunbookTimelineEvent{{
 		RunID: run.ID, At: now, Event: "requested", StepIndex: -1, Actor: run.RequestedBy,
 		Detail:   fmt.Sprintf("%s version %d on %s", run.RunbookName, run.RunbookVersion, s.resourceName(input.TargetIDs[0])),
-		Evidence: auditCut(run.Reason, runEvidenceLimit),
+		Evidence: auditCut(runRequestedEvidence(run), runEvidenceLimit),
 	}}
 	if err := s.runs.CreateRun(r.Context(), run, nil, events); err != nil {
 		status, code, message := runStoreError(err)
@@ -381,7 +390,7 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		stored = run
 	}
-	s.auditRun(r, stored, "requested", run.Reason)
+	s.auditRun(r, stored, "requested", runRequestedEvidence(run))
 	readable := s.resourceAuthorizer(r, "runbook-runs", "read")
 	writeJSON(w, http.StatusCreated, s.decorateRun(r, stored, readable))
 }

@@ -53,6 +53,18 @@ const MaxDeclarationEntries = 64
 // DefaultPostgresPort fills in a cluster entry that leaves the port out.
 const DefaultPostgresPort = 5432
 
+// DefaultDrillPort fills in a drill that leaves the port out. It is the
+// number the restored cluster's socket file is named after, inside the drill
+// directory; nothing listens on a network, so this never collides with
+// anything but another socket in the same directory.
+const DefaultDrillPort = 55432
+
+// MaxDrillSeconds bounds how long an operator may declare a drill may run
+// for. Twelve hours is longer than any restore this product has measured and
+// short enough that a drill nobody noticed does not hold a host's disk for a
+// week.
+const MaxDrillSeconds = 12 * 60 * 60
+
 // How a declaration read ended. Every state but DeclarationRead allows
 // nothing; the difference between them is what the operator has to fix.
 const (
@@ -91,6 +103,7 @@ type Declared struct {
 	Services []DeclaredService
 	Postgres []DeclaredCluster
 	VIPs     []DeclaredVIP
+	Drills   []DeclaredDrill
 }
 
 // DeclaredService is one unit and the verbs it may be acted on with.
@@ -189,6 +202,7 @@ type Summary struct {
 	Services map[string][]string `json:"services,omitempty"`
 	Clusters []string            `json:"clusters,omitempty"`
 	VIPs     []string            `json:"vips,omitempty"`
+	Drills   []string            `json:"drills,omitempty"`
 }
 
 // Summary builds the agent's view of this declaration.
@@ -205,6 +219,9 @@ func (d Declared) Summary() Summary {
 	}
 	for _, vip := range d.VIPs {
 		summary.VIPs = append(summary.VIPs, vip.Name)
+	}
+	for _, drill := range d.Drills {
+		summary.Drills = append(summary.Drills, drill.Name)
 	}
 	return summary
 }
@@ -271,6 +288,7 @@ type declarationFile struct {
 	Services []DeclaredService `json:"services"`
 	Postgres []DeclaredCluster `json:"postgres"`
 	VIPs     []DeclaredVIP     `json:"vips"`
+	Drills   []DeclaredDrill   `json:"drills"`
 }
 
 // Loader reads a declaration. The zero value reads the real host; Owner is a
@@ -299,7 +317,7 @@ func (l Loader) Load(path string) Declared {
 	}
 	return Declared{
 		State: DeclarationRead, Digest: digest,
-		Services: file.Services, Postgres: file.Postgres, VIPs: file.VIPs,
+		Services: file.Services, Postgres: file.Postgres, VIPs: file.VIPs, Drills: file.Drills,
 	}
 }
 
@@ -434,6 +452,7 @@ var unitName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9:_.\\@-]{0,126}\.(servi
 // this is the second lock on that door rather than the first.
 var (
 	declaredName  = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+	accountName   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}\$?$`)
 	interfaceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$`)
 	identifier    = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]{0,62}$`)
 	systemID      = regexp.MustCompile(`^[0-9]{1,20}$`)
@@ -462,6 +481,12 @@ func decodeDeclaration(raw []byte) (declarationFile, error) {
 		return declarationFile{}, err
 	}
 	if err := checkVIPs(file.VIPs); err != nil {
+		return declarationFile{}, err
+	}
+	// Drills are checked last and against the clusters, because a drill
+	// directory inside a live cluster's socket directory is a refusal neither
+	// list can make on its own.
+	if err := checkDrills(file.Drills, file.Postgres); err != nil {
 		return declarationFile{}, err
 	}
 	return file, nil

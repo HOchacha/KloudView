@@ -147,6 +147,7 @@ function seed(over = {}) {
   state.liveSites = [];
   state.liveResources = [];
   state.liveUnprotectedServices = { items: [], total: 0, unknownNodes: 0 };
+  state.liveDrills = {};
   Object.assign(state, over);
 }
 
@@ -279,27 +280,29 @@ test("the worst item decides the event and the other items stay visible", () => 
   }
 });
 
-// The fencing rule: a recovery nobody has rehearsed is not a recovery anybody
-// has, so nothing in this phase is ready and the page says why in plain words.
+// A group nobody has read a copy of is not ready, and the page says so in plain
+// words -- including, on every screen that shows a drill, what a restore drill
+// is not. A bank told its yearly switchover obligation was met when it was not
+// is worse off than a bank told nothing.
 test("nothing renders as ready, and the restore-test line says why", () => {
   seed({ drReadinessExpanded: new Set(["pg1"]) });
   try {
     const html = drReadinessPage();
     assert.match(
       html,
-      /<span>Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed<\/span>/,
+      /<span>A restore drill reads one backup back on a host and measures it<\/span>/,
     );
-    assert.match(html, /<span>A recovery nobody has rehearsed is not a recovery anybody has\.<\/span>/);
+    assert.match(html, /<span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.<\/span>/);
     assert.match(
       html,
-      /<span>Nothing records a recovery drill for this group, so whether a recovery works, and how long it takes, is not known<\/span>/,
+      /<span>Nothing has read a copy of this group back, so whether a restore works, and how long it takes, is not known<\/span>/,
     );
     // No group reads as ready overall, however its own items read.
     assert.doesNotMatch(groupRow(html, "pg1"), /status-pill ok">Ready/);
     // And the product says which of these rules are its own.
     assert.match(
       html,
-      /<span>These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard\.<\/span>/,
+      /<span>These five readiness labels and their order are KloudView's own, not an official standard\.<\/span>/,
     );
   } finally {
     clear();
@@ -937,9 +940,9 @@ test("every word the DR readiness page adds has Korean", async () => {
     "This product's own rule",
     "Part of the reason for this verdict is outside your scope",
     "Findings outside your scope",
-    "Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed",
-    "A recovery nobody has rehearsed is not a recovery anybody has.",
-    "These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.",
+    "A restore drill reads one backup back on a host and measures it",
+    "It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.",
+    "These five readiness labels and their order are KloudView's own, not an official standard.",
     // The verdicts, the events and the items.
     "Not recoverable",
     "Cannot tell",
@@ -1006,4 +1009,136 @@ test("every word the DR readiness page adds has Korean", async () => {
     Object.keys(READINESS_REASONS).filter((code) => !READINESS_NEXT_STEPS[code]),
     [],
   );
+});
+
+// One drill as /api/v1/dr-drills sends it: the one that worked, with every
+// stage it timed and every check it ran.
+const drillRecord = (over = {}) => ({
+  drill: {
+    id: "d1",
+    groupId: "pg1",
+    nodeId: "r1n10",
+    nodeName: "r1n10",
+    siteName: "Busan",
+    onRecoverySite: true,
+    drill: "ledger-restore",
+    tool: "pgbackrest",
+    source: "ledger",
+    copy: "20261229-120000F",
+    startedAt: "2026-12-29T01:00:00Z",
+    finishedAt: "2026-12-29T01:12:16Z",
+    status: "passed",
+    seconds: { restore: 600, recover: 120, checks: 10, cleanup: 5, total: 736 },
+    dataBytes: 26879201,
+    pointAt: "2026-12-29T00:58:00Z",
+    checks: [
+      { check: "answers-a-query", passed: true, detail: "the restored cluster answered SELECT 1" },
+      { check: "table-not-empty", passed: true, detail: "ledger.entries holds rows; it does not say they are the right rows" },
+    ],
+    cleanup: "removed",
+    cleanupProof: "the drill directory was read back and holds nothing",
+    ...over,
+  },
+  passed: over.passed ?? true,
+});
+
+// An operator deciding whether this group meets its target reads the numbers a
+// drill measured, not a pill. This is the only place the product says how long
+// a restore of this group actually took.
+test("an opened group shows what its restore drills measured", () => {
+  seed({
+    drReadinessExpanded: new Set(["pg1"]),
+    liveDrills: { pg1: { items: [drillRecord()] } },
+  });
+  const html = drReadinessPage();
+  assert.match(html, /<span class="mono" data-i18n-skip>ledger-restore<\/span>/);
+  assert.match(html, /<span>Restoring<\/span> <span class="mono">10m<\/span>/);
+  assert.match(html, /<span>In all<\/span> <span class="mono">12m 16s<\/span>/);
+  // What the drill left behind is read on its own, never folded into the
+  // result: a drill that restored a ledger and left it on the host is the one
+  // outcome an operator has to act on today.
+  assert.match(html, /<span class="status-pill ok">Removed<\/span>/);
+  assert.match(html, /the drill directory was read back and holds nothing/);
+  // And every check says what it proves, in the host's own words.
+  assert.match(html, /it does not say they are the right rows/);
+  assert.match(html, /<span>At the recovery site<\/span>/);
+});
+
+// A group whose drills have not been read, or could not be, must not read as a
+// group with none: the first is a page still loading and the third is a
+// server that failed, and only the second is evidence about the backups.
+test("not read, unreadable and none are three different answers", () => {
+  seed({ drReadinessExpanded: new Set(["pg1"]) });
+  assert.match(drReadinessPage(), /<span>Reading this group's restore drills<\/span>/);
+  seed({ drReadinessExpanded: new Set(["pg1"]), liveDrills: { pg1: { error: true, items: [] } } });
+  assert.match(drReadinessPage(), /<span>This group's restore drills could not be read<\/span>/);
+  seed({ drReadinessExpanded: new Set(["pg1"]), liveDrills: { pg1: { items: [] } } });
+  assert.match(drReadinessPage(), /<span>No restore drill has been recorded for this group<\/span>/);
+});
+
+// A drill the host called passed, whose clean-up failed, is a failure here:
+// the server computes the result and the console shows what the server said,
+// never the host's own word for it.
+test("a drill that left the data behind reads as a failure with what it left", () => {
+  seed({
+    drReadinessExpanded: new Set(["pg1"]),
+    liveDrills: {
+      pg1: {
+        items: [drillRecord({ cleanup: "failed", cleanupProof: "", passed: false, reason: "the directory still holds 42.2 MiB" })],
+      },
+    },
+  });
+  const html = drReadinessPage();
+  assert.match(html, /<span class="status-pill bad">Failed<\/span>/);
+  assert.match(html, /<span class="status-pill bad">Still on the host<\/span>/);
+  assert.match(html, /the directory still holds 42\.2 MiB/);
+});
+
+// Every word of it reads in Korean, the stage names included: an operator on
+// duty in Seoul reads this table to decide whether a target is met.
+test("the drill table reads in Korean", () => {
+  seed({
+    drReadinessExpanded: new Set(["pg1"]),
+    liveDrills: { pg1: { items: [drillRecord()] } },
+  });
+  setLang("ko");
+  try {
+    for (const word of [
+      "Restore drills",
+      "Restoring",
+      "In all",
+      "What it left behind",
+      "At the recovery site",
+      "Restored up to",
+      "Removed",
+    ]) {
+      assert.equal(typeof ko[word], "string", word);
+      assert.notEqual(translateLive(word), word, word);
+    }
+  } finally {
+    setLang("en");
+  }
+});
+
+// A group may read as Ready while five questions are not asked at all, which
+// is the honest implementation and not a comfortable one -- so the page says
+// what Ready means in the same breath as listing them. A manager who reads
+// Ready as "this will recover" has been misled by this product.
+test("the page says what Ready means beside what it does not check", () => {
+  seed({ drReadinessExpanded: new Set(["pg1"]) });
+  const html = drReadinessPage();
+  assert.match(
+    html,
+    /<span>Ready means every check this product makes passes\. It does not mean this group will recover: these are not checked at all and are never counted as passing\.<\/span>/,
+  );
+  // And it reads in Korean, which is the language the operator on duty reads.
+  const words =
+    "Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.";
+  assert.equal(typeof ko[words], "string");
+  setLang("ko");
+  try {
+    assert.notEqual(translateLive(words), words);
+  } finally {
+    setLang("en");
+  }
 });
