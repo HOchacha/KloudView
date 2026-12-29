@@ -34,9 +34,21 @@ type Host struct {
 	// ServicesTruncated says more units could have been described than the
 	// agent asked systemctl about, so a service here with no discovery may
 	// still hold data. Every unit is listed either way.
-	ServicesTruncated bool             `json:"servicesTruncated,omitempty"`
-	VMs               []VirtualMachine `json:"vms"`
-	Containers        []Container      `json:"containers"`
+	ServicesTruncated bool `json:"servicesTruncated,omitempty"`
+	// AllowedServices is what this host's agent will restart when it is asked
+	// to, read from KLOUDVIEW_ALLOWED_SERVICES, so the console can say whether
+	// the host permits a restart before anybody asks for one. The agent
+	// reports it and never widens it: nothing the server sends can change the
+	// list, and the executor checks the same setting again before it runs
+	// anything.
+	//
+	// No omitempty, like Unreadable and a service's DataPaths: nil means this
+	// agent did not say, which is an agent older than this, and [] means it
+	// said nothing is allowed. Unknown is not no, and the server decides
+	// differently on each.
+	AllowedServices []string         `json:"allowedServices"`
+	VMs             []VirtualMachine `json:"vms"`
+	Containers      []Container      `json:"containers"`
 	// ContainerRuntimesUnreadable are the container runtimes installed on this
 	// node whose containers the agent could not list: a daemon that is down, a
 	// socket it is refused. Their output is empty either way, so without this
@@ -159,7 +171,12 @@ type Process struct {
 	ContainerID string `json:"containerId,omitempty"`
 }
 
-func Collect() Host {
+// Collect reports the node. allowedServices is the restart allow list the
+// agent was configured with, which it reports and never widens; it is a
+// parameter rather than something a caller fills in afterwards so that no path
+// that builds an inventory can leave it out and have the server read this
+// agent as one too old to say.
+func Collect(allowedServices []string) Host {
 	hostname, _ := os.Hostname()
 	table, truncated := processes(processLimit)
 	sockets, socketsTruncated := listeners(procRoot)
@@ -172,7 +189,7 @@ func Collect() Host {
 	machineID := readTrimmed("/etc/machine-id")
 	running, runtimesUnreadable := containers(runCommand)
 	service, servicesTruncated := discoverServices(commandOutput, table, running)
-	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, VMs: virtualMachines(), Containers: running, ContainerRuntimesUnreadable: runtimesUnreadable, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
+	return Host{Hostname: hostname, MachineID: machineID, OS: osName(), Kernel: kernelVersion(), Arch: runtime.GOARCH, CPUCount: runtime.NumCPU(), MemoryBytes: totalMemory(), Disks: disks(), Interfaces: interfaces(), Services: service, ServicesTruncated: servicesTruncated, AllowedServices: allowedServiceNames(allowedServices), VMs: virtualMachines(), Containers: running, ContainerRuntimesUnreadable: runtimesUnreadable, Processes: table, ProcessesTruncated: truncated, Listeners: sockets, ListenersTruncated: socketsTruncated, Mounts: mounted, MountsTruncated: mountsTruncated, MountsHidden: hidden, Unreadable: unreadable, UnreadableTruncated: unreadableTruncated, JournalStorage: journalStorage("/", machineID)}
 }
 
 func osName() string {

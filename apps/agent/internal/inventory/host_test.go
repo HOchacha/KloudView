@@ -1,6 +1,9 @@
 package inventory
 
 import (
+	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -121,4 +124,109 @@ func TestACommandSaysWhetherItIsInstalledAndWhetherItRan(t *testing.T) {
 	if result != commandRan || strings.TrimSpace(output) != "hello" {
 		t.Errorf("a command that answers = %q %v", output, result)
 	}
+}
+
+// The agent reports the allow list it was configured with, so the console can
+// say before anybody asks for a recovery whether this host will even permit
+// the restart. It reports and never widens: the list goes on the wire sorted,
+// de-duplicated and bounded, and nothing here or on the server can add to it.
+func TestTheRestartAllowListIsReportedSortedDeduplicatedAndBounded(t *testing.T) {
+	got := allowedServiceNames([]string{"redis.service", "nginx.service", "redis.service", " postgresql.service "})
+	want := []string{"nginx.service", "postgresql.service", "redis.service"}
+	if !slices.Equal(got, want) {
+		t.Errorf("allowed services = %v, want %v", got, want)
+	}
+
+	// A name past the unit-name cap is dropped whole rather than cut: a cut
+	// name is a different unit, and the server compares these by name.
+	long := strings.Repeat("a", serviceNameLimit+1) + ".service"
+	if got := allowedServiceNames([]string{"nginx.service", long}); !slices.Equal(got, []string{"nginx.service"}) {
+		t.Errorf("with an over-long name = %v, want nginx.service alone", got)
+	}
+	if got := allowedServiceNames([]string{strings.Repeat("a", serviceNameLimit)}); len(got) != 1 {
+		t.Errorf("a name exactly at the cap was dropped: %v", got)
+	}
+
+	// Past the cap the list stops. It is sorted first, so which names a node
+	// reports is the same on every beat rather than whatever order the
+	// environment happened to hold.
+	many := make([]string, 0, allowedServiceLimit+10)
+	for i := range allowedServiceLimit + 10 {
+		many = append(many, fmt.Sprintf("unit-%03d.service", i))
+	}
+	capped := allowedServiceNames(many)
+	if len(capped) != allowedServiceLimit {
+		t.Fatalf("%d names reported from %d, want %d", len(capped), len(many), allowedServiceLimit)
+	}
+	if capped[0] != "unit-000.service" || !slices.IsSorted(capped) {
+		t.Errorf("the capped list is not the sorted head: %v", capped[:3])
+	}
+}
+
+// Nil is "this agent did not say", which is an older agent, and [] is "it said
+// nothing is allowed". The server decides differently on each -- unknown is
+// not no -- so the key carries no omitempty and the distinction survives the
+// wire.
+func TestAnAgentThatDoesNotSayItsAllowListSendsNullRatherThanNothing(t *testing.T) {
+	// An agent too old to report one: the field is never set.
+	row := hostRow(t, Host{Hostname: "node-01"})
+	value, present := row["allowedServices"]
+	if !present || value != nil {
+		t.Errorf("allowedServices = %v (present %v), want a null", value, present)
+	}
+
+	// This agent always knows its own list, so a host with nothing allowed
+	// says so with an empty list rather than with silence.
+	row = hostRow(t, Host{Hostname: "node-01", AllowedServices: allowedServiceNames(nil)})
+	list, ok := row["allowedServices"].([]any)
+	if !ok || len(list) != 0 {
+		t.Errorf("allowedServices = %v, want an empty list", row["allowedServices"])
+	}
+
+	row = hostRow(t, Host{Hostname: "node-01", AllowedServices: allowedServiceNames([]string{"nginx.service"})})
+	if list, ok := row["allowedServices"].([]any); !ok || len(list) != 1 || list[0] != "nginx.service" {
+		t.Errorf("allowedServices = %v, want nginx.service", row["allowedServices"])
+	}
+}
+
+// hostRow is one host as it goes on the wire.
+func hostRow(t *testing.T, host Host) map[string]any {
+	t.Helper()
+	encoded, err := json.Marshal(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]any
+	if err := json.Unmarshal(encoded, &row); err != nil {
+		t.Fatal(err)
+	}
+	return row
+}
+
+// The allow list has to reach the inventory from the one place that knows it,
+// so this drives the real collection: the field being on the struct proves
+// nothing about the path that fills it, and a node that does allow a restart
+// reporting itself as a node that did not say is the one failure here that
+// would be read as an older agent and quietly tolerated.
+func TestCollectReportsTheAllowListItWasGiven(t *testing.T) {
+	host := Collect([]string{"redis.service", "nginx.service", "nginx.service"})
+	if !slices.Equal(host.AllowedServices, []string{"nginx.service", "redis.service"}) {
+		t.Errorf("collected allowedServices = %s", showList(host.AllowedServices))
+	}
+	// Configured with nothing is still an answer, and it is not silence.
+	switch host := Collect(nil); {
+	case host.AllowedServices == nil:
+		t.Error("a host with nothing allowed said nothing at all, which the server reads as an agent too old to say")
+	case len(host.AllowedServices) != 0:
+		t.Errorf("with nothing allowed = %s, want an empty list", showList(host.AllowedServices))
+	}
+}
+
+// showList tells a list the agent did not report from one it reported empty,
+// which %v spells the same way.
+func showList(list []string) string {
+	if list == nil {
+		return "not reported"
+	}
+	return fmt.Sprintf("%v", list)
 }
