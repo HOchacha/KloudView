@@ -124,7 +124,7 @@ An alert is also closed, silently and with no notification, when the group itsel
 
 One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
 
-There are **74 rules**, in three families. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left.
+There are **88 rules**, in three families. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left.
 
 The tables below are in the Go table's own order. The **event(s)** column is the rule's `Events` field, and `all` means the field is empty and the rule fires for every event. **What it means** is the rule's own `Summary`, which is the one line the docs and the console both read, quoted as the code writes it.
 
@@ -429,6 +429,42 @@ Where a copy records only a finish time, the safer reading is taken (the finish 
 | `restore-test.slower-than-the-target` | data-damage | restore-test | misses-target | restoring this group took longer than its recovery time target, before anything else a recovery needs | N209 RA-SS-R5, N53 CP-10(4), F 제23조제9항 |
 | `restore-test.point-not-measured` | all | restore-test | unknown | the restore drill reached a write-ahead log position the restored database could put no time against | P, N209 RA-SS-R5 |
 
+### Whether a switchover could run
+
+Read from the group's own failover plan, which is the one place that knows what a switchover of a group needs. Nothing here works it out a second time: two implementations of that question would be two answers to it, and a group would read `ready` here and refuse to start there.
+
+A switchover is no part of judging **data damage**, which is the same reasoning as the location item's. A corrupted or deleted row replicates to the standby within the second, so switching over reaches the same damage at the other site; a copy restored from before the damage is the only recovery, and a switchover is not one.
+
+The reading is taken on a slower round than the rest of this page -- an hour -- because building a group's plan reads the hosts' actuator declarations, their power controllers, the group's traffic settings, every service check in the fleet and every group this one depends on. A group added since the last round has no reading, and that reads as `unknown`: see the first row.
+
+| `failover-path.not-read` | server-failure, site-disaster | failover-path | unknown | this server has not yet worked out whether a switchover of this group could run | P |
+| `failover-path.unreadable` | server-failure, site-disaster | failover-path | unknown | this group's switchover plan could not be built, so what stands in the way of one is not known | P |
+| `failover-path.cannot-run` | server-failure, site-disaster | failover-path | misses-target | a switchover of this group cannot run: its own plan has something blocking in it | P, F 제23조제8항, G 제20조 |
+| `failover-path.gaps` | server-failure, site-disaster | failover-path | needs-work | a switchover of this group could run, with things its own plan says are still open | P |
+
+### Whether it has ever been switched over
+
+A real switch and back, declared, approved by a second person, and held to every proof a real failover is held to. This is the strongest evidence on this page about a site disaster, for the same reason the restore test is the strongest about data damage: everything else is an inference from what some tool said about its own files, and this is the one case where the thing was actually done.
+
+A **real failover counts**, not only one declared as a drill. 전자금융감독규정 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre in March because the primary centre lost power has done the thing the drill rehearses. Telling them to practise what they have just lived through would be reading the word 훈련 and not the sentence.
+
+Three of these rules are the "not representative" family, and each names exactly what was not rehearsed rather than saying so in general: `service-not-proven` (nothing confirmed the service answered, so there is no second endpoint for 행정안전부고시 제18조제4항's measurement and no proof anything was recovered), `only-attested` (every server was settled on two people's word and none was read back off, so cutting the power has not been rehearsed), and `no-way-back` (nothing came home, so the way back is unproven and whatever was written at the recovery site is still only there).
+
+| `failover-drill.unreadable` | server-failure, site-disaster | failover-test | unknown | this group's switchover records did not read back | P |
+| `failover-drill.not-recorded` | server-failure, site-disaster | failover-test | unknown | nothing records this group ever having been switched over to its recovery side | P, F 제23조제10항, G 제20조제1항 |
+| `failover-drill.unsettled` | server-failure, site-disaster | failover-test | not-recoverable | this group's last switch was carried out with a server never stopped from writing | P |
+| `failover-drill.failed` | server-failure, site-disaster | failover-test | misses-target | this group's last switch did not get to the end | P |
+| `failover-drill.service-not-proven` | server-failure, site-disaster | failover-test | needs-work | this group's last switch finished without anything confirming the service answered afterwards | P, G 제18조제4항 |
+| `failover-drill.stale` | server-failure, site-disaster | failover-test | needs-work | this group's last switch that stood as a proof is more than a year old | P, F 제23조제10항, G 제20조제1항 |
+| `failover-drill.only-attested` | server-failure, site-disaster | failover-test | needs-work | every server in this group's last switch was settled on two people's word and none was read back off | P |
+| `failover-drill.no-way-back` | server-failure, site-disaster | failover-test | needs-work | this group was switched over and nothing records it coming back | P, F 제23조제10항 |
+| `failover-drill.loss-not-measured` | server-failure, site-disaster | failover-test | unknown | this group's last switch read no position off the standby before promoting it | P |
+| `failover-drill.slower-than-the-target` | server-failure, site-disaster | failover-test | misses-target | switching this group over took longer than the recovery time it set, measured from the declaration to the service being confirmed normal | P, G 제18조제4항, F 제23조제9항 |
+
+**When the next one is due.** 전자금융감독규정 제23조제10항 asks a financial institution running a 제8항 recovery centre for 매년 1회 이상 재해복구센터로 실제 전환하는 재해복구전환훈련, and 행정안전부고시 제20조제1항제1호 asks the same of an A1 or A2 system: 연 1회 이상 실전환 훈련. For a group on either, the verdict carries `due`: the last switch that stood as a proof, a year after it, and how long there is. A group that has never had one is **overdue with no date** rather than overdue on a date somebody made up -- there is nothing to count a year from, and an invented date is a date nobody agreed to.
+
+행정안전부고시 제20조제1항제2호 and 제3호 ask an A3 system for a 도상훈련 with a 모의훈련 at least every three years, and an A4 system for a 도상훈련 including a restore of the remotely vaulted data. **This product records neither and does not claim a switchover drill is one**, so for those grades no date is given and neither clause is cited. The `not-recorded` finding still fires, as this product's own rule: a switchover nobody has ever done is a switchover nobody knows about, whatever paperwork applies.
+
 ## What a basis is, and what it is not
 
 A basis is what makes a rule more than this product's opinion. A rule with no document is this product's own rule and says so.
@@ -504,9 +540,11 @@ A group that no longer declares a standby has no unanswered question about that 
 
 ### How it is tested, and what that test can and cannot show
 
-The engine's property test builds 45 inputs — a healthy site and 44 single changes to it, each a real way evidence goes missing, a copy moves closer to the event, or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture, because the non-monotonicity this engine actually had lived in the interior rather than at either end. The restore-test rules were held to the same property separately, by a test that takes each part of a passed drill away in turn -- the record, the clean-up proof, a check, the point, the site, the measurement -- and insists the verdict never improves. That test is what found the one real inversion these rules had: "no drill recorded" ranked worse than "the drill no longer describes this group", so deleting the record improved the answer.
+The engine's property test builds 46 inputs — a healthy site and 45 single changes to it, each a real way evidence goes missing, a copy moves closer to the event, or a bad fact arrives — and applies each change on top of each other one, comparing the pair against the first alone. It is pairwise rather than anchored at the healthy fixture, because the non-monotonicity this engine actually had lived in the interior rather than at either end. The restore-test rules were held to the same property separately, by a test that takes each part of a passed drill away in turn -- the record, the clean-up proof, a check, the point, the site, the measurement -- and insists the verdict never improves. That test is what found the one real inversion these rules had: "no drill recorded" ranked worse than "the drill no longer describes this group", so deleting the record improved the answer.
 
-Of the 44 changes, 8 change the group's own declaration rather than the evidence and are never used as the second half of a pair, and 19 record a bad fact rather than taking a good one away and are exempt from the comparison, since new information is allowed to resolve an open question into a definite one. That leaves 17 held to it in both directions, in every pairing with every other change: 15 removals of evidence, plus the two that move a copy closer to the event — moving the copy to the member's own site, and moving the node that holds it to the member's own site. Those two are compared rather than exempted, because the property runs in that direction too: **moving a copy closer to the event never improves a verdict.** They found a real hole on their first run, where a site disaster that left no copy behind made the integrity item read `ready` by having nothing to check. Removing a surviving copy is covered by the `drop a copy` mutation, and by a separate two-copy test that drops the copy at the other site and holds every event and item to the same rule. The absolute rule — no pair ever reads `ready` — binds all 45 whether they are comparable or not.
+The switchover rules are held the same way, by two tests of their own: one takes each piece off a switch that proved everything — the service proof, the way home, the way home's success, the measured position, the proven fence, the ending, the settlement of a server, its age — and one makes the plan reading worse in each direction, from clean to a warning to a blocking gap to unbuildable to not read at all. They are separate from the pairwise harness for the reason the restore-test ones are: they take a piece off a record the healthy fixture does not have, so inside that harness they would be adding evidence and removing it in one move. The first version of them did exactly that, and the pairwise property caught it — the second time on this page that it found a real fault rather than confirming one.
+
+Of the 45 changes, 9 change the group's own declaration rather than the evidence and are never used as the second half of a pair, and 19 record a bad fact rather than taking a good one away and are exempt from the comparison, since new information is allowed to resolve an open question into a definite one. That leaves 17 held to it in both directions, in every pairing with every other change: 15 removals of evidence, plus the two that move a copy closer to the event — moving the copy to the member's own site, and moving the node that holds it to the member's own site. Those two are compared rather than exempted, because the property runs in that direction too: **moving a copy closer to the event never improves a verdict.** They found a real hole on their first run, where a site disaster that left no copy behind made the integrity item read `ready` by having nothing to check. Removing a surviving copy is covered by the `drop a copy` mutation, and by a separate two-copy test that drops the copy at the other site and holds every event and item to the same rule. The absolute rule — no pair ever reads `ready` — binds all 46 whether they are comparable or not.
 
 **The property cannot be demonstrated by breaking a single guard.** Disabling one changes both sides of every comparison equally, so the asymmetry the test looks for never appears. What it detects is one input reading as *more certain* than a strictly less-informed sibling of it, which is a relation between two evaluations and not a property of either. There is no mutation score for it and none is claimed.
 
@@ -516,9 +554,13 @@ Two kinds of thing belong here, and neither is ever counted as a pass.
 
 ### The questions listed on every group
 
-Every group carries all five of these, in the API as `notChecked` and on the console under *Not checked yet*. They are the questions this product cannot answer at all yet. None carries a verdict.
+Every group carries all four of these, in the API as `notChecked` and on the console under *Not checked yet*. They are the questions this product cannot answer at all yet. None carries a verdict.
 
-**May a group be `ready` while these are unchecked? Yes, and this is the honest answer rather than the comfortable one.** Holding every group below `ready` until all five are answered would make `ready` mean "this product has finished being built", which tells an operator nothing about their backups and makes the whole verdict useless until some future release. So `ready` means, everywhere it appears and in these words: **every check this product makes passes.** It does not mean "this group will recover". The five below are listed beside it on every screen, in every API answer and in the daily sheet, they are never counted as passing, and two of them — `unchecked.failover-path` and `unchecked.capacity` — are the ones that would still have to be true for a real recovery to work. A passed restore drill does not close either: a domain test asserts that `unchecked.failover-path` survives one, because a drill proves a copy comes back and proves nothing at all about a switchover.
+**May a group be `ready` while these are unchecked? Yes, and this is the honest answer rather than the comfortable one.** Holding every group below `ready` until all four are answered would make `ready` mean "this product has finished being built", which tells an operator nothing about their backups and makes the whole verdict useless until some future release. So `ready` means, everywhere it appears and in these words: **every check this product makes passes.** It does not mean "this group will recover". The four below are listed beside it on every screen, in every API answer and in the daily sheet, and they are never counted as passing.
+
+There were five. `unchecked.failover-path` -- "whether the failover itself works -- addresses, DNS, routing -- is not read yet" -- is now two items that are read: `failover-path.*` from the group's own plan generator and `failover-drill.*` from what its recorded switches came to. `unchecked.capacity` is the one left that would still have to be true for a real recovery to work.
+
+Neither a restore drill nor a switchover drill closes the other, and two domain tests assert it in both directions: a group with a restore drill that worked still reads as one nothing has ever switched over, and a group that was switched over still reads as one nothing has read a copy of back. They prove different things about different events.
 
 | Code | Text | Basis |
 |---|---|---|
@@ -526,7 +568,6 @@ Every group carries all five of these, in the API as `notChecked` and on the con
 | `unchecked.encryption-keys` | Whether the key a copy was encrypted with still exists and is held somewhere the disaster would not take is not read yet. | N209 RA-SS-R1, N209 RA-SS-R2 |
 | `unchecked.capacity` | Whether the recovery site has the capacity to run these services is not read yet. | F 제23조제8항 |
 | `unchecked.config-drift` | Whether the recovery side's configuration still matches the primary's is not read yet. | N209 RA-SS-R2, F 제14조제5호 |
-| `unchecked.failover-path` | Whether the failover itself works — addresses, DNS, routing — is not read yet. | G 제20조, F 제23조제10항 |
 
 ### Evidence the agent reports and this phase's engine does not read
 

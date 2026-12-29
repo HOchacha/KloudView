@@ -321,17 +321,45 @@ func readinessFindings(result GroupReadiness) []ReadinessFinding {
 // The fixture itself, and the fence that keeps every group off "ready".
 // ---------------------------------------------------------------------------
 
-// The healthy input has to raise exactly one thing, or every test below that
-// takes one thing away from it is proving nothing.
-func TestReadinessAHealthyGroupRaisesOnlyTheFencingRule(t *testing.T) {
+// The healthy input has to raise exactly the fences and nothing else, or every
+// test below that takes one thing away from it is proving nothing.
+//
+// Three fences, not one. Nothing in the fixture records a restore drill, a
+// switch of this group, or a reading of whether a switch could run -- and all
+// three are deliberately not answerable from the evidence a healthy group's
+// agents report, which is the whole reason they are separate questions.
+var readinessFences = map[string]bool{
+	"restore-test.not-recorded":   true,
+	"failover-drill.not-recorded": true,
+	"failover-path.not-read":      true,
+}
+
+func TestReadinessAHealthyGroupRaisesOnlyTheFencingRules(t *testing.T) {
 	result := EvaluateReadiness(healthyReadiness())
 	for _, finding := range readinessFindings(result) {
-		if finding.Code != "restore-test.not-recorded" {
-			t.Fatalf("the healthy fixture raised more than the fence:\n%s", strings.Join(readinessCodes(result), "\n"))
+		if !readinessFences[finding.Code] {
+			t.Fatalf("the healthy fixture raised more than the fences:\n%s", strings.Join(readinessCodes(result), "\n"))
 		}
 	}
-	if len(readinessFindings(result)) != len(RecoveryEvents) {
-		t.Fatalf("the fence fired %d times, want once per event", len(readinessFindings(result)))
+	// Each fence fires once per event its own rule is asked on. The restore
+	// drill is asked of all three; the two switchover questions only of the
+	// two a switchover answers, because a deleted row replicates and switching
+	// over reaches the same deletion at the other site.
+	want := 0
+	for code := range readinessFences {
+		rule, found := ReadinessRuleFor(code)
+		if !found {
+			t.Fatalf("%s is not a rule of this engine", code)
+		}
+		if len(rule.Events) == 0 {
+			want += len(RecoveryEvents)
+			continue
+		}
+		want += len(rule.Events)
+	}
+	if got := len(readinessFindings(result)); got != want {
+		t.Fatalf("the fences fired %d times, want %d: %s", got, want,
+			strings.Join(readinessCodes(result), "\n"))
 	}
 }
 
@@ -2165,7 +2193,7 @@ func TestReadinessTheNotCheckedListIsNeverCountedAsPassed(t *testing.T) {
 	result := EvaluateReadiness(healthyReadiness())
 	want := []string{
 		"unchecked.capacity", "unchecked.config-drift", "unchecked.deletion-protection",
-		"unchecked.encryption-keys", "unchecked.failover-path",
+		"unchecked.encryption-keys",
 	}
 	codes := []string{}
 	for _, unchecked := range result.NotChecked {
@@ -2560,6 +2588,22 @@ func readinessMutations() []readinessMutation {
 			panic("readinessMutations: no mutation named " + name)
 		}
 	}
+	// The switchover half, as one premise. Every rule of it fires on a group
+	// that has nothing recorded, so a fixture with a clean switch and a clean
+	// plan is a different question rather than more evidence about the same
+	// one -- which is what premise means here. The absolute rule still binds
+	// it: no pair ever reads ready.
+	//
+	// Monotonicity over the switchover's own evidence is held separately, by
+	// TestTakingAPieceOffASwitchNeverImprovesAVerdict, for the same reason the
+	// restore-test rules are: these mutations take a piece off a record the
+	// healthy fixture does not have, so inside this harness they would be
+	// adding evidence and taking it away in one move. The first version of
+	// them did exactly that, and this property test caught it.
+	addPremise("record a clean switchover and a clean plan", func(in *ReadinessInput) {
+		in.FailoverPath = &FailoverPathReading{TakenAt: in.Now, Runnable: true, Gaps: []FailoverGap{}}
+		in.FailoverDrills = []FailoverDrillRecord{standingFailoverDrill(in.Now.Add(-30 * 24 * time.Hour))}
+	})
 	// Where two mutations write one field, they are alternatives rather than
 	// things that can both be true, so the pairwise property skips the pair.
 	for key, names := range map[string][]string{

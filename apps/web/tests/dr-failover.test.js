@@ -550,6 +550,46 @@ test("the approval shows the loss and fills nothing in behind the approver", () 
   assert.match(approvalFields(blind), /cannot be read from this group's evidence/);
 });
 
+// ---- what the second person is agreeing to ----
+
+// The sentences are the server's and this console writes none of them: the one
+// thing that must never differ between two screens is what somebody is agreeing
+// to, and a console with its own list would be a second list.
+test("the approval says what approving it means, in the server's own words", () => {
+  const html = approvalFields(
+    declaration({
+      mayApprove: true,
+      consequences: [
+        "The service is interrupted.",
+        "1 server is stopped from writing, and stays stopped: node-01.",
+      ],
+    }),
+  );
+  assert.match(html, /data-dr-consequences/);
+  assert.ok(html.includes("1 server is stopped from writing, and stays stopped: node-01."));
+  // In the order the server sent them: the drill sentences come first for a
+  // reason, and a console that sorted them would undo it.
+  assert.ok(
+    html.indexOf("The service is interrupted.") < html.indexOf("1 server is stopped"),
+    "the sentences were reordered",
+  );
+});
+
+// A declaration the server sent no list for shows no empty box.
+test("a declaration with no consequences shows no block at all", () => {
+  assert.doesNotMatch(approvalFields(declaration({ mayApprove: true })), /data-dr-consequences/);
+});
+
+// A server sentence carries a group name and a host name, both typed by a
+// person, so both reach the page as text.
+test("the consequences reach the page as text", () => {
+  const html = approvalFields(
+    declaration({ mayApprove: true, consequences: ["<img src=x onerror=alert(1)> of Core<b>"] }),
+  );
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img src=x/);
+});
+
 // ---- Korean ----
 
 test("every word this screen adds reads in Korean", () => {

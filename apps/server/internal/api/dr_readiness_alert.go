@@ -30,6 +30,16 @@ func readinessSeverity(verdict domain.ReadinessVerdict) string {
 	}
 }
 
+// readinessAlertName puts the drill marking where a title is read: in front.
+// Every screen, message and record says which this is, and an alert is the one
+// a person sees without opening anything.
+func readinessAlertName(group domain.ProtectionGroup, drill bool) string {
+	if drill {
+		return domain.DrillWords(true) + " DR readiness: " + group.Name
+	}
+	return "DR readiness: " + group.Name
+}
+
 // readinessAlertSummary is the sentence an operator reads. A unit-bearing alert
 // is shown verbatim rather than through a label dictionary, so this is the whole
 // of what they are told: it names the group and the verdict in words.
@@ -51,7 +61,8 @@ func readinessAlertSummary(group domain.ProtectionGroup, verdict domain.Readines
 // A notification goes out only when the stored verdict changes, and the stored
 // verdict is the dedupe state, so nothing repeats while nothing changes and a
 // restart does not report the whole fleet again.
-func (s *Server) readinessAlert(group domain.ProtectionGroup, members []domain.ProtectionMember, saved store.ReadinessSave, now time.Time) {
+func (s *Server) readinessAlert(group domain.ProtectionGroup, members []domain.ProtectionMember,
+	saved store.ReadinessSave, drill bool, now time.Time) {
 	verdict := saved.Readiness.Verdict
 	if saved.Before == verdict || !verdict.Valid() {
 		return
@@ -81,8 +92,20 @@ func (s *Server) readinessAlert(group domain.ProtectionGroup, members []domain.P
 		// and a silence covering nothing. Unit is the field that already means
 		// "the target this alert is about".
 		ResourceID: "", Unit: group.ID,
-		Name: "DR readiness: " + group.Name, Severity: severity, Status: "firing",
+		Name: readinessAlertName(group, drill), Severity: severity, Status: "firing",
 		Summary: readinessAlertSummary(group, verdict), StartedAt: now, UpdatedAt: now,
+	}
+	if drill {
+		// A drill really does switch the group over, so its evidence really
+		// does move, so this alert really does fire -- at whatever hour the
+		// drill was approved for, to whoever is on call, saying a bank's
+		// ledger cannot be recovered. The word goes in the title because a
+		// title is what gets read in passing, and an on-call engineer who
+		// starts a real incident response to a drill has been failed by this
+		// product rather than by their own judgement.
+		alert.Summary = domain.DrillWords(true) + " IN PROGRESS. " + alert.Summary +
+			" This group is being switched over on purpose, by a drill somebody declared and a second person " +
+			"approved. Read the declaration before treating this as an incident."
 	}
 	if isOpen {
 		// The same trouble carrying on: the alert keeps the moment it started

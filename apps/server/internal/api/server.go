@@ -79,6 +79,12 @@ type Server struct {
 	// database: a sheet is the signed record of a day and must outlive a
 	// restart.
 	drSheets drSheetStore
+	// failoverReadings is the last slower round of the readiness job: whether
+	// each group's switchover could run, and what its recorded switches came
+	// to. failoverReadAt is when it was taken. Only the readiness job writes
+	// them, and only from its own goroutine, so they need no lock.
+	failoverReadings failoverReadings
+	failoverReadAt   time.Time
 	// runs is where executions of a written procedure are kept. Nil on a
 	// server with no database: a run is the record of what was done to a
 	// fleet, and the engine refuses to begin one it could not account for.

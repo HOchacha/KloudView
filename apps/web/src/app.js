@@ -4351,6 +4351,8 @@ const READINESS_ITEM_LABELS = {
   integrity: "Whether the copy is sound",
   location: "Where the copy is",
   "restore-test": "Restore test",
+  "failover-path": "Whether a switchover could run",
+  "failover-test": "Whether it has been switched over",
 };
 
 // What one rule found, as the console says it. The server sends the code, the
@@ -4496,6 +4498,34 @@ const READINESS_REASONS = {
     "Restoring this group took longer than its own recovery time target, and that is the restore alone",
   "restore-test.point-not-measured":
     "The restore reached a write-ahead log position the restored database could put no time against",
+  "failover-path.not-read":
+    "This server has not yet worked out whether a switchover of this group could run",
+  "failover-path.unreadable":
+    "This group's switchover plan could not be built, so what stands in the way of one is not known",
+  "failover-path.cannot-run":
+    "This group's own switchover plan has something blocking in it, so a switchover of it would refuse to start",
+  "failover-path.gaps":
+    "A switchover of this group could run, with things its own plan says are still open",
+  "failover-drill.unreadable":
+    "This group's switchover records did not read back, so what the last switch came to is not known here",
+  "failover-drill.not-recorded":
+    "Nothing records this group ever having been switched over to its recovery side",
+  "failover-drill.unsettled":
+    "This group's last switch was carried out with a server never stopped from writing, so whether two servers wrote to one set of data is not known",
+  "failover-drill.failed":
+    "This group's last switch did not get to the end",
+  "failover-drill.service-not-proven":
+    "This group's last switch finished without anything confirming the service answered afterwards, so it measured no recovery time",
+  "failover-drill.stale":
+    "This group's last switch that stood as a proof is more than a year old",
+  "failover-drill.only-attested":
+    "Every server in this group's last switch was settled on two people's word and none was read back off, so cutting the power has not been rehearsed",
+  "failover-drill.no-way-back":
+    "This group was switched over and nothing records it coming back, so the way home is unproven and what was written on the recovery side is still only there",
+  "failover-drill.loss-not-measured":
+    "This group's last switch read no position off the standby before promoting it, so it says nothing about how much data a real switch would lose",
+  "failover-drill.slower-than-the-target":
+    "Switching this group over took longer than the recovery time it set, measured from the declaration to the service being confirmed normal",
 };
 
 // What to do about it, one per rule. Written here for the same reason the
@@ -4631,6 +4661,34 @@ const READINESS_NEXT_STEPS = {
     "Either shorten the restore, or raise the target to one this restore can meet. Deciding, approving, switching over and checking the service all still come after it.",
   "restore-test.point-not-measured":
     "Nothing is wrong on the host. Read this beside the freshness check: the drill proves the copy restores, and the recovery point comes from the backup's own records.",
+  "failover-path.not-read":
+    "Wait for the next round. This server reads every group's switchover plan on its own slower one; to see it now, open this group's failover plan.",
+  "failover-path.unreadable":
+    "Open this group's failover plan and read what it says. A plan that cannot be built is a group this product cannot answer for.",
+  "failover-path.cannot-run":
+    "Open this group's failover plan and close what it lists as blocking. Until then the recovery time this group promised rests on a switchover that would refuse to start.",
+  "failover-path.gaps":
+    "Open this group's failover plan and close what it lists. Each one is a step somebody would be doing by hand in the middle of a recovery.",
+  "failover-drill.unreadable":
+    "Check the server's own logs for what failed to read. A record that cannot be read is neither a switch that worked nor one that did not.",
+  "failover-drill.not-recorded":
+    "Declare a drill of this group, have a second person approve it, switch it over for real and bring it back. A recovery site nobody has ever served from is a recovery site nobody knows about.",
+  "failover-drill.unsettled":
+    "Open that switch's own record and find out what that server was doing. Until somebody says, two servers writing to one set of data cannot be ruled out, and nothing read afterwards would tell it apart from a clean switch.",
+  "failover-drill.failed":
+    "Open the switch's own record, step by step, and fix what stopped it. This is the only check on this page where somebody actually tried to recover this group.",
+  "failover-drill.service-not-proven":
+    "Record a service check for this group's members, reachable from outside every host, and switch over again. The recovery time is measured to the moment the service is confirmed normal, and without that moment there is no figure.",
+  "failover-drill.stale":
+    "Declare another drill of this group and switch it over. Both documents that ask for a real switch ask for one every year.",
+  "failover-drill.only-attested":
+    "Record a power controller for the hosts that would be stopped, and use it in the next drill. Two people's word is the settlement left when a controller is dead, and a drill that only ever used it has rehearsed the paperwork and not the fence.",
+  "failover-drill.no-way-back":
+    "Rebuild the old side as a standby from the side that took over, then run this group's failback and let it finish. Until it does, what was written at the recovery site is only there.",
+  "failover-drill.loss-not-measured":
+    "Nothing is wrong on the hosts. Read this beside the freshness check: a switch that did not read the standby's position says nothing about what a real one would lose.",
+  "failover-drill.slower-than-the-target":
+    "Open the switch's own record for where the time went -- the minutes spent waiting for a person are usually most of it -- or raise the target to one this group can meet.",
 };
 
 // What this product cannot answer yet. Listed on every group and never counted
@@ -4645,8 +4703,6 @@ const READINESS_UNCHECKED = {
     "Whether the recovery site has the capacity to run these services is not read yet.",
   "unchecked.config-drift":
     "Whether the recovery side's configuration still matches the primary's is not read yet.",
-  "unchecked.failover-path":
-    "Whether the failover itself works — addresses, DNS, routing — is not read yet.",
 };
 
 // The numbers a reason is about, in the order they are shown: the name the
@@ -4717,6 +4773,7 @@ const READINESS_EVIDENCE_KINDS = {
   group: "Protection group",
   agent: "Agent",
   drill: "Restore drill",
+  failover: "Switchover",
   none: "Nothing was read",
 };
 
@@ -4865,9 +4922,51 @@ function readinessDetail(group) {
         )}</div>`,
     )
     .join("");
-  return `<div class="card-body"><div class="field-hint"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>${hidden}${readinessDrillTable(group.groupId)}${READINESS_EVENTS.map(
+  return `<div class="card-body">${readinessDueBlock(group)}<div class="field-hint"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>${hidden}${readinessDrillTable(group.groupId)}${READINESS_EVENTS.map(
     (name) => readinessEventBlock(group, name),
   ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div><div class="field-hint"><span>Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.</span></div>${notChecked}</div>`;
+}
+
+// When this group's next real switchover drill falls due.
+//
+// It is above everything else on the unfolded row, and it is the only thing on
+// this page about a date in the future. Everything else is a judgement about
+// now; this is an obligation with a deadline, and an operator who has to work
+// out "a year after the last one" themselves is an operator who works it out
+// wrong once.
+//
+// A group whose own profile asks for no real switch has no block here at all,
+// rather than an empty one: 행정안전부고시 제20조제1항 asks an A3 or A4 system
+// for a tabletop instead, and this product records no tabletops.
+function readinessDueBlock(group) {
+  const due = group.due || [];
+  if (due.length === 0) return "";
+  return due
+    .map((entry) => {
+      // No date at all is a group nothing has ever switched over. There is
+      // nothing to count a year from, so it is open rather than late on some
+      // invented day.
+      const when = entry.dueAt
+        ? `<span class="mono" data-i18n-skip>${formatDateTime(entry.dueAt)}</span>${
+            entry.daysLeft === undefined || entry.daysLeft === null
+              ? ""
+              : ` <span class="mono" data-i18n-skip>${Math.abs(Number(entry.daysLeft))}</span> <span>${
+                  Number(entry.daysLeft) < 0 ? "days overdue" : "days left"
+                }</span>`
+          }`
+        : `<span>No switchover drill has ever been recorded, so there is no date to count a year from</span>`;
+      const last = entry.lastAt
+        ? `<div><span>Last one that stood as a proof</span> <span class="mono" data-i18n-skip>${formatDateTime(entry.lastAt)}</span></div>`
+        : "";
+      return `<div class="${entry.overdue ? "warning-box" : "info-box"}" data-dr-due="${escapeHTML(
+        entry.code,
+      )}"><div><span>${
+        entry.overdue ? "A real switchover drill is due now" : "Next real switchover drill due"
+      }</span> ${when}</div>${last}<div class="field-hint"><span data-i18n-skip>${escapeHTML(
+        entry.text || "",
+      )}</span></div>${readinessBasisRows(entry.basis)}</div>`;
+    })
+    .join("");
 }
 
 // One group's restore drills. A read that fails is remembered as a failure,

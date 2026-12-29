@@ -88,10 +88,16 @@ func (s *Server) loadFailoverRecord(w http.ResponseWriter, r *http.Request) (dom
 	return domain.BuildFailoverRecord(input), run, true
 }
 
-// failoverKindOf is which of the three a run was, read from its own procedure
-// name. The kind is not stored on the run: a run carries the procedure it
-// carried out, and the name of that procedure is what a person sees.
+// failoverKindOf is which of the three a run was.
+//
+// The run stores it, set from the plan the approver was shown. The fallback
+// below reads the procedure's name and is only for runs from before the field
+// existed: a name is typed by a person and kept by a copy, so "Failback of the
+// ledger, second attempt" read as a failover and the record said so.
 func failoverKindOf(run domain.RunbookRun) string {
+	if run.Kind != "" {
+		return run.Kind
+	}
 	switch {
 	case strings.HasPrefix(run.RunbookName, "Planned switch"):
 		return domain.PlanPlannedSwitch

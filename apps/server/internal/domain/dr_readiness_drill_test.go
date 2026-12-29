@@ -370,16 +370,37 @@ func TestLessDrillEvidenceNeverImprovesTheAnswer(t *testing.T) {
 	}
 }
 
-// A drill is never read as having done the yearly switchover drill. The whole
-// point of recording one is to say something true, and a bank told its
+// A restore drill is never read as having done the yearly switchover drill. The
+// whole point of recording one is to say something true, and a bank told its
 // obligation is met when it is not is worse off than one told nothing.
+//
+// This used to assert that `unchecked.failover-path` survived a passed restore
+// drill, when the switchover question was one nobody asked. It is now asked,
+// so the assertion is the stronger one: a group with a restore drill that
+// worked still reads as a group nothing has ever switched over.
 func TestADrillNeverMarksTheSwitchoverObligationDone(t *testing.T) {
 	result := EvaluateReadiness(drilledReadiness())
-	for _, unchecked := range result.NotChecked {
-		if unchecked.Code == "unchecked.failover-path" {
+	for _, finding := range readinessFindings(result) {
+		if finding.Code == "failover-drill.not-recorded" {
 			return
 		}
 	}
-	t.Error("a group with a drill that worked no longer carries unchecked.failover-path, " +
-		"so it reads as if the restore drill answered whether a failover works")
+	t.Error("a group with a restore drill that worked no longer reads as one nothing has switched over, " +
+		"so the drill answered a question it cannot answer")
+}
+
+// And the same from the other end: a passed switchover drill does not answer
+// whether a copy of this group restores. The two prove different things about
+// different events, and a product that let either stand in for the other would
+// be telling a bank its backups are verified because its failover works.
+func TestASwitchoverDrillNeverMarksTheRestoreDrillDone(t *testing.T) {
+	in := healthyReadiness()
+	in.FailoverDrills = []FailoverDrillRecord{standingFailoverDrill(in.Now.Add(-24 * time.Hour))}
+	result := EvaluateReadiness(in)
+	for _, finding := range readinessFindings(result) {
+		if finding.Code == "restore-test.not-recorded" {
+			return
+		}
+	}
+	t.Error("a group that was switched over no longer reads as one nothing has read a copy of back")
 }

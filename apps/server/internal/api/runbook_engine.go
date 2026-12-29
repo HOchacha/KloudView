@@ -32,6 +32,9 @@ type runbookRuns interface {
 	SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error
 	Run(ctx context.Context, id string) (domain.RunbookRun, bool, error)
 	ListRuns(ctx context.Context, limit int) ([]domain.RunbookRun, error)
+	// GroupRuns is each named group's finished runs, newest first and capped
+	// per group. Readiness reads it on its own slower round.
+	GroupRuns(ctx context.Context, groupIDs []string, perGroup int) (map[string][]domain.RunbookRun, error)
 	LiveRuns(ctx context.Context) ([]domain.RunbookRun, error)
 	RunsHoldingTarget(ctx context.Context, targetID string) ([]domain.RunbookRun, error)
 	CountUnfinishedRuns(ctx context.Context) (int, error)

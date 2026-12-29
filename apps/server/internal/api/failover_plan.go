@@ -307,6 +307,10 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 	// buildRun, from the same field the prerequisite check read.
 	run.FenceRequired = plan.FenceRequired
 	run.DeclarationID, run.Drill = declaration.ID, declaration.Drill
+	// Which of the three this is, from the plan that was approved rather than
+	// from the procedure's title. A record and a readiness verdict both turn
+	// on telling the way back from the way out.
+	run.Kind = kind
 	events := []domain.RunbookTimelineEvent{{
 		RunID: run.ID, At: now, Event: "requested", StepIndex: -1, Actor: run.RequestedBy,
 		Detail: fmt.Sprintf("%s %s of %s, on %s, under declaration %s", domain.DrillWords(declaration.Drill),

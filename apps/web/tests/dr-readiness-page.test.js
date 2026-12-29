@@ -80,7 +80,6 @@ const unchecked = () => [
   { code: "unchecked.encryption-keys", text: "server text", basis: [{ document: "NIST SP 800-209", article: "RA-SS-R1" }] },
   { code: "unchecked.capacity", text: "server text", basis: [] },
   { code: "unchecked.config-drift", text: "server text", basis: [] },
-  { code: "unchecked.failover-path", text: "server text", basis: [] },
 ];
 
 const readiness = (over = {}) => ({
@@ -542,7 +541,6 @@ test("the not-checked list renders on every group and never reads as passed", ()
       "Whether the key a copy was encrypted with still exists and is held somewhere the disaster would not take is not read yet.",
       "Whether the recovery site has the capacity to run these services is not read yet.",
       "Whether the recovery side's configuration still matches the primary's is not read yet.",
-      "Whether the failover itself works — addresses, DNS, routing — is not read yet.",
     ]) {
       assert.ok(html.includes(line), line);
     }
@@ -550,6 +548,90 @@ test("the not-checked list renders on every group and never reads as passed", ()
     const at = html.indexOf('data-dr-unchecked');
     assert.ok(at > 0, "the not-checked list is its own block");
     assert.doesNotMatch(html.slice(at), /status-pill ok|>Ready</);
+  } finally {
+    clear();
+  }
+});
+
+// A group that is ready still has to know when its next real switchover drill
+// is. It is the only thing on this page about a date in the future, so it is
+// the only thing a reader can mistake for a judgement about now.
+test("the next real switchover drill is shown with its date and its clause", () => {
+  seed({
+    drReadinessExpanded: new Set(["pg1"]),
+    liveDrReadiness: {
+      items: [
+        readiness({
+          due: [
+            {
+              code: "failover-drill",
+              every: "year",
+              text: "Switch over to the recovery centre for real at least once a year.",
+              lastAt: "2026-06-01T00:00:00Z",
+              dueAt: "2027-06-01T00:00:00Z",
+              daysLeft: 154,
+              overdue: false,
+              basis: [{ document: "전자금융감독규정", article: "제23조제10항" }],
+            },
+          ],
+        }),
+      ],
+    },
+  });
+  try {
+    const html = drReadinessPage();
+    assert.match(html, /data-dr-due="failover-drill"/);
+    assert.match(html, /<span>Next real switchover drill due<\/span>/);
+    assert.ok(html.includes("154"), "the days left are not shown");
+    assert.match(html, /<span>days left<\/span>/);
+    assert.ok(html.includes("제23조제10항"), "the clause the obligation rests on is not shown");
+    // A date in the future, not a warning: this group is not late.
+    assert.doesNotMatch(html.slice(html.indexOf("data-dr-due")), /^[^<]*warning-box/);
+  } finally {
+    clear();
+  }
+});
+
+// And a group that has never had one is open rather than late on a date
+// somebody made up: there is nothing to count a year from.
+test("a group that has never been switched over is overdue with no date", () => {
+  seed({
+    drReadinessExpanded: new Set(["pg1"]),
+    liveDrReadiness: {
+      items: [
+        readiness({
+          due: [
+            {
+              code: "failover-drill",
+              every: "year",
+              text: "Switch over to the recovery centre for real at least once a year.",
+              overdue: true,
+              basis: [{ document: "전자금융감독규정", article: "제23조제10항" }],
+            },
+          ],
+        }),
+      ],
+    },
+  });
+  try {
+    const html = drReadinessPage();
+    assert.match(html, /<span>A real switchover drill is due now<\/span>/);
+    assert.ok(
+      html.includes("No switchover drill has ever been recorded, so there is no date to count a year from"),
+      "a group with no switch was not told why it has no date",
+    );
+  } finally {
+    clear();
+  }
+});
+
+// A group whose own profile asks for no real switch gets no block at all,
+// rather than an empty one: 행정안전부고시 제20조제1항 asks an A3 or A4 system
+// for a tabletop instead, and this product records no tabletops.
+test("a group no document asks this of is shown no due date", () => {
+  seed({ drReadinessExpanded: new Set(["pg1"]) });
+  try {
+    assert.doesNotMatch(drReadinessPage(), /data-dr-due/);
   } finally {
     clear();
   }

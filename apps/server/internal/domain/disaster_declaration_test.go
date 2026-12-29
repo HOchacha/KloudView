@@ -308,3 +308,76 @@ func factNamed(t *testing.T, evidence DeclarationEvidence, subject, name string)
 	t.Fatalf("no %s fact about %s in %+v", name, subject, evidence.Facts)
 	return DeclarationFact{}
 }
+
+// ---- what the second person is told before they approve ----
+
+// A drill is a real switch. The two sentences a drill carries and a real
+// declaration does not are the two that should make somebody stop: the
+// interruption is real, and what is written at the recovery site has to be
+// brought back by hand.
+func TestADrillSaysPlainlyWhatApprovingItMeans(t *testing.T) {
+	drill := DisasterDeclaration{
+		GroupName: "Core banking", Drill: true,
+		FenceRequired: []string{"node-01"},
+		Loss:          ExpectedLoss{Known: true, Summary: "the recovery side last replayed a transaction written 4 seconds ago"},
+	}
+	lines := DeclarationConsequences(drill, 2)
+	whole := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"the interruption is real",
+		"in front of whoever",
+		"The service is interrupted",
+		"node-01",
+		"has to be brought back",
+		"only at the recovery site",
+	} {
+		if !strings.Contains(whole, want) {
+			t.Errorf("a drill's approver is never told %q:\n%s", want, whole)
+		}
+	}
+	// And the two drill sentences bracket the rest: the first thing read is
+	// that this is real, and the last is that the data has to come home.
+	if !strings.Contains(lines[0], "This is a drill") {
+		t.Errorf("the first thing an approver reads is %q", lines[0])
+	}
+	if !strings.Contains(lines[len(lines)-1], "brought back") {
+		t.Errorf("the last thing an approver reads is %q", lines[len(lines)-1])
+	}
+}
+
+// A real declaration says none of that, because none of it is true of one: the
+// disaster interrupted the service, and nothing has to be brought back from
+// anywhere.
+func TestARealDeclarationIsNotToldItIsADrill(t *testing.T) {
+	real := DisasterDeclaration{GroupName: "Core banking", FenceRequired: []string{"node-01"}}
+	whole := strings.Join(DeclarationConsequences(real, 2), "\n")
+	for _, never := range []string{"drill", "brought back", "recovery site"} {
+		if strings.Contains(strings.ToLower(whole), never) {
+			t.Errorf("a real declaration's approver is told %q:\n%s", never, whole)
+		}
+	}
+	if !strings.Contains(whole, "The service is interrupted") {
+		t.Errorf("a real declaration's approver is not told the service is interrupted:\n%s", whole)
+	}
+}
+
+// Both languages, line for line. A reader in Korean is told the same things in
+// the same order, or they are approving something else.
+func TestTheConsequencesAreTheSameListInBothLanguages(t *testing.T) {
+	for _, drill := range []bool{true, false} {
+		declaration := DisasterDeclaration{
+			GroupName: "Core banking", Drill: drill, FenceRequired: []string{"node-01", "node-02"},
+			Loss: ExpectedLoss{Known: true, Summary: "4 seconds behind"},
+		}
+		english := DeclarationConsequences(declaration, 3)
+		korean := DeclarationConsequencesKorean(declaration, 3)
+		if len(english) != len(korean) {
+			t.Fatalf("drill=%v: %d sentences in English and %d in Korean", drill, len(english), len(korean))
+		}
+		for index, line := range korean {
+			if strings.TrimSpace(line) == "" {
+				t.Errorf("drill=%v: Korean sentence %d is empty, beside %q", drill, index, english[index])
+			}
+		}
+	}
+}

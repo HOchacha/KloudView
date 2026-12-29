@@ -132,6 +132,23 @@ A failback is **not a rewind**. The side the group is on now is the primary, and
 
 A **planned switch** (`?kind=planned-switch`) is the same procedure with one difference that matters: the position check is held to zero. It loses nothing or it stops.
 
+## The drill
+
+A failover drill is a real switch and back, declared as a drill and approved by a second person. It is not a simulation of one: there is nothing in this product that simulates a failover, and nothing here that is kinder to a drill than to a real declaration. Same declaration, same approval by a second person, same fence with the same three settlements, same refusals, same record. `drill: true` on the declaration, and the word `DRILL` on every screen, every alert, every message and every record it writes, from the one function that decides it.
+
+**What the approver is told, before they approve.** Two sentences a real declaration does not carry, and they are the two that should make somebody stop:
+
+- **The interruption is real.** A drill of a failover is a failover. The service stops on the side it runs on now, on the hosts it really runs on, in front of whoever is using it, for as long as the switch takes.
+- **What is written at the recovery site has to come back, and nothing here brings it back by itself.** The way home is a second run, and nobody can start it until somebody rebuilds the old side as a standby from the side that took over, by hand (see [Going home](#going-home)). Until that is done and the failback has finished, every write the drill accepts is only at the recovery site.
+
+They are sent by the server, in both languages, so that no screen can leave one out or soften one.
+
+**An alert raised during a drill says so in its title.** A drill really does move the group's evidence, so the readiness job really does raise "this group cannot be recovered" — at whatever hour the drill was approved for, to whoever is on call. The marking goes in the title because a title is what gets read in passing, and an on-call engineer who starts a real incident response to a drill has been failed by this product rather than by their own judgement.
+
+**A reminder may propose a drill. Nothing starts one.** A group past its year raises a readiness finding, the finding moves the verdict, and the verdict raises an alert that says to declare one. None of that declares anything: there is exactly one call in this whole server that creates a declaration, it is the route a person calls, it runs on that request's own context, and a test holds that shape. A product that could fail a bank's ledger over on a timer would do it while everybody who could stop it was asleep.
+
+**What the drill feeds.** Its record is read by the readiness page next to the restore drill: when it was, what it came to, the recovery time from the declaration to the service being confirmed normal as 행정안전부고시 제18조제4항 defines it, the recovery point from what the position check actually read, which servers were proven off and which were attested, and whether the way home succeeded. A real failover counts as one: 전자금융감독규정 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has done the thing a drill rehearses. See [the readiness page](dr-readiness.md#whether-it-has-ever-been-switched-over).
+
 ## The record
 
 `GET /api/v1/runbook-runs/{id}/failover-record`, and the same with `.txt` for the download.

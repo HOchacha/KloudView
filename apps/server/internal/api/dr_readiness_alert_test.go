@@ -114,14 +114,14 @@ func TestAGroupGettingBetterIsToldSoWithoutBeingCalledResolved(t *testing.T) {
 	members := f.memory.ProtectionMembers(group.ID)
 	now := time.Now().UTC()
 
-	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), false, now)
 	first := f.delivered(500 * time.Millisecond)
 	if len(first) != 1 || !strings.Contains(first[0], "firing") {
 		t.Fatalf("raising the alert delivered %v, want one firing notification", first)
 	}
 	started, _ := f.server.openReadinessAlert(group.ID)
 
-	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNotRecoverable, domain.ReadinessNeedsWork), now.Add(time.Minute))
+	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNotRecoverable, domain.ReadinessNeedsWork), false, now.Add(time.Minute))
 	better, open := f.server.openReadinessAlert(group.ID)
 	if !open || better.Status != "firing" {
 		t.Fatalf("a group that is better but not ready = %+v, want an alert still open", better)
@@ -145,7 +145,7 @@ func TestAGroupGettingBetterIsToldSoWithoutBeingCalledResolved(t *testing.T) {
 		t.Fatalf("a group that is better but still not recoverable was announced as resolved: %s", recovery[0])
 	}
 
-	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNeedsWork, domain.ReadinessReady), now.Add(2*time.Minute))
+	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNeedsWork, domain.ReadinessReady), false, now.Add(2*time.Minute))
 	if _, open := f.server.openReadinessAlert(group.ID); open {
 		t.Fatal("a group that is ready still carries an open alert")
 	}
@@ -172,7 +172,7 @@ func TestAGroupWhoseEveryMemberNodeIsSilencedRaisesNothing(t *testing.T) {
 		StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour), CreatedBy: "admin",
 	})
 
-	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), false, now)
 	if _, open := f.server.openReadinessAlert(group.ID); !open {
 		t.Fatal("a group with one member outside the silence raised nothing")
 	}
@@ -182,15 +182,15 @@ func TestAGroupWhoseEveryMemberNodeIsSilencedRaisesNothing(t *testing.T) {
 		ID: "silence-b", Name: "node-02 maintenance", ResourceIDs: []string{f.nodeB},
 		StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour), CreatedBy: "admin",
 	})
-	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), false, now)
 	if alert, open := f.server.openReadinessAlert(group.ID); open {
 		t.Fatalf("a wholly silenced group raised %+v", alert)
 	}
 	// And it still closes its alert when it reaches ready, so a silence cannot
 	// leave an alert open about a recovery that now works.
-	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), false, now)
 	f.memory.DeleteAlertSilence("silence-b")
-	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNotRecoverable, domain.ReadinessReady), now)
+	f.server.readinessAlert(group, members, aSave(group.ID, domain.ReadinessNotRecoverable, domain.ReadinessReady), false, now)
 	if _, open := f.server.openReadinessAlert(group.ID); open {
 		t.Fatal("a group that reached ready kept its alert open")
 	}
@@ -209,7 +209,7 @@ func TestANotificationRouteHearsAboutAGroupHoldingOneOfItsNodes(t *testing.T) {
 	members := f.memory.ProtectionMembers(group.ID)
 	now := time.Now().UTC()
 
-	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), false, now)
 	if bodies := f.delivered(500 * time.Millisecond); len(bodies) != 1 {
 		t.Fatalf("the Busan route heard %v about a group holding a Busan node, want one notification", bodies)
 	}
@@ -218,7 +218,7 @@ func TestANotificationRouteHearsAboutAGroupHoldingOneOfItsNodes(t *testing.T) {
 	// The same group, with only its Seoul member: the Busan route holds none
 	// of its nodes and hears nothing.
 	seoulOnly := []domain.ProtectionMember{{NodeID: f.nodeA, Service: "mysql.service", StartOrder: 1}}
-	f.server.readinessAlert(group, seoulOnly, aSave(group.ID, "", domain.ReadinessNotRecoverable), now)
+	f.server.readinessAlert(group, seoulOnly, aSave(group.ID, "", domain.ReadinessNotRecoverable), false, now)
 	if bodies := f.delivered(500 * time.Millisecond); len(bodies) != 0 {
 		t.Fatalf("the Busan route heard %v about a group holding no Busan node", bodies)
 	}
@@ -277,5 +277,61 @@ func TestAReadinessAlertIsShownOnlyToAReaderOfItsGroup(t *testing.T) {
 	export := f.as("song", http.MethodGet, "/api/v1/alerts/export?format=csv&range=7d", "").Body.String()
 	if strings.Contains(export, "Core banking") {
 		t.Fatalf("the alert export shows a group the reader may not read:\n%s", export)
+	}
+}
+
+// A drill switches a group over for real, so its evidence moves for real, so
+// this alert fires for real -- at whatever hour the drill was approved for, to
+// whoever is on call, saying a bank's ledger cannot be recovered.
+//
+// The marking goes in the title, not only in the body. A title is what an
+// on-call engineer reads in passing at three in the morning, and one who starts
+// a real incident response to a drill has been failed by this product rather
+// than by their own judgement.
+func TestAnAlertRaisedDuringADrillSaysSoInItsTitle(t *testing.T) {
+	f := newWebhookFixture(t)
+	created := f.create(f.coreGroup())
+	group, _ := f.memory.ProtectionGroup(created.ID)
+	members := f.memory.ProtectionMembers(group.ID)
+	now := time.Now().UTC()
+
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable), true, now)
+	raised, open := f.server.openReadinessAlert(group.ID)
+	if !open {
+		t.Fatal("a drill raised no readiness alert at all")
+	}
+	if !strings.HasPrefix(raised.Name, domain.DrillWords(true)) {
+		t.Fatalf("the alert is called %q, and a reader skimming a title cannot tell it from a real disaster", raised.Name)
+	}
+	// And the body says what to do about it, which is to read the declaration
+	// rather than to start an incident.
+	for _, want := range []string{"IN PROGRESS", "a second person", "declaration"} {
+		if !strings.Contains(raised.Summary, want) {
+			t.Fatalf("the alert body does not say %q: %s", want, raised.Summary)
+		}
+	}
+	delivered := f.delivered(500 * time.Millisecond)
+	if len(delivered) != 1 || !strings.Contains(delivered[0], domain.DrillWords(true)) {
+		t.Fatalf("what was delivered does not carry the drill marking: %v", delivered)
+	}
+}
+
+// And the other direction, which matters more: a real disaster is never
+// marked as a drill.
+func TestAnAlertForARealDisasterIsNeverMarkedAsADrill(t *testing.T) {
+	f := newWebhookFixture(t)
+	created := f.create(f.coreGroup())
+	group, _ := f.memory.ProtectionGroup(created.ID)
+	members := f.memory.ProtectionMembers(group.ID)
+
+	f.server.readinessAlert(group, members, aSave(group.ID, "", domain.ReadinessNotRecoverable),
+		false, time.Now().UTC())
+	raised, open := f.server.openReadinessAlert(group.ID)
+	if !open {
+		t.Fatal("no readiness alert was raised")
+	}
+	if strings.Contains(raised.Name, domain.DrillWords(true)) ||
+		strings.Contains(raised.Summary, domain.DrillWords(true)) {
+		t.Fatalf("a real disaster is marked as a drill: %q / %q", raised.Name, raised.Summary)
 	}
 }

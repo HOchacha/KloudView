@@ -114,6 +114,15 @@ type declarationBody struct {
 	WithdrawRefusal string `json:"withdrawRefusal,omitempty"`
 	MayStart        bool   `json:"mayStart"`
 	StartRefusal    string `json:"startRefusal,omitempty"`
+
+	// Consequences is what approving this declaration means, in plain words,
+	// in both languages line for line. It is answered here rather than written
+	// by a console, because the one thing that must never differ between two
+	// screens is what somebody is agreeing to -- and a drill carries two lines
+	// a real declaration does not: that the interruption is real, and that
+	// what is written at the recovery site has to be brought back by hand.
+	Consequences       []string `json:"consequences"`
+	ConsequencesKorean []string `json:"consequencesKorean"`
 }
 
 // declarationChangeBody is one fact that moved, in both its words.
@@ -150,6 +159,12 @@ func (s *Server) declarationBody(r *http.Request, declaration domain.DisasterDec
 	if body.TargetIDs == nil {
 		body.TargetIDs = []string{}
 	}
+	// What the second person is agreeing to. The member count comes from the
+	// group as it stands now rather than from the declaration, because the
+	// sentence is about what this approval would do.
+	members := len(s.store.ProtectionMembers(declaration.GroupID))
+	body.Consequences = domain.DeclarationConsequences(declaration, members)
+	body.ConsequencesKorean = domain.DeclarationConsequencesKorean(declaration, members)
 	for _, change := range domain.EvidenceChanges(declaration.Evidence, current) {
 		body.EvidenceChanges = append(body.EvidenceChanges, declarationChangeBody{
 			Subject: change.Subject, Name: change.Name, Was: change.Was, Now: change.Now, Words: change.Words(),

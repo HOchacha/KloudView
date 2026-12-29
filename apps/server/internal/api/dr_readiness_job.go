@@ -52,12 +52,22 @@ func (s *Server) evaluateReadinessOnce(ctx context.Context, now time.Time) {
 		// previous answers are. A read per group would be a read per group on
 		// every tick.
 		drills, unreadable := s.groupDrills(ctx, groups)
+		// Which groups are being switched over by a drill right now. A drill
+		// moves a group's evidence for real, so this job raises a real alert
+		// about it, and the alert has to say which it is.
+		liveDrills := s.groupsUnderADrill(ctx, groups)
+		// And the switchover half, on its own slower round: see
+		// failover_readiness.go for what it costs and why an hour.
+		if now.Sub(s.failoverReadAt) >= readinessFailoverEvery {
+			s.failoverReadings = s.readFailoverReadings(ctx, groups, now)
+			s.failoverReadAt = now
+		}
 		for _, group := range groups {
 			if ctx.Err() != nil {
 				return
 			}
 			s.evaluateGroupReadiness(ctx, group, fleet, previous[group.ID],
-				drills[group.ID], unreadable, now)
+				drills[group.ID], unreadable, liveDrills[group.ID], now)
 		}
 	}
 	s.takeDRSheetIfDue(ctx, now)
@@ -67,10 +77,18 @@ func (s *Server) evaluateReadinessOnce(ctx context.Context, now time.Time) {
 // whoever is on call if it moved.
 func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.ProtectionGroup,
 	fleet readinessFleet, previous *domain.GroupReadiness,
-	drills []domain.DrillRecord, drillsUnreadable bool, now time.Time) {
+	drills []domain.DrillRecord, drillsUnreadable, underADrill bool, now time.Time) {
 	members := s.store.ProtectionMembers(group.ID)
 	input := s.readinessInput(group, members, fleet, previous, now)
 	input.Drills, input.DrillsUnreadable = drills, drillsUnreadable
+	// The switchover half, from the last slower round. A group added since
+	// that round has no reading, and the engine reads that as a question not
+	// yet asked rather than as one that passed.
+	if reading, taken := s.failoverReadings.paths[group.ID]; taken {
+		input.FailoverPath = &reading
+	}
+	input.FailoverDrills = s.failoverReadings.drills[group.ID]
+	input.FailoverDrillsUnreadable = s.failoverReadings.unreadable
 	judged := domain.EvaluateReadiness(input)
 	saved, err := s.readiness.SaveGroupReadiness(ctx, judged)
 	if err != nil {
@@ -79,7 +97,30 @@ func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.Protec
 		}
 		return
 	}
-	s.readinessAlert(group, members, saved, now)
+	s.readinessAlert(group, members, saved, underADrill, now)
+}
+
+// groupsUnderADrill is every group with a live declaration marked as a drill.
+//
+// A read that fails is no drills rather than a pass skipped: the only thing it
+// changes is a word in an alert's title, and a missing word is better than a
+// drill marking on a real disaster.
+func (s *Server) groupsUnderADrill(ctx context.Context, groups []domain.ProtectionGroup) map[string]bool {
+	under := map[string]bool{}
+	if s.declarations == nil {
+		return under
+	}
+	for _, group := range groups {
+		if ctx.Err() != nil {
+			return under
+		}
+		declaration, live, err := s.declarations.LiveDeclaration(ctx, group.ID)
+		if err != nil || !live {
+			continue
+		}
+		under[group.ID] = declaration.Drill
+	}
+	return under
 }
 
 // storedReadiness is each group's last answer, by group id. A group nothing has

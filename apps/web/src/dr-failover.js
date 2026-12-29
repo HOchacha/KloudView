@@ -39,7 +39,7 @@
 // holds a word from the dictionary, and anything carrying somebody's text -- a
 // node name, a service name, a declarer's own words -- is escaped and marked.
 import { card } from "./components.js";
-import { formatDateTime, formatSpan, formatWhen } from "./i18n.js";
+import { formatDateTime, formatSpan, formatWhen, getLang } from "./i18n.js";
 import { escapeHTML } from "./ui.js";
 
 // ---- the three words ----
@@ -698,8 +698,39 @@ export function approvalFields(declaration = {}) {
     `<div class="section-label"><span>What was declared</span></div>${said(declaration.observed || "")}${said(
       declaration.why || "",
     )}` +
+    consequences(declaration) +
     `<div class="form-row">${choice}</div>` +
     `<div class="form-row"><label>WHY YOU AGREE</label><textarea id="approval-why" rows="4"></textarea><div class="field-hint">An approval with no words is a second button press and not a second judgement.</div></div>`
+  );
+}
+
+// What approving this means, in the server's own words, before the person
+// agrees to it.
+//
+// The sentences come from the server and this console writes none of them. The
+// one thing that must never differ between two screens is what somebody is
+// agreeing to, and a console that wrote its own list would be a second list --
+// which, on the screen where a bank's ledger is switched off, is how a line
+// comes to be left out or softened.
+//
+// For a drill the server sends two sentences a real declaration does not: that
+// the interruption is real, and that what is written at the recovery site has
+// to be brought back by hand. They are above the loss figure deliberately,
+// because they are the two that should make somebody stop.
+export function consequences(declaration = {}) {
+  // The server sends both languages, line for line, because these sentences
+  // carry names and counts and cannot be translated by a dictionary of whole
+  // strings. A Korean console with no Korean list falls back to the English
+  // one rather than showing nothing: a reader handed the wrong language can
+  // still act on it, and a reader handed an empty box cannot.
+  const korean = declaration.consequencesKorean || [];
+  const lines = getLang() === "ko" && korean.length > 0 ? korean : declaration.consequences || [];
+  if (lines.length === 0) return "";
+  return (
+    `<div class="section-label"><span>What you are approving</span></div>` +
+    `<ul class="fence-sentences" data-dr-consequences>${lines
+      .map((line) => `<li class="wrap-any" data-i18n-skip>${escapeHTML(line)}</li>`)
+      .join("")}</ul>`
   );
 }
 

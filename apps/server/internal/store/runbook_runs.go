@@ -255,10 +255,16 @@ type runDocument struct {
 	// Drill is here so a drill cannot come back from a restart as a real
 	// failover, which would put the wrong word on every screen and on the
 	// record for ever.
+	//
+	// Kind is which of the three a group's run was. It used to be read back
+	// off the procedure's name, which a person types and a copy keeps, so a
+	// failback whose title did not begin with the word came back as a
+	// failover.
 	GroupID       string   `json:"groupId,omitempty"`
 	FenceRequired []string `json:"fenceRequired,omitempty"`
 	DeclarationID string   `json:"declarationId,omitempty"`
 	Drill         bool     `json:"drill,omitempty"`
+	Kind          string   `json:"kind,omitempty"`
 }
 
 const runInsertSQL = `
@@ -282,7 +288,8 @@ WHERE id = $1 AND updated_at = $11`
 func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, approval *domain.RunbookApproval, events []domain.RunbookTimelineEvent) error {
 	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter,
 		Subject: run.Subject, CustomerDataBasis: run.CustomerDataBasis, GroupID: run.GroupID,
-		FenceRequired: run.FenceRequired, DeclarationID: run.DeclarationID, Drill: run.Drill})
+		FenceRequired: run.FenceRequired, DeclarationID: run.DeclarationID, Drill: run.Drill,
+		Kind: run.Kind})
 	if err != nil {
 		return err
 	}
@@ -326,7 +333,8 @@ func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, app
 func (r *PostgresRuns) SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error {
 	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter,
 		Subject: run.Subject, CustomerDataBasis: run.CustomerDataBasis, GroupID: run.GroupID,
-		FenceRequired: run.FenceRequired, DeclarationID: run.DeclarationID, Drill: run.Drill})
+		FenceRequired: run.FenceRequired, DeclarationID: run.DeclarationID, Drill: run.Drill,
+		Kind: run.Kind})
 	if err != nil {
 		return err
 	}
@@ -499,6 +507,35 @@ func (r *PostgresRuns) ListRuns(ctx context.Context, limit int) ([]domain.Runboo
 	return r.queryRuns(ctx, runSelect+` ORDER BY r.created_at DESC, r.id DESC LIMIT $1`, limit)
 }
 
+// GroupRuns is every finished run of each named protection group, newest
+// first, capped per group.
+//
+// It reads the group out of the run's own document rather than from a column,
+// because that is where every other field of a group's run lives and adding a
+// column would mean a migration for a query that runs once an hour. The cap is
+// what keeps it affordable: readiness reads the newest switch and the newest
+// one that stood as a proof, and a group that has been switched over fifty
+// times does not make either of those older.
+func (r *PostgresRuns) GroupRuns(ctx context.Context, groupIDs []string, perGroup int) (map[string][]domain.RunbookRun, error) {
+	byGroup := map[string][]domain.RunbookRun{}
+	if len(groupIDs) == 0 || perGroup <= 0 {
+		return byGroup, nil
+	}
+	runs, err := r.queryRuns(ctx, runSelect+`
+WHERE r.document->>'groupId' = ANY($1)
+ORDER BY r.created_at DESC, r.id DESC`, groupIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range runs {
+		if run.GroupID == "" || len(byGroup[run.GroupID]) >= perGroup {
+			continue
+		}
+		byGroup[run.GroupID] = append(byGroup[run.GroupID], run)
+	}
+	return byGroup, nil
+}
+
 // LiveRuns is every run the engine still owns, oldest first, for the sweep and
 // for picking up after a restart.
 func (r *PostgresRuns) LiveRuns(ctx context.Context) ([]domain.RunbookRun, error) {
@@ -568,6 +605,7 @@ func scanRun(row scanner) (domain.RunbookRun, error) {
 		run.CustomerDataBasis = document.CustomerDataBasis
 		run.GroupID, run.FenceRequired = document.GroupID, document.FenceRequired
 		run.DeclarationID, run.Drill = document.DeclarationID, document.Drill
+		run.Kind = document.Kind
 	}
 	if run.TargetIDs == nil {
 		run.TargetIDs = []string{}

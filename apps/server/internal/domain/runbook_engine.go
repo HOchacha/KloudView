@@ -951,7 +951,17 @@ type RunbookRun struct {
 	// Drill marks a run of a practice declaration. Every screen, message and
 	// record says so, and it is on the run itself so that no reader has to
 	// resolve the declaration to find out.
-	Drill              bool             `json:"drill,omitempty"`
+	Drill bool `json:"drill,omitempty"`
+	// Kind is which of the three this is: PlanFailover, PlanPlannedSwitch or
+	// PlanFailback. Empty on a run that is not a group's at all.
+	//
+	// It is stored rather than read back off the procedure's name, which is
+	// what this used to do. A name is a thing a person types and a copy of a
+	// procedure keeps, so "Failback of the ledger, second attempt" read as a
+	// failover and the record said so; and readiness, which has to know
+	// whether the way back was ever taken, cannot be asked to tell a failback
+	// from a failover by its title.
+	Kind               string           `json:"kind,omitempty"`
 	TargetsFingerprint string           `json:"targetsFingerprint"`
 	Status             string           `json:"status"`
 	Cursor             int              `json:"cursor"`
