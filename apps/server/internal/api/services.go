@@ -80,7 +80,7 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 		service := domain.NodeService{
 			Name:              name,
 			Kind:              domain.ObserveServiceKind(stringField(row, "kind")),
-			State:             domain.ObserveService(stringField(row, "load"), stringField(row, "active")),
+			State:             observeServiceState(row),
 			Sub:               stringField(row, "sub"),
 			ContainerID:       stringField(row, "containerId"),
 			Image:             stringField(row, "image"),
@@ -129,6 +129,20 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 	}
 	sort.Slice(report.services, func(i, j int) bool { return report.services[i].Name < report.services[j].Name })
 	return report
+}
+
+// observeServiceState is what a reported service was last seen doing. A row
+// with no active state at all is unknown rather than inactive: a container
+// listed by a runtime that would not say whether it runs is not a stopped
+// container. A unit the node does not have is still absent, because that is
+// known.
+func observeServiceState(row map[string]any) domain.ServiceState {
+	active := stringField(row, "active")
+	state := domain.ObserveService(stringField(row, "load"), active)
+	if active == "" && state != domain.ServiceAbsent {
+		return domain.ServiceStateUnknown
+	}
+	return state
 }
 
 // statefulVerdict is whether a service holds data a recovery would have to
@@ -310,8 +324,10 @@ type fleetService struct {
 
 // listServices is every service the caller's nodes run, for the one question a
 // site has to answer before a recovery: what runs here and what holds data.
-// unknownNodes counts the caller's nodes that could not say, so an operator
-// reading an empty list knows whether it means nothing or nobody said.
+// unknownNodes counts the caller's nodes that could not answer in full: no
+// discovery, no list, a report too old to speak for now, or a list cut short at
+// the agent's cap. An operator reading an empty list can then tell "nothing
+// here" from "nobody said", and a count above zero means the list is partial.
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	limit := 200
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
@@ -345,7 +361,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		report, services, _, stale := s.nodeServices(resource, now)
-		if stale || !report.reported || !report.listed {
+		if stale || !report.reported || !report.listed || report.truncated {
 			unknown++
 		}
 		for _, service := range services {

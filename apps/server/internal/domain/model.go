@@ -470,6 +470,10 @@ const (
 	// ServiceAbsent is a unit the node does not have: never installed,
 	// removed, or a unit file that is gone.
 	ServiceAbsent ServiceState = "absent"
+	// ServiceStateUnknown is a service nothing could be read of: a container
+	// a runtime listed without saying whether it runs. ObserveService never
+	// returns it, so no alert rule is ever judged on it.
+	ServiceStateUnknown ServiceState = "unknown"
 )
 
 // ObserveService classifies one unit from systemd's LOAD and ACTIVE columns.

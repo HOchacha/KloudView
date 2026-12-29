@@ -87,12 +87,18 @@ type reportedUnit struct {
 
 // reportedUnits reads the service list from an inventory, keyed by unit name.
 // An empty list means systemctl could not be read, so it is unknown too.
+//
+// A container rides the same list with kind "container", and is left out here:
+// it is not a systemd unit. A rule naming one would have ServiceUnitName turn
+// it into "<name>.service", find no such unit and report it absent forever,
+// which is the mistake validateServiceCondition already refuses for a timer or
+// a socket, arriving by a newer door.
 func reportedUnits(data map[string]any) (map[string]reportedUnit, bool) {
 	rows, _ := reportedRows(data, "services")
 	units := make(map[string]reportedUnit, len(rows))
 	for _, row := range rows {
 		name, _ := row["name"].(string)
-		if name == "" {
+		if name == "" || domain.ServiceKind(stringField(row, "kind")) == domain.ServiceContainer {
 			continue
 		}
 		load, _ := row["load"].(string)

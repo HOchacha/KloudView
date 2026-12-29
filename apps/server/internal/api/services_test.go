@@ -651,3 +651,85 @@ func TestAConfirmationAnswersWithTheWholeService(t *testing.T) {
 		t.Fatalf("the confirmation answered\n%s\nand a read gives\n%s", plainJSON(saved), plainJSON(read))
 	}
 }
+
+// A container rides the same services list as a unit. It belongs in the
+// services routes and must never reach the service-rule machinery: a rule
+// naming one would look for "<name>.service", find nothing, and report it
+// absent forever.
+func TestAContainerIsNeverOfferedToAServiceRule(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(`{"name":"cron.service","load":"loaded","active":"active","sub":"running","kind":"unit","dataPaths":[]}`,
+		`{"name":"postgres","load":"","active":"active","sub":"running","kind":"container","containerId":"c1","image":"postgres:16","dataPaths":[{"path":"/srv/pg","signal":"volume"}]}`)
+
+	// The rule form offers units only.
+	got := f.call(http.MethodGet, "/api/v1/alert-rules", "")
+	var rules struct {
+		ReportedServices []string `json:"reportedServices"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &rules); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rules.ReportedServices, ",") != "cron" {
+		t.Fatalf("the rule form offers %v, want the unit alone", rules.ReportedServices)
+	}
+
+	// And a rule that names a container anyway is not judged on the container
+	// row: nothing in the services list makes "postgres.service" exist.
+	f.call(http.MethodPost, "/api/v1/alert-rules", `{"name":"Postgres","kind":"service","units":["postgres"],"duration":"0s","severity":"critical","enabled":true}`)
+	f.report(`{"name":"cron.service","load":"loaded","active":"active","sub":"running","kind":"unit","dataPaths":[]}`,
+		`{"name":"postgres","load":"","active":"active","sub":"running","kind":"container","containerId":"c1","image":"postgres:16","dataPaths":[{"path":"/srv/pg","signal":"volume"}]}`)
+	alerts := f.call(http.MethodGet, "/api/v1/alerts", "")
+	var open struct{ Items []domain.Alert }
+	if err := json.Unmarshal(alerts.Body.Bytes(), &open); err != nil {
+		t.Fatal(err)
+	}
+	for _, alert := range open.Items {
+		if alert.Unit == "postgres.service" && alert.Status == "firing" && alert.Summary != "postgres.service is absent" {
+			t.Fatalf("a container was judged as a unit: %+v", alert)
+		}
+	}
+
+	// The container is a service of the node all the same.
+	postgres, ok := f.services().byName("postgres")
+	if !ok || postgres.Kind != domain.ServiceContainer || postgres.StatefulCandidate != domain.StatefulYes {
+		t.Fatalf("the container is not listed as a service: %+v", f.services().Items)
+	}
+}
+
+// A runtime that lists a container without saying whether it runs leaves the
+// state unknown. A container nothing was said about is not a stopped one.
+func TestAContainerWithNoStateReadsAsUnknownAndNotStopped(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.report(`{"name":"ctr-listed","load":"","active":"","sub":"","kind":"container","containerId":"c2","dataPaths":[]}`)
+	service, ok := f.services().byName("ctr-listed")
+	if !ok || service.State != domain.ServiceStateUnknown {
+		t.Fatalf("a container with no state reads %q, want unknown", service.State)
+	}
+	// A unit the node does not have is still absent: that much is known.
+	f.report(`{"name":"gone.service","load":"not-found","active":"","sub":"","kind":"unit","dataPaths":[]}`)
+	if gone, _ := f.services().byName("gone.service"); gone.State != domain.ServiceAbsent {
+		t.Fatalf("a unit that is not installed reads %q, want absent", gone.State)
+	}
+}
+
+// A list the agent cut short cannot be read as a node holding nothing
+// stateful: what was dropped is unknown, not absent.
+func TestATruncatedServiceListIsNotANodeHoldingNothing(t *testing.T) {
+	f := newServiceModelFixture(t)
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory",
+		strings.NewReader(`{"hostname":"node-01","services":[`+sshRow+`],"servicesTruncated":true}`))
+	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("inventory = %d %s", recorder.Code, recorder.Body.String())
+	}
+	if list := f.services(); !list.Truncated {
+		t.Fatalf("a cut-short list does not say so: %+v", list)
+	}
+	// Across the fleet, a node whose list was cut is one that could not answer
+	// in full, so "no stateful services here" is never read off it.
+	if got := f.fleet("admin", "?stateful=yes"); got.Total != 0 || got.UnknownNodes != 1 {
+		t.Fatalf("a cut-short list = %d rows and %d unknown nodes, want 0 and 1", got.Total, got.UnknownNodes)
+	}
+}
