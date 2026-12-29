@@ -69,12 +69,13 @@ func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, tar
 			continue
 		}
 		if grant.OfTheGroup {
-			// A group step in a procedure with no group behind it is refused
-			// elsewhere, by the engine, as a step with nothing to read. Here it
-			// is refused for a reason an operator can act on.
+			// A group step in a run that names no group is refused by
+			// checkRunPrerequisites, as LimitGroupStep, which is the check whose
+			// job the shape of a run is. Answering it here too would shadow a
+			// 400 that says what is wrong with the request with a 403 that says
+			// the person may not do it, which is a different and untrue thing.
 			if group.ID == "" {
-				return fmt.Sprintf("%q is about a protection group and this run is not for one. Start it from the "+
-					"group's own failover, which is where a group's steps get a group to act on", step.Name)
+				continue
 			}
 			if !s.authorizeConfiguredScope(r, grant.Resource, grant.Action, "", group.Tags) {
 				return fmt.Sprintf(
