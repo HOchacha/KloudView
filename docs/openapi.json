@@ -90,6 +90,44 @@
         ]
       }
     },
+    "/api/v1/actuator-declarations": {
+      "get": {
+        "tags": [
+          "actuator-declarations"
+        ],
+        "operationId": "getApiV1ActuatorDeclarations",
+        "summary": "GET /api/v1/actuator-declarations",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the node nodeId names is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: nodeId names no node of this fleet"
+          },
+          "502": {
+            "description": "actuator_declarations_unreadable: the fleet's declarations could not be read"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/agent-install.sh": {
       "get": {
         "tags": [
@@ -410,6 +448,67 @@
         "security": [
           {
             "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/agents/{id}/actuator-declaration": {
+      "post": {
+        "tags": [
+          "agents"
+        ],
+        "operationId": "postApiV1AgentsIdActuatorDeclaration",
+        "summary": "POST /api/v1/agents/{id}/actuator-declaration",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_request: the body or the declaration is not one this server reads -- a state that is not one of read, missing, unsafe-permissions, malformed or too-large, a verb no declaration grants, a unit named twice, or more than 64 entries of a kind. A declaration is refused whole, and the message names what is wrong"
+          },
+          "403": {
+            "description": "resource_ownership_mismatch: another agent manages that node, and an agent may say only what its own host allows"
+          },
+          "404": {
+            "description": "resource_not_found: the node is not registered"
+          },
+          "502": {
+            "description": "actuator_declaration_not_saved: the host's declaration could not be stored"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "agentBearer": []
           }
         ]
       }
@@ -2146,6 +2245,172 @@
           },
           "404": {
             "description": "not_found: no such profile, or no such version of it"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/disaster-declarations": {
+      "get": {
+        "tags": [
+          "disaster-declarations"
+        ],
+        "operationId": "getApiV1DisasterDeclarations",
+        "summary": "GET /api/v1/disaster-declarations",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/disaster-declarations/{id}": {
+      "get": {
+        "tags": [
+          "disaster-declarations"
+        ],
+        "operationId": "getApiV1DisasterDeclarationsId",
+        "summary": "GET /api/v1/disaster-declarations/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/disaster-declarations/{id}/approve": {
+      "post": {
+        "tags": [
+          "disaster-declarations"
+        ],
+        "operationId": "postApiV1DisasterDeclarationsIdApprove",
+        "summary": "POST /api/v1/disaster-declarations/{id}/approve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/disaster-declarations/{id}/withdraw": {
+      "post": {
+        "tags": [
+          "disaster-declarations"
+        ],
+        "operationId": "postApiV1DisasterDeclarationsIdWithdraw",
+        "summary": "POST /api/v1/disaster-declarations/{id}/withdraw",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {
@@ -4822,6 +5087,55 @@
         ]
       }
     },
+    "/api/v1/protection-groups/{id}/declarations": {
+      "post": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "postApiV1ProtectionGroupsIdDeclarations",
+        "summary": "POST /api/v1/protection-groups/{id}/declarations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/protection-groups/{id}/declarers": {
       "get": {
         "tags": [
@@ -4848,6 +5162,94 @@
           },
           "404": {
             "description": "not_found: no such protection group"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/failover": {
+      "post": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "postApiV1ProtectionGroupsIdFailover",
+        "summary": "POST /api/v1/protection-groups/{id}/failover",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/failover-plan": {
+      "get": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "getApiV1ProtectionGroupsIdFailoverPlan",
+        "summary": "GET /api/v1/protection-groups/{id}/failover-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {
@@ -6283,6 +6685,84 @@
           },
           "503": {
             "description": "runs_unavailable: the server keeps no database"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runbook-runs/{id}/failover-record": {
+      "get": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "getApiV1RunbookRunsIdFailoverRecord",
+        "summary": "GET /api/v1/runbook-runs/{id}/failover-record",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runbook-runs/{id}/failover-record.txt": {
+      "get": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "getApiV1RunbookRunsIdFailoverRecord.txt",
+        "summary": "GET /api/v1/runbook-runs/{id}/failover-record.txt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
           },
           "default": {
             "content": {

@@ -163,7 +163,19 @@ type ProtectionGroup struct {
 	// Declarers are who may declare a disaster for this group. Declaring one
 	// is not implemented in this phase; it is recorded now so the people are
 	// agreed before the day it matters.
-	Declarers []Principal        `json:"declarers"`
+	Declarers []Principal `json:"declarers"`
+	// DependsOn names the groups this one needs to be in place before it can
+	// come up: the shared base, which in practice is DNS, authentication, or
+	// whatever every other group resolves a name or checks a password against.
+	//
+	// It is one way round on purpose. A failover of this group is refused
+	// while a group it depends on is itself part way through its own failover,
+	// because bringing an application up against a directory that is half
+	// moved is how a recovery produces a service that answers and rejects
+	// every login. Two groups that depend on each other are refused when the
+	// list is saved, because there is no order that satisfies both and the
+	// night of the disaster is a bad time to find that out.
+	DependsOn []string           `json:"dependsOn"`
 	Sources   []ProtectionSource `json:"sources"`
 	Tags      map[string]string  `json:"tags,omitempty"`
 	CreatedAt time.Time          `json:"createdAt"`

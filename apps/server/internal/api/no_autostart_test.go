@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -67,10 +68,21 @@ func TestNothingStartsARecoveryByItself(t *testing.T) {
 	}
 }
 
-// And there is no path by which it could: the only caller of CreateRun in the
-// whole api package is the handler behind POST /api/v1/runbook-runs.
-func TestTheOnlyCallerOfCreateRunIsTheRequestHandler(t *testing.T) {
-	const handler = "createRunbookRun"
+// And there is no path by which it could: every caller of CreateRun in the
+// whole api package is a handler behind a POST a person made.
+//
+// There are two, and both are a person asking:
+//
+//   - createRunbookRun, behind POST /api/v1/runbook-runs.
+//   - startFailover, behind POST /api/v1/protection-groups/{id}/failover, which
+//     additionally refuses unless a declaration two people have been through
+//     authorises it. It is a stricter door than the first, not a looser one.
+//
+// Anything else fails this, which is the point: a scheduler, a readiness job,
+// an alert rule or a retry loop that reached CreateRun would be the product
+// starting a recovery nobody asked for.
+func TestEveryCallerOfCreateRunIsARequestHandler(t *testing.T) {
+	handlers := map[string]bool{"createRunbookRun": true, "startFailover": true}
 	callers := map[string][]string{}
 	set := token.NewFileSet()
 	entries, err := os.ReadDir(".")
@@ -111,11 +123,28 @@ func TestTheOnlyCallerOfCreateRunIsTheRequestHandler(t *testing.T) {
 		t.Fatal("no caller of CreateRun was found at all; the test is reading the wrong thing")
 	}
 	for caller, places := range callers {
-		if caller != handler {
-			t.Errorf("%s calls CreateRun: %v; a run begins because a person asked, so the only caller is %s",
-				caller, places, handler)
+		if !handlers[caller] {
+			t.Errorf("%s calls CreateRun: %v; a run begins because a person asked, so the only callers are the "+
+				"request handlers %v", caller, places, sortedHandlerNames(handlers))
 		}
 	}
+	// A rename must not quietly empty the allow list and leave this passing
+	// over nothing.
+	for handler := range handlers {
+		if _, found := callers[handler]; !found {
+			t.Errorf("%s does not call CreateRun any more; this test is allowing a name that is no longer there",
+				handler)
+		}
+	}
+}
+
+func sortedHandlerNames(handlers map[string]bool) []string {
+	names := make([]string, 0, len(handlers))
+	for name := range handlers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // The allow list belongs to the agent. The server reads it and has no path to

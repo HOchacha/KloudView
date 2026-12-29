@@ -109,6 +109,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Service checks | `/api/v1/service-checks` | How a service can be proved to answer, from outside its node, by the KloudView server itself, and one reading of it now |
 | Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
 | Protection | `/api/v1/agents/{id}/protection`, `/api/v1/protection` | A node's recovery evidence: what the agent read of PostgreSQL replication and of the backups taken, and since when it has read the same |
+| Actuator declarations | `/api/v1/agents/{id}/actuator-declaration`, `/api/v1/actuator-declarations` | What each host's privileged helper says it allows: which units with which verbs, which clusters it would promote, which addresses it would move |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
 | Audit | `GET /api/v1/audit-events` | Mutation and approval audit records |
 
@@ -988,6 +989,78 @@ An agent counts as reading protection when it advertises the `protection` capabi
 
 **`since` is the heart of it.** `signature` is a digest of the part of a reading that a person would call a change: which side of replication a cluster is on, whether its upstream is connected, whether archiving is on and whether it is failing, which standbys and slots exist and in what state, whether each source could be read and why not, and which copy is newest. It deliberately leaves out everything that moves on its own — LSNs, byte counts, lag, archived counts, copy sizes, every timestamp. `since` is when the current signature was first seen, so a node streaming cleanly for three days reads `since` three days ago rather than `since` the last report. The history behind it holds one row per time a node's signature moved, at most 100 per node, newest kept; `observedAt` is when the agent took the reading and `receivedAt` when the server got it, so a clock that disagrees is visible rather than hidden.
 
+## What a host's actuator allows
+
+Knowing that a node has an actuator says nothing about what it will do. The actuator does
+only what a root-owned file on the host already names, so a plan whose first privileged
+step is a promote of a cluster the file does not name is a plan that is refused on the
+night — the one time an operator can do nothing about it. These two routes exist so the
+refusal arrives weeks early instead.
+
+The declaration itself never leaves the host, and neither the server nor the agent can read
+it: see [the actuator](actuator.md). What arrives is the declared **names**, the verbs each
+unit allows, which of the two holds a fence of it would get, whether a unit cannot be held
+at all with the reason and the remedy, and the file's SHA-256 as a 16-digit prefix. Never a
+path, a port, a system identifier or an address, so a reader of this cannot rebuild the
+file from it.
+
+### Reporting a declaration
+
+`POST /api/v1/agents/{id}/actuator-declaration` is the agent's report, with
+`{"nodeId": "...", "declaration": {...}}` and agent authentication, shaped like the
+protection report. An agent may report only for the node it manages: `403
+resource_ownership_mismatch` otherwise, because an agent that could write another node's
+row could tell the fleet that host allows a fence of anything. A declaration that fails any
+check is refused whole with `400 invalid_request`, because a half-accepted one would say a
+host allows some of what it allows and nothing would name which half.
+
+The agent asks its actuator every 30 minutes. The interval is longer than the actuator's
+own fifteen-minute idle exit on purpose: the helper comes up, answers, and goes back to
+sleep rather than being held open by the poll. An operator who has just written the file
+reads `actuator check` on the host for the answer now.
+
+### Reading a declaration
+
+`GET /api/v1/actuator-declarations` is the latest declaration of every node the caller may
+see, with `resources:read` and filtered per node; `?nodeId=` narrows it to one. The answer
+carries `declarationPath` once, because every remedy read off it ends in editing that file.
+
+```json
+{"declarationPath": "/etc/kloudview/actions.json",
+ "items": [
+  {"nodeId": "node-r1n10", "agentId": "agent-r1n10", "status": "ok", "state": "read",
+   "digest": "9b1d4e2f7a0c8351", "observedAt": "2026-12-29T05:27:03Z", "receivedAt": "2026-12-29T05:27:04Z",
+   "declaration": {"state": "read", "digest": "9b1d4e2f7a0c8351",
+     "services": [{"unit": "ledger-db.service", "verbs": ["restart", "fence"], "hold": "mask"},
+                  {"unit": "api.service", "verbs": ["fence"], "cannotHold": true,
+                   "reason": "systemd does not know this unit",
+                   "remedy": "install the unit on this host, or take it out of the declaration"}],
+     "clusters": ["pg-main"], "addresses": ["pg-vip"]}},
+  {"nodeId": "node-r1n11", "agentId": "agent-r1n11", "status": "awaiting-report"},
+  {"nodeId": "node-r1n12", "agentId": "agent-r1n12", "status": "not-reported"}]}
+```
+
+**Unknown is not "no"**, the same rule the allow list is read under. A host nobody has heard
+from must never read as a host that allows nothing: the first is a helper to install or
+update, the second a file to write, and an operator sent to the wrong one of those rewrites
+a declaration that was already right.
+
+| `status` | What it means |
+|---|---|
+| `ok` | the server holds the host's own answer. Only here are `state`, `digest`, `observedAt`, `receivedAt` and `declaration` present, and only here does an absent unit mean this host will refuse it |
+| `not-reported` | **the node has no privileged helper at all**: an agent older than this, or one on a host the actuator was never installed on. Nothing on that host can say what it allows |
+| `awaiting-report` | an agent with a helper to ask that has sent nothing yet: enrolled a moment ago, failing to report, or holding an actuator too old to answer the question, which refuses the read by name. Still nobody has said |
+
+A host that genuinely allows nothing is `status: "ok"` with a `state` that is not `read`,
+which is the one way to say "this host was asked and it allows nothing". `state` is the
+actuator's own word for how the read ended — `read`, `missing`, `unsafe-permissions`,
+`malformed` or `too-large` — so a reader of this and a reader of `actuator check` on the
+host see the same answer. `reason` is the one sentence per state and never the loader's own,
+which quotes the file.
+
+Only a `node` or `hypervisor` with an agent is listed, for the reason the protection read
+lists only those.
+
 ## Recovery readiness
 
 The [recovery evidence](#recovery-evidence) above is facts. This is the judgement made from them: for each protection group, **if this fails now, can we recover it, and within the target?** Every verdict carries the evidence it was read from, the document that obliges it — or the statement that nothing does — and the next step. The server judges; these routes report what it judged and why.
@@ -1412,12 +1485,17 @@ command string and no script text anywhere in a procedure, and none can be store
 ### Server steps
 
 A `server` step is work this server does itself, from outside a host that may not be answering. It
-names what it does in `operation`, and is about the run's own target.
+names what it does in `operation`. The first two are about the run's own target; the last four are
+about [the protection group](#the-steps-that-are-about-a-group) the run is a failover of.
 
 | `operation` | What it does | `parameters` |
 |---|---|---|
 | `power.fence` | Cuts the target's power and finishes only when that is [proven](#what-a-fence-proves) | none |
 | `fence.attested` | Waits for [two people's word](#two-peoples-word), recorded as attested and never proven | `state`, optional: `off` or `isolated`. Absent takes either |
+| `evidence.recheck` | Reads the declaration's evidence again, and stops where it no longer says what it said | none |
+| `standby.position` | Reads how far behind the recovery side is, and stops where it is further behind than allowed | `maxBehindSeconds`, optional: 0 to 86400 |
+| `traffic.switch` | Moves the group's traffic, by DNS or by webhook, as its traffic settings say | none |
+| `service.prove` | Asks the group's service checks, from outside every host, whether the service answers | `check`, optional: one check's id |
 
 ```json
 {"name": "Cut the power", "kind": "server", "operation": "power.fence"}
@@ -1452,7 +1530,38 @@ A step that is not proven takes `onFalse`:
 ```
 
 The run stops in `needs_person` after an unproven fence, and reaches the two people once somebody
-chooses `continue`. There is no server step for a traffic switch or a service check.
+chooses `continue`.
+
+#### The steps that are about a group
+
+Four server steps read the protection group the run is about rather than one node. A run that
+carries one of them and names no group is refused before it starts: there would be nothing to read.
+Each of them ends `unknown` where it cannot say what happened, and **`unknown` is never a pass**.
+
+| Step | Finishes on | Fails on | `unknown` means |
+|---|---|---|---|
+| `evidence.recheck` | the declaration's evidence still saying what it said | — | the evidence could not be read again |
+| `standby.position` | the recovery side being inside the limit, with `behindSeconds` on the step | — | it is further behind than the limit, or its position could not be placed at all |
+| `traffic.switch` | every name answering with the new address at every resolver the switch names | every part of the switch proven not to have moved | customers may still hold the old address, or the request was sent and never answered |
+| `service.prove` | every check answering as its declaration asks | a check that answered with something else | a check nobody could read. **A timeout is never "up"** |
+
+`standby.position` takes an optional `maxBehindSeconds`, a whole number of seconds from 0 to 86400.
+Where it names none, the group's own recovery point objective is what the standby is held to, and a
+group with neither stops the run on any distance. **A planned switch passes `0`**, which means
+nothing lost or stop. A position nobody could place is not a position inside the limit: a standby cut
+off from its primary reports nothing waiting to be replayed, which reads exactly like one that is
+byte-for-byte current, so the step rests `unknown` and the record carries no figure rather than nought.
+
+`traffic.switch` needs the group's [traffic switch](#traffic-switch) written down, and refuses with
+`unknown` where the group has none; it is left out of a generated plan for such a group. It needs
+`protection-groups:switch-traffic`, checked again when the step runs. **One run sends a group's
+switch at most once, ever.** A run that comes back to the step — after a person chose `continue`, or
+after a restart — reads the attempt it already opened instead of sending a second update, because the
+first may have been applied. Settle an open attempt with `POST .../traffic-switch/observe`.
+
+`service.prove` asks the checks on the group's **recovery side**, which is the side being started, and
+takes an optional `check` naming one of them by id. One reading nobody could take leaves the whole
+step `unknown`: a proof with a hole in it is not a proof.
 
 ### Conditions
 

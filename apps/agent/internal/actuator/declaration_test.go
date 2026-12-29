@@ -333,14 +333,14 @@ func TestSummarySaysNamesAndVerbsOnly(t *testing.T) {
 		t.Fatalf("state = %q (%s)", declared.State, declared.Reason)
 	}
 	summary := declared.Summary()
-	if got := summary.Services["nginx.service"]; len(got) != 3 {
-		t.Fatalf("verbs = %v", got)
+	if len(summary.Services) != 1 || summary.Services[0].Unit != "nginx.service" || len(summary.Services[0].Verbs) != 3 {
+		t.Fatalf("services = %+v", summary.Services)
 	}
 	if len(summary.Clusters) != 1 || summary.Clusters[0] != "pg-main" {
 		t.Fatalf("clusters = %v", summary.Clusters)
 	}
-	if len(summary.VIPs) != 1 || summary.VIPs[0] != "pg-vip" {
-		t.Fatalf("vips = %v", summary.VIPs)
+	if len(summary.Addresses) != 1 || summary.Addresses[0] != "pg-vip" {
+		t.Fatalf("addresses = %v", summary.Addresses)
 	}
 	for _, secret := range []string{"pgpass", "/var/run/postgresql", "7312345678901234567", "192.0.2.50"} {
 		if containsAny(summary, secret) {

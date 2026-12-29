@@ -12,7 +12,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -262,40 +261,32 @@ var checkHost = func(state string) *hostOps {
 	return newHostOps(&fenceStore{dir: stateFenceDir(state)}, time.Now)
 }
 
-// fenceReadiness is how a unit would be held down and what, if anything,
-// stands in the way, asked of systemd. Both answers are empty when systemd
+// fenceReadiness is how a unit would be held down and what, if anything, stands
+// in the way, as the check prints it. It is the same reading the declaration
+// answer is built from, rendered for the one reader who is already on the host
+// and may therefore be told the paths. Both answers are empty when systemd
 // cannot be reached at all: a check that could not ask is not a check that
 // found a problem.
 func fenceReadiness(host *hostOps, unit string) (how string, reason string) {
-	if host.systemctlReady() != nil {
-		return "", ""
-	}
-	properties, err := host.unitFacts(context.Background(), unit)
-	if err != nil {
-		return "", ""
-	}
-	if properties["LoadState"] == "not-found" {
-		return "", "systemd does not know this unit"
-	}
-	if id := strings.TrimSpace(properties["Id"]); id != "" && id != unit {
-		return "", fmt.Sprintf("systemd calls this unit %s, and a hold put on %s would leave %s startable; declare %s instead", id, unit, id, id)
-	}
-	if heldByAMask(properties) {
-		return "none needed: it is already masked, and a fence will leave that mask exactly as it is", ""
-	}
-	plan, planErr := host.holdPlan(unit, properties)
-	if planErr != nil {
-		_, controlErr := host.controlHoldAvailable(unit)
-		return "", holdObstacle(properties, controlErr)
-	}
+	hold := host.UnitHold(context.Background(), unit)
 	switch {
-	case len(plan) == 1 && plan[0] == HoldControlMask:
+	case !hold.Asked:
+		return "", ""
+	case hold.ControlError != nil:
+		return "", holdObstacle(hold.Fragment, hold.ControlError)
+	case hold.Obstacle != "":
+		return "", hold.Obstacle + "; " + hold.Remedy
+	case hold.AlreadyMasked:
+		return "none needed: it is already masked, and a fence will leave that mask exactly as it is", ""
+	case len(hold.Plan) == 1 && hold.Plan[0] == HoldControlMask:
 		return fmt.Sprintf("%s, a symlink to %s at %s, because its own unit file %s is where an ordinary mask would go",
-			HoldControlMask, devNull, filepath.Join(host.controlDir, unit), properties["FragmentPath"]), ""
-	case len(plan) > 1:
-		return fmt.Sprintf("%s, and %s if systemd does not act on it", plan[0], plan[1]), ""
+			HoldControlMask, devNull, filepath.Join(host.controlDir, unit), hold.Fragment), ""
+	case len(hold.Plan) > 1:
+		return fmt.Sprintf("%s, and %s if systemd does not act on it", hold.Plan[0], hold.Plan[1]), ""
+	case len(hold.Plan) == 1:
+		return hold.Plan[0], ""
 	}
-	return plan[0], ""
+	return "", ""
 }
 
 // releaseMain lets go of every unit this actuator is holding down. The

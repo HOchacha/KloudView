@@ -558,3 +558,43 @@ func stepByName(steps []RunbookStep, name string) (int, bool) {
 	}
 	return 0, false
 }
+
+func TestAGroupWhoseSharedBaseIsNotInPlaceIsRefused(t *testing.T) {
+	input := postgresPair()
+	input.DependsOn = []GroupDependency{{
+		GroupID: "group-directory", GroupName: "Directory", Ready: false,
+		Reason: "that group is failing over right now, under run-5",
+	}}
+	plan := BuildFailoverPlan(input)
+	gap, ok := gapNamed(plan.Gaps, GapDependencyNotReady)
+	if !ok || gap.Severity != GapBlocking {
+		t.Fatalf("a group whose shared base is half moved has to be refused: %+v", plan.Gaps)
+	}
+	if !strings.Contains(gap.Problem, "Directory") || !strings.Contains(gap.Problem, "run-5") {
+		t.Fatalf("the refusal does not say which group or why: %s", gap.Problem)
+	}
+	if !strings.Contains(gap.Close, "first") {
+		t.Fatalf("the refusal does not say what the order is: %s", gap.Close)
+	}
+	if plan.Runnable {
+		t.Fatal("an application was offered a failover onto a directory that is half moved")
+	}
+}
+
+func TestASharedBaseThatIsInPlaceBlocksNothing(t *testing.T) {
+	input := postgresPair()
+	input.DependsOn = []GroupDependency{{
+		GroupID: "group-directory", GroupName: "Directory", Ready: true,
+		Reason: "nothing is happening to that group",
+	}}
+	plan := BuildFailoverPlan(input)
+	if _, ok := gapNamed(plan.Gaps, GapDependencyNotReady); ok {
+		t.Fatalf("a base that is in place was reported as a gap: %+v", plan.Gaps)
+	}
+	if !plan.Runnable {
+		t.Fatalf("not runnable: %+v", plan.Blocking())
+	}
+	if len(plan.DependsOn) != 1 || plan.DependsOn[0].GroupName != "Directory" {
+		t.Fatalf("the plan does not show what it depends on: %+v", plan.DependsOn)
+	}
+}

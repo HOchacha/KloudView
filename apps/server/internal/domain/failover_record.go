@@ -14,7 +14,7 @@ import (
 // shape of it:
 //
 //	행정기관 및 공공기관 정보시스템 안정성 고시 제18조제4항
-//	재해복구시스템의 복구시간목표(RTO)는 재해 선포한 시점부터 재해복구시스템을
+//	재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 재해복구시스템을
 //	가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다.
 //
 // The recovery time is measured from the moment the disaster was DECLARED to
@@ -37,7 +37,7 @@ import (
 const FailoverRecordArticle = "행정안전부고시 제18조제4항"
 
 // FailoverRecordArticleText is the clause itself.
-const FailoverRecordArticleText = "재해복구시스템의 복구시간목표(RTO)는 재해 선포한 시점부터 재해복구시스템을 " +
+const FailoverRecordArticleText = "재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 재해복구시스템을 " +
 	"가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다."
 
 // FailoverRecordArticleEnglish is the same clause in English, because the

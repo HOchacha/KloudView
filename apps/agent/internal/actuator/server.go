@@ -63,6 +63,9 @@ var idempotencyKey = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // and the host is not where the action says it should be, and the facts that
 // come back with it are what is still true.
 type Host interface {
+	// UnitHold is the one read: how this unit would be held down, asked of
+	// systemd without touching anything.
+	UnitHold(context.Context, string) UnitHold
 	ServiceRestart(context.Context, DeclaredService) (map[string]string, error)
 	ServiceStart(context.Context, DeclaredService) (map[string]string, error)
 	ServiceFence(context.Context, DeclaredService) (map[string]string, error)
@@ -261,6 +264,14 @@ func (a *Actuator) Handle(ctx context.Context, request Request, uid uint32) Resp
 		return refused("the request says protocol %d and this actuator speaks %d; reinstall the actuator with the agent installer so the two match",
 			request.Protocol, Protocol)
 	}
+	// The one request that changes nothing, answered before everything that
+	// exists to make a change accountable. It takes no idempotency key because
+	// there is nothing to be idempotent about, no lock because it moves
+	// nothing, and no journal line because the agent asks for it on a cycle and
+	// a line per cycle is a journal nobody can read afterwards.
+	if request.Action == ActionDeclarationRead {
+		return Response{Protocol: Protocol, Status: StatusSucceeded, Declared: a.describe(ctx)}
+	}
 	if !ActionKnown(request.Action) {
 		return refused("%q is not an action this actuator carries out; it carries out %v", clip(request.Action), Actions())
 	}
@@ -322,6 +333,34 @@ func (a *Actuator) Handle(ctx context.Context, request Request, uid uint32) Resp
 		slog.Warn("actuator outcome not journalled", "action", request.Action, "key", request.Key, "error", err)
 	}
 	return answer
+}
+
+// describe is what this host's declaration allows: the names and the verbs read
+// out of the file now, and for every unit a fence is declared on, which hold it
+// would get and whether systemd can hold it at all, asked of systemd now rather
+// than found out during a failover.
+//
+// The declaration is read here and not held from an earlier request, for the
+// same reason every action re-reads it: an operator who narrows the file has
+// narrowed it from the next request.
+func (a *Actuator) describe(ctx context.Context) *Summary {
+	summary := a.loader.Load(a.declarationPath).Summary()
+	held := map[string]bool{}
+	for _, record := range a.fences.held() {
+		held[record.Unit] = true
+	}
+	for i := range summary.Services {
+		service := &summary.Services[i]
+		service.Held = held[service.Unit]
+		// Only a unit a fence is declared on: there is no fence of the others
+		// to describe, and a hold said about one would read as a fence the
+		// declaration allows.
+		if !service.Allows(VerbFence) {
+			continue
+		}
+		service.Hold, service.CannotHold, service.Reason, service.Remedy = a.host.UnitHold(ctx, service.Unit).Declared()
+	}
+	return &summary
 }
 
 // fromRecord answers a key this actuator has already begun, and says whether

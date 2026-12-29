@@ -75,6 +75,7 @@ const (
 	GapRebuildRequired      = "rebuild-required"
 	GapCapacityUnknown      = "capacity-unknown"
 	GapKloudViewOnThisSite  = "kloudview-on-this-site"
+	GapDependencyNotReady   = "dependency-not-ready"
 )
 
 // FailoverGap is one thing this plan cannot do, or cannot check, and what
@@ -360,6 +361,22 @@ func planShapeGaps(input PlanInput, stopping, starting []string) []FailoverGap {
 			Close: "download this plan and keep it where the site's loss cannot reach it, and read the by-hand " +
 				"steps. Running KloudView itself at the recovery site, with the credential directory copied there, " +
 				"is the other half and is a decision for you",
+		})
+	}
+	for _, dependency := range input.DependsOn {
+		if dependency.Ready {
+			continue
+		}
+		// A shared base goes first, and this is where a wrong order is refused.
+		// Not a warning: an application brought up against a half-moved
+		// directory answers and rejects every login, which is worse than being
+		// down because it looks like being up.
+		gaps = append(gaps, FailoverGap{
+			Code: GapDependencyNotReady, Severity: GapBlocking, Subject: dependency.GroupID,
+			Problem: fmt.Sprintf("%s needs %s in place first, and it is not: %s",
+				input.Group.Name, dependency.GroupName, dependency.Reason),
+			Close: "fail that group over first and wait for its service to be proven, then come back here. If it " +
+				"does not actually have to go first, take it off this group's list of what it depends on",
 		})
 	}
 	gaps = append(gaps, FailoverGap{

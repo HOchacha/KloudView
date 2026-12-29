@@ -82,6 +82,15 @@ func TestTheRecoveryTimeIsMeasuredFromTheDeclarationToTheServiceBeingProven(t *t
 	if record.Article != FailoverRecordArticle || !strings.Contains(record.ArticleText, "재해 선포한 시점부터") {
 		t.Fatalf("the record does not carry the clause: %q / %q", record.Article, record.ArticleText)
 	}
+	// Quoted, not paraphrased, and not clipped. The whole weight of the
+	// measurement is that this is what the article says, so the record carries
+	// the article's own words -- including the parenthesis, which a reader
+	// checking the record against the 고시 will be looking for.
+	const clause = "재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 " +
+		"재해복구시스템을 가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다."
+	if record.ArticleText != clause {
+		t.Fatalf("the clause is not quoted as it is written:\n got %q\nwant %q", record.ArticleText, clause)
+	}
 	if record.ArticleEnglish == "" {
 		t.Fatal("the clause has to mean the same thing to a reader who does not read Korean")
 	}
