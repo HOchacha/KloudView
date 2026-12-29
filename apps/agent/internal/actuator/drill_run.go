@@ -505,7 +505,7 @@ func (h *hostOps) runDrill(ctx context.Context, drill DeclaredDrill, record Dril
 		finished := h.now()
 		record.FinishedAt = &finished
 		record.Stage = DrillStageDone
-		record.Seconds["total"] = finished.Sub(began).Seconds()
+		record.Measure("total", finished.Sub(began).Seconds())
 		if err := h.drills.store.save(record); err != nil {
 			slog.Error("a finished drill was not recorded", "drill", drill.Name, "error", err)
 		}
@@ -530,7 +530,7 @@ func (h *hostOps) runDrill(ctx context.Context, drill DeclaredDrill, record Dril
 		_ = h.drills.store.save(record)
 		started := h.now()
 		err := stage.run(ctx, drill, &record)
-		record.Seconds[stage.name] = h.now().Sub(started).Seconds()
+		record.Measure(stage.name, h.now().Sub(started).Seconds())
 		if err != nil {
 			record.Status = DrillFailed
 			record.Outcome = stage.name + "-failed"
@@ -552,6 +552,19 @@ func (h *hostOps) drillPrepare(ctx context.Context, drill DeclaredDrill, record 
 	gid, _ := strconv.Atoi(account.Gid)
 	if uid == 0 {
 		return fmt.Errorf("the account %q is root, and a restore of customer data does not run as root", clip(drill.Account))
+	}
+	// The drill directory itself stays root-owned, and the account has to be
+	// able to reach what is inside it. Mode 0710 with the account's own group
+	// is traversal and nothing else: the account can open the three
+	// directories below by name and cannot list the directory to find out
+	// what else is there. It goes back to 0700 root:root when the drill is
+	// cleaned up, so a host between drills has a directory nothing but root
+	// can enter.
+	if err := os.Chown(drill.Directory, 0, gid); err != nil {
+		return fmt.Errorf("%s could not be given the group of %s: %w", drill.Directory, drill.Account, err)
+	}
+	if err := os.Chmod(drill.Directory, 0o710); err != nil {
+		return fmt.Errorf("%s could not be opened to %s: %w", drill.Directory, drill.Account, err)
 	}
 	for _, dir := range []string{drill.DataDir(), drill.SocketDir(), drill.LogDir()} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
@@ -619,7 +632,36 @@ func (h *hostOps) scoped(ctx context.Context, drill DeclaredDrill, stage string,
 		"--",
 		path,
 	}
-	return h.run(ctx, h.drills.systemdRun, append(scope, args...)...)
+	out, err := h.run(ctx, h.drills.systemdRun, append(scope, args...)...)
+	return out, drillToolError(err)
+}
+
+// drillToolError keeps the tool's own words and drops the command line.
+//
+// runCommand writes the whole argv into its error, which is right for a fence:
+// an operator reading the journal wants to see exactly what was run. A drill's
+// error goes somewhere else -- into the record, to the server, onto a console
+// -- and the argv carries the declaration's own paths: the repository, the
+// password file, the configuration. The whole point of keeping the
+// declaration on the host is that the server never learns those, and an error
+// message is no reason to send them.
+func drillToolError(err error) error {
+	if err == nil {
+		return nil
+	}
+	text := err.Error()
+	if _, after, found := strings.Cut(text, " exited "); found {
+		if status, output, split := strings.Cut(after, ": "); split {
+			if output = strings.TrimSpace(output); output != "" {
+				return fmt.Errorf("the tool exited %s and said: %s", status, clip(output))
+			}
+			return fmt.Errorf("the tool exited %s and said nothing", status)
+		}
+		return fmt.Errorf("the tool exited %s", strings.TrimSpace(after))
+	}
+	// Anything that is not an exit status is this host's own problem --
+	// no such program, a deadline, a signal -- and says nothing about a path.
+	return err
 }
 
 // drillScopeUnit is the transient scope a stage of a drill runs in, which is
@@ -632,7 +674,15 @@ func (h *hostOps) restorePgBackRest(ctx context.Context, drill DeclaredDrill, re
 	if h.drills.pgBackRest == "" {
 		return errors.New("pgbackrest is not installed on this host, so there is nothing to restore with")
 	}
-	args := []string{"--stanza=" + drill.Stanza}
+	// The log goes inside the drill directory and is removed with it, and the
+	// console says what went wrong: a drill whose reason is empty tells an
+	// operator nothing about a restore that did not work.
+	args := []string{
+		"--stanza=" + drill.Stanza,
+		"--log-path=" + drill.LogDir(),
+		"--log-level-console=detail",
+		"--log-level-file=detail",
+	}
 	if drill.ConfigPath != "" {
 		args = append(args, "--config="+drill.ConfigPath)
 	}
@@ -696,10 +746,7 @@ func (h *hostOps) restoreRestic(ctx context.Context, drill DeclaredDrill, record
 	if h.drills.restic == "" {
 		return errors.New("restic is not installed on this host, so there is nothing to restore with")
 	}
-	args := []string{"--repository-file=" + drill.RepositoryFile}
-	if drill.PasswordFile != "" {
-		args = append(args, "--password-file="+drill.PasswordFile)
-	}
+	args := resticArguments(drill)
 	listing, err := h.scoped(ctx, drill, "snapshots", h.drills.restic,
 		append(slices.Clone(args), "snapshots", "--json", "--latest", "1")...)
 	if err != nil {
@@ -755,28 +802,105 @@ func directoryBytes(dir string) int64 {
 	return total
 }
 
-// cleanUpDrill stops whatever the drill started and empties the drill
-// directory, and then proves it is empty. It is written so that running it
-// twice, or on a drill that never started, is a success.
+// cleanUpDrill stops whatever the drill started, proves it is gone, empties
+// the drill directory and reads the directory back. It is written so that
+// running it twice, or on a drill that never started, is a success.
+//
+// The order is the whole point. Emptying the directory first looks like it
+// worked -- the entries go, and the directory reads back empty -- while the
+// restored cluster carries on running on the inodes it still holds open, with
+// a copy of a bank's data in its buffers and on a disk nothing can see any
+// more. So the cluster is stopped and proven stopped first, and the directory
+// is emptied after.
 func (h *hostOps) cleanUpDrill(ctx context.Context, drill DeclaredDrill, record *DrillRecord) {
 	started := h.now()
-	for _, stage := range []string{"cluster", "restore", "info", "snapshots", "check"} {
-		unit := h.drillScopeUnit(drill, stage)
-		if h.systemctl == "" {
-			break
+	stopped, proof := h.stopDrillUnits(ctx, drill)
+	removed, emptied := h.emptyDrillDirectory(drill)
+	// And nothing is running out of the drill directory afterwards, read from
+	// the host rather than from what was stopped: a process that outlived its
+	// unit is the case this is here for.
+	var running []string
+	for _, data := range runningDataDirectories() {
+		if data == drill.DataDir() || within(data, drill.Directory) {
+			running = appendUnique(running, data)
 		}
-		// A scope that is not there exits non-zero and that is the answer, not
-		// a failure: nothing to stop is the state this wants.
-		_, _ = h.run(ctx, h.systemctl, "stop", "--", unit)
 	}
-	removed, proof := h.emptyDrillDirectory(drill)
-	record.Seconds[DrillStageCleanup] = h.now().Sub(started).Seconds()
-	record.CleanupProof = proof
-	if removed {
+	record.Measure(DrillStageCleanup, h.now().Sub(started).Seconds())
+	switch {
+	case len(running) > 0:
+		record.Cleanup = DrillCleanupFailed
+		record.CleanupProof = fmt.Sprintf("a database is still running out of %v; %s", running, proof)
+	case !stopped:
+		record.Cleanup = DrillCleanupFailed
+		record.CleanupProof = proof
+	case !removed:
+		record.Cleanup = DrillCleanupFailed
+		record.CleanupProof = emptied
+	default:
 		record.Cleanup = DrillCleanupRemoved
-		return
+		record.CleanupProof = proof + "; " + emptied
 	}
-	record.Cleanup = DrillCleanupFailed
+}
+
+// drillUnits is every transient unit a drill runs anything in. The cluster is
+// a service because it outlives the request that started it and something
+// that is not this process has to be able to stop it; each stage of the
+// restore is a scope because the request waits for it and wants its output.
+func (h *hostOps) drillUnits(drill DeclaredDrill) []string {
+	units := []string{h.drillClusterUnit(drill) + ".service"}
+	for _, stage := range drillStages {
+		units = append(units, h.drillScopeUnit(drill, stage))
+	}
+	return units
+}
+
+// drillStages are the named scopes a drill may have run a program in.
+var drillStages = []string{"restore", "info", "snapshots", "check", "list", "probe"}
+
+// stopDrillUnits stops them and reads each one back. A unit that is not there
+// is the state this wants, so "could not be found" is a success and not a
+// failure.
+func (h *hostOps) stopDrillUnits(ctx context.Context, drill DeclaredDrill) (bool, string) {
+	if h.systemctl == "" {
+		return false, "this host has no systemctl, so nothing here could stop what the drill started"
+	}
+	var left []string
+	for _, unit := range h.drillUnits(drill) {
+		_, _ = h.run(ctx, h.systemctl, "stop", "--", unit)
+		if state := h.drillUnitState(ctx, unit); state != "" {
+			left = append(left, unit+" is "+state)
+		}
+	}
+	if len(left) > 0 {
+		return false, "what the drill started is still running: " + strings.Join(left, ", ")
+	}
+	return true, "every unit the drill started reads back as gone"
+}
+
+// drillUnitState is a unit's state, or empty when it is not running at all.
+func (h *hostOps) drillUnitState(ctx context.Context, unit string) string {
+	deadline := h.now().Add(2 * time.Minute)
+	for {
+		out, err := h.run(ctx, h.systemctl, "show", "--no-pager", "--property=ActiveState", "--", unit)
+		if err != nil {
+			// A transient unit that was collected is not shown at all, which
+			// is the answer this wants.
+			return ""
+		}
+		_, state, _ := strings.Cut(strings.TrimSpace(out), "=")
+		switch state {
+		case "", "inactive", "failed", "dead":
+			return ""
+		}
+		if !h.now().Before(deadline) {
+			return state
+		}
+		select {
+		case <-ctx.Done():
+			return state
+		case <-time.After(drillPoll):
+		}
+	}
 }
 
 // emptyDrillDirectory removes everything the drill put in its directory and
@@ -797,6 +921,10 @@ func (h *hostOps) emptyDrillDirectory(drill DeclaredDrill) (bool, string) {
 			failures = append(failures, fmt.Sprintf("%s: %v", path, err))
 		}
 	}
+	// The directory goes back to root alone, so a host between drills holds a
+	// drill directory nothing but root can enter.
+	_ = os.Chown(drill.Directory, 0, 0)
+	_ = os.Chmod(drill.Directory, 0o700)
 	// Read back rather than trust the removals. A file a process still holds
 	// open is removed from the directory and is still on the disk, and a
 	// directory that reads back empty is what says the drill's data is gone

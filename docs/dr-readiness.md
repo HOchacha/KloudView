@@ -70,7 +70,7 @@ An alert is also closed, silently and with no notification, when the group itsel
 
 One Go table, `ReadinessRules`, decides every verdict, and nothing outside it decides one. A finding is a row of this table plus the subject it is about, the figures in its sentence and the evidence it was read from. A finding whose code is not in the table is a bug, and a domain test asserts every emitted code resolves.
 
-There are **66 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
+There are **74 rules**, in three families and the fence. The *evidence* rules say whether what follows is evidence at all. The *usability* rules — `copy.*` and `replica.*` — say which copies and replicas are evidence of a recovery, and every exclusion writes its own finding naming why, which is what lets "the newest copy is corrupt" and "there is no copy" be the same question asked twice. The *item* rules then read only what is left. And the fence fires on everything.
 
 The tables below are in the Go table's own order. The **event(s)** column is the rule's `Events` field, and `all` means the field is empty and the rule fires for every event. **What it means** is the rule's own `Summary`, which is the one line the docs and the console both read, quoted as the code writes it.
 
@@ -365,7 +365,15 @@ Where a copy records only a finish time, the safer reading is taken (the finish 
 
 | Code | Event(s) | Item | Verdict | What it means | Basis |
 |---|---|---|---|---|---|
-| `restore-test.not-recorded` | all | restore-test | needs-work | nothing records a recovery drill yet, so no group reaches ready and no recovery time is confirmed | P, N53 CP-4, N53 CP-9(2), N209 RA-SS-R5, G 제20조, F 제23조제10항, F 제24조제1항 |
+| `restore-test.not-recorded` | all | restore-test | unknown | nothing records a restore drill of this group, so no copy of it has been read back | P, N53 CP-9(1), N209 RA-SS-R5, N209 DP-SS-R3, G 제19조제4항, F 제13조제1항제7호 |
+| `restore-test.failed` | all | restore-test | not-recoverable | a restore drill of this group was run and the copy did not come back | P, N53 CP-9(1), N53 CP-9(2), N209 RA-SS-R5, F 제13조제1항제7호 |
+| `restore-test.unreadable` | all | restore-test | unknown | this group's restore drill records did not read back, so what the last drill came to is not known | P, G 제19조제4항 |
+| `restore-test.left-data-behind` | all | restore-test | needs-work | a restore drill left what it restored on the host | P, F 제13조제1항제8호, N209 DP-SS-R3 |
+| `restore-test.stale` | all | restore-test | needs-work | the last restore drill of this group that worked is older than a copy of it has to be read back | N209 DP-SS-R3, N209 RA-SS-R5, N53 CP-9(1), F 제13조제1항제7호 |
+| `restore-test.setup-changed` | all | restore-test | unknown | the last restore drill that worked no longer describes what this group holds now | P, N209 RA-SS-R5, N209 RA-SS-R12 |
+| `restore-test.primary-site-only` | site-disaster | restore-test | needs-work | no restore drill of this group has run at its recovery site, so nothing proves the copies can be read there | P, N209 RA-SS-R5, N53 CP-9(1), F 제23조제8항 |
+| `restore-test.slower-than-the-target` | data-damage | restore-test | misses-target | restoring this group took longer than its recovery time target, before anything else a recovery needs | N209 RA-SS-R5, N53 CP-10(4), F 제23조제9항 |
+| `restore-test.point-not-measured` | all | restore-test | unknown | the restore drill reached a write-ahead log position the restored database could put no time against | P, N209 RA-SS-R5 |
 
 ## What a basis is, and what it is not
 

@@ -105,6 +105,27 @@ func (h *hostOps) drillRecover(ctx context.Context, drill DeclaredDrill, record 
 			record.PointAt = &utc
 		}
 	}
+	// What the point is worth, said plainly, because a reader will take it for
+	// a recovery point and compare it with the moment the data was lost.
+	// pg_last_xact_replay_timestamp() answers with the commit time of the last
+	// transaction this recovery replayed, and a backup whose own write-ahead
+	// log carries no commit has none: the restore then proves a position and
+	// not a moment, and no data loss can be measured against it.
+	if record.PointAt != nil {
+		record.Checks = append(record.Checks, DrillCheckOutcome{
+			Check: DrillCheckPoint, Target: record.PointLSN, Passed: true,
+			Detail: "the restored cluster itself reports write-ahead log position " + record.PointLSN +
+				" and the commit time of the last transaction it replayed" +
+				"; that is the moment a recovery from this copy would reach, so the data written after it is what would be lost",
+		})
+		return nil
+	}
+	record.Checks = append(record.Checks, DrillCheckOutcome{
+		Check: DrillCheckPoint, Target: record.PointLSN, Passed: true,
+		Detail: "the restored cluster itself reports write-ahead log position " + record.PointLSN +
+			" and no commit time, because the write-ahead log this copy carries holds no transaction to take one from" +
+			"; the restore proves a position and not a moment, so no data loss can be measured against this drill",
+	})
 	return nil
 }
 

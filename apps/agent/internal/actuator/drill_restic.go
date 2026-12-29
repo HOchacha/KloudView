@@ -37,6 +37,23 @@ import (
 // Chosen, and the record says so: nothing in any reference quantifies it.
 const drillReadDataSubset = "5%"
 
+// resticArguments are the ones every restic run in a drill carries.
+//
+// --no-cache is not an optimisation. restic keeps a cache of the repository's
+// index and metadata under the running account's home directory, which is
+// outside the drill directory and so would survive the clean-up: a drill is
+// held to leaving no copy of anything behind, and metadata derived from
+// customer data is a copy of something. It also means a drill does not need a
+// home directory at all, which an account that exists only to run drills
+// should not have.
+func resticArguments(drill DeclaredDrill) []string {
+	args := []string{"--no-cache", "--repository-file=" + drill.RepositoryFile}
+	if drill.PasswordFile != "" {
+		args = append(args, "--password-file="+drill.PasswordFile)
+	}
+	return args
+}
+
 // resticListing is one entry of restic's own listing of a snapshot. restic
 // writes one JSON object per line, the first of which is the snapshot itself
 // rather than a file.
@@ -51,10 +68,7 @@ type resticListing struct {
 // checkResticSample verifies the repository and compares the declared sample
 // against restic's own account of the snapshot.
 func (h *hostOps) checkResticSample(ctx context.Context, drill DeclaredDrill, record *DrillRecord) error {
-	args := []string{"--repository-file=" + drill.RepositoryFile}
-	if drill.PasswordFile != "" {
-		args = append(args, "--password-file="+drill.PasswordFile)
-	}
+	args := resticArguments(drill)
 
 	// The repository's own verification. A restore of a repository that does
 	// not verify is a restore of whatever the repository happens to hold.

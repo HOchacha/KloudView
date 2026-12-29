@@ -102,6 +102,13 @@ const (
 	DrillCheckNewestRow  = "newest-row-recent-enough"
 	DrillCheckSample     = "sample-matches-the-repository"
 	DrillCheckRepository = "repository-verified"
+	// DrillCheckPoint is the point the restore reached, read from the
+	// restored cluster itself. It passes whenever the cluster answered; what
+	// it says is how much of the point could be read, because a backup whose
+	// own write-ahead log carries no commit has a position and no time, and
+	// the difference decides whether a data loss can be measured against it
+	// at all.
+	DrillCheckPoint = "point-reached"
 )
 
 // DrillRecord is what one drill came to. It is written before the restore
@@ -160,6 +167,19 @@ type DrillRecord struct {
 }
 
 // Finished reports whether this drill has stopped, whichever way.
+// Measure records how long one stage took. A record read back from disk has
+// no map at all -- an empty one is written out as nothing and read back as
+// nil -- so every write to it goes through here. The clean-up of a drill a
+// killed process left behind is the path that found this, which is the worst
+// possible place for a crash: it is what removes a copy of real customer data
+// from a host.
+func (r *DrillRecord) Measure(stage string, seconds float64) {
+	if r.Seconds == nil {
+		r.Seconds = map[string]float64{}
+	}
+	r.Seconds[stage] = seconds
+}
+
 func (r DrillRecord) Finished() bool { return r.Status != DrillRunning }
 
 // Passed reports whether every check this drill ran passed and the clean-up

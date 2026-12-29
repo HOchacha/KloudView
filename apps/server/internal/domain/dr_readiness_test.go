@@ -335,20 +335,23 @@ func TestReadinessAHealthyGroupRaisesOnlyTheFencingRule(t *testing.T) {
 	}
 }
 
-// The fencing rule. Nothing records a drill yet, so a recovery nobody has
-// rehearsed is not a recovery anybody has, and no group reaches ready.
+// A group nobody has drilled is not ready, whatever else is in order. Nothing
+// has read a copy of it back, so nothing here can answer whether it recovers,
+// and that is unknown rather than needs-work: see the rule's own comment, which
+// is about this engine's one law that taking evidence away never improves an
+// answer.
 func TestReadinessNothingIsReadyWithoutARestoreTest(t *testing.T) {
 	result := EvaluateReadiness(healthyReadiness())
 	if result.Verdict == ReadinessReady {
 		t.Fatal("a group with no recorded restore test was called ready")
 	}
-	if result.Verdict != ReadinessNeedsWork {
-		t.Fatalf("a group whose only gap is the drill is %q, want needs-work", result.Verdict)
+	if result.Verdict != ReadinessUnknown {
+		t.Fatalf("a group whose only gap is the drill is %q, want unknown", result.Verdict)
 	}
 	for _, event := range RecoveryEvents {
 		finding := readinessFindingOf(t, result, event, "restore-test.not-recorded")
-		if finding.Item != ItemRestoreTest || finding.Verdict != ReadinessNeedsWork {
-			t.Fatalf("%s: the fence is %s/%s, want restore-test/needs-work", event, finding.Item, finding.Verdict)
+		if finding.Item != ItemRestoreTest || finding.Verdict != ReadinessUnknown {
+			t.Fatalf("%s: the fence is %s/%s, want restore-test/unknown", event, finding.Item, finding.Verdict)
 		}
 		if readinessItemOf(t, result, event, ItemRestoreTest).Verdict == ReadinessReady {
 			t.Fatalf("%s: the restore test item reads ready with no drill recorded", event)
@@ -392,7 +395,7 @@ func TestReadinessTheWorstItemWinsAndTheRestStayVisible(t *testing.T) {
 	want := map[ReadinessItem]ReadinessVerdict{
 		ItemCoverage:    ReadinessNotRecoverable,
 		ItemIntegrity:   ReadinessNeedsWork,
-		ItemRestoreTest: ReadinessNeedsWork,
+		ItemRestoreTest: ReadinessUnknown,
 	}
 	for item, verdict := range want {
 		if found := readinessItemOf(t, result, EventDataDamage, item); found.Verdict != verdict {
@@ -3444,8 +3447,8 @@ func TestReadinessAHealthyBusyPairIsOneVerdictOverTenEvaluations(t *testing.T) {
 			changes++
 			t.Errorf("pass %d read differently:\n%s\n--- first ---\n%s", pass, key, first)
 		}
-		if result.Verdict != ReadinessNeedsWork {
-			t.Fatalf("pass %d reads %q, want the fence's needs-work and nothing worse\n%s",
+		if result.Verdict != ReadinessUnknown {
+			t.Fatalf("pass %d reads %q, want the undrilled group's unknown and nothing worse\n%s",
 				pass, result.Verdict, strings.Join(readinessCodes(result), "\n"))
 		}
 		copied := result
