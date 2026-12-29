@@ -34,6 +34,46 @@ ingress ([why](deployment.md#behind-a-tls-ingress)). Over plain HTTP the script 
 the network path, and it is piped into a root shell — serve the console over HTTPS
 before using this on a network you do not control.
 
+### Pinning the server's CA
+
+With a private CA, give the installer the PEM and the fingerprint you took from
+it on the machine that made it ([how](deployment.md#a-private-ca-for-the-agents)):
+
+```bash
+curl -fsSL --cacert server-ca.pem https://kloudview.example.com/api/v1/agent-install.sh \
+  | sudo sh -s -- <token> --ca-file /root/server-ca.pem --ca-sha256 <hex>
+```
+
+| Option | What it does |
+|---|---|
+| `--ca-file <path>` | a PEM already on this host, put there by hand or by Ansible |
+| `--ca-url <url>` | fetch the PEM. That fetch is the one that would need the CA it is fetching, so it is not verified by TLS and `--ca-sha256` is required with it |
+| `--ca-sha256 <hex>` | the PEM's sha256, in either letter case and with or without the colons `openssl` prints. It is checked before the file is installed or used by any download, and a mismatch installs nothing |
+
+The installer then puts the PEM at `/etc/kloudview/server-ca.pem`, root-owned and
+`0644`, downloads the binary with `curl --cacert`, and writes
+`KLOUDVIEW_SERVER_CA` so the agent verifies the server the same way afterwards.
+
+Without `--ca-sha256` the PEM is trusted for being where it was put rather than
+for being checked, and the installer says so. The fingerprint is what makes a
+first install something other than trust on first use, so take it from the
+machine that made the CA, not over the network.
+
+**A script fetched over plain http stays untrusted whatever you pass it.**
+Whoever can alter that connection can alter the script, including the part that
+checks the fingerprint and including any warning it prints. Fetch it over https,
+or copy it to the host out of band.
+
+### Installing while the server is still on http
+
+The agent refuses to start on an `http://` server URL. An install against one
+writes `KLOUDVIEW_ALLOW_INSECURE_HTTP=true` so the host does not come back to a
+service that will not start, and prints what that costs. The server also offers
+no agent build to an agent reaching it in the clear, so such a host cannot
+update itself onto a build that would refuse its own URL. The order for moving a
+fleet across is in
+[Moving agents from http to https](deployment.md#moving-agents-from-http-to-https).
+
 ### Collection options
 
 The agent runs unprivileged, so what it can read is decided by group membership. Each
@@ -198,6 +238,7 @@ The process command collects only the executable path to avoid exposing sensitiv
 
 ```ini
 KLOUDVIEW_SERVER_URL=https://kloudview.example.com
+KLOUDVIEW_SERVER_CA=/etc/kloudview/server-ca.pem
 KLOUDVIEW_ENROLLMENT_TOKEN=replace-with-at-least-16-random-characters
 KLOUDVIEW_INTERVAL=10s
 KLOUDVIEW_STATE_PATH=/var/lib/kloudview/agent.json
@@ -221,6 +262,8 @@ with `--no-logs`.
 | `KLOUDVIEW_TERMINAL_USER` | none | Account to drop privileges to when running terminals/commands |
 | `KLOUDVIEW_LOG_STREAM` | `true` | Stream warning-and-worse journal lines plus login activity |
 | `KLOUDVIEW_SPOOL_MAX_MB` | `64` | Disk the agent may use to keep metrics the server did not take, in MiB. `0` keeps none |
+| `KLOUDVIEW_SERVER_CA` | none | PEM of the CA that signed the server's certificate. Set, it is the only authority accepted for the server, for the API, the release download and the terminal stream alike. A file that cannot be read or holds no certificate stops the agent; it never falls back to the system roots. Empty uses the system roots |
+| `KLOUDVIEW_ALLOW_INSECURE_HTTP` | `false` | Start against an `http://` server. The agent refuses one otherwise. The installer writes `true` when the server URL is http, and says what it costs |
 | `KLOUDVIEW_AUTO_UPDATE` | `false` | Install the agent build the server advertises, after verifying its checksum. The installer writes `true` only with `--auto-update` over https |
 
 ### Metrics through an outage
