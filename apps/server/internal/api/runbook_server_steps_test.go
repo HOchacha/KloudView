@@ -308,3 +308,43 @@ func TestAProcedureSettledByTwoPeopleFinishes(t *testing.T) {
 		t.Fatalf("run = %s after two people gave their word, want %s", after.Status, domain.RunSucceeded)
 	}
 }
+
+// A restart in the middle of a server step. The run is in Postgres and the
+// words are in the state document, so what a restarted server has to do is read
+// both again -- not start the step over, and not conclude anything on its own.
+func TestARestartInTheMiddleOfAServerStepReadsBothRecordsAgain(t *testing.T) {
+	f := newServerStepFixture(t)
+	run := f.start(f.procedure("high", stepAttested), "alice")
+	f.server.advanceRun(context.Background(), run.ID)
+	if after := f.read(run.ID); after.Steps[0].Status != domain.RunStepRunning {
+		t.Fatalf("step = %s", after.Steps[0].Status)
+	}
+	// One person looked, and then the server went down.
+	body := fmt.Sprintf(`{"nodeId":%q,"state":"off","method":"pdu","checked":"outlet 14 reads 0 W"}`, engineNode)
+	if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", "alice", "", body)); code != http.StatusCreated {
+		t.Fatalf("alice = %d %s", code, raw)
+	}
+
+	// A restarted server takes up every run that is still live. It must not
+	// decide anything: one person's word is one person's word.
+	f.server.ResumeRunbookRuns(context.Background())
+	resumed := f.read(run.ID)
+	if resumed.Steps[0].Status != domain.RunStepRunning {
+		t.Fatalf("a restart settled a step one person had spoken to: %s", resumed.Steps[0].Status)
+	}
+	if !strings.Contains(resumed.Steps[0].Evidence, "alice") {
+		t.Fatalf("evidence = %q; the restarted server did not read the word that was already given", resumed.Steps[0].Evidence)
+	}
+	if !strings.Contains(resumed.Steps[0].Evidence, "one person more") {
+		t.Fatalf("evidence = %q; it does not say what is still wanted", resumed.Steps[0].Evidence)
+	}
+
+	// And the second person finishes it, across the restart.
+	if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", "bob", "", body)); code != http.StatusCreated {
+		t.Fatalf("bob = %d %s", code, raw)
+	}
+	f.server.ResumeRunbookRuns(context.Background())
+	if after := f.read(run.ID); after.Status != domain.RunSucceeded {
+		t.Fatalf("run = %s", after.Status)
+	}
+}
