@@ -224,6 +224,8 @@ A start is not one of the three. Holding every start of a group's unit behind a 
 
 What that means in practice: **a group's unit is started only where no other host is reported holding a primary of that group's data.** Restarting the group's database on the side that holds the primary is service recovery and goes straight through. Starting it on the side that does not is a second writer — a PostgreSQL unit whose data directory holds no standby signal comes up as a primary, and an application unit starts writing the moment its own scheduled jobs do — and is refused until the host that holds the primary has been stopped. After a failover the two sides have swapped, and so has the answer: the start that was allowed yesterday is refused today, from the same records, with no bookkeeping about sides at all.
 
+**A host that has gone quiet is not a host that has stopped writing.** Where no other host in the group is *reported* holding the primary and one of the group's hosts has sent no recovery evidence at all, the records cannot place this data, so rule 4 applies and the start is refused until that host has been stopped in this run. Its agent being down is not evidence that its database is. The one case this does not catch is the one it must not: a restart on the host whose own evidence says it holds the primary goes straight through, whatever any sibling is or is not saying, because that is service recovery and a quiet agent elsewhere in the group must not refuse it.
+
 A unit no protection group names is one host's own service. Nothing here is about it.
 
 ### One-off operations and batches

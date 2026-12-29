@@ -495,12 +495,16 @@ func (records OwnershipRecords) serviceOwnership(claim WriteClaim) WriteOwnershi
 		}
 	}
 	writers := map[string]bool{}
+	silent := []string{}
 	for _, node := range records.GroupNodes[group.ID] {
 		if node == claim.NodeID {
 			continue
 		}
 		report, reported := records.Reports[node]
 		if !reported {
+			// A host that has sent nothing is not a host that is not writing.
+			// Collected rather than skipped: see below.
+			silent = append(silent, node)
 			continue
 		}
 		for _, database := range report.Databases {
@@ -513,7 +517,60 @@ func (records OwnershipRecords) serviceOwnership(claim WriteClaim) WriteOwnershi
 			writers[node] = true
 		}
 	}
+	// A silent host only matters where nothing else in this group is known to
+	// be writing. Where one is, that is the stricter and the more specific
+	// answer, and it names a host instead of a silence.
+	//
+	// And it does not matter at all where the host being started on holds the
+	// primary itself: that is this group's database being restarted where its
+	// primary is, which is service recovery and the commonest thing anybody
+	// asks of this product. Holding it behind a sibling's silence would refuse
+	// ordinary recovery every time an agent went quiet anywhere in the group.
+	//
+	// What is left is the case that matters: a start on a host that is not the
+	// primary, while a host that could be is saying nothing. That is not a
+	// host that has stopped writing. It is a host nobody has heard from.
+	if len(writers) == 0 && len(silent) > 0 && !records.holdsPrimary(claim.NodeID, group, clusters) {
+		sort.Strings(silent)
+		ownership.Unknown = fmt.Sprintf("%s belongs to %s, this host does not hold that group's primary, and %s %s "+
+			"sent no recovery evidence, so nothing here can say whether %s is still writing this group's data",
+			claim.Words(), group.Name, englishList(silent), hasHave(len(silent)), theyIt(len(silent)))
+	}
 	return records.withWriters(ownership, writers)
+}
+
+// holdsPrimary reports whether one node's own evidence says it holds a primary
+// of this group's data.
+func (records OwnershipRecords) holdsPrimary(nodeID string, group ProtectionGroup, clusters map[string]bool) bool {
+	report, reported := records.Reports[nodeID]
+	if !reported {
+		return false
+	}
+	for _, database := range report.Databases {
+		if database.Cluster == nil || database.Cluster.Role != ProtectionRolePrimary {
+			continue
+		}
+		if len(clusters) > 0 && !clusters[database.Name] {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// hasHave and theyIt keep one silent host reading as one host.
+func hasHave(count int) string {
+	if count == 1 {
+		return "has"
+	}
+	return "have"
+}
+
+func theyIt(count int) string {
+	if count == 1 {
+		return "it"
+	}
+	return "they"
 }
 
 // trafficOwnership is the group whose traffic this is, which is the run's own
