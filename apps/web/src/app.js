@@ -4112,7 +4112,7 @@ const READINESS_NEXT_STEPS = {
   "copy.errored":
     "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.",
   "copy.result-unrecognised":
-    "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.",
+    "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, canceled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.",
   "copy.size-zero": "Check this source is copying what it is meant to.",
   "copy.covers-elsewhere":
     "Point this source at the data it is declared to protect, or correct what the group says it covers. The tool is restoring something else than the group believes.",

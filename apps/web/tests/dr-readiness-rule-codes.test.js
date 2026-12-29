@@ -17,18 +17,23 @@ import { fileURLToPath } from "node:url";
 import { loadApp } from "./app-harness.js";
 import { ko } from "../src/i18n.js";
 
-// The engine, found by walking up rather than by a fixed depth, so moving this
-// file or the app within the repo does not quietly turn the check off.
-function engineSource() {
-  const relative = join("apps", "server", "internal", "domain", "dr_readiness.go");
+// Files found by walking up rather than by a fixed depth, so moving this file
+// or the app within the repo does not quietly turn the checks off.
+function repoFile(...parts) {
+  const relative = join(...parts);
   let dir = dirname(fileURLToPath(import.meta.url));
   for (let up = 0; up < 8; up += 1) {
     const candidate = join(dir, relative);
-    if (existsSync(candidate)) return readFileSync(candidate, "utf8");
+    if (existsSync(candidate)) return candidate;
     dir = dirname(dir);
   }
-  assert.fail(`${relative} not found: the console's rule coverage is unverified`);
+  assert.fail(`${relative} not found: this check cannot run and must not pass`);
 }
+
+const engineSource = () =>
+  readFileSync(repoFile("apps", "server", "internal", "domain", "dr_readiness.go"), "utf8");
+
+const contractFile = () => repoFile("docs", "contracts", "agent-server.json");
 
 // Every code the engine can put on a finding. Rule codes and the "not checked
 // yet" codes are both written `Code: "..."` in the same file and both reach the
@@ -68,6 +73,34 @@ test("the console has words for every rule the engine can fire", async () => {
   assert.deepEqual(missing.reason, [], "the engine can fire these and the console cannot name them");
   assert.deepEqual(missing.nextStep, [], "the console names these with no next step an operator can take");
   assert.deepEqual(missing.korean, [], "these reach a Korean operator in English");
+});
+
+// Code coverage is not sentence coverage. The console writes its own prose for
+// each rule, deliberately -- it says "your backup tool" where the engine says
+// "a backup tool" -- so the two sentences cannot be compared outright. But where
+// a sentence lists the literal words this product accepts, the list itself is
+// not prose and has to be complete, or an operator is told a word is unusable
+// when it is. That drift happened once already: `canceled` was added to the
+// contract's failure list and to the engine's next step, and the console's copy
+// of the same list kept nine of the ten words.
+test("the console's next step names every copy result word the contract accepts", async () => {
+  const { READINESS_NEXT_STEPS } = await loadApp(["READINESS_NEXT_STEPS"]);
+  const contract = JSON.parse(
+    readFileSync(contractFile(), "utf8"),
+  ).protectionCopyResults;
+  assert.ok(contract, "protectionCopyResults is not in the contract");
+
+  const sentence = READINESS_NEXT_STEPS["copy.result-unrecognised"];
+  assert.ok(sentence, "the console has no next step for copy.result-unrecognised");
+
+  const missing = [...contract.succeeded, ...contract.failed]
+    .filter((word) => word !== "" && !new RegExp(`\\b${word}\\b`).test(sentence))
+    .sort();
+  assert.deepEqual(
+    missing,
+    [],
+    "the contract accepts these words and the console does not tell the operator so",
+  );
 });
 
 test("the console invents no rule the engine cannot fire", async () => {

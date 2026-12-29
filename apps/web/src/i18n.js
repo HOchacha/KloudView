@@ -2467,8 +2467,8 @@ export const ko = {
     "이 보호 수단이 무엇을 복사했는지, 아직 전부 복사하고 있는지 확인하세요.",
   "Check this source records when each copy finished.":
     "이 보호 수단이 사본이 끝난 시각을 남기는지 확인하세요.",
-  "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.":
-    "생성에 성공한 사본에는 succeeded, success, ok 중 하나를, 실패한 사본에는 failed, failure, fail, error, aborted, cancelled, timeout, timed-out 중 하나를 기록하십시오. 백업 도구가 쓰는 단어는 직접 정하시면 되고, 이 제품은 이 단어들을 읽습니다.",
+  "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, canceled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.":
+    "생성에 성공한 사본에는 succeeded, success, ok 중 하나를, 실패한 사본에는 failed, failure, fail, error, aborted, cancelled, canceled, timeout, timed-out 중 하나를 기록하십시오. 백업 도구가 쓰는 단어는 직접 정하시면 되고, 이 제품은 이 단어들을 읽습니다.",
   "Read this source's own log on the node, and make a copy that finishes.":
     "노드에서 이 보호 수단의 로그를 읽고, 끝까지 완료되는 사본을 만드세요.",
   "Check this source is copying what it is meant to.":
