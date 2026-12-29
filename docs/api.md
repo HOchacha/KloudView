@@ -560,10 +560,22 @@ Such a reader cannot send back a list naming nodes they never saw, so **a `PUT` 
     "confirmed": true, "confirmedAt": "2026-12-29T05:27:03Z", "confirmedBy": "sujin",
     "operatorStateful": "yes", "operatorDataPaths": ["/srv/dump"], "operatorNote": "replicated nightly",
     "healthCheck": {"type": "listen-port", "port": 3306},
-    "missing": false, "firstSeenAt": "2026-12-28T21:00:00Z", "lastSeenAt": "2026-12-29T05:27:03Z"}],
+    "missing": false, "firstSeenAt": "2026-12-28T21:00:00Z", "lastSeenAt": "2026-12-29T05:27:03Z",
+    "runtime": {"reported": true, "restarts": 0, "result": "exit-code",
+                "activeEnterAt": "2026-12-29T11:39:33+09:00",
+                "inactiveEnterAt": "2026-12-29T11:39:36+09:00",
+                "unitFileState": "enabled"}}],
  "observedAt": "2026-12-29T05:27:03Z", "status": "ok", "truncated": false,
  "containerRuntimesUnreadable": []}
 ```
+
+`runtime` is what systemd records about the unit beyond the four columns `list-units` prints, and it is what a diagnosis is read from. The five properties ride on the `systemctl show` call discovery already makes, so a node pays nothing for them.
+
+**`reported` is the question the rest of the block answers to.** It is false for a container row, which has no systemd properties at all, for an agent older than this contract, and for a unit outside the agent's describe filter. A diagnosis on such a service rests on fewer facts and says so, rather than reading silence as a clean record. Every other field is absent rather than empty when systemd said nothing, and `restarts` absent means nobody said — which is not the fact that `0` states, namely that systemd has not restarted the unit.
+
+**Both timestamps are on the node's own clock**, in the node's own zone offset, because systemd prints them in the node's zone and the agent reads them there. They are shown and labelled as the node's wherever they appear, and nothing compares either with the server's clock to decide anything. Either is absent whenever the unit has never been in that state, which is common. A failed unit keeps the `activeEnterAt` of the last start it did manage, so that stamp alone never means "active now".
+
+`result` and `unitFileState` come from closed vocabularies in `docs/contracts/agent-server.json`, which also maps each systemd property to the key it arrives as; a value outside either vocabulary is read as nothing reported rather than passed through. `unitFileState` is evidence a person reads and never a rule driver: a unit with no `[Install]` section reports `static` whatever it is doing, and one measured host reported `ssh.service` as `disabled` while it was running.
 
 `dataPaths`, `configPaths`, `dependsOn`, `needsMounts` and `operatorDataPaths` are always arrays, never `null`, so nothing reading them has to check. Each discovered path carries the signal that found it, from the closed vocabulary in `docs/contracts/agent-server.json`, because "this is a data directory" is a guess and an operator confirming it has to see what the guess rests on: a `state-directory` is near certain, a container's `bind-mount` could be either, and a `database-data-directory` was read from how the process was started.
 

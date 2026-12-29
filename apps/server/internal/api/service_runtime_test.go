@@ -24,6 +24,11 @@ type recoveryUnit struct {
 	activeEnterAt, inactiveEnterAt           string
 	dependsOn, needsMounts                   []string
 	database                                 string
+	// undescribed is a unit the agent listed but did not look up: a oneshot, a
+	// transient unit, a unit file that is gone. A real agent sends it with a
+	// null dataPaths and no unreadable reason, which is a different row from
+	// an empty dataPaths, and the four columns are all it carries.
+	undescribed bool
 }
 
 func (u recoveryUnit) row() string {
@@ -32,9 +37,14 @@ func (u recoveryUnit) row() string {
 		`"kind":"unit"`, `"load":"loaded"`,
 		fmt.Sprintf("%q:%q", "active", u.active),
 		fmt.Sprintf("%q:%q", "sub", u.sub),
-		`"dataPaths":[]`, `"configPaths":[]`,
-		`"dependsOn":` + jsonStrings(u.dependsOn),
-		`"needsMounts":` + jsonStrings(u.needsMounts),
+	}
+	if u.undescribed {
+		fields = append(fields, `"dataPaths":null`)
+	} else {
+		fields = append(fields,
+			`"dataPaths":[]`, `"configPaths":[]`,
+			`"dependsOn":`+jsonStrings(u.dependsOn),
+			`"needsMounts":`+jsonStrings(u.needsMounts))
 	}
 	if u.result != "" {
 		fields = append(fields, fmt.Sprintf("%q:%q", "result", u.result))

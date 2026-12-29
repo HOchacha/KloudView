@@ -140,6 +140,81 @@ func TestTheProposalNamesTheDependencyToRecoverFirst(t *testing.T) {
 	}
 }
 
+// The same node, with the dependency as a Type=oneshot -- which is what a
+// prep unit, a mount-prep task or a database's check-dir unit actually is.
+// The agent lists every unit but describes only the ones a recovery is about,
+// so a oneshot arrives with a null dataPaths and the four columns, and the
+// services model leaves it out: nothing is unknown about it, it is simply not
+// a service this product recovers.
+//
+// Its STATE is still a fact the node reported, and it is the only thing that
+// tells a blocked service from one somebody stopped -- measured on systemd
+// 255, the two are byte-for-byte identical in every property. Read without it,
+// the service that is blocked is diagnosed "stopped, systemd recorded no
+// failure", and the product offers to restart a service that cannot start
+// while the thing that is actually broken goes unnamed.
+//
+// This was found by running the real agent and server against real units: the
+// test above passed throughout, because its dependency was a described unit.
+func TestAServiceBlockedByAOneshotDependencyIsNotReadAsStopped(t *testing.T) {
+	f := newEngineFixture(t)
+	f.reportNode([]string{"kv-drsvc-dep.service"}, []string{"/"},
+		recoveryUnit{
+			name: "kv-drsvc-dep.service", active: "inactive", sub: "dead", result: "success",
+			unitFileState: "enabled", restarts: restartCount(0),
+			dependsOn: []string{"kv-drsvc-base.service"},
+		},
+		recoveryUnit{
+			name: "kv-drsvc-base.service", active: "failed", sub: "failed",
+			undescribed: true,
+		},
+	)
+	// It is left out of the services list, which is the behaviour this rests
+	// on rather than an accident of the fixture.
+	code, raw := send(f.handler, asSubject(http.MethodGet,
+		"/api/v1/resources/"+engineNode+"/services", "alice", "", ""))
+	if code != http.StatusOK {
+		t.Fatalf("the services list -> %d: %s", code, raw)
+	}
+	var listed struct {
+		Items []struct {
+			Name string `json:"name"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(raw), &listed); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range listed.Items {
+		// Not a substring search on the body: the blocked service's own
+		// dependsOn names the oneshot, and that is not it being listed.
+		if item.Name == "kv-drsvc-base.service" {
+			t.Fatal("the oneshot is in the services list, so this test is not about an undescribed unit")
+		}
+	}
+
+	proposal := f.propose("kv-drsvc-dep.service", "alice")
+	if proposal.Diagnosis.Verdict != domain.DiagnosisDependencyDown {
+		t.Fatalf("a service blocked by a failed oneshot is diagnosed %s: %s",
+			proposal.Diagnosis.Verdict, proposal.Diagnosis.Summary)
+	}
+	if proposal.RecoverFirst != "kv-drsvc-base.service" {
+		t.Fatalf("the proposal says to recover %q first, and the failed oneshot is what blocks it",
+			proposal.RecoverFirst)
+	}
+	// Named in the dependency list with the state the node reported, not as
+	// one nobody could read.
+	for _, dependency := range proposal.Diagnosis.Dependencies {
+		if dependency.Name != "kv-drsvc-base.service" {
+			continue
+		}
+		if dependency.State != string(domain.ServiceFailed) || !dependency.Down {
+			t.Fatalf("the oneshot reads as %q, down=%v", dependency.State, dependency.Down)
+		}
+		return
+	}
+	t.Fatalf("the oneshot is not among the dependencies: %+v", proposal.Diagnosis.Dependencies)
+}
+
 // ---- the allow list ----
 
 // The agent's own allow list is what decides whether a restart can work, so

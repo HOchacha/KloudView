@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -54,8 +55,42 @@ func (s *Server) serviceFacts(resource domain.Resource, unit string, now time.Ti
 // serviceGraph is the node's own report of its units and mounts, which is the
 // only thing a dependency is resolved against.
 func serviceGraph(index map[string]domain.NodeService, report serviceReport, inventory domain.AgentInventory) domain.ServiceGraph {
+	// Every unit the node LISTED, which is more than the services model keeps.
+	// The agent describes only the units a recovery is about, and the model
+	// leaves the rest out as "not a service this product recovers": a oneshot,
+	// a transient unit, a unit file that is gone.
+	//
+	// A dependency is one of those more often than not. A prep task, a
+	// mount-prep unit, a database's check-dir unit are all oneshots, and when
+	// one of them fails it is exactly what is holding the service down. Its
+	// state is a fact the node reported either way, and it is the ONLY fact
+	// that tells a blocked service from one somebody stopped -- measured on
+	// systemd 255, the two are byte-for-byte identical in every property the
+	// agent reads. Resolved against the described units alone, a service
+	// blocked by a failed oneshot is diagnosed "stopped, and systemd recorded
+	// no failure", and the product offers to restart a service that cannot
+	// start while the thing that is broken goes unnamed. Found by running the
+	// real agent against real units; the fixtures had described dependencies.
+	//
+	// Such a row carries the four columns and nothing else, so it enters as a
+	// state and no edges of its own, which stops the walk there and is honest:
+	// nobody looked at what it needs.
+	units := make(map[string]domain.NodeService, len(report.rows)+len(index))
+	for name, row := range report.rows {
+		// A container has no unit file to load, so an empty load is what tells
+		// one from a unit, and only a unit is ever named by a Requires=.
+		if row.load == "" {
+			continue
+		}
+		units[name] = domain.NodeService{
+			Name: name, Kind: domain.ServiceUnit, State: domain.ObserveService(row.load, row.active),
+		}
+	}
+	// A described unit overwrites its own bare row: it carries the same state
+	// and its edges besides.
+	maps.Copy(units, index)
 	graph := domain.ServiceGraph{
-		Services:      index,
+		Services:      units,
 		ServicesKnown: report.status == serviceStatusOK,
 		Mounts:        map[string]bool{},
 	}
