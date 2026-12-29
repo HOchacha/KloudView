@@ -3252,11 +3252,12 @@ func (e *readinessEval) judgeIntegrity(members []readinessMember, sources []read
 				continue
 			}
 			// This repository is somebody's cover and the event leaves none of
-			// its copies behind. The question has no answer for that event, and
-			// reading it as ready would be a pass obtained by having nothing to
+			// its copies behind, so the question has no answer for that event.
+			// Reading it as ready would be a pass obtained by having nothing to
 			// check -- the same fault integrity.no-copies exists to prevent, one
 			// event along. Freshness says what it costs in its own words; this
-			// says only that the question went unanswered.
+			// says only that the question went unanswered. A repository that
+			// covers no member is answerable for nothing and blocks nothing.
 			e.blockFor(event, ItemIntegrity)
 		}
 		e.judgeSourceRecency(source)
