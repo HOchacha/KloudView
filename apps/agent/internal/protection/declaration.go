@@ -101,9 +101,11 @@ type Declared struct {
 // runs its own database, and Host is for one that does not.
 //
 // Database and User are held to a conservative identifier shape rather than
-// everything PostgreSQL would quote, because the runner spends them on a
-// connection string. A value with a space or an equals sign in it could
-// carry a second keyword into that string, so it is refused here instead.
+// everything PostgreSQL would quote. The reader sets them as fields on a
+// pgconn.Config and never builds a connection string, so a space or an
+// equals sign in one cannot carry a second keyword anywhere; this is the
+// second lock on that door rather than the first, kept so that a future
+// reader which does format a DSN cannot reintroduce the problem quietly.
 type DeclaredPostgres struct {
 	Name      string `json:"name"`      // matches ^[a-z][a-z0-9_-]*$, at most MaxNameChars
 	SocketDir string `json:"socketDir"` // absolute path, e.g. /var/run/postgresql
