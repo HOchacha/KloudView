@@ -107,6 +107,10 @@ func validateRole(role access.Role) error {
 		// group's description is not thereby somebody who may decide which
 		// server gets switched off.
 		"declare-authority": true,
+		// Moving a group's traffic off the failed site, and looking from
+		// outside to settle whether it moved. Separate from changing where the
+		// traffic is to go, which is declare-authority.
+		"switch-traffic": true,
 	}
 	seen := map[string]bool{}
 	for _, permission := range role.Permissions {

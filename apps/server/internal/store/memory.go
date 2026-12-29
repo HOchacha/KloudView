@@ -77,7 +77,14 @@ type Memory struct {
 	// domain.FenceAttestationKey. Keyed by who gave it, so one person can never
 	// be two.
 	fenceAttestations map[string]domain.FenceAttestation
-	pendingMetrics    []domain.MetricSample
+	// trafficSwitches is each group's traffic switch, by group id, and
+	// trafficAttempts every attempt at one, by attempt id. See
+	// traffic_switch.go; both are created on first write, so a store restored
+	// from a snapshot written before this item has them empty rather than nil
+	// at every read site.
+	trafficSwitches map[string]domain.TrafficSwitch
+	trafficAttempts map[string]domain.TrafficSwitchAttempt
+	pendingMetrics  []domain.MetricSample
 	// pendingMetricsBase is how many samples have ever left the front of the
 	// queue, written or dropped: the position of pendingMetrics[0] in the
 	// stream of every sample added.

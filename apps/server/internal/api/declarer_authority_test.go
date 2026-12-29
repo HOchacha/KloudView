@@ -257,6 +257,7 @@ func TestTheDisasterDayGrantsCanBeGivenThroughTheAPI(t *testing.T) {
 		`{"resource":"power-fencing","action":"power-on"}`,
 		`{"resource":"power-fencing","action":"attest"}`,
 		`{"resource":"protection-groups","action":"declare-authority"}`,
+		`{"resource":"protection-groups","action":"switch-traffic"}`,
 	} {
 		body := fmt.Sprintf(`{"name":"Role %d","permissions":[%s]}`, time.Now().UnixNano(), permission)
 		got := f.call(http.MethodPost, "/api/v1/roles", body)

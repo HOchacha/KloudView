@@ -40,4 +40,17 @@ func (s *Server) registerDRSwitchRoutes(mux *http.ServeMux) {
 	// Who may declare a disaster for a group, and where each of them stands
 	// right now.
 	mux.Handle("GET /api/v1/protection-groups/{id}/declarers", s.require(protectionGroupResource, "read", http.HandlerFunc(s.listGroupDeclarers)))
+
+	// Moving a group's traffic off the failed site, by webhook and by DNS, and
+	// looking from outside to see whether it moved.
+	mux.Handle("GET /api/v1/protection-groups/{id}/traffic-switch",
+		s.require("protection-groups", "read", http.HandlerFunc(s.getTrafficSwitch)))
+	mux.Handle("PUT /api/v1/protection-groups/{id}/traffic-switch",
+		s.require("protection-groups", trafficAuthorityAction, http.HandlerFunc(s.putTrafficSwitch)))
+	mux.Handle("DELETE /api/v1/protection-groups/{id}/traffic-switch",
+		s.require("protection-groups", trafficAuthorityAction, http.HandlerFunc(s.deleteTrafficSwitch)))
+	mux.Handle("POST /api/v1/protection-groups/{id}/traffic-switch/switch",
+		s.require("protection-groups", trafficSwitchAction, http.HandlerFunc(s.switchTraffic)))
+	mux.Handle("POST /api/v1/protection-groups/{id}/traffic-switch/observe",
+		s.require("protection-groups", trafficSwitchAction, http.HandlerFunc(s.observeTrafficSwitch)))
 }
