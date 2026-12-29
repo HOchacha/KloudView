@@ -63,11 +63,11 @@ const (
 	protectionRetentionLimit = 3650
 )
 
-// group reads a group back with the members and sources this reader may see,
+// protectionBody reads a group back with the members and sources this reader may see,
 // and with what it does not meet. visible answers for one node at a time with
 // the whole fleet's scopes already resolved, so a list of groups resolves them
 // once rather than once per group.
-func (s *Server) group(stored domain.ProtectionGroup, members []domain.ProtectionMember, visible func(string) bool) protectionGroupBody {
+func protectionBody(stored domain.ProtectionGroup, members []domain.ProtectionMember, visible func(string) bool) protectionGroupBody {
 	body := protectionGroupBody{ProtectionGroup: stored, Members: []domain.ProtectionMember{}, Findings: []domain.CriteriaFinding{}}
 	for _, member := range members {
 		if visible(member.NodeID) {
@@ -101,7 +101,7 @@ func (s *Server) listProtectionGroups(w http.ResponseWriter, r *http.Request) {
 	items := []protectionGroupBody{}
 	for _, stored := range s.store.ListProtectionGroups() {
 		if s.authorizeConfiguredScope(r, "protection-groups", "read", "", stored.Tags) {
-			items = append(items, s.group(stored, s.store.ProtectionMembers(stored.ID), visible))
+			items = append(items, protectionBody(stored, s.store.ProtectionMembers(stored.ID), visible))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
@@ -146,7 +146,7 @@ func (s *Server) createProtectionGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	stored := s.store.PutProtectionGroup(body.ProtectionGroup)
 	s.recordProtectionGroup(r, stored, body.Members, nil, nil, "created")
-	writeJSON(w, http.StatusCreated, s.group(stored, s.store.ProtectionMembers(stored.ID), visible))
+	writeJSON(w, http.StatusCreated, protectionBody(stored, s.store.ProtectionMembers(stored.ID), visible))
 }
 
 func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
@@ -192,7 +192,7 @@ func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordProtectionGroup(r, updated, wanted, &current, held, "updated")
-	writeJSON(w, http.StatusOK, s.group(updated, s.store.ProtectionMembers(updated.ID), visible))
+	writeJSON(w, http.StatusOK, protectionBody(updated, s.store.ProtectionMembers(updated.ID), visible))
 }
 
 func (s *Server) deleteProtectionGroup(w http.ResponseWriter, r *http.Request) {
