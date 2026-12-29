@@ -151,6 +151,14 @@ export const state = {
   liveNotificationDeliveries: [],
   liveRunbooks: [],
   liveExecutions: [],
+  // Runbook runs: a written procedure being carried out step by step. The
+  // list, the run opened on its own page, and that run's record as the server
+  // sent it. A live run is a page rather than a dialog, because the periodic
+  // refresh is skipped while a dialog is open and a frozen run reads as a
+  // stalled one.
+  liveRunbookRuns: [],
+  selectedRunbookRunId: null,
+  selectedRunbookRun: null,
   liveTerminals: [],
   liveAudit: [],
   // Judgement sheets (정기 판정표): the inspection days the server has judged,

@@ -3,6 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
+import { approveRunConfirm, requestRunFields, runIsLive, runbookRunPage, runbookRunPlanView, runbookRunsPage, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -3639,6 +3640,8 @@ const ROUTE_FIELDS = [
   "judgementSheetDate",
   "judgementSheet",
   "judgementVerdict",
+  "selectedRunbookRunId",
+  "selectedRunbookRun",
   "detailTab",
   "query",
   "searchDraft",
@@ -3692,6 +3695,10 @@ function routeURL() {
         : "";
     return `/judgement-sheets/${encodeURIComponent(state.judgementSheetDate)}${narrowed}`;
   }
+  // A live run is a page, not a dialog: a dialog is frozen, because the
+  // periodic refresh is skipped while one is open.
+  if (state.selectedRunbookRunId)
+    return `/runbook-runs/${encodeURIComponent(state.selectedRunbookRunId)}`;
   // The list and a detail share one section, so /resources is the list URL and
   // /resources/{id} its detail; the internal page key differs.
   const path =
@@ -3772,6 +3779,8 @@ async function applyRouteLocation() {
   state.selectedIncidentId = null;
   state.judgementSheetDate = null;
   state.judgementSheet = null;
+  state.selectedRunbookRunId = null;
+  state.selectedRunbookRun = null;
   if (!section) {
     state.page = "overview";
     return;
@@ -3823,6 +3832,18 @@ async function applyRouteLocation() {
       state.judgementSheetDate = id;
     } catch (error) {
       missingRecord("Judgement sheet", error);
+    }
+    return;
+  }
+  if (section === "runbook-runs" && id) {
+    // Fetched rather than looked up in the list: a link to a run reaches a
+    // colleague mid-incident, before any list of theirs has loaded.
+    state.page = "runbook-runs";
+    try {
+      await loadRunbookRun(id);
+      state.selectedRunbookRunId = id;
+    } catch (error) {
+      missingRecord("Run", error);
     }
     return;
   }
@@ -3911,6 +3932,8 @@ function pageContent() {
         ? liveResourceDetailPage()
         : state.judgementSheetDate
           ? judgementSheetPage()
+        : state.selectedRunbookRunId
+          ? runbookRunPage(state.selectedRunbookRun, state.selectedRunbookRunId)
         : state.page === "overview"
           ? overview()
             : state.page === "infra-map"
@@ -3961,7 +3984,9 @@ function pageContent() {
                                                   ? teamsPage()
                                                   : state.page === "sites"
                                                     ? sitesPage()
-                                                    : generic(state.page);
+                                                    : state.page === "runbook-runs"
+                                                      ? runbookRunsPage(state.liveRunbookRuns)
+                                                      : generic(state.page);
 }
 
 // Remote shell is something agents offer, each only when started with it
@@ -6846,6 +6871,79 @@ async function action(a, el) {
       null,
       { wide: true, viewer: true },
     );
+  } else if (a === "create-runbook-run" || a === "plan-runbook-run") {
+    // One form, two answers: the dry run says what would happen and starts
+    // nothing, the request starts it. The hosts offered are the ones an agent
+    // is connected on, as the runbook dialog offers them.
+    const dry = a === "plan-runbook-run";
+    const targets = state.liveAgents.map((agent) => ({ id: agent.nodeId, name: agent.hostname }));
+    // A form offering no procedure or no host is indistinguishable from a
+    // console that cannot run anything at all.
+    if (!state.liveRunbooks.length || !targets.length) {
+      toast(
+        "Nothing to run",
+        state.liveRunbooks.length
+          ? "No agent is connected to carry a procedure out on."
+          : "No procedure has been written for this console to carry out.",
+      );
+      return;
+    }
+    modal(
+      dry ? "Dry run" : "Request a run",
+      requestRunFields(state.liveRunbooks, targets),
+      dry ? "Show the plan" : "Request a run",
+      false,
+      async () => {
+        const chosen = [...$("#run-targets").selectedOptions].map((option) => option.value);
+        const body = JSON.stringify({
+          runbookId: $("#run-runbook").value,
+          targetIds: chosen,
+          ...(dry ? {} : { reason: $("#run-reason").value }),
+        });
+        if (dry) {
+          const plan = await api("/api/v1/runbook-runs/plan", { method: "POST", body });
+          modal("What this run would do", runbookRunPlanView(plan), "Close", false, null, {
+            wide: true,
+            viewer: true,
+          });
+          // The plan replaced the dialog; the caller must not close it.
+          return true;
+        }
+        const run = await api("/api/v1/runbook-runs", { method: "POST", body });
+        await hydrate();
+        if (run?.id) openRunbookRun(run.id);
+      },
+    );
+  } else if (a === "stop-runbook-run") {
+    const id = el.dataset.runId;
+    modal("Stop this run", stopRunConfirm(runbookRunOf(id)), "Stop this run", true, async () => {
+      await api(`/api/v1/runbook-runs/${encodeURIComponent(id)}/stop`, {
+        method: "POST",
+        body: JSON.stringify({ reason: $("#run-stop-reason").value }),
+      });
+      await loadRunbookRun(id).catch(() => {});
+      await hydrate();
+    });
+  } else if (a === "approve-runbook-run") {
+    const id = el.dataset.runId;
+    modal("Approve this run", approveRunConfirm(runbookRunOf(id)), "Approve this run", false, async () => {
+      await api(`/api/v1/runbook-runs/${encodeURIComponent(id)}/approve`, {
+        method: "POST",
+        body: JSON.stringify({ reason: $("#run-approve-reason").value }),
+      });
+      await loadRunbookRun(id).catch(() => {});
+      await hydrate();
+    });
+  } else if (a === "export-runbook-run") {
+    try {
+      await downloadExport(
+        `/api/v1/runbook-runs/${encodeURIComponent(el.dataset.runId)}/timeline?format=${
+          el.dataset.format === "csv" ? "csv" : "json"
+        }`,
+      );
+    } catch (error) {
+      toast("Download failed", error.message);
+    }
   } else if (a === "create-terminal-session") {
     // A dialog that offers no target because a background refresh has not
     // landed yet is indistinguishable from having no agents at all.
@@ -8000,6 +8098,15 @@ function bind() {
   document.querySelectorAll("[data-judgement-date]").forEach(
     (b) => (b.onclick = () => openJudgementSheet(b.dataset.judgementDate)),
   );
+  // The row and its Open button carry the same id, so the button's click stops
+  // where it is rather than opening the run twice.
+  document.querySelectorAll("[data-runbook-run]").forEach(
+    (b) =>
+      (b.onclick = (event) => {
+        event.stopPropagation();
+        openRunbookRun(b.dataset.runbookRun);
+      }),
+  );
   document.querySelectorAll("[data-judgement-verdict]").forEach(
     (b) =>
       (b.onclick = () => {
@@ -9100,6 +9207,47 @@ async function stepJudgementConfirm(date, generatedAt, note) {
   }
 }
 
+// One run in full. Only the run asked for last may land: an operator moving
+// down the list must not have an earlier run's steps arrive over a later one.
+// A failed read leaves the record it already had on screen and throws: the
+// poll runs every three seconds against a live procedure, and one dropped
+// request must not blank the steps an operator is reading mid-incident. The
+// callers that opened the run clear it instead, so a link to a run that is
+// gone says so rather than showing a stale one.
+let runAsked = 0;
+async function loadRunbookRun(id) {
+  const ticket = ++runAsked;
+  const run = await api(`/api/v1/runbook-runs/${encodeURIComponent(id)}`);
+  if (ticket === runAsked) state.selectedRunbookRun = run;
+}
+
+// The run whose id a button carries: the one open on screen, else the list's.
+const runbookRunOf = (id) =>
+  state.selectedRunbookRun?.id === id
+    ? state.selectedRunbookRun
+    : (state.liveRunbookRuns || []).find((run) => run.id === id) || null;
+
+// A run opens on its own page. The row's record is shown at once so the page
+// is never blank, and the full record replaces it when it lands.
+function openRunbookRun(id) {
+  navTo(() => {
+    state.selectedRunbookRunId = id;
+    state.selectedRunbookRun = runbookRunOf(id);
+    state.selectedResourceId = null;
+    state.selectedResource = null;
+    state.selectedAgentId = null;
+    state.selectedIncidentId = null;
+    state.judgementSheetDate = null;
+  });
+  loadRunbookRun(id)
+    .catch((error) => {
+      state.selectedRunbookRunId = null;
+      state.selectedRunbookRun = null;
+      missingRecord("Run", error);
+    })
+    .finally(render);
+}
+
 // Opening a day from the list. Each day opens on its whole sheet with nothing
 // unfolded, so the filter of the day before does not hide rows of this one.
 function openJudgementSheet(date) {
@@ -9247,6 +9395,7 @@ async function refresh() {
       users,
       teams,
       sites,
+      runbookRuns,
       utilization,
     ] = await Promise.all([
       api("/api/v1/agents"),
@@ -9283,6 +9432,7 @@ async function refresh() {
       api("/api/v1/users").catch(() => ({})),
       api("/api/v1/teams").catch(() => ({})),
       api("/api/v1/sites").catch(() => ({})),
+      api("/api/v1/runbook-runs").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
     if (superseded()) return;
@@ -9307,6 +9457,7 @@ async function refresh() {
     state.liveUsers = users.items || [];
     state.liveTeams = teams.items || [];
     state.liveSites = sites.items || [];
+    state.liveRunbookRuns = runbookRuns.items || [];
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])
       .catch(() => []);
@@ -9345,6 +9496,8 @@ async function refresh() {
   // confirmation shows up. The open day is a finished record, re-read when the
   // reader acts on it.
   if (state.page === "judgement-sheets" && !state.judgementSheetDate) await loadJudgementSheets();
+  if (state.selectedRunbookRunId)
+    await loadRunbookRun(state.selectedRunbookRunId).catch(() => {});
   render();
 }
 document.documentElement.lang = getLang();
@@ -9365,6 +9518,19 @@ setInterval(async () => {
   const active = document.activeElement;
   if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
   await loadLogStream();
+  render();
+}, 3000);
+
+// A run in progress refreshes at the same pace, and only while it is the page
+// on screen: an operator watching a procedure has to see a step change when it
+// changes, not up to ten seconds later. A finished run never moves again.
+setInterval(async () => {
+  if (!state.auth?.authenticated || !state.apiOnline) return;
+  if (!state.selectedRunbookRunId || !runIsLive(state.selectedRunbookRun)) return;
+  if (document.hidden || document.querySelector(".modal")) return;
+  const active = document.activeElement;
+  if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
+  await loadRunbookRun(state.selectedRunbookRunId).catch(() => {});
   render();
 }, 3000);
 

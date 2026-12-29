@@ -52,6 +52,14 @@ export const actionPermissions = {
   "delete-runbook": ["runbooks", "delete"],
   "execute-runbook": ["runbooks", "execute"],
   "approve-runbook": ["runbooks", "approve"],
+  // Runbook runs. Stopping is its own permission: whoever may halt a procedure
+  // mid-incident is not the same person as whoever may start one.
+  "create-runbook-run": ["runbook-runs", "create"],
+  "approve-runbook-run": ["runbook-runs", "approve"],
+  "stop-runbook-run": ["runbook-runs", "stop"],
+  // The dry run and the record are reads of what a run would do and did.
+  "plan-runbook-run": ["runbook-runs", "read"],
+  "export-runbook-run": ["runbook-runs", "read"],
   "create-terminal-session": ["terminal", "create"],
   "connect-terminal": ["terminal", "create"],
   "approve-terminal": ["terminal", "approve"],
