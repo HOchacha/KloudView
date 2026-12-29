@@ -220,7 +220,7 @@ func builtinRestart(id, unit string, input BuiltinInput, database bool) Runbook 
 	// nobody declared would wait until the step ran out, every time.
 	if input.Port > 0 && (input.HealthCheck == HealthCheckListenPort || input.HealthCheck == HealthCheckHTTP) {
 		steps = append(steps, RunbookStep{
-			Name:      "Check it is answering on its port",
+			Name:      "Check its port is open",
 			Kind:      RunStepVerify,
 			OnFailure: OnFailureHandover,
 			Condition: &RunCondition{Fact: FactPortListening, Port: input.Port},

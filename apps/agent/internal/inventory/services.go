@@ -248,7 +248,7 @@ const (
 	serviceNameLimit = 128
 	// allowedServiceLimit bounds the restart allow list the agent reports. A
 	// host that will restart more than 64 named services on request is not
-	// what this setting is for, and 43 agents reporting an unbounded list
+	// what this setting is for, and a whole fleet reporting an unbounded list
 	// would grow every inventory body by whatever one environment file holds.
 	allowedServiceLimit = 64
 )
