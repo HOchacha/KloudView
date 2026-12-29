@@ -3,7 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
+import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -7028,11 +7028,15 @@ async function action(a, el) {
       toast("Recovery proposal failed", error.message);
       return;
     }
+    // Held so the copy sends the steps the person read rather than asking the
+    // server for them again, which could answer with a different procedure.
+    state.serviceRecovery = proposal;
     modal(
       "Recover this service",
       serviceRecoveryDialog(proposal, {
         plan: can("runbook-runs", "read"),
         request: can("runbook-runs", "create"),
+        copy: can("runbooks", "create"),
       }),
       "Close",
       false,
@@ -7078,6 +7082,28 @@ async function action(a, el) {
     closeModal();
     await hydrate();
     if (run?.id) openRunbookRun(run.id);
+  } else if (a === "copy-service-procedure") {
+    // The built-in is never stored, so a copy is an ordinary runbook with the
+    // steps the proposal showed. Risk follows the steps exactly as the server's
+    // own built-ins do, because the validator refuses a restart at any lower
+    // risk and the two must not be able to disagree.
+    const procedure = state.serviceRecovery?.procedure;
+    if (!procedure) {
+      toast("Nothing to copy", "No procedure was offered for this service, so there is nothing to copy.");
+      return;
+    }
+    try {
+      await api("/api/v1/runbooks", {
+        method: "POST",
+        body: JSON.stringify(serviceProcedureCopy(procedure, el.dataset.serviceName || "")),
+      });
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    closeModal();
+    await hydrate();
+    toast("Procedure copied", "The steps were copied into a procedure you can edit. Nothing was started.");
   } else if (a === "create-terminal-session") {
     // A dialog that offers no target because a background refresh has not
     // landed yet is indistinguishable from having no agents at all.

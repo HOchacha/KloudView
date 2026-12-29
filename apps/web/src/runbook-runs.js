@@ -956,18 +956,38 @@ function diagnosisBlock(diagnosis, recoverFirst = "") {
 }
 
 // The proposal: everything an operator reads before approving a recovery, with
-// nothing started. Both buttons are in the body rather than on the dialog frame,
-// because each says what it does and neither is the one thing to press.
+// nothing started. The three buttons are in the body rather than on the dialog
+// frame, because each says what it does and none is the one thing to press.
 //
-// There is deliberately no "copy as an editable procedure" here. Every built-in
-// captures the service's logs before it touches anything, and a stored runbook
-// may not: validateRunbookStep in the server's api package allows an action step
-// only inventory.refresh, service.status and service.restart, so storing any
-// built-in as a runbook is refused with "unsupported operation". A copy that
-// dropped the log capture to get past that would hand somebody a procedure that
-// restarts a service without first keeping the evidence of why it failed, which
-// is the one thing this feature exists to preserve. The button belongs here the
-// day the server's allowlist carries logs.capture, and not before.
+// The copy posts the steps the person just read to /api/v1/runbooks. That was
+// refused until the server's allowlist carried logs.capture: every built-in
+// captures the service's logs before it touches anything, so all five were
+// refused with "unsupported operation", and the only way to store one was to
+// drop the capture -- which would hand somebody a procedure that restarts a
+// service without first keeping the evidence of why it failed. The control was
+// withheld rather than shipped broken or weakened. The server now stores a log
+// capture, so it is back.
+// The runbook a copy stores: the steps the person read, under a name that says
+// which service it was for. It is here rather than in the click handler so the
+// body can be checked without a browser, because every field in it is one the
+// server will refuse or silently accept wrongly.
+//
+// Risk follows the steps rather than the built-in's own declaration, for the
+// same reason the server derives it: the validator refuses a restart step at
+// any risk below high, so the two must not be able to disagree. A procedure
+// that only reads is stored at low risk and needs no further approval to edit.
+export function serviceProcedureCopy(procedure, serviceName = "") {
+  const steps = procedure?.steps || [];
+  return {
+    // The server holds a runbook's name to 128 characters and a unit name may
+    // be 128 of its own, so the name is cut here rather than refused there.
+    name: [procedure?.name || "", serviceName].join(" \u00b7 ").slice(0, 128),
+    description: "Copied from " + (procedure?.id || "") + " version " + Number(procedure?.version || 0),
+    risk: steps.some((step) => step.operation === "service.restart") ? "high" : "low",
+    steps,
+  };
+}
+
 export function serviceRecoveryDialog(proposal, permits = {}) {
   const diagnosis = proposal?.diagnosis || {};
   const procedure = proposal?.procedure || null;
@@ -1010,6 +1030,10 @@ export function serviceRecoveryDialog(proposal, permits = {}) {
           permits.request !== false,
           ` data-runbook-id="${escapeHTML(procedure.id || "")}"`,
           true,
+        )}${button(
+          "copy-service-procedure",
+          "Copy as an editable procedure",
+          permits.copy !== false,
         )}</div><div class="field-hint">Opening this screen starts nothing. Nothing reaches the host until the recovery is requested and approved.</div>`
       : `<div class="warning-box"><div>${
           NO_PROCEDURE_TEXT[diagnosis.verdict] || NO_PROCEDURE_TEXT.none

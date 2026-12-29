@@ -191,14 +191,12 @@ from a quiet screen:
 **Request this recovery** asks for the run and opens it; the reason is required, because
 the record answers "why" as well as "what".
 
-There is no "copy as an editable procedure" button yet, and the reason is worth knowing.
-Every built-in captures the service's logs before it touches anything, and a *stored*
-runbook may not: `validateRunbookStep` allows an action step only `inventory.refresh`,
-`service.status` and `service.restart`, so `POST /api/v1/runbooks` refuses any built-in
-with `unsupported operation`. A copy that dropped the log capture to get itself stored
-would hand somebody a procedure that restarts a service without first keeping the
-evidence of why it failed, which is the one thing this feature exists to preserve. Adding
-`logs.capture` to that allowlist is what the button is waiting on.
+**Copy as an editable procedure** stores the steps on screen as a runbook of your own,
+which you can then edit and run like any other. It needs `runbooks:create`, because it
+writes one. The copy keeps the risk the built-in declares, since the server refuses a
+restart step at any lower risk and the two must not be able to disagree. It copies the
+steps the person read rather than asking the server for them again, which could answer
+with a different procedure. Nothing is started by a copy.
 
 A run that was asked for this way carries two more cards on its own page. *What this
 recovery is about* is the verdict and the evidence **as they stood when the recovery was

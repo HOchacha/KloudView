@@ -163,6 +163,10 @@ export const state = {
   // it was about. Read beside the run rather than on every refresh, because the
   // record only moves when the run does.
   selectedRunbookRecord: null,
+  // The proposal the recovery dialog on screen was drawn from. The copy button
+  // sends the steps it showed, so the steps a person read are the steps that
+  // are copied.
+  serviceRecovery: null,
   liveTerminals: [],
   liveAudit: [],
   // Judgement sheets (정기 판정표): the inspection days the server has judged,

@@ -71,6 +71,7 @@ export const actionPermissions = {
   "recover-service": ["services", "read"],
   "plan-service-recovery": ["runbook-runs", "read"],
   "request-service-recovery": ["runbook-runs", "create"],
+  "copy-service-procedure": ["runbooks", "create"],
   "create-terminal-session": ["terminal", "create"],
   "connect-terminal": ["terminal", "create"],
   "approve-terminal": ["terminal", "approve"],

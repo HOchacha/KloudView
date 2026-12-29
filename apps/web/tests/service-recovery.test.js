@@ -544,9 +544,9 @@ test("a verdict with no built-in procedure says why, and offers nothing to press
   }
 });
 
-// ---- the two things a person may press ----
+// ---- the three things a person may press ----
 
-test("the proposal offers a dry run and the request, and starts nothing by itself", () => {
+test("the proposal offers a dry run, the request and the copy, and starts nothing by itself", () => {
   const html = serviceRecoveryDialog(proposalOf(), ALL_PERMITS);
   for (const action of ["plan-service-recovery", "request-service-recovery"]) {
     assert.match(
@@ -562,27 +562,49 @@ test("the proposal offers a dry run and the request, and starts nothing by itsel
   assert.match(html, /Opening this screen starts nothing/);
 });
 
-// The copy the design asked for is not offered, and this says why so that the
-// next person reads a reason rather than an oversight. Every built-in captures
-// the service's logs before touching it, and validateRunbookStep in the server's
-// api package allows a stored action step only inventory.refresh, service.status
-// and service.restart -- so POST /api/v1/runbooks refuses any built-in with
-// "unsupported operation", proven by running that validator over all five. A
-// copy that dropped the log capture to get stored would hand somebody a
-// procedure that restarts a service without first keeping the evidence of why
-// it failed. Neither a button that always fails nor a quietly weakened
-// procedure is worth shipping, so there is no button until the server's
-// allowlist carries logs.capture.
-test("no procedure is offered as a copy, because the server cannot store one", () => {
+// The copy posts the steps the person just read to POST /api/v1/runbooks. That
+// was refused for every built-in until the server's allowlist carried
+// logs.capture, since each one captures the service's logs before touching it.
+// The server side is pinned by TestEveryBuiltinCanBeStoredAsARunbookOfYourOwn,
+// which runs the real validator over all five. Copying is what the design asked
+// for -- a procedure an operator can read in full, copy and adapt -- so the
+// button being here is the requirement, and its absence was the stopgap.
+test("a procedure can be copied, and the copy needs the grant to create one", () => {
   const html = serviceRecoveryDialog(proposalOf(), ALL_PERMITS);
-  assert.doesNotMatch(html, /data-action="copy-service-procedure"/);
-  assert.doesNotMatch(html, /Copy as an editable procedure/);
-  assert.equal(actionPermissions["copy-service-procedure"], undefined);
+  assert.match(html, /data-action="copy-service-procedure"/);
+  assert.match(html, /Copy as an editable procedure/);
+  // It writes, so it is held to the grant that writes, not to the read.
+  assert.deepEqual(actionPermissions["copy-service-procedure"], ["runbooks", "create"]);
+});
+
+// What the copy actually posts. Every field here is one the server either
+// refuses or accepts wrongly without complaint, and the markup test above only
+// says the button is there.
+test("the copy stores the steps that were read, at the risk those steps need", async () => {
+  const { serviceProcedureCopy } = await import("../src/runbook-runs.js");
+  const procedure = proposalOf().procedure;
+  const copy = serviceProcedureCopy(procedure, "nginx.service");
+  assert.deepEqual(copy.steps, procedure.steps, "the copy must carry the steps on screen");
+  assert.match(copy.name, /nginx\.service$/);
+  assert.match(copy.description, new RegExp(`${procedure.id} version ${procedure.version}`));
+  // A restart step may only be stored at high risk, so a copy carrying one must
+  // ask for it; the server refuses it otherwise and the copy would always fail.
+  assert.equal(copy.risk, "high");
+  // And a procedure that only reads is not stored as a dangerous one.
+  const reads = serviceProcedureCopy(
+    { id: "builtin/service-crash-loop", name: "Collect the evidence", version: 1, steps: [{ operation: "logs.capture" }] },
+    "nginx.service",
+  );
+  assert.equal(reads.risk, "low");
+  // The server holds a name to 128 characters, so a long unit name is cut
+  // rather than making the copy fail.
+  const long = serviceProcedureCopy({ name: "x".repeat(120), steps: [] }, "y".repeat(120));
+  assert.equal(long.name.length, 128);
 });
 
 test("a control this identity may not press is disabled rather than failing on submit", () => {
-  const html = serviceRecoveryDialog(proposalOf(), { plan: false, request: false });
-  for (const action of ["plan-service-recovery", "request-service-recovery"]) {
+  const html = serviceRecoveryDialog(proposalOf(), { plan: false, request: false, copy: false });
+  for (const action of ["plan-service-recovery", "request-service-recovery", "copy-service-procedure"]) {
     assert.match(html, new RegExp(`data-action="${action}"[^>]*disabled`), action);
   }
   assert.doesNotMatch(serviceRecoveryDialog(proposalOf(), ALL_PERMITS), /disabled/);
