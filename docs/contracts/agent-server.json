@@ -112,6 +112,21 @@
     "textChars": 256,
     "historyChanges": 100
   },
+  "_protectionTimingComment": [
+    "How long one round of protection reads can take. A round reads its sources",
+    "one after another, each with its own deadline, and stamps observedAt when",
+    "it starts. So the oldest a healthy node's report can be is every declared",
+    "source timing out in turn, plus the wait for the next round:",
+    "(databases + backups) * sourceReadTimeoutSeconds + 2 * roundIntervalSeconds.",
+    "That is 16 minutes at the caps above, and it is why the timing is in this",
+    "file rather than in a comment on each side. Whatever judges this evidence",
+    "derives its staleness limit from these numbers, so a node whose sources are",
+    "all timing out is reported as timing out and never as a node nobody read."
+  ],
+  "protectionTiming": {
+    "roundIntervalSeconds": 120,
+    "sourceReadTimeoutSeconds": 15
+  },
   "_serviceDiscoveryComment": [
     "An agent advertises 'services' when it reports what each service on the",
     "node runs from and writes, rather than only the four columns list-units",
