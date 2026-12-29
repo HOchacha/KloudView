@@ -2,6 +2,8 @@
 
 The agent reads what would be needed to recover a service on its node: the state of PostgreSQL replication and of the backups that have been taken. It reports facts and never a verdict. Nothing here says whether a node is protected well enough; that judgement is made from this evidence and is not part of this collection.
 
+This page is about knowing beforehand. For the day a server does not answer, see [Switching to the recovery site](disaster-switch.md).
+
 Every reading says when it was taken, where it came from, and — when it could not be taken — why. A reading that failed is reported as `unreadable` with a reason, never as a zero or an empty list, because for a disaster recovery product "unreadable" and "nothing to recover" must never look the same.
 
 ## What the agent is allowed to read

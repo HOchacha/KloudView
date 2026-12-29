@@ -165,12 +165,12 @@ var documentedResponses = map[string]map[string]any{
 	},
 	"post /api/v1/protection-groups": {
 		"400": map[string]any{"description": "fields_required, invalid_description, invalid_tags, site_not_found, invalid_recovery_site, invalid_profile, invalid_tier, invalid_owner, invalid_declarer, invalid_target, invalid_members, too_many_members, invalid_source, too_many_sources or node_not_found: a group with no name, owner, site or profile, a tier the profile does not have, a target outside 0 to 525600 minutes, a profile version this server does not define, a source that covers nothing, or a node id the fleet does not have. A target looser than the profile allows is not refused: it is saved and reported in findings"},
-		"403": map[string]any{"description": "access_denied: the group's tags, or a node this group names, is outside the caller's scope"},
+		"403": map[string]any{"description": "access_denied or declare_authority_required: the group's tags, or a node this group names, is outside the caller's scope, or the group names declarers and the caller does not hold protection-groups:declare-authority"},
 		"409": map[string]any{"description": "service_in_other_group: another group holds a service this one names, and is named in the message; nothing was written"},
 	},
 	"put /api/v1/protection-groups/{id}": {
 		"400": map[string]any{"description": "as for creating a group"},
-		"403": map[string]any{"description": "access_denied: the group's tags, or a node this write names, adds or releases, is outside the caller's scope"},
+		"403": map[string]any{"description": "access_denied or declare_authority_required: the group's tags, or a node this write names, adds or releases, is outside the caller's scope, or the write changes the declarers and the caller does not hold protection-groups:declare-authority"},
 		"404": map[string]any{"description": "not_found: no such protection group"},
 		"409": map[string]any{"description": "service_in_other_group or protection_group_changed: another group holds a service this one names, or the group's services changed since they were read; nothing was written"},
 	},
@@ -178,6 +178,100 @@ var documentedResponses = map[string]map[string]any{
 		"403": map[string]any{"description": "access_denied: the group's tags, or a node the delete would release, is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such protection group"},
 		"409": map[string]any{"description": "protection_group_changed: the group's services changed since they were read; nothing was written"},
+	},
+	"get /api/v1/power-controllers/{nodeId}": {
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"},
+	},
+	"put /api/v1/power-controllers/{nodeId}": {
+		"400": map[string]any{"description": "invalid_controller or invalid_request: a kind other than redfish or ipmi, an address the outbound rules refuse, a certificate with no way to check it, a credential reference that is not a name, or an unknown field"},
+		"403": map[string]any{"description": "access_denied: protection-groups:declare-authority is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such node, or one that runs no services"},
+	},
+	"delete /api/v1/power-controllers/{nodeId}": {
+		"403": map[string]any{"description": "access_denied: protection-groups:declare-authority is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no controller is recorded for this node"},
+	},
+	"post /api/v1/power-controllers/{nodeId}/check": {
+		"400": map[string]any{"description": "invalid_request: a body with an unknown field, or a reason over 1000 characters"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"},
+		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"},
+	},
+	"post /api/v1/power-controllers/{nodeId}/fence": {
+		"400": map[string]any{"description": "fields_required or invalid_request: no reason for cutting the power, one over 1000 characters, or an unknown field"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"},
+		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"},
+	},
+	"post /api/v1/power-controllers/{nodeId}/power-on": {
+		"400": map[string]any{"description": "fields_required or invalid_request: no reason for switching the server on, one over 1000 characters, or an unknown field"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"},
+		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"},
+	},
+	"get /api/v1/power-controllers/{nodeId}/attempts": {
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+	},
+	"post /api/v1/runbook-runs/{id}/fence-attestations": {
+		"400": map[string]any{"description": "fields_required, invalid_attestation or invalid_request: nothing said about what was checked, a state or a method that is not on the list, or an unknown field"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such run, or no such node"},
+		"409": map[string]any{"description": "run_finished: the run has ended, so a word about its server bears on nothing"},
+		"502": map[string]any{"description": "runs_unreadable: the run could not be read"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
+	"get /api/v1/runbook-runs/{id}/fence-attestations": {
+		"400": map[string]any{"description": "fields_required: nodeId is missing from the query"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such run"},
+		"502": map[string]any{"description": "runs_unreadable: the run could not be read"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
+	"get /api/v1/protection-groups/{id}/declarers": {
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group"},
+	},
+	"get /api/v1/protection-groups/{id}/traffic-switch": {
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
+	},
+	"put /api/v1/protection-groups/{id}/traffic-switch": {
+		"400": map[string]any{"description": "fields_required, invalid_request, invalid_note, invalid_timeout, invalid_webhook, invalid_body_template, invalid_zone, invalid_record, invalid_resolver, invalid_tsig or invalid_address: neither a webhook nor a DNS update, a record outside its zone, no TSIG key or one that cannot be read, no resolver to check from, or an address the outbound rules refuse"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group"},
+	},
+	"delete /api/v1/protection-groups/{id}/traffic-switch": {
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
+	},
+	"post /api/v1/protection-groups/{id}/traffic-switch/switch": {
+		"400": map[string]any{"description": "traffic_switch_refused: a credential could not be read, and nothing was sent"},
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
+		"409": map[string]any{"description": "traffic_switch_in_flight: an earlier attempt is still open; settle it with observe rather than by sending the update again"},
+	},
+	"post /api/v1/protection-groups/{id}/traffic-switch/observe": {
+		"403": map[string]any{"description": "access_denied: the grant is missing, or the group is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such protection group, or it has no traffic switch"},
+	},
+	"post /api/v1/service-checks": {
+		"400": map[string]any{"description": "fields_required, invalid_request, invalid_service, invalid_kind, invalid_port, invalid_timeout, invalid_address, invalid_http, invalid_database, invalid_trust, invalid_credential, invalid_note, invalid_name, too_many_checks or node_not_found: a check with no name or address, a kind that is not one of the four, an address the outbound rules refuse, a block that belongs to another kind, a password over a connection with no TLS, a credential this server cannot read, a name this service's checks already use, or a node id the fleet does not have"},
+		"403": map[string]any{"description": "access_denied: the node this check names is outside the caller's scope"},
+	},
+	"put /api/v1/service-checks/{id}": {
+		"400": map[string]any{"description": "as for creating a check"},
+		"403": map[string]any{"description": "access_denied: the node this check names, before or after the edit, is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such check"},
+		"409": map[string]any{"description": "service_check_changed: the check changed since it was read; nothing was written"},
+	},
+	"delete /api/v1/service-checks/{id}": {
+		"403": map[string]any{"description": "access_denied: the node this check names is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such check"},
+	},
+	"post /api/v1/service-checks/{id}/run": {
+		"403": map[string]any{"description": "access_denied: the node this check names is outside the caller's scope"},
+		"404": map[string]any{"description": "not_found: no such check"},
 	},
 	"get /api/v1/criteria-profiles/{id}": {
 		"400": map[string]any{"description": "invalid_request: version is not a number"},
