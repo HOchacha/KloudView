@@ -51,7 +51,8 @@ func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, tar
 		if !ok {
 			continue
 		}
-		if !s.authorizeAllTargets(r, powerFencingResource, grant, targetIDs) {
+		acting := domain.StepTargets(step, targetIDs)
+		if !s.authorizeAllTargets(r, powerFencingResource, grant, acting) {
 			return fmt.Sprintf(
 				"%q in this procedure needs the %s:%s grant on every server it would act on. A procedure is not a way round a grant: somebody who may not cut a server's power directly may not cut it by starting a run",
 				step.Name, powerFencingResource, grant)
@@ -72,17 +73,21 @@ func (s *Server) subjectHoldsGrant(subject, resourceName, action, targetID strin
 // serverStepTarget is the server a server step is about: the run's target. A
 // procedure runs against one node, so there is nothing to choose and nothing
 // for a procedure to name wrongly.
-func (s *Server) serverStepTarget(run *domain.RunbookRun) (domain.Resource, bool) {
-	if len(run.TargetIDs) == 0 {
+func (s *Server) serverStepTarget(run *domain.RunbookRun, declared domain.RunbookStep) (domain.Resource, bool) {
+	targets := domain.StepTargets(declared, run.TargetIDs)
+	if len(targets) == 0 {
 		return domain.Resource{}, false
 	}
-	return s.store.Resource(run.TargetIDs[0])
+	// A fence is about one server. Where a step names none and the run carries
+	// several, the first is the run's own subject, which is what a procedure
+	// about one node has always meant.
+	return s.store.Resource(targets[0])
 }
 
 // runServerStep begins one. Each kind either settles here or rests running and
 // is read again by pollServerStep.
 func (s *Server) runServerStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
-	node, ok := s.serverStepTarget(run)
+	node, ok := s.serverStepTarget(run, declared)
 	if !ok {
 		step.Error = "the server this procedure is about is no longer in KloudView"
 		return s.unknownStep(run, step, now, step.Error), true
@@ -107,7 +112,7 @@ func (s *Server) runServerStep(ctx context.Context, run *domain.RunbookRun, step
 // wait between its two readings and that belongs inside the proof.
 func (s *Server) pollServerStep(run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
 	declared := run.Procedure[step.Index]
-	node, ok := s.serverStepTarget(run)
+	node, ok := s.serverStepTarget(run, declared)
 	if !ok {
 		step.Error = "the server this procedure is about is no longer in KloudView"
 		return s.unknownStep(run, step, now, step.Error), true

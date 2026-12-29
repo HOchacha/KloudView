@@ -201,6 +201,16 @@ func (s *Server) resourceName(id string) string {
 	return id
 }
 
+// resourceNames writes a few of them the way a sentence does, for a step that
+// acts on more than one node.
+func (s *Server) resourceNames(ids []string) string {
+	names := make([]string, 0, len(ids))
+	for _, id := range ids {
+		names = append(names, s.resourceName(id))
+	}
+	return strings.Join(names, ", ")
+}
+
 // outageRecord is one stretch of an agent not reporting.
 type outageRecord struct {
 	Hostname        string `json:"hostname"`

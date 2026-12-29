@@ -556,6 +556,12 @@ const AuditDeclareAuthority = "declare-authority"
 // disaster.
 const DeclareAuthority = "declare-authority"
 
+// PowerFencingAttestGrant is the grant a person needs to record at a rack
+// that a server is off. It is named here, with the words a refusal and a
+// readiness gap both use, so the API's own constant and every sentence about
+// it cannot drift apart.
+const PowerFencingAttestGrant = "power-fencing:attest"
+
 // AuditFenceAttestation is the action of an event that records one person's
 // word that a server is off or isolated. It is an action of its own because it
 // is the one place a recovery rests on a person rather than on a reading, and
