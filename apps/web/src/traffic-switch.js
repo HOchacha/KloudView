@@ -70,6 +70,10 @@ export const TRAFFIC_OUTCOME_MEANING = {
 
 // Said wherever a call's own answer is drawn, because the one mistake this
 // screen exists to prevent is reading an accepted request as a switch.
+// Said wherever an answer was lost, because the next thing a person reaches for
+// is the button that sends it again.
+export const DO_NOT_SEND_AGAIN_TEXT =
+  "Do not send this switch again. The far end may already have carried it out, and sending it twice is how traffic ends up in two places. Have somebody read the far end's own record, then settle this attempt by looking from outside.";
 export const ACCEPTED_NOT_A_SWITCH_TEXT =
   "An accepted request is never traffic that moved. A server that answers NOERROR and goes on serving the old address has accepted and changed nothing, so what the call answered is context here and never the verdict.";
 
@@ -342,15 +346,23 @@ function recordResultView(result) {
 
 // What the far end answered, drawn under its own label and never with an
 // outcome marker. This is the context, not the verdict.
-function sentCard(title, accepted, lines, problem) {
+//
+// Three answers, not two. A request that left this server and was never
+// answered is NOT a refusal: the far end may have received it and moved the
+// traffic, and drawing it as "it refused the request" is how a person reads
+// "nothing happened" and sends the switch a second time -- which is the one
+// thing this whole design exists to prevent. A refusal is a far end that said
+// no, which is a thing somebody can act on; a lost answer is nobody knowing.
+function sentCard(title, result, lines, problem) {
+  const answer = result.accepted === true
+    ? toneMark("info", "It accepted the request, which settles nothing")
+    : result.answerLost === true
+      ? toneMark("unknown", "It was sent and never answered, so the far end may have acted on it")
+      : toneMark("critical", "It refused the request");
   return (
     `<div class="section-label"><span>${title}</span></div>` +
-    factWord(
-      "What the far end answered",
-      accepted
-        ? toneMark("info", "It accepted the request, which settles nothing")
-        : toneMark("critical", "It refused the request"),
-    ) +
+    factWord("What the far end answered", answer) +
+    (result.answerLost === true ? `<div class="warning-box">${DO_NOT_SEND_AGAIN_TEXT}</div>` : "") +
     lines +
     (problem ? sentence(problem) : "")
   );
@@ -391,7 +403,7 @@ export function trafficAttemptView(attempt = {}) {
     (hook
       ? sentCard(
           "The request that was sent",
-          hook.accepted === true,
+          hook,
           fact("Where it was sent", `${hook.method || ""} ${hook.url || ""}`) +
             (hook.statusCode ? factAt("The status it answered with", Number(hook.statusCode)) : "") +
             sentence(hook.summary || ""),
@@ -401,7 +413,7 @@ export function trafficAttemptView(attempt = {}) {
     (dns
       ? sentCard(
           "The update that was sent",
-          dns.accepted === true,
+          dns,
           fact("The server it was sent to", dns.server || "—") +
             fact("Zone", dns.zone || "—") +
             (dns.rcode ? fact("What the server answered", dns.rcode) : ""),

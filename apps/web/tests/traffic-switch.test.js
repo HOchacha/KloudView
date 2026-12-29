@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { ko, setLang, translateLive } from "../src/i18n.js";
 import { actionPermissions } from "../src/policy.js";
 import {
+  DO_NOT_SEND_AGAIN_TEXT,
   ACCEPTED_NOT_A_SWITCH_TEXT,
   NEVER_SENT_TWICE_TEXT,
   OLD_TTL_RULE_TEXT,
@@ -673,4 +674,69 @@ test("the three answers read differently in Korean, brackets and all", () => {
   } finally {
     setLang("en");
   }
+});
+
+// A request that left this server and was never answered is not a refusal. The
+// far end may have received it and moved the traffic, so a screen that draws it
+// as "it refused the request" is a screen that tells a person nothing happened
+// and invites the second switch this whole design exists to prevent.
+test("a lost answer reads as nobody knowing, never as a refusal", () => {
+  const html = trafficAttemptView({
+    id: "tsa-1",
+    outcome: "unknown",
+    summary:
+      "the webhook at https://lb-api.example.com/failover was sent and never answered: the far end may have received it and acted on it",
+    sentAt: "2026-12-29T05:00:00Z",
+    webhook: {
+      method: "POST",
+      url: "https://lb-api.example.com/failover",
+      accepted: false,
+      answerLost: true,
+      problem: "context deadline exceeded",
+      summary: "the far end may have received it and acted on it",
+    },
+  });
+  assert.doesNotMatch(html, /It refused the request/);
+  assert.match(html, /It was sent and never answered, so the far end may have acted on it/);
+  assert.match(html, /Do not send this switch again/);
+  // And it is drawn as the answer nobody can give, not as a failure.
+  assert.match(html, /class="unknown"/);
+});
+
+// A far end that genuinely said no still reads as a refusal: the two must not
+// collapse into one another, or "unknown" becomes the word for everything and
+// stops meaning anything.
+test("a refused request still reads as a refusal", () => {
+  const html = trafficAttemptView({
+    id: "tsa-2",
+    outcome: "did-not-take-effect",
+    sentAt: "2026-12-29T05:00:00Z",
+    webhook: { method: "POST", url: "https://lb-api.example.com/failover", accepted: false, answerLost: false, statusCode: 500 },
+  });
+  assert.match(html, /It refused the request/);
+  assert.doesNotMatch(html, /Do not send this switch again/);
+});
+
+// The same three answers for the DNS half, which carries the same field.
+test("a lost DNS answer reads the same way as a lost webhook answer", () => {
+  const html = trafficAttemptView({
+    id: "tsa-3",
+    outcome: "unknown",
+    sentAt: "2026-12-29T05:00:00Z",
+    dns: { server: "192.0.2.53", zone: "example.com.", accepted: false, answerLost: true, problem: "EOF" },
+  });
+  assert.doesNotMatch(html, /It refused the request/);
+  assert.match(html, /It was sent and never answered/);
+  assert.match(html, /Do not send this switch again/);
+});
+
+// Korean, because the person reading this at 3am is reading Korean.
+test("the lost-answer words have Korean", () => {
+  for (const word of [
+    "It was sent and never answered, so the far end may have acted on it",
+    DO_NOT_SEND_AGAIN_TEXT,
+  ]) {
+    assert.ok(ko[word], `no Korean for ${JSON.stringify(word).slice(0, 60)}`);
+  }
+  assert.match(ko[DO_NOT_SEND_AGAIN_TEXT], /다시 보내지 마세요/);
 });

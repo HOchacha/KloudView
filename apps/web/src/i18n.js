@@ -3154,6 +3154,10 @@ export const ko = {
   "What the far end answered": "상대편의 응답",
   "It accepted the request, which settles nothing": "요청을 받아들였을 뿐, 아무것도 확정하지 않습니다",
   "It refused the request": "요청을 거부했습니다",
+  "It was sent and never answered, so the far end may have acted on it":
+    "보냈지만 응답이 없었습니다. 상대 쪽이 이미 실행했을 수 있습니다",
+  "Do not send this switch again. The far end may already have carried it out, and sending it twice is how traffic ends up in two places. Have somebody read the far end's own record, then settle this attempt by looking from outside.":
+    "이 전환을 다시 보내지 마세요. 상대 쪽이 이미 실행했을 수 있고, 두 번 보내면 트래픽이 두 곳으로 갈라집니다. 상대 쪽 기록을 사람이 직접 확인한 뒤, 바깥에서 조회해 이 시도를 매듭지으세요.",
   "Where it was sent": "전송 대상",
   "The status it answered with": "응답 상태 코드",
   "The server it was sent to": "전송한 서버",
