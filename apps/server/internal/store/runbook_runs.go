@@ -521,8 +521,14 @@ func (r *PostgresRuns) GroupRuns(ctx context.Context, groupIDs []string, perGrou
 	if len(groupIDs) == 0 || perGroup <= 0 {
 		return byGroup, nil
 	}
+	// payload is the column the run's document lives in. This read named a
+	// column that does not exist, which no test caught because the memory
+	// store answers the same question in Go: every real server answered
+	// "42703: column r.document does not exist", readiness reported every
+	// group's switchover records unreadable, and the one thing that would
+	// have shown it is a store test against PostgreSQL.
 	runs, err := r.queryRuns(ctx, runSelect+`
-WHERE r.document->>'groupId' = ANY($1)
+WHERE r.payload->>'groupId' = ANY($1)
 ORDER BY r.created_at DESC, r.id DESC`, groupIDs)
 	if err != nil {
 		return nil, err

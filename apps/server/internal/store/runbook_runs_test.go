@@ -1147,3 +1147,68 @@ func TestAnOrdinaryRunCarriesNoGroupAndNoFence(t *testing.T) {
 		t.Fatalf("an ordinary run came back claiming to be a failover: %+v", read)
 	}
 }
+
+// Readiness reads each group's recorded switches through this. The query named
+// a column that does not exist, and every real server answered 42703 while the
+// memory store, which answers the same question in Go, passed every test: the
+// readiness page reported every group's switchover records unreadable. Found
+// by running a real server, and this is the test that was missing.
+func TestEachGroupsRunsAreReadBackNewestFirstAndCapped(t *testing.T) {
+	ctx, runs, _ := openRuns(t)
+	created := aMoment(-time.Hour)
+	want := map[string][]string{}
+	for index, group := range []string{"group-ledger", "group-cards"} {
+		for i := range 3 {
+			run := aRun(fmt.Sprintf("run-%s-%d", group, i), fmt.Sprintf("node-%d-%d", index, i),
+				domain.RunSucceeded, created.Add(time.Duration(i)*time.Minute))
+			run.GroupID = group
+			run.Kind = domain.PlanFailover
+			run.DeclarationID = "declaration-" + group
+			if err := runs.CreateRun(ctx, run, nil, nil); err != nil {
+				t.Fatalf("%s: %v", run.ID, err)
+			}
+			// Newest first, so the last written is the first expected.
+			want[group] = append([]string{run.ID}, want[group]...)
+		}
+	}
+	// A run of no group at all, which must not arrive under either.
+	loose := aRun("run-loose", "node-loose", domain.RunSucceeded, created)
+	if err := runs.CreateRun(ctx, loose, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := runs.GroupRuns(ctx, []string{"group-ledger", "group-cards"}, 8)
+	if err != nil {
+		t.Fatalf("reading each group's runs: %v", err)
+	}
+	for group, ids := range want {
+		read := []string{}
+		for _, run := range got[group] {
+			read = append(read, run.ID)
+			if run.GroupID != group {
+				t.Errorf("%s arrived under %s", run.ID, group)
+			}
+			if run.Kind != domain.PlanFailover {
+				t.Errorf("%s read back as kind %q", run.ID, run.Kind)
+			}
+		}
+		if !slices.Equal(read, ids) {
+			t.Errorf("%s read %v, want %v", group, read, ids)
+		}
+	}
+	if _, ok := got[""]; ok {
+		t.Error("a run belonging to no group was read back under one")
+	}
+
+	// And the cap is per group, keeping the newest.
+	capped, err := runs.GroupRuns(ctx, []string{"group-ledger"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capped["group-ledger"]) != 2 {
+		t.Fatalf("a cap of 2 read %d runs", len(capped["group-ledger"]))
+	}
+	if capped["group-ledger"][0].ID != want["group-ledger"][0] {
+		t.Errorf("the cap kept %s, and the newest is %s", capped["group-ledger"][0].ID, want["group-ledger"][0])
+	}
+}
