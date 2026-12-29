@@ -790,3 +790,59 @@ func TestAStandingGapDoesNotHideAGapSomebodyCouldClose(t *testing.T) {
 		t.Errorf("the finding counts %d gaps, and one of the two is nobody's to close", finding.Figures["gaps"])
 	}
 }
+
+// A gap on this page came from a plan worked out on this engine's own cadence,
+// not on this round, and a reader cannot tell a stale finding from a live one
+// unless it says so. Measured in the field: a controller was checked and
+// proven, the plan page agreed within two minutes, and this page went on saying
+// nobody had ever checked it.
+func TestAPathFindingSaysHowOldThePlanItReadIs(t *testing.T) {
+	base := healthyReadiness()
+	for _, row := range []struct {
+		name   string
+		taken  time.Time
+		says   string
+		agoKey bool
+	}{
+		{"read an hour ago", base.Now.Add(-62 * time.Minute), "over an hour ago", true},
+		{"read minutes ago", base.Now.Add(-7 * time.Minute), "7 minutes ago", true},
+		{"read on this round", base.Now, "just now", true},
+		{"dated after now", base.Now.Add(5 * time.Minute), "one of the two is wrong", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			in := healthyReadiness()
+			in.FailoverPath = &FailoverPathReading{TakenAt: row.taken, Runnable: true, Gaps: []FailoverGap{
+				{Code: GapNoServiceCheck, Severity: GapWarning, Subject: "ledger-db.service",
+					Problem: "nothing checks this service from outside its host"},
+			}}
+			finding, raised := codesOf(EvaluateReadiness(in))["failover-path.gaps"]
+			if !raised {
+				t.Fatal("no gap finding")
+			}
+			if !strings.Contains(finding.Reason, row.says) {
+				t.Errorf("the finding does not say when its plan was read (%q): %q", row.says, finding.Reason)
+			}
+			_, hasFigure := finding.Figures["planReadMinutesAgo"]
+			if hasFigure != row.agoKey {
+				t.Errorf("planReadMinutesAgo present = %v, want %v", hasFigure, row.agoKey)
+			}
+		})
+	}
+}
+
+// A reading written by an older build carries no time, and a finding from it
+// says nothing about its age rather than claiming it was read now.
+func TestAPlanReadingWithNoTimeOnItClaimsNoAge(t *testing.T) {
+	in := healthyReadiness()
+	in.FailoverPath = &FailoverPathReading{Runnable: true, Gaps: []FailoverGap{
+		{Code: GapNoServiceCheck, Severity: GapWarning, Subject: "ledger-db.service",
+			Problem: "nothing checks this service from outside its host"},
+	}}
+	finding, raised := codesOf(EvaluateReadiness(in))["failover-path.gaps"]
+	if !raised {
+		t.Fatal("no gap finding")
+	}
+	if strings.Contains(finding.Reason, "worked out") || strings.Contains(finding.Reason, "just now") {
+		t.Errorf("a reading with no time on it claims an age: %q", finding.Reason)
+	}
+}

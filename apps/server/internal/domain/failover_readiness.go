@@ -323,13 +323,28 @@ func (e *readinessEval) addGapFindings(code string, gaps []FailoverGap, otherWar
 		}
 		bySubject[gap.Subject] = append(bySubject[gap.Subject], gap)
 	}
+	// How old the plan reading is, in every one of these findings.
+	//
+	// This engine does not build a plan per group on every round -- that is
+	// too much work for a sweep over a fleet -- so it reads one at its own
+	// cadence and judges every round from what it last read. A gap somebody
+	// has just closed therefore stands on this page until the next reading.
+	// Measured in the field: a management controller was checked and proven,
+	// the plan page agreed within two minutes, and this page went on saying
+	// nobody had ever checked it -- correctly, from an older reading, and with
+	// nothing on the finding to say so. A reader cannot tell a stale finding
+	// from a live one unless it says when it was read.
+	age, ageWords := e.failoverReadingAge()
 	for _, subject := range order {
 		own := bySubject[subject]
 		figures := map[string]int64{"gaps": int64(len(own))}
 		if otherWarnings > 0 {
 			figures["warningGaps"] = int64(otherWarnings)
 		}
-		e.add(code, e.gapSubjectWords(subject), gapSentence(own), figures, e.gapEvidence(own))
+		if age != nil {
+			figures["planReadMinutesAgo"] = *age
+		}
+		e.add(code, e.gapSubjectWords(subject), gapSentence(own)+ageWords, figures, e.gapEvidence(own))
 	}
 }
 
@@ -804,4 +819,38 @@ func LinkFailoverWayBack(records []FailoverDrillRecord) []FailoverDrillRecord {
 		}
 	}
 	return ordered
+}
+
+// failoverReadingAge is how old the plan reading these findings came from is,
+// as a figure in whole minutes and as the clause that goes on the end of each
+// one. Both are empty where the reading carries no time, which is a reading
+// written by an older build.
+func (e *readinessEval) failoverReadingAge() (*int64, string) {
+	if e.in.FailoverPath == nil || e.in.FailoverPath.TakenAt.IsZero() {
+		return nil, ""
+	}
+	taken := e.in.FailoverPath.TakenAt
+	if taken.After(e.in.Now) {
+		return nil, ". This was read from a switchover plan dated later than now by this server's own clock, so one " +
+			"of the two is wrong"
+	}
+	minutes := int64(e.in.Now.Sub(taken).Minutes())
+	return &minutes, fmt.Sprintf(". This was read from a switchover plan worked out %s, and a plan is not worked out "+
+		"on every round: anything closed since then stands here until the next one", agoWordsReadiness(minutes))
+}
+
+// agoWordsReadiness says how long ago in the words this page uses elsewhere.
+func agoWordsReadiness(minutes int64) string {
+	switch {
+	case minutes <= 0:
+		return "just now"
+	case minutes == 1:
+		return "a minute ago"
+	case minutes < 60:
+		return fmt.Sprintf("%d minutes ago", minutes)
+	case minutes < 120:
+		return "over an hour ago"
+	default:
+		return fmt.Sprintf("%d hours ago", minutes/60)
+	}
 }

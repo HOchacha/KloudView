@@ -1715,6 +1715,23 @@ nothing lost or stop. A position nobody could place is not a position inside the
 off from its primary reports nothing waiting to be replayed, which reads exactly like one that is
 byte-for-byte current, so the step rests `unknown` and the record carries no figure rather than nought.
 
+**A limit of `0` is held to evidence and not to arithmetic.** It is the only limit that promises
+something a reading taken on the recovery side cannot see: with asynchronous replication a commit the
+primary already told a client about need never have left that host, and the standby then reads nought
+behind because it has replayed everything it received. Measured on a real pair, a planned switch of a
+healthy group passed this step at nought and lost one acknowledged write. So `0` passes only where the
+host holding the primary says a commit it acknowledges waits for this standby; otherwise the step
+rests `unknown` and a person decides. A limit above `0`, including a group's own recovery point
+objective, is not held to this: that group accepted the loss when it set the figure.
+
+Each source in an expected loss carries `synchronous`, which is `true` only where **every** standby
+the primary reports is `sync` or `quorum`, `false` where none is, and absent where some are and some
+are not or where nobody is reporting a primary of that cluster -- with `syncReason` saying which.
+Nothing in either reading matches one replica row to one host, so this product does not guess which
+row is the standby in question. A source whose standby has replayed further than it has received is
+not placed at all: that is a standby whose receiver has not started, its two positions cannot be
+compared, and the figure used to reach a person as a negative byte count.
+
 `traffic.switch` needs the group's [traffic switch](#traffic-switch) written down, and refuses with
 `unknown` where the group has none; it is left out of a generated plan for such a group. It needs
 `protection-groups:switch-traffic`, checked again when the step runs. **One run sends a group's
@@ -2544,6 +2561,7 @@ actually been switched over, which is the item beside it.
 | `cluster-identity-unknown` | the cluster's own system identifier has not reached this server, and a promote names it |
 | `standby-unknown` | the cluster does not say it is a standby, or the group declares nothing that replicates onto the side it would come up on |
 | `standby-behind` | how far behind the copy is, in the loss summary's own words |
+| `no-loss-unprovable` | a planned switch of this group cannot be shown to lose nothing, because nothing says its primary waited for the standby. Warning, and only on `planned-switch`: a failover is not a promise that nothing is lost. It is said here and not only at the step because the step runs after the fence |
 | `standby-not-connected` | the standby is not connected to its primary, so how much was written after it was cut off cannot be known |
 | `controller-unproven` | no controller is recorded, or it has not been proven to answer and to belong to this server, or its login cannot be read |
 | `no-declarers` | nobody on the group's list could declare today |

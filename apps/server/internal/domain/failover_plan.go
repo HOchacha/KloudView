@@ -64,6 +64,7 @@ const (
 	GapClusterIdentity      = "cluster-identity-unknown"
 	GapNoStandby            = "standby-unknown"
 	GapStandbyBehind        = "standby-behind"
+	GapNoLossUnprovable     = "no-loss-unprovable"
 	GapStandbyNotConnected  = "standby-not-connected"
 	GapControllerUnproven   = "controller-unproven"
 	GapNoDeclarers          = "no-declarers"
@@ -622,6 +623,22 @@ func planPromoteGaps(input PlanInput, starting []string) []FailoverGap {
 			Close: "this plan stops before the promote and asks a person when the standby is further behind than " +
 				"this group's recovery point allows. Whoever answers is deciding to lose that much",
 		})
+	}
+	// A planned switch promises nothing lost, and on this group's evidence it
+	// cannot keep that promise. Said here rather than only at the step,
+	// because the step runs after the fence: without this, a planned switch of
+	// an asynchronous pair takes the service down and then asks a person
+	// whether to accept a loss. Nobody should learn that mid-outage.
+	if input.Kind == PlanPlannedSwitch {
+		if refusal := NoLossUnproven(input.Loss); refusal != "" {
+			gaps = append(gaps, FailoverGap{
+				Code: GapNoLossUnprovable, Severity: GapWarning, Subject: input.Group.ID,
+				Problem: "a planned switch of this group cannot be shown to lose nothing: " + refusal,
+				Close: "make this group's replication synchronous before a switch that must lose nothing, so its " +
+					"primary does not acknowledge a commit until the recovery side has it. Otherwise this plan " +
+					"stops before the promote and whoever answers is accepting whatever the primary had not sent",
+			})
+		}
 	}
 	return gaps
 }

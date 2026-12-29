@@ -60,6 +60,22 @@ Read the whole procedure. Every step says where the group is if the run stops th
 
 **Download the by-hand steps.** KloudView may be on the site you are about to declare lost. The download is the same procedure as numbered instructions somebody can follow with nothing installed. Keep a copy where the site's loss cannot reach it.
 
+### Nought behind is not the same as nothing lost
+
+Every figure on this page is read from the recovery side, and the recovery side can only answer for what it received. With **asynchronous** replication a commit the primary already told a client about need never have left that host. Nothing on the recovery side can see such a commit: the standby has replayed everything it received, so every figure reads nought, and a write somebody was told was safe is gone.
+
+That is not a theory. On a real pair, with the old primary alive and reporting throughout, a planned switch passed `standby.position` at nought behind and lost exactly one acknowledged write.
+
+So this product reads one more thing: the host holding the primary says whether a commit it acknowledges **waits** for this standby, and the answer rides beside the figure as `synchronous`, with `syncReason` where nothing says.
+
+- Where the primary waited, nought outstanding is nothing lost, and a procedure that allows nothing to be lost goes ahead.
+- Where it did not wait, or where nothing says -- including every real failover, because the old primary is gone -- a procedure that allows **nothing** to be lost stops and asks a person. It costs a planned switch nothing to stop, because nobody is waiting on an outage.
+- A procedure held to an ordinary recovery point objective is not held to this. A group with a five minute objective accepted that loss when it set the figure, and almost every pair in the field is asynchronous: a failover must not stop for it.
+
+The answer is the primary's view of **every** standby it has. Nothing in either reading matches one replica row to one host -- `application_name` is whatever somebody put in `primary_conninfo`, and a client address is a route and not an identity -- so this product says yes only where every standby the primary has is synchronous. Where some are and some are not, it says it cannot tell which one this is.
+
+**A standby whose receiver has not started places nothing.** Just after a standby's agent starts, recovery is replaying the WAL already on its disk and the receiver has written nothing, so the replay position runs ahead of the received one. The agent reports the difference as it stands rather than inventing a floor. Those two positions cannot be compared, so nothing here places a distance -- and the step says how old its reading is, because a failover declared just after a reporting round is judged on a reading two minutes old.
+
 ### 3. Declare
 
 `POST /api/v1/protection-groups/{id}/declarations`

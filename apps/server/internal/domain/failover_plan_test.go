@@ -695,3 +695,60 @@ func TestAHostThatDeclaresADifferentAddressIsNotWarnedAboutIt(t *testing.T) {
 		t.Fatalf("a host declaring another address is warned about this one: %q", gap.Problem)
 	}
 }
+
+// A planned switch promises nothing lost. Where the evidence cannot show that,
+// the plan says so before anybody declares -- because the step that enforces it
+// runs after the fence, and nobody should learn mid-outage that the switch they
+// started for a clean cutover is about to ask them to accept a loss.
+func TestAPlannedSwitchThatCannotBeShownLosslessSaysSoBeforeItStarts(t *testing.T) {
+	input := postgresPair()
+	input.Kind = PlanPlannedSwitch
+	input.Loss = ReadExpectedLoss(LossInput{
+		Group: input.Group, Reports: input.Reports, RecoverySideNodes: []string{newPrimary}, Now: planTime(),
+	})
+	plan := BuildFailoverPlan(input)
+	gap, found := gapNamed(plan.Gaps, GapNoLossUnprovable)
+	if !found {
+		t.Fatalf("a planned switch of an asynchronous pair says nothing about it: %+v", plan.Gaps)
+	}
+	if gap.Severity != GapWarning {
+		t.Errorf("the gap is %s: it must not stop a switch somebody has decided to make", gap.Severity)
+	}
+	if gap.Standing {
+		t.Error("the gap is standing: making replication synchronous closes it")
+	}
+	if !strings.Contains(gap.Close, "synchronous") {
+		t.Errorf("the gap does not say what would close it: %q", gap.Close)
+	}
+
+	// The same group's failover carries no such gap. A failover is not a
+	// promise that nothing is lost, and almost every pair in the field is
+	// asynchronous: warning about it on every failover would be noise on the
+	// page people read on the worst night of the year.
+	input.Kind = PlanFailover
+	if _, found := gapNamed(BuildFailoverPlan(input).Gaps, GapNoLossUnprovable); found {
+		t.Error("a failover is warned that it might lose data, which is what a failover is")
+	}
+}
+
+// With the primary saying it waited for this standby, the planned switch is
+// clean and says nothing.
+func TestAPlannedSwitchOfASynchronousPairCarriesNoLossWarning(t *testing.T) {
+	input := postgresPair()
+	input.Kind = PlanPlannedSwitch
+	report := input.Reports[oldPrimary]
+	report.Databases[0].Cluster.Primary = &ProtectionPrimary{
+		CurrentLSN: "0/3000000",
+		Standbys:   []ProtectionReplica{{ApplicationName: "standby-0", State: "streaming", SyncState: "sync"}},
+	}
+	input.Reports[oldPrimary] = report
+	standby := input.Reports[newPrimary].Databases[0].Cluster.Standby
+	pending := int64(0)
+	standby.PendingReplayBytes = &pending
+	input.Loss = ReadExpectedLoss(LossInput{
+		Group: input.Group, Reports: input.Reports, RecoverySideNodes: []string{newPrimary}, Now: planTime(),
+	})
+	if _, found := gapNamed(BuildFailoverPlan(input).Gaps, GapNoLossUnprovable); found {
+		t.Errorf("a synchronous pair is warned it may lose data: %+v", input.Loss.Sources)
+	}
+}

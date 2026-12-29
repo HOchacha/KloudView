@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +227,168 @@ func TestAStandbyWithNothingPendingIsNotBehindHoweverOldItsLastTransactionIs(t *
 	}
 	if !found {
 		t.Errorf("nothing says what a standby's position does not cover: %+v", loss.Unknowns)
+	}
+}
+
+// withPrimaryStandbys has the host holding the primary say what its standbys
+// are and whether a commit it acknowledges waits for them.
+func withPrimaryStandbys(input LossInput, states ...string) LossInput {
+	report := input.Reports[oldPrimary]
+	replicas := []ProtectionReplica{}
+	for i, state := range states {
+		replicas = append(replicas, ProtectionReplica{
+			ApplicationName: fmt.Sprintf("standby-%d", i), State: "streaming", SyncState: state,
+		})
+	}
+	report.Databases[0].Cluster.Primary = &ProtectionPrimary{CurrentLSN: "0/3000000", Standbys: replicas}
+	input.Reports[oldPrimary] = report
+	return input
+}
+
+// Whether nought means nought is the primary's answer, not the standby's. This
+// is the fault that lost an acknowledged write on a real planned switch of a
+// healthy group: every figure on the recovery side read nought while the
+// primary had already told a client about a commit it never sent.
+func TestWhetherACommitWaitedForThisStandbyIsReadFromItsPrimary(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		states []string
+		want   *bool
+		says   string
+	}{
+		{"one synchronous standby", []string{"sync"}, boolAt(true), ""},
+		{"a quorum member", []string{"quorum"}, boolAt(true), ""},
+		{"every standby synchronous", []string{"sync", "quorum"}, boolAt(true), ""},
+		{"asynchronous", []string{"async"}, boolAt(false), "without waiting for any standby"},
+		{"a candidate that is not waited for", []string{"potential"}, boolAt(false), "without waiting for any standby"},
+		{"some of several", []string{"sync", "async"}, nil, "waits for 1 of its 2 standbys"},
+		{"no standby connected at all", []string{}, nil, "reports no connected standby"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			loss := ReadExpectedLoss(withPrimaryStandbys(withReplayAge(lossInput(), 0, 0), row.states...))
+			if len(loss.Sources) != 1 {
+				t.Fatalf("sources = %d", len(loss.Sources))
+			}
+			got := loss.Sources[0].Synchronous
+			switch {
+			case row.want == nil && got != nil:
+				t.Fatalf("synchronous = %v, want nothing said", *got)
+			case row.want != nil && got == nil:
+				t.Fatalf("synchronous = nothing said, want %v; reason %q", *row.want, loss.Sources[0].SyncReason)
+			case row.want != nil && *got != *row.want:
+				t.Fatalf("synchronous = %v, want %v", *got, *row.want)
+			}
+			if row.says != "" && !strings.Contains(loss.Sources[0].SyncReason, row.says) {
+				t.Errorf("the reason does not say %q: %q", row.says, loss.Sources[0].SyncReason)
+			}
+			if got != nil && *got {
+				if NoLossUnproven(loss) != "" {
+					t.Errorf("a synchronous standby with nothing outstanding does not prove no loss: %s", NoLossUnproven(loss))
+				}
+				return
+			}
+			if NoLossUnproven(loss) == "" {
+				t.Error("no loss is called proven on a standby its primary did not wait for")
+			}
+		})
+	}
+}
+
+// With nobody reporting a primary of this cluster -- the state every real
+// failover is in -- nothing says whether a commit waited, and the standby's own
+// position is still read. The figure is not withheld; what it does not cover is
+// said beside it.
+func TestWithNoPrimaryReportingThePositionIsStillReadAndTheGapIsSaid(t *testing.T) {
+	input := withReplayAge(lossInput(), 0, 0)
+	delete(input.Reports, oldPrimary)
+	loss := ReadExpectedLoss(input)
+	if !loss.Known || loss.WorstBehindSeconds == nil || *loss.WorstBehindSeconds != 0 {
+		t.Fatalf("the standby's own position was withheld: known=%v behind=%v", loss.Known, loss.WorstBehindSeconds)
+	}
+	if loss.Sources[0].Synchronous != nil {
+		t.Fatal("something claimed to know whether a commit waited, with no primary reporting")
+	}
+	if NoLossUnproven(loss) == "" {
+		t.Error("no loss is called proven with nobody reporting the primary")
+	}
+	joined := strings.Join(loss.Unknowns, " ")
+	if !strings.Contains(joined, "nought outstanding is nothing this reading can see") {
+		t.Errorf("the reading does not say what its nought does not cover: %q", joined)
+	}
+}
+
+// A standby replaying what was already on its disk, before its receiver has
+// started, has no comparable pair of positions. It was placed, and the figure
+// reached a person deciding whether to promote as a negative byte count.
+func TestAStandbyReplayingAheadOfWhatItReceivedPlacesNothing(t *testing.T) {
+	loss := ReadExpectedLoss(withReplayAge(lossInput(), 1_000, -9_465_296))
+	if len(loss.Sources) != 1 {
+		t.Fatalf("sources = %d", len(loss.Sources))
+	}
+	source := loss.Sources[0]
+	if source.Known || source.BehindSeconds != nil || source.PendingBytes != nil {
+		t.Fatalf("a standby whose receiver has not started was placed: %+v", source)
+	}
+	if !strings.Contains(source.Reason, "before its receiver has started") {
+		t.Errorf("the reason does not say what the reading means: %q", source.Reason)
+	}
+	if !strings.Contains(source.Reason, "ago") && !strings.Contains(source.Reason, "future") {
+		t.Errorf("the reason does not say how old the reading is: %q", source.Reason)
+	}
+	if loss.Known {
+		t.Error("the group's answer is a figure when its only source placed nothing")
+	}
+}
+
+func TestAReadingFromTheFutureSaysOneClockIsWrong(t *testing.T) {
+	now := planTime()
+	if words := AgoWords(now.Add(90*time.Second), now); !strings.Contains(words, "future") {
+		t.Errorf("a reading ahead of this server's clock reads %q", words)
+	}
+	if words := AgoWords(now.Add(-90*time.Second), now); !strings.Contains(words, "ago") {
+		t.Errorf("a reading from a minute and a half ago reads %q", words)
+	}
+	if words := AgoWords(time.Time{}, now); !strings.Contains(words, "did not record") {
+		t.Errorf("a reading with no time on it reads %q", words)
+	}
+}
+
+func boolAt(value bool) *bool { return &value }
+
+// Two hosts claiming the same cluster's primary is the thing this whole product
+// exists to prevent, and whichever of them a map happened to yield first must
+// never become a figure. The answer is that nothing can say which one this
+// standby was following.
+func TestTwoHostsClaimingThePrimaryPlaceNoSyncAnswerAtAll(t *testing.T) {
+	input := withPrimaryStandbys(withReplayAge(lossInput(), 0, 0), "sync")
+	// A third host, reporting itself as a primary of the same cluster, with
+	// its own standby synchronous: read alone, either host would answer yes.
+	report := input.Reports[oldPrimary]
+	second := ProtectionReport{ObservedAt: report.ObservedAt, Databases: []ProtectionDatabase{{
+		ProtectionObservation: report.Databases[0].ProtectionObservation,
+		Engine:                ProtectionEnginePostgreSQL,
+		Cluster: &ProtectionCluster{
+			Role: ProtectionRolePrimary, SystemIdentifier: "7312345678901234567",
+			Primary: &ProtectionPrimary{CurrentLSN: "0/9000000", Standbys: []ProtectionReplica{
+				{ApplicationName: "standby-x", State: "streaming", SyncState: "sync"},
+			}},
+		},
+	}}}
+	input.Reports["node-impostor"] = second
+
+	for i := 0; i < 8; i++ {
+		loss := ReadExpectedLoss(input)
+		if loss.Sources[0].Synchronous != nil {
+			t.Fatalf("run %d answered %v with two hosts claiming the primary", i, *loss.Sources[0].Synchronous)
+		}
+		if !strings.Contains(loss.Sources[0].SyncReason, "each report themselves as this cluster's primary") {
+			t.Fatalf("run %d does not say why: %q", i, loss.Sources[0].SyncReason)
+		}
+		if !strings.Contains(loss.Sources[0].SyncReason, "node-impostor") {
+			t.Fatalf("run %d does not name both claimants: %q", i, loss.Sources[0].SyncReason)
+		}
+	}
+	if NoLossUnproven(ReadExpectedLoss(input)) == "" {
+		t.Error("no loss is called proven while two hosts claim the primary")
 	}
 }
