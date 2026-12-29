@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "source": "tape-nightly",
+  "id": "JOB-20261227-0001",
+  "type": "full",
+  "startedAt": "2026-12-27T22:00:11Z",
+  "finishedAt": "2026-12-27T22:41:03Z",
+  "result": "ok",
+  "error": "",
+  "sizeBytes": 824633720832,
+  "covers": {
+    "paths": ["/export/share"],
+    "database": "corebank"
+  },
+  "location": {
+    "site": "dr-site-b",
+    "medium": "tape"
+  },
+  "deletable": false,
+  "verification": {
+    "result": "passed",
+    "at": "2026-12-27T23:05:00Z"
+  }
+}

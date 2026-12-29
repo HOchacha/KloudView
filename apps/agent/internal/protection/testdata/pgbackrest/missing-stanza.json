@@ -1,0 +1,19 @@
+[
+  {
+    "backup": [],
+    "db": [],
+    "name": "corebank",
+    "repo": [
+      {
+        "cipher": "none",
+        "key": 1,
+        "status": {"code": 1, "message": "missing stanza path"}
+      }
+    ],
+    "status": {
+      "code": 1,
+      "lock": {"backup": {"held": false}},
+      "message": "missing stanza path"
+    }
+  }
+]
