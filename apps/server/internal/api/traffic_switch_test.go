@@ -35,8 +35,13 @@ type fakeWebhook struct {
 	// redirect, when set, is answered instead, which this server must not
 	// follow.
 	redirect string
-	// delay is how long it waits before answering.
+	// delay is how long it waits before answering. Past the switch's timeout it
+	// is a far end that hangs; inside it, one that answers late.
 	delay time.Duration
+	// silent takes the request and closes the connection without answering,
+	// which is a far end that received it, may have acted on it, and died. It
+	// is counted in requests like any other: what arrived, arrived.
+	silent bool
 }
 
 func (f *fakeWebhook) handler() http.Handler {
@@ -46,10 +51,17 @@ func (f *fakeWebhook) handler() http.Handler {
 		f.mu.Lock()
 		f.requests++
 		f.method, f.headers, f.body = r.Method, r.Header.Clone(), string(body[:read])
-		delay, status, reply, redirect := f.delay, f.status, f.reply, f.redirect
+		delay, status, reply, redirect, silent := f.delay, f.status, f.reply, f.redirect, f.silent
 		f.mu.Unlock()
 		if delay > 0 {
 			time.Sleep(delay)
+		}
+		if silent {
+			// Hijacked and closed: no status line ever reaches the client.
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+			return
 		}
 		if redirect != "" {
 			http.Redirect(w, r, redirect, http.StatusFound)

@@ -68,7 +68,10 @@ type fakeDNS struct {
 	// delay is how long it waits before answering.
 	delay time.Duration
 	// silent makes it take the message and never answer, which over TCP is a
-	// connection closed mid-exchange and over UDP is a silence.
+	// connection closed mid-exchange and over UDP is a silence. The message is
+	// read and applied first, because that is the case that matters: a server
+	// that carried the update out and then lost the answer is
+	// indistinguishable, from here, from one that never saw it.
 	silent bool
 	// answerAbout makes every answer be about this name instead of the one
 	// that was asked for.
@@ -170,12 +173,6 @@ func (f *fakeDNS) serve(w dns.ResponseWriter, request *dns.Msg) {
 	if delay > 0 {
 		time.Sleep(delay)
 	}
-	if silent {
-		// Taken and never answered. Over TCP the connection closes under the
-		// client; over UDP nothing comes back at all.
-		_ = w.Close()
-		return
-	}
 	reply := new(dns.Msg)
 	reply.SetReply(request)
 	if request.Opcode == dns.OpcodeUpdate {
@@ -221,6 +218,12 @@ func (f *fakeDNS) serve(w dns.ResponseWriter, request *dns.Msg) {
 			reply.Rcode = dns.RcodeNameError
 		}
 		f.mu.Unlock()
+	}
+	if silent {
+		// Taken, acted on, and never answered. Over TCP the connection closes
+		// under the client; over UDP nothing comes back at all.
+		_ = w.Close()
+		return
 	}
 	if request.IsTsig() != nil {
 		reply.SetTsig(fakeTSIGName, dns.HmacSHA256, 300, time.Now().Unix())

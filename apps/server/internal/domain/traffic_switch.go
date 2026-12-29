@@ -156,6 +156,11 @@ type TrafficSwitchAttempt struct {
 	ID        string    `json:"id"`
 	GroupID   string    `json:"groupId"`
 	StartedAt time.Time `json:"startedAt"`
+	// SentAt is when this switch's update left this server. It is absent where
+	// nothing was sent, and a look that sends nothing carries the time of the
+	// update it is looking at, because that -- and not when the look was taken
+	// -- is what decides how much of the old TTL is still running.
+	SentAt *time.Time `json:"sentAt,omitempty"`
 	// FinishedAt is absent while the attempt is open. An attempt still open
 	// after a restart is one whose answer was lost.
 	FinishedAt *time.Time           `json:"finishedAt,omitempty"`
@@ -183,6 +188,13 @@ type TrafficWebhookResult struct {
 	URL        string `json:"url"`
 	StatusCode int    `json:"statusCode,omitempty"`
 	Accepted   bool   `json:"accepted"`
+	// AnswerLost is a request that left this server and was never answered: it
+	// ran past its timeout, or the connection died under it. The far end holds
+	// it and may have carried it out, and nothing visible from here tells that
+	// apart from a request that never arrived. So it is the webhook's unknown.
+	// Recording it as "nothing happened" is what makes somebody send the switch
+	// again, and a bank's traffic move twice.
+	AnswerLost bool `json:"answerLost"`
 	// Problem is why it was not accepted, in words, with nothing read from the
 	// credential directory in it.
 	Problem string `json:"problem,omitempty"`
@@ -207,10 +219,15 @@ type TrafficDNSResult struct {
 	// Accepted and Rcode are what the DNS server answered. They are context,
 	// never the verdict: a server that accepts and changes nothing answers
 	// exactly as one that accepts and changes everything.
-	Accepted bool                  `json:"accepted"`
-	Rcode    string                `json:"rcode,omitempty"`
-	Problem  string                `json:"problem,omitempty"`
-	Records  []TrafficRecordResult `json:"records"`
+	Accepted bool   `json:"accepted"`
+	Rcode    string `json:"rcode,omitempty"`
+	// AnswerLost is an update that left this server and was never answered. The
+	// server may have applied it, so it is the DNS half's unknown and the
+	// reason the attempt stays open: the only way to find out is to resolve the
+	// names, and never to send the update a second time.
+	AnswerLost bool                  `json:"answerLost"`
+	Problem    string                `json:"problem,omitempty"`
+	Records    []TrafficRecordResult `json:"records"`
 }
 
 // Outcome is the weakest of the records: a switch of four names where three
