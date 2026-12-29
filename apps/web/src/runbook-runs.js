@@ -743,6 +743,9 @@ export const RUNBOOK_STEP_PARAMETERS = {
   "postgres.promote": ["cluster", "systemIdentifier", "minReceiveLsn"],
   "vip.add": ["vip"],
   "vip.remove": ["vip"],
+  "drill.start": ["drill", "systemIdentifier", "group"],
+  "drill.status": ["drill", "group"],
+  "drill.release": ["drill", "group"],
 };
 
 // The actions the host carries out through its privileged helper. Every one of
@@ -758,6 +761,13 @@ export const HOST_CHANGING_OPERATIONS = new Set([
   "postgres.promote",
   "vip.add",
   "vip.remove",
+  // A drill writes a copy of real customer data onto the host, which is more
+  // than any of the others does. It is also the only action the server holds
+  // to carrying an approval step before it: risk is what an approver reads,
+  // and only an approval step stops and waits for one.
+  "drill.start",
+  "drill.status",
+  "drill.release",
 ]);
 
 // Whether a procedure's steps, or any undo they declare, reach the host. A
@@ -783,6 +793,11 @@ export const RUNBOOK_OPERATION_TEXT = {
     "Promotes the standby this entry names. A cluster that has accepted writes cannot be put back, so this has no undo.",
   "vip.add": "Brings up the address this entry names, on the interface the host's own file gives it.",
   "vip.remove": "Takes down the address this entry names.",
+  "drill.start":
+    "Restores the backup this entry names into its own directory on the host, starts the database from it, checks the data came back, measures how long it took and removes it. It writes a copy of real customer data onto the host, so a person has to approve it first. It is not a recovery switchover drill.",
+  "drill.status": "Reads what the drill came to, from the host's own record. It changes nothing.",
+  "drill.release":
+    "Ends the drill and removes what it restored, whatever state it is in. This is what undoes starting one.",
 };
 
 // The instants a recovery is measured by, in the order they happen.

@@ -1891,8 +1891,22 @@ export const ko = {
   "Takes down the address this entry names.": "이 항목이 가리키는 주소를 내립니다.",
   "This console does not write this action. The step is kept exactly as it was stored.":
     "이 콘솔은 이 작업을 작성하지 않습니다. 이 단계는 저장된 그대로 유지됩니다.",
+  "Restores the backup this entry names into its own directory on the host, starts the database from it, checks the data came back, measures how long it took and removes it. It writes a copy of real customer data onto the host, so a person has to approve it first. It is not a recovery switchover drill.":
+    "이 항목이 가리키는 백업본을 호스트의 전용 디렉터리로 되살리고, 그것으로 데이터베이스를 띄워 데이터가 돌아왔는지 확인하고, 걸린 시간을 재고, 다시 지웁니다. 실제 고객 데이터의 사본을 호스트에 쓰므로 사람의 승인이 먼저 있어야 합니다. 재해복구전환훈련이 아닙니다.",
+  "Reads what the drill came to, from the host's own record. It changes nothing.":
+    "복구 시험이 어떻게 끝났는지 호스트 자신의 기록에서 읽습니다. 아무것도 바꾸지 않습니다.",
+  "Ends the drill and removes what it restored, whatever state it is in. This is what undoes starting one.":
+    "상태와 상관없이 복구 시험을 끝내고 되살린 것을 지웁니다. 시험 시작을 되돌리는 동작입니다.",
   CLUSTER: "클러스터",
   "SYSTEM IDENTIFIER": "시스템 식별자",
+  "RESTORE DRILL":
+    "복구 시험",
+  "PROTECTION GROUP":
+    "보호 그룹",
+  "Names an entry in the host's /etc/kloudview/actions.json. Which backup is read, where it is restored to, under which account and within which limits all live there, and nothing a procedure carries can change them.":
+    "호스트의 /etc/kloudview/actions.json 안의 항목 이름입니다. 어느 백업을 읽을지, 어디에 되살릴지, 어떤 계정으로, 어떤 한도 안에서 할지는 모두 거기에 있고, 절차가 담고 오는 값으로는 바꿀 수 없습니다.",
+  "Which group this drill is evidence about. It never reaches the host. A host may only file a drill against a group it is part of.":
+    "이 시험이 어느 그룹에 대한 증거인지입니다. 호스트에는 전달되지 않습니다. 호스트는 자신이 속한 그룹에 대해서만 시험 결과를 올릴 수 있습니다.",
   "LEAST WAL RECEIVED": "최소 수신 WAL 위치",
   "ADDRESS ENTRY": "주소 항목",
   "Names an entry in the host's /etc/kloudview/actions.json, not a connection string.":
@@ -2286,12 +2300,12 @@ export const ko = {
   "Part of the reason for this verdict is outside your scope":
     "이 판정 근거의 일부가 권한 범위 밖에 있습니다",
   "Findings outside your scope": "권한 밖 지적 사항",
-  "Nothing records recovery drills yet, so no group can be ready and no recovery time is confirmed":
-    "아직 복구 훈련을 기록하는 기능이 없어, 어떤 그룹도 준비됨이 될 수 없고 복구 시간도 확인되지 않습니다",
-  "A recovery nobody has rehearsed is not a recovery anybody has.":
-    "아무도 연습해 보지 않은 복구는 가지고 있는 복구가 아닙니다.",
-  "These five readiness labels, their order and the drill rule are KloudView's own rules, not an official standard.":
-    "이 다섯 가지 준비 상태 표시와 그 순서, 그리고 복구 훈련 규칙은 KloudView 자체 기준이며 공식 표준이 아닙니다.",
+  "A restore drill reads one backup back on a host and measures it":
+    "복구 시험은 호스트에서 백업본 하나를 실제로 되살려 보고 시간을 재는 것입니다",
+  "It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.":
+    "재해복구전환훈련이 아닙니다. 전환도, 주소 이동도, 인력 훈련도 하지 않으므로 전자금융감독규정 제23조제10항·제24조제1항이나 행정안전부고시 제20조를 충족하지 않습니다.",
+  "These five readiness labels and their order are KloudView's own, not an official standard.":
+    "이 다섯 가지 복구 판정 이름과 그 순서는 KloudView가 정한 것이며 공식 표준이 아닙니다.",
   // The five verdicts, worst first.
   "Not recoverable": "복구 불가",
   "Cannot tell": "확인 불가",
@@ -2324,6 +2338,50 @@ export const ko = {
   Replica: "복제본",
   Archive: "WAL 보관",
   Declaration: "보호 선언 파일",
+  "Restore drill": "복구 시험",
+  // A group's restore drills: the stages one measured, what it checked and
+  // what it left behind.
+  "Restore drills":
+    "복구 시험 기록",
+  "Reading this group's restore drills":
+    "이 그룹의 복구 시험 기록을 읽는 중입니다",
+  "This group's restore drills could not be read":
+    "이 그룹의 복구 시험 기록을 읽지 못했습니다",
+  "No restore drill has been recorded for this group":
+    "이 그룹에 기록된 복구 시험이 없습니다",
+  "Preparing the directory":
+    "디렉터리 준비",
+  "Restoring":
+    "되살리기",
+  "Finishing recovery":
+    "복구 마무리",
+  "Starting":
+    "기동",
+  "Checking":
+    "점검",
+  "Removing it again":
+    "다시 지우기",
+  "In all":
+    "합계",
+  "Removed": "지워짐",
+  "Still on the host":
+    "호스트에 그대로 남음",
+  "Restored up to":
+    "되살아난 시점",
+  "The restored database put no time against the point it reached":
+    "되살아난 데이터베이스가 도달 지점에 대한 시각을 내놓지 못했습니다",
+  "At the recovery site":
+    "재해복구 사이트에서",
+  "Not at the recovery site":
+    "재해복구 사이트가 아님",
+  "What it left behind":
+    "남긴 것",
+  "Measured":
+    "측정값",
+  "Drill":
+    "시험",
+  "Checks":
+    "점검 항목",
   "Nothing was read": "읽은 것 없음",
   "Read from": "읽은 위치",
   Received: "수신 시각",
@@ -2496,8 +2554,42 @@ export const ko = {
     "이 서비스의 사본을 다른 사이트에 둔다는 기록이 없습니다",
   "Every copy that says where it is kept names this service's own site":
     "보관 위치가 적힌 사본은 모두 이 서비스 자신의 사이트를 가리킵니다",
-  "Nothing records a recovery drill for this group, so whether a recovery works, and how long it takes, is not known":
-    "이 그룹의 복구 훈련 기록이 없어, 복구가 되는지도 얼마나 걸리는지도 알 수 없습니다",
+  "Nothing has read a copy of this group back, so whether a restore works, and how long it takes, is not known":
+    "이 그룹의 사본을 실제로 되살려 본 기록이 없어, 복구가 되는지도 얼마나 걸리는지도 알 수 없습니다",
+  "A copy of this group was read back and did not come back: the restore drill failed":
+    "이 그룹의 사본을 되살려 봤지만 살아나지 않았습니다. 복구 시험이 실패했습니다",
+  "This group's restore drill records did not read back, so what the last drill came to is not known here":
+    "이 그룹의 복구 시험 기록을 읽지 못해, 마지막 시험 결과를 여기서 알 수 없습니다",
+  "A restore drill left the data it restored on the host, and that data is a copy of real customer data":
+    "복구 시험이 되살린 데이터를 호스트에 남겼습니다. 그 데이터는 실제 고객 데이터의 사본입니다",
+  "The last restore drill that worked is older than a month, so what it proved is about a setup that may have moved on":
+    "마지막으로 성공한 복구 시험이 한 달이 넘었습니다. 그 사이 구성이 바뀌었을 수 있습니다",
+  "The last restore drill that worked no longer describes what this group holds now":
+    "마지막으로 성공한 복구 시험은 지금 이 그룹의 구성과 맞지 않습니다",
+  "Every restore drill that worked ran beside the primary, so nothing says the recovery site can read these copies":
+    "성공한 복구 시험이 모두 주 사이트 옆에서만 돌았습니다. 재해복구 사이트에서 이 사본을 읽을 수 있는지는 확인된 바 없습니다",
+  "Restoring this group took longer than its own recovery time target, and that is the restore alone":
+    "이 그룹을 되살리는 데 목표 복구 시간보다 오래 걸렸습니다. 그것도 되살리기만 한 시간입니다",
+  "The restore reached a write-ahead log position the restored database could put no time against":
+    "복구가 도달한 WAL 위치에 대해 되살아난 데이터베이스가 시각을 내놓지 못했습니다",
+  "Run a restore drill of this group and record it. A copy nobody has read back is not a copy anybody has.":
+    "이 그룹의 복구 시험을 한 번 돌리고 기록하세요. 되살려 본 적 없는 사본은 가진 사본이 아닙니다.",
+  "Read the drill's own reason and fix what it found before anything else. Every other check here reads what a backup tool said about its own files; this one read a copy back.":
+    "다른 무엇보다 먼저 시험이 남긴 사유를 읽고 그 원인을 고치세요. 여기 다른 점검은 백업 도구가 자기 파일에 대해 한 말을 읽은 것이고, 이 점검만 사본을 실제로 되살려 봤습니다.",
+  "Check this server's own logs for what failed to read. A record that cannot be read is neither a drill that failed nor one that passed.":
+    "이 서버의 로그에서 무엇을 읽지 못했는지 확인하세요. 읽히지 않는 기록은 실패한 시험도, 통과한 시험도 아닙니다.",
+  "Remove what the drill restored from that host, and check the drill directory by hand.":
+    "그 호스트에서 시험이 되살린 데이터를 지우고, 시험 디렉터리를 직접 확인하세요.",
+  "Run a restore drill of this group again.":
+    "이 그룹의 복구 시험을 다시 돌리세요.",
+  "Run a restore drill against the setup as it is now. A drill is evidence about the version, the tool and the amount of data it ran against.":
+    "지금 구성 그대로 복구 시험을 다시 돌리세요. 복구 시험은 그때의 버전·도구·데이터 양에 대한 증거입니다.",
+  "Run a restore drill on a host at the recovery site.":
+    "재해복구 사이트의 호스트에서 복구 시험을 돌리세요.",
+  "Either shorten the restore, or raise the target to one this restore can meet. Deciding, approving, switching over and checking the service all still come after it.":
+    "되살리는 시간을 줄이거나, 이 복구가 지킬 수 있는 목표로 바꾸세요. 판단·승인·전환·서비스 확인은 그 뒤에 따로 옵니다.",
+  "Nothing is wrong on the host. Read this beside the freshness check: the drill proves the copy restores, and the recovery point comes from the backup's own records.":
+    "호스트에 잘못된 것은 없습니다. 최신성 점검과 함께 읽으세요. 시험은 사본이 되살아난다는 것을 증명하고, 복구 시점은 백업 자신의 기록에서 옵니다.",
   // What to do about each.
   "Update the agent on this node to one that reads what protects it.":
     "이 노드의 에이전트를 보호 수단을 읽는 버전으로 올리세요.",

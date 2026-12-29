@@ -1,8 +1,10 @@
 // The dialog a procedure is written in, and the one record it posts.
 //
-// Five of the nine actions a procedure may name are carried out on the host by
-// a root-owned helper: a start, a fence, an unfence, a promote and an address
-// move. Every one of them changes a bank's node, the server refuses a stored
+// Eight of the twelve actions a procedure may name are carried out on the host
+// by a root-owned helper: a start, a fence, an unfence, a promote, an address
+// move and the three a restore drill is made of. Every one of them changes a
+// bank's node -- a drill writes a copy of its customer data onto one -- the
+// server refuses a stored
 // step carrying a parameter key its action does not take, and it refuses the
 // whole procedure at any risk below high. So what this dialog offers, what it
 // shows for each action, and what it sends are each the subject of a test: a
@@ -22,10 +24,10 @@ import {
   serviceProcedureCopy,
 } from "../src/runbook-runs.js";
 
-// The nine the editor offers, as the server's RunbookActionParameters names
-// them. logs.capture is the tenth the engine runs and is deliberately not one
-// this console writes.
-const NINE = [
+// The twelve the editor offers, as the server's RunbookActionParameters names
+// them. logs.capture is the thirteenth the engine runs and is deliberately not
+// one this console writes.
+const EVERY_ACTION = [
   "inventory.refresh",
   "service.status",
   "service.restart",
@@ -35,6 +37,9 @@ const NINE = [
   "postgres.promote",
   "vip.add",
   "vip.remove",
+  "drill.start",
+  "drill.status",
+  "drill.release",
 ];
 
 // The labels this editor gives the parameters, so a test reads the screen the
@@ -45,6 +50,8 @@ const PARAMETER_LABEL = {
   systemIdentifier: "SYSTEM IDENTIFIER",
   minReceiveLsn: "LEAST WAL RECEIVED",
   vip: "ADDRESS ENTRY",
+  drill: "RESTORE DRILL",
+  group: "PROTECTION GROUP",
 };
 
 const editor = () => loadApp(["runbookStepFields", "runbookStepParameters", "runbookPayload", "runbookFields"]);
@@ -87,12 +94,12 @@ function stubDialog(rowsHTML, { name = "Bring it back", risk = "high", descripti
 test("the step editor offers every action a procedure may name", async () => {
   const { runbookStepFields } = await editor();
   const html = runbookStepFields();
-  for (const operation of NINE) {
+  for (const operation of EVERY_ACTION) {
     assert.match(html, new RegExp(`<option value="${operation.replace(".", "\\.")}" `), operation);
   }
   // The engine's own list, so an action added to the server and not here is
   // caught rather than quietly unofferable.
-  assert.deepEqual(Object.keys(RUNBOOK_STEP_PARAMETERS).sort(), [...NINE].sort());
+  assert.deepEqual(Object.keys(RUNBOOK_STEP_PARAMETERS).sort(), [...EVERY_ACTION].sort());
 });
 
 test("a step shows the inputs its action takes and no others", async () => {
@@ -112,7 +119,7 @@ test("a step shows the inputs its action takes and no others", async () => {
 
 test("each action says what it does before it is chosen", async () => {
   const { runbookStepParameters } = await editor();
-  for (const operation of NINE) {
+  for (const operation of EVERY_ACTION) {
     assert.match(
       runbookStepParameters(operation),
       new RegExp(RUNBOOK_OPERATION_TEXT[operation].replace(/[().]/g, "\\$&")),
@@ -220,7 +227,18 @@ test("the risk field carries the note that explains why it is held at high", asy
 test("every action that reaches the host counts as changing it", () => {
   assert.deepEqual(
     [...HOST_CHANGING_OPERATIONS].sort(),
-    ["postgres.promote", "service.fence", "service.restart", "service.start", "service.unfence", "vip.add", "vip.remove"],
+    [
+      "drill.release",
+      "drill.start",
+      "drill.status",
+      "postgres.promote",
+      "service.fence",
+      "service.restart",
+      "service.start",
+      "service.unfence",
+      "vip.add",
+      "vip.remove",
+    ],
   );
   assert.equal(changesTheHost([{ operation: "service.status" }]), false);
   assert.equal(changesTheHost([{ operation: "service.fence" }]), true);
@@ -284,7 +302,7 @@ test("every word the step editor adds has Korean", async () => {
   const { runbookStepFields, runbookFields } = await editor();
   const html = [
     runbookFields(),
-    ...NINE.map((operation) => runbookStepFields({ operation })),
+    ...EVERY_ACTION.map((operation) => runbookStepFields({ operation })),
     runbookStepFields({ operation: "logs.capture", parameters: { source: "journal" } }),
   ].join("\n");
   const words = new Set(EDITOR_WORDS(html));
@@ -298,7 +316,7 @@ test("the words a privileged step is read by render in Korean as they are writte
   setLang("ko");
   try {
     const rendered = EDITOR_WORDS(
-      NINE.map((operation) => runbookStepFields({ operation })).join("\n"),
+      EVERY_ACTION.map((operation) => runbookStepFields({ operation })).join("\n"),
     );
     for (const word of [
       "CLUSTER",
