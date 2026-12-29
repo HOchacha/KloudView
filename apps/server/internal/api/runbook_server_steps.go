@@ -199,12 +199,22 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 	}
 	step.Attempts++
 	// Cutting the power and proving it off takes as long as the controller
-	// takes, and the engine's clock stopped before the request went out. A
-	// fence measured in the field took about ten seconds and recorded
-	// startedAt equal to finishedAt, so the one step in a recovery that waits
-	// on a device outside this product read as instant -- in the record whose
-	// whole purpose is to say where the recovery time went. Everything below
-	// that settles this step finishes at stepSettledAt.
+	// takes, and the engine's clock stopped before the request went out.
+	//
+	// Measured in the field, before this: every leg whose fence proved
+	// recorded startedAt equal to finishedAt to the nanosecond, while the real
+	// ten seconds showed only as the gap to the following branch. The one step
+	// in a recovery that waits on a device outside this product read as
+	// instant, in the record whose whole purpose is to say where the recovery
+	// time went. A fence that failed to prove already recorded its real
+	// elapsed time -- measured at 20.4s in a leg whose controller never
+	// answered -- because those legs settle on a later engine pass than the one
+	// that dispatched them. So this was the success path alone, which is the
+	// path a recovery takes.
+	//
+	// Both exits below settle at stepSettledAt: the later of the engine's
+	// clock and the clock now, so the one that already read correctly is
+	// unaffected.
 	attempt := s.powerAttempt(ctx, node, controller, domain.PowerActionOff, run.ID, run.RequestedBy, run.Reason)
 	s.store.PutFenceAttempt(attempt)
 	// Audited as the person who asked for the recovery, because they are who

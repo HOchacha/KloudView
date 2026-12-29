@@ -2371,10 +2371,22 @@ that is not answering. It is `fenced` only when all four of these hold:
 A request the controller accepted is not on the list. It is recorded in `proven` as what it
 is, and proves nothing about the power.
 
-**A lost answer is settled by asking again.** A controller that already reports the power off
-is sent nothing: the fence is proven from the readings. So a fence that came out `unknown`
-only because the server had been heard a few seconds before is repeated safely once 30 seconds
-have passed. If the controller reports the server **on** again, a second fence does cut it again.
+**The cut is always sent, including when the controller says the power is already off.** It
+used to be skipped in that case, on the reasoning that a power-off whose answer was lost is
+settled by reading the state rather than by sending it again -- which is true for a lost
+answer, where something was done and only the answer is missing, and false here, where nothing
+was done and the only reason for not doing it was the claim being tested. In that branch the
+observation also recorded the request as accepted when none was made, and reused the reading
+taken *before* the non-request as the first of the two taken after it. A controller reporting
+`Off` about a machine that was running therefore produced a `fenced` verdict with no request
+sent at all: measured live, with the standby promoted on it. A `ForceOff` to a machine that is
+genuinely off changes nothing, so sending it costs nothing, and on a machine the controller is
+wrong about it does the one thing a fence is for. A controller that refuses the cut leaves
+`offAccepted` false and no proof follows, which is what a refused request has always meant.
+`alreadyOff` is still recorded -- it is the difference between a host that had already gone and
+one this run took down -- and it is not evidence. So a fence that came out `unknown` only
+because the server had been heard a few seconds before is repeated safely once 30 seconds have
+passed, and a server the controller reports **on** is cut, as it always was.
 
 **A controller that shares its server's power supply cannot prove a fence.** It goes quiet when
 the server does, and a controller that stopped answering reads exactly like a server that is off.

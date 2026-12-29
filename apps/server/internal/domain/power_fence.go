@@ -335,10 +335,15 @@ type FenceObservation struct {
 	// OffError what it said when it did not.
 	OffAccepted bool
 	OffError    string
-	// AlreadyOff is a controller that already reported the power off, so
-	// nothing was sent. It is the same rule as a request whose answer was lost:
-	// the state is the answer, and sending the request again would be this
-	// server deciding it knows better than what it has just read.
+	// AlreadyOff is a controller that reported the power off before the cut was
+	// sent. It is recorded and it proves nothing.
+	//
+	// It used to mean "so nothing was sent", and to count as a proof. The claim
+	// being tested was the reason for not testing it: a controller reporting
+	// off about a machine that was running produced a proven fence with no
+	// request sent, measured in a lab. The cut now goes out whatever this says,
+	// so this is the difference between a host that had already gone and one
+	// this run took down -- which is worth recording and is not evidence.
 	AlreadyOff bool
 	// Reads are the power states read after the request, in the order they
 	// were taken. A fence takes two: one at once and one after FenceSettleWait.
@@ -371,15 +376,22 @@ type FenceVerdictResult struct {
 // in, because each later one is meaningless without the one before:
 //
 //  1. the controller is this server's,
-//  2. it answered Off once the request had gone out,
-//  3. it answered Off again after the settle wait,
+//  2. it took the request to cut the power, which is always sent: a controller
+//     saying the power is already off is not a reason to skip the one action
+//     that would settle whether it is telling the truth,
+//  3. it answered Off twice after that request, the second time after the
+//     settle wait,
 //  4. the server itself has said nothing since the request went out, for at
 //     least as long as this product calls a node offline.
 //
 // Anything else is unknown. The cases that look most like success are the ones
-// worth naming: a request the controller accepted and never carried out, and a
-// controller that shares its server's power supply and went quiet with it. Both
-// read exactly like a fence from the outside and neither is one.
+// worth naming: a request the controller accepted and never carried out, a
+// controller that shares its server's power supply and went quiet with it, and
+// a controller that reports the power off about a machine that is running. All
+// three read exactly like a fence from the outside and none of them is one.
+//
+// The third is why the cut is always sent. It used to be the reason for not
+// sending it.
 func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 	verdict := FenceVerdictResult{Proven: []string{}, Unproven: []string{}}
 	if !observation.Identity.Proven {
@@ -392,9 +404,6 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 	verdict.Outcome = FenceUnknown
 
 	switch {
-	case observation.AlreadyOff:
-		verdict.Proven = append(verdict.Proven,
-			"the controller already reported the power off, so nothing was sent. A request whose answer was lost is settled by reading the state, never by sending it again")
 	case observation.OffAccepted:
 		verdict.Proven = append(verdict.Proven, "the controller took the request to switch the server off hard")
 	default:
