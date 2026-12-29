@@ -784,7 +784,7 @@ all equally well tested.
 | Action | Proven against |
 |---|---|
 | The declaration, every rule and every refusal | Real files and real directories, refused and accepted, in the test suite. |
-| `service.restart`, `service.start`, `service.fence`, `service.unfence` | The proofs, the mask precedence case, the port reads and the fence record, against a host whose `systemctl` and `/proc/net` are substituted. The real `systemctl` is run by the same fixed argument list the tests assert. |
+| `service.restart`, `service.start`, `service.fence`, `service.unfence` | The proofs, the mask precedence case, the port reads and the fence record, against a substituted `systemctl` and a substituted `/proc/net`. The tests assert which verb was run on which unit and in which order, including that a unit a person had already masked is never masked or unmasked by this. No real `systemctl` has been driven by the test suite. |
 | The installer's actuator half | Run against a scratch root, including a rerun that keeps an operator's declaration and a removal that reports what it let go of. |
 | `postgres.promote` | **A substituted database session only.** The refusals, the waiting and the facts are each a test; no promote in this build has been run against a real PostgreSQL cluster. The first site to promote is the first to run one. |
 | `vip.add`, `vip.remove` | The ordering, the probe refusal, the read-back and the persistent-configuration report, against a substituted `ip` and a substituted ARP prober. No real packet socket, and no real segment. |
