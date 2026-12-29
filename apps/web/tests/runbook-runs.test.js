@@ -275,7 +275,9 @@ test("the dry-run plan lists each step, its targets, what would be checked, and 
         refusal: "node-01 is in a maintenance window",
       },
     ],
-    refusals: ["node-03 is outside your scope<b>"],
+    // The shape the server sends: every refusal is the limit it hit and the
+    // sentence that explains it, the same record the recovery dialog is given.
+    refusals: [{ limit: "target", reason: "node-03 is outside your scope<b>" }],
   };
   const html = runbookRunPlanView(plan);
   assert.match(html, /Check the unit&lt;b&gt;/);
@@ -547,7 +549,7 @@ const EVERY_VIEW = () => {
     runbookRunPage(null, "run-1"),
     runbookRunPlanView({
       steps: [{ index: 0, name: "Check", kind: "action", operation: "service.status", targetIds: ["node-01"], checks: "it is active", onFailure: "stop", timeoutSeconds: 60, refusal: "no", waitsForNewReading: true }],
-      refusals: ["node-03 is outside your scope"],
+      refusals: [{ limit: "target", reason: "node-03 is outside your scope" }],
     }),
     stopRunConfirm(runOf()),
     approveRunConfirm(approving),
