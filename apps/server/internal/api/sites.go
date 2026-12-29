@@ -68,7 +68,13 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "site scope is not assigned")
 		return
 	}
-	if !s.sitesNodesAllowed(w, r, "create", body.NodeIDs) {
+	// One scope resolution for the whole request: each call scans every
+	// membership and relation, which on a fleet of tens of thousands of
+	// resources is the most expensive thing a site write does.
+	scopes := s.store.ResourceScopes()
+	// A site being created holds nothing yet, so every node it names is one
+	// joining it, and putting a node in a site is a statement about that node.
+	if !s.siteNodeChangesAllowed(w, s.resourceAuthorizerWith(r, "sites", "create", scopes), nil, body.NodeIDs) {
 		return
 	}
 	body.ID = fmt.Sprintf("site-%d", time.Now().UnixNano())
@@ -78,7 +84,7 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 	if !s.assignSiteNodes(w, body.ID, body.NodeIDs) {
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.site(s.store.PutSite(body.Site), s.resourceAuthorizer(r, "sites", "read")))
+	writeJSON(w, http.StatusCreated, s.site(s.store.PutSite(body.Site), s.resourceAuthorizerWith(r, "sites", "read", scopes)))
 }
 
 func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
@@ -103,16 +109,17 @@ func (s *Server) updateSite(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "site scope is not assigned")
 		return
 	}
-	// The nodes this editor cannot see are kept, because the list they were
-	// shown never named them: releasing one would change a record the operator
-	// never saw. Every node whose assignment does change is checked below.
-	visible := s.resourceAuthorizer(r, "sites", "read")
+	scopes := s.store.ResourceScopes()
+	visible := s.resourceAuthorizerWith(r, "sites", "read", scopes)
 	held := s.store.SiteNodes(current.ID)
 	if !s.siteNodesNamed(w, body.NodeIDs, visible) {
 		return
 	}
+	// The nodes this editor cannot see are kept, because the list they were
+	// shown never named them: releasing one would change a record the operator
+	// never saw. Every node whose assignment does change is checked next.
 	wanted := withHiddenNodes(body.NodeIDs, held, visible)
-	if !s.siteNodeChangesAllowed(w, r, "update", held, wanted) {
+	if !s.siteNodeChangesAllowed(w, s.resourceAuthorizerWith(r, "sites", "update", scopes), held, wanted) {
 		return
 	}
 	updated, conflict, err := s.store.UpdateSite(body.Site, wanted, held)
@@ -136,7 +143,7 @@ func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request) {
 	// A delete releases every node the site holds, which is the same change to
 	// each of them as taking one out by hand, and needs the same grant.
 	held := s.store.SiteNodes(site.ID)
-	if !s.siteNodeChangesAllowed(w, r, "delete", held, nil) {
+	if !s.siteNodeChangesAllowed(w, s.resourceAuthorizer(r, "sites", "delete"), held, nil) {
 		return
 	}
 	if err := s.store.DeleteSite(site.ID, held); err != nil {
@@ -183,10 +190,8 @@ func (s *Server) siteNodesNamed(w http.ResponseWriter, named []string, visible f
 // siteNodeChangesAllowed checks every node whose assignment a write changes:
 // one joining the site and one leaving it are both statements about that node,
 // and either needs the grant for it. The nodes that stay are not checked,
-// because nothing about them changes. The whole fleet's scopes are resolved
-// once, because asking per node scans every membership and relation.
-func (s *Server) siteNodeChangesAllowed(w http.ResponseWriter, r *http.Request, action string, held, wanted []string) bool {
-	allowed := s.resourceAuthorizer(r, "sites", action)
+// because nothing about them changes.
+func (s *Server) siteNodeChangesAllowed(w http.ResponseWriter, allowed func(string) bool, held, wanted []string) bool {
 	for _, nodeID := range changedAssignments(held, wanted) {
 		if !s.store.HasResource(nodeID) {
 			writeError(w, http.StatusBadRequest, "node_not_found", fmt.Sprintf("node %s not found", nodeID))
@@ -219,47 +224,44 @@ func changedAssignments(held, wanted []string) []string {
 	return changed
 }
 
-// writeSiteWriteError answers a refused site write. A node another site holds
-// and an assignment that moved under the caller are both the same kind of
-// answer: read the site again and decide against what it says now.
+// writeSiteWriteError answers a refused site write. An assignment that moved
+// under the caller and a node another site holds are the same kind of answer:
+// read the site again and decide against what it says now.
 func (s *Server) writeSiteWriteError(w http.ResponseWriter, err error, conflict store.SiteConflict) {
 	switch {
 	case errors.Is(err, store.ErrChanged):
 		writeError(w, http.StatusConflict, "site_changed", "this site's nodes changed since it was read; read it again and retry")
 	case errors.Is(err, store.ErrConflict):
-		// The names an operator recognises, not the ids they would have to look
-		// up: this message is the whole of what the console shows them, which
-		// has no second request to resolve either id with.
-		node := conflict.NodeID
-		if resource, found := s.store.Resource(conflict.NodeID); found {
-			node = resource.DisplayName()
-		}
-		site := conflict.SiteID
-		if held, found := s.store.Site(conflict.SiteID); found {
-			site = held.Name
-		}
-		writeError(w, http.StatusConflict, "node_in_other_site", fmt.Sprintf("node %s is already in site %s; remove it there first", node, site))
+		s.writeNodeConflict(w, conflict)
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "site not found")
 	}
 }
 
-// sitesNodesAllowed checks that every node a new site names exists and that the
-// caller may act on it: putting a node in a site is a statement about that
-// node. A site being created holds nothing yet, so every node it names is one
-// joining it.
-func (s *Server) sitesNodesAllowed(w http.ResponseWriter, r *http.Request, action string, nodeIDs []string) bool {
-	return s.siteNodeChangesAllowed(w, r, action, nil, nodeIDs)
+// writeNodeConflict refuses a write because another site holds one of its
+// nodes. A node is never moved out of a site the operator was not looking at:
+// the answer names the site that holds it so they can go and change that one.
+// It names what an operator recognises, not the ids they would have to look
+// up: this message is the whole of what the console shows them, which has no
+// second request to resolve either id with.
+func (s *Server) writeNodeConflict(w http.ResponseWriter, conflict store.SiteConflict) {
+	node := conflict.NodeID
+	if resource, found := s.store.Resource(conflict.NodeID); found {
+		node = resource.DisplayName()
+	}
+	site := conflict.SiteID
+	if held, found := s.store.Site(conflict.SiteID); found {
+		site = held.Name
+	}
+	writeError(w, http.StatusConflict, "node_in_other_site", fmt.Sprintf("node %s is already in site %s; remove it there first", node, site))
 }
 
-// assignSiteNodes writes the site's nodes, or refuses the whole list because
-// another site holds one of them. A node is never moved out of a site the
-// operator was not looking at: the answer names the site that holds it so they
-// can go and change that one.
+// assignSiteNodes writes a new site's nodes, or refuses the whole list because
+// another site holds one of them.
 func (s *Server) assignSiteNodes(w http.ResponseWriter, siteID string, nodeIDs []string) bool {
 	conflict, ok := s.store.AssignSiteNodes(siteID, nodeIDs)
 	if !ok {
-		s.writeSiteWriteError(w, store.ErrConflict, conflict)
+		s.writeNodeConflict(w, conflict)
 		return false
 	}
 	return true
