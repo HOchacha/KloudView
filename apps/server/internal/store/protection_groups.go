@@ -161,16 +161,20 @@ func (s *Memory) ServiceProtectionGroups() map[string]string {
 }
 
 // UpdateProtectionGroup writes a group's record and its members as one step,
-// and only while the group still exists and holds the members the caller read.
-// The two are one write because the authorization was one decision: a member
-// this update releases was checked as the group held it a moment ago.
-func (s *Memory) UpdateProtectionGroup(group domain.ProtectionGroup, members, expected []domain.ProtectionMember) (domain.ProtectionGroup, MemberConflict, error) {
+// and only while the group is still the one the caller read: read is that
+// record's UpdatedAt. The two are one write because the authorization was one
+// decision: a member this update releases was checked as the group held it a
+// moment ago. The record is compared as well as the members, because a target
+// or a protection source somebody else just saved would otherwise be written
+// over by an author who never saw it.
+func (s *Memory) UpdateProtectionGroup(group domain.ProtectionGroup, read time.Time, members, expected []domain.ProtectionMember) (domain.ProtectionGroup, MemberConflict, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.protectionGroups[group.ID]; !ok {
+	current, ok := s.protectionGroups[group.ID]
+	if !ok {
 		return domain.ProtectionGroup{}, MemberConflict{}, ErrNotFound
 	}
-	if !sameMembers(s.protectionMembersLocked(group.ID), expected) {
+	if !current.UpdatedAt.Equal(read) || !sameMembers(s.protectionMembersLocked(group.ID), expected) {
 		return domain.ProtectionGroup{}, MemberConflict{}, ErrChanged
 	}
 	if conflict, ok := s.assignProtectionMembersLocked(group.ID, members); !ok {

@@ -553,6 +553,10 @@ test("an edit of a group pinned to an older version posts that version", async (
       "#pg-profile-move": { checked: false },
     });
     assert.equal(protectionGroupPayload(pinned).profileVersion, 1);
+    // The version the form opened on goes back, so a save over somebody
+    // else's is refused.
+    const opened = { ...pinned, updatedAt: "2026-12-30T01:02:03.000004Z" };
+    assert.equal(protectionGroupPayload(opened).updatedAt, opened.updatedAt);
     // Ticking the box is what moves it, and nothing else does.
     stubForm({
       "#pg-profile": { value: "finance", selectedOptions: [option] },

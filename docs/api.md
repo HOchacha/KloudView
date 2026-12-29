@@ -698,6 +698,8 @@ A site says where nodes run and a service list says which of them holds data. A 
 
 **A check and the write it authorized are one step.** The services a write releases were checked as the group held them when they were read, so the write lands only while the membership is still that one, start order included; otherwise it is refused with `409 protection_group_changed` and the caller reads the group again. The record and the membership are written together under one lock.
 
+**Send back the `updatedAt` you read.** A `PUT` that carries it is refused with the same `409` when anybody saved the group since, so two people editing one group do not write over each other's targets or sources. Without it only a change during the request itself is caught.
+
 ### Protection sources
 
 A **protection source** is an operator saying what protects which data. It names the node, kind and name that an agent's protection report will carry its evidence under, and the data it covers — never the evidence itself.
@@ -809,7 +811,7 @@ The alternative — deleting anyway and marking the group — was not taken. A g
 | `400 node_not_found` | a node id the fleet does not have, or one that is not a node or hypervisor and so runs no services |
 | `403 access_denied` | the group's tags are outside the caller's scope, or a node the write names, adds or releases is |
 | `409 service_in_other_group` | another group holds that service; the message names that group, the service and the node by name |
-| `409 protection_group_changed` | the group's services changed between the read this write was authorized against and the write itself; read it again and retry |
+| `409 protection_group_changed` | the group changed since it was read: its record, its sources or its services; read it again and retry |
 
 ### Audit
 

@@ -18,6 +18,9 @@ func TestDeleteAgentCascadesDiscoveredState(t *testing.T) {
 	memory.PutMembership(domain.GroupMembership{ID: "membership-01", GroupID: "group-01", ResourceID: "node-01"})
 	memory.PutInventory(domain.AgentInventory{AgentID: "agent-01", NodeID: "node-01"})
 	memory.AddMetric(domain.MetricSample{ResourceID: "node-01", CPU: 10})
+	memory.PutSite(domain.Site{ID: "site-01", Name: "Seoul"})
+	memory.AssignSiteNodes("site-01", []string{"node-01"})
+	memory.PutServiceDecision(domain.ServiceDecision{NodeID: "node-01", Service: "postgresql.service"})
 
 	if err := memory.DeleteAgent("agent-01"); err != nil {
 		t.Fatal(err)
@@ -27,6 +30,12 @@ func TestDeleteAgentCascadesDiscoveredState(t *testing.T) {
 	}
 	if len(memory.ListRelations()) != 0 || len(memory.ListMemberships("")) != 0 || len(memory.Inventories()) != 0 || len(memory.Metrics("node-01")) != 0 {
 		t.Fatal("agent dependent state retained")
+	}
+	if held := memory.SiteNodes("site-01"); len(held) != 0 {
+		t.Fatalf("the site still holds %v after its agent was removed", held)
+	}
+	if _, found := memory.ServiceDecision("node-01", "postgresql.service"); found {
+		t.Fatal("a decision about a removed node's service was retained")
 	}
 }
 

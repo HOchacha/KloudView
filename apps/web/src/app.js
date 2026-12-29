@@ -4069,6 +4069,9 @@ function protectionGroupPayload(group = {}) {
   const profile = $("#pg-profile").selectedOptions[0];
   return {
     id: group.id,
+    // The version this form opened on: the server refuses the save when
+    // somebody else saved the group since, rather than writing over them.
+    updatedAt: group.updatedAt,
     tags: group.tags || {},
     name: $("#pg-name").value,
     description: $("#pg-desc").value,

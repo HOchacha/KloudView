@@ -480,6 +480,37 @@ func TestEveryMemberAWriteMovesNeedsItsNodesGrant(t *testing.T) {
 	}
 }
 
+// Two people open the same group. The second save must not write over what the
+// first one changed, whether or not it was a service that moved.
+func TestASaveOverSomebodyElsesIsRefused(t *testing.T) {
+	f := newProtectionFixture(t)
+	opened := f.create(f.coreGroup())
+	path := "/api/v1/protection-groups/" + opened.ID
+
+	first := opened
+	rto := 60
+	first.RTOMinutes, first.Sources = &rto, first.Sources[:1]
+	if got := f.call(http.MethodPut, path, plainJSON(first)); got.Code != http.StatusOK {
+		t.Fatalf("the first save = %d %s", got.Code, got.Body.String())
+	}
+	second := opened
+	second.Description = "written from a form opened before the first save"
+	got := f.call(http.MethodPut, path, plainJSON(second))
+	if got.Code != http.StatusConflict || !strings.Contains(got.Body.String(), "protection_group_changed") {
+		t.Fatalf("a save over a newer one = %d %s, want 409 protection_group_changed", got.Code, got.Body.String())
+	}
+	stored, _ := f.memory.ProtectionGroup(opened.ID)
+	if *stored.RTOMinutes != 60 || len(stored.Sources) != 1 {
+		t.Fatalf("the refused save undid the first: RTO %d, %d sources", *stored.RTOMinutes, len(stored.Sources))
+	}
+	// Reading the group again is all it takes.
+	again := f.groups()[0]
+	again.Description = second.Description
+	if got := f.call(http.MethodPut, path, plainJSON(again)); got.Code != http.StatusOK {
+		t.Fatalf("a save from the version now stored = %d %s", got.Code, got.Body.String())
+	}
+}
+
 // The check and the write are one step, because the check is about the
 // membership as it was read: a service this write releases was authorized as
 // the group held it a moment ago, and a concurrent write that moved it would
@@ -493,7 +524,7 @@ func TestAGroupWriteIsRefusedWhenItsServicesMovedUnderIt(t *testing.T) {
 
 	// What the handler read a moment ago, against a membership that has since
 	// changed.
-	_, _, err := f.memory.UpdateProtectionGroup(stored, held[:1], stale)
+	_, _, err := f.memory.UpdateProtectionGroup(stored, stored.UpdatedAt, held[:1], stale)
 	if !errors.Is(err, store.ErrChanged) {
 		t.Fatalf("an update against a stale membership = %v, want ErrChanged", err)
 	}

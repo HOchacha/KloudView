@@ -161,6 +161,13 @@ func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.ID = current.ID
+	// The version the author had on screen. A client that sends it is told
+	// when somebody saved in between, however long the form was open; without
+	// it only a change during this request is caught.
+	if !body.UpdatedAt.IsZero() && !body.UpdatedAt.Equal(current.UpdatedAt) {
+		s.writeProtectionWriteError(w, store.ErrChanged, store.MemberConflict{})
+		return
+	}
 	if code, err := s.validateProtectionGroup(&body.ProtectionGroup, body.Members, current); err != nil {
 		writeError(w, http.StatusBadRequest, code, err.Error())
 		return
@@ -186,7 +193,7 @@ func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
 	if !s.protectionMemberChangesAllowed(w, s.resourceAuthorizerWith(r, "protection-groups", "update", scopes), held, wanted) {
 		return
 	}
-	updated, conflict, err := s.store.UpdateProtectionGroup(body.ProtectionGroup, wanted, held)
+	updated, conflict, err := s.store.UpdateProtectionGroup(body.ProtectionGroup, current.UpdatedAt, wanted, held)
 	if err != nil {
 		s.writeProtectionWriteError(w, err, conflict)
 		return
@@ -336,7 +343,7 @@ func (s *Server) writeProtectionWriteError(w http.ResponseWriter, err error, con
 	var use *store.ProtectionUse
 	switch {
 	case errors.Is(err, store.ErrChanged):
-		writeError(w, http.StatusConflict, "protection_group_changed", "this group's services changed since it was read; read it again and retry")
+		writeError(w, http.StatusConflict, "protection_group_changed", "this group changed since it was read; read it again and retry")
 	case errors.Is(err, store.ErrMemberConflict):
 		s.writeMemberConflict(w, conflict)
 	case errors.As(err, &use):

@@ -203,7 +203,20 @@ func (s *Memory) DeleteAgent(id string) error {
 			delete(s.members, membershipID)
 		}
 	}
+	s.forgetNodeLocked(agent.NodeID)
 	return nil
+}
+
+// forgetNodeLocked drops what operators recorded about a node that is gone:
+// it is in no site, and nobody decided anything about its services. Left
+// behind, both would show a site holding a node nothing else can open.
+func (s *Memory) forgetNodeLocked(id string) {
+	delete(s.siteNodes, id)
+	for key, decision := range s.serviceDecisions {
+		if decision.NodeID == id {
+			delete(s.serviceDecisions, key)
+		}
+	}
 }
 
 // How long a stopped VM or container stays queryable. Each is a named,
@@ -456,15 +469,7 @@ func (s *Memory) DeleteResource(id string) error {
 			delete(s.members, membershipID)
 		}
 	}
-	// A deleted node is in no site, and nobody decided anything about the
-	// services of a node that is gone. Left behind, both would show a site
-	// holding a node nothing else can open.
-	delete(s.siteNodes, id)
-	for key, decision := range s.serviceDecisions {
-		if decision.NodeID == id {
-			delete(s.serviceDecisions, key)
-		}
-	}
+	s.forgetNodeLocked(id)
 	return nil
 }
 

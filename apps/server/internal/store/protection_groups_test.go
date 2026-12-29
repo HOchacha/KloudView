@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
@@ -94,7 +95,7 @@ func TestAGroupThatMovedUnderTheCallerIsAConflict(t *testing.T) {
 		t.Fatal("the concurrent write was refused")
 	}
 	group.Name = "Core banking"
-	if _, _, err := memory.UpdateProtectionGroup(group, read, read); !errors.Is(err, ErrChanged) {
+	if _, _, err := memory.UpdateProtectionGroup(group, group.UpdatedAt, read, read); !errors.Is(err, ErrChanged) {
 		t.Fatalf("the stale write answered %v, want ErrChanged", err)
 	}
 	// And nothing of it landed.
@@ -108,8 +109,23 @@ func TestAGroupThatMovedUnderTheCallerIsAConflict(t *testing.T) {
 	if _, ok := memory.AssignProtectionMembers("pg-1", moved); !ok {
 		t.Fatal("the reorder was refused")
 	}
-	if _, _, err := memory.UpdateProtectionGroup(group, read, read); !errors.Is(err, ErrChanged) {
+	if _, _, err := memory.UpdateProtectionGroup(group, group.UpdatedAt, read, read); !errors.Is(err, ErrChanged) {
 		t.Fatalf("a write over a reorder answered %v, want ErrChanged", err)
+	}
+}
+
+// The members did not move, but the record did: writing it back would undo a
+// target or a source somebody else just saved.
+func TestAGroupRecordThatMovedIsAConflict(t *testing.T) {
+	memory := NewMemory()
+	group := groupOf(t, memory, "pg-1", "Core", member("node-a", "postgresql.service", 1))
+	members := memory.ProtectionMembers("pg-1")
+	stale := group.UpdatedAt.Add(-time.Second)
+	if _, _, err := memory.UpdateProtectionGroup(group, stale, members, members); !errors.Is(err, ErrChanged) {
+		t.Fatalf("a write from an older record answered %v, want ErrChanged", err)
+	}
+	if _, _, err := memory.UpdateProtectionGroup(group, group.UpdatedAt, members, members); err != nil {
+		t.Fatalf("a write from the stored record = %v", err)
 	}
 }
 
