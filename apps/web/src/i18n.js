@@ -2883,6 +2883,530 @@ export const ko = {
   "Nothing to copy": "복사할 것이 없습니다",
   "No procedure was offered for this service, so there is nothing to copy.":
     "이 서비스에 제시된 절차가 없으므로 복사할 것이 없습니다.",
+
+  // ---- Power fencing: a server's management controller, what cutting its
+  // power proved, and what two people's word amounts to. ----
+  //
+  // The four answers keep their own brackets in Korean too: the bracket shape
+  // is one of the four signals that tell them apart, and a reader who sees no
+  // colour reads the same difference in either language.
+  "Power fencing": "전원 차단 제어",
+  "Each server's management controller: read its power, cut it when a recovery needs it, and say honestly what that proved":
+    "서버마다의 관리 제어기: 전원 상태를 읽고, 복구에 필요하면 전원을 끊고, 그것이 무엇을 증명했는지 그대로 말합니다",
+  "Cutting a server's power is the one action here that cannot be taken back":
+    "서버 전원 차단은 이 화면에서 되돌릴 수 없는 유일한 작업입니다",
+  "A fence is proven only when the controller belongs to this server, it reported the power off twice, and the server itself has stopped reporting. Anything short of that is not known.":
+    "차단이 증명되려면 제어기가 이 서버의 것임이 확인되고, 전원이 꺼졌다고 두 번 보고하고, 서버 자신도 보고를 멈춰야 합니다. 그에 못 미치면 모두 알 수 없음입니다.",
+  "Management controllers": "관리 제어기",
+  "No management controller is recorded": "등록된 관리 제어기가 없습니다",
+  "Servers with no management controller recorded": "관리 제어기가 등록되지 않은 서버",
+  "Every server this console can see has one recorded":
+    "이 콘솔에서 보이는 모든 서버에 제어기가 등록되어 있습니다",
+  "A server with no controller recorded cannot have its power cut from here. What is left for it is two people going to look, which is recorded as attested and never as proven.":
+    "제어기가 등록되지 않은 서버는 여기서 전원을 끊을 수 없습니다. 남는 방법은 두 사람이 직접 확인하는 것이며, 그것은 사람 확인으로 기록될 뿐 증명으로는 기록되지 않습니다.",
+  "Record a controller": "제어기 등록",
+  "+ Record a controller": "+ 제어기 등록",
+  "Record it": "등록",
+  "Record a management controller": "관리 제어기 등록",
+  "Edit this management controller": "관리 제어기 수정",
+  "Delete this management controller": "관리 제어기 삭제",
+  "This removes what is recorded about this server's management controller. Its power can no longer be read or cut from here until one is recorded again. Nothing is sent to the controller and nothing about the server changes.":
+    "이 서버의 관리 제어기에 대해 기록된 내용을 삭제합니다. 다시 등록하기 전까지는 여기서 전원을 읽거나 끊을 수 없습니다. 제어기에는 아무것도 전송하지 않으며 서버 자체는 달라지지 않습니다.",
+  // What is recorded about a controller.
+  Server: "서버",
+  Note: "비고",
+  "Where it is": "위치",
+  "Files it names": "참조하는 파일",
+  Certificate: "인증서",
+  "Redfish, acted on": "Redfish(전원을 조작함)",
+  "IPMI, recorded and never acted on": "IPMI(기록만 하고 조작하지 않음)",
+  "This server reads and changes the power through this controller.":
+    "이 서버는 이 제어기를 통해 전원을 읽고 변경합니다.",
+  "This server never sends anything to this controller. It is recorded so the gap is on a screen.":
+    "이 서버는 이 제어기에 아무것도 보내지 않습니다. 빈틈이 화면에 드러나도록 기록만 해 둡니다.",
+  "Checked against a named authority": "지정한 인증기관으로 검증",
+  "One pinned certificate and no other": "고정한 인증서 하나만 허용",
+  "The certificate is checked against the authority named below, and the name is checked against the certificate.":
+    "아래에 지정한 인증기관으로 인증서를 검증하고, 인증서에 적힌 이름도 함께 검증합니다.",
+  "Exactly one certificate is accepted. A controller's certificate is usually self-signed and carries a name nobody reaches it by, which is what a pin is for.":
+    "인증서 하나만 허용합니다. 제어기의 인증서는 대개 자체 서명이고 아무도 그 이름으로 접속하지 않기 때문에, 고정이 필요합니다.",
+  "Every controller's certificate is checked. There is no way to record one that is not, and nothing on this screen turns the check off.":
+    "모든 제어기의 인증서를 검증합니다. 검증하지 않는 제어기를 등록할 방법은 없으며, 이 화면의 어떤 항목도 검증을 끄지 않습니다.",
+  "Authority file": "인증기관 파일",
+  "Credential file": "자격 증명 파일",
+  "Pinned certificate": "고정한 인증서",
+  "Name on the certificate": "인증서에 적힌 이름",
+  "This server can read this file": "이 서버가 이 파일을 읽을 수 있습니다",
+  "This server cannot read this file": "이 서버가 이 파일을 읽을 수 없습니다",
+  "These are file names in the credential directory on the KloudView server's own host. The login itself never passes through this screen, this console, or the server's answers.":
+    "KloudView 서버 호스트의 자격 증명 디렉터리에 있는 파일 이름입니다. 로그인 정보 자체는 이 화면에도, 이 콘솔에도, 서버의 응답에도 절대 실리지 않습니다.",
+  // The form.
+  SERVER: "서버",
+  ADDRESS: "주소",
+  SYSTEM: "시스템",
+  "HOW THE CERTIFICATE IS CHECKED": "인증서 검증 방식",
+  "AUTHORITY FILE": "인증기관 파일",
+  "NAME ON THE CERTIFICATE": "인증서에 적힌 이름",
+  "PINNED CERTIFICATE": "고정한 인증서",
+  "CREDENTIAL FILE": "자격 증명 파일",
+  "A controller is recorded against the one server it sits beside. A controller that answers on the server's own address is the server, and cutting its power through itself is not fencing.":
+    "제어기는 바로 옆에 있는 서버 하나에 등록합니다. 서버 자신의 주소로 응답하는 제어기는 곧 그 서버이며, 서버를 통해 그 서버의 전원을 끊는 것은 차단이 아닙니다.",
+  "The controller's own host or address, with an optional port and nothing else. A scheme, a path or a space is refused.":
+    "제어기 자신의 호스트나 주소이며, 포트는 선택입니다. 그 밖의 것은 적지 않습니다. 스킴·경로·공백은 거부됩니다.",
+  "Which system of this controller's to act on. Leave it empty for a controller with exactly one, which is every rack server.":
+    "이 제어기의 어느 시스템을 대상으로 할지입니다. 시스템이 하나뿐인 제어기(랙 서버는 모두 그렇습니다)는 비워 둡니다.",
+  "The name of the authority's certificate in the credential directory, for a controller checked against a named authority.":
+    "지정한 인증기관으로 검증하는 제어기를 위해, 자격 증명 디렉터리에 있는 인증기관 인증서의 파일 이름입니다.",
+  "Only where the name on the certificate is not the address above.":
+    "인증서에 적힌 이름이 위 주소와 다를 때만 입력합니다.",
+  "The digest of the one certificate accepted, for a pinned controller. A digest is public: it is not a secret and nothing here asks for one.":
+    "고정 방식 제어기에서 허용할 인증서 하나의 해시값입니다. 해시값은 공개 정보이며 비밀이 아닙니다. 이 화면은 비밀을 묻지 않습니다.",
+  // The four answers, each with its own word and its own brackets.
+  "Proven off": "꺼짐 증명됨",
+  "Attested by people": "사람이 확인함",
+  Refused: "거부됨",
+  "Powered on": "전원 켜짐",
+  "[PROVEN OFF]": "[꺼짐 증명됨]",
+  "(ATTESTED, NOT PROVEN)": "(사람 확인, 증명 아님)",
+  "<NOT KNOWN>": "<알 수 없음>",
+  "{REFUSED}": "{거부됨}",
+  "/POWERED ON/": "/전원 켜짐/",
+  "This server cannot write, and the lines below say what proved it. This is the only answer a replacement may start on.":
+    "이 서버는 쓰기를 할 수 없으며, 아래 문장들이 그것을 증명한 근거입니다. 대체 서버를 띄워도 되는 답은 이것뿐입니다.",
+  "People looked and said this server is off or cut off. Nothing measured it, so this is not proof, and it runs out.":
+    "사람이 직접 보고 이 서버가 꺼졌거나 끊겼다고 말한 것입니다. 측정한 것이 아니므로 증명이 아니며, 유효 기간이 지나면 사라집니다.",
+  "Nothing was proved either way. A controller that took the request and did nothing looks exactly like this, so a person decides what happens next.":
+    "어느 쪽도 증명되지 않았습니다. 요청만 받아들이고 아무것도 하지 않은 제어기도 똑같이 보이므로, 다음 조치는 사람이 결정합니다.",
+  "Nothing was sent to the controller, because it was not proven to belong to this server.":
+    "제어기가 이 서버의 것임이 확인되지 않아, 제어기에 아무것도 보내지 않았습니다.",
+  "The controller reports this server is on. That is what a failback wants, and what a fence must never end on.":
+    "제어기가 이 서버는 켜져 있다고 보고합니다. 복귀에는 이것이 목표이지만, 차단이 이 상태로 끝나서는 안 됩니다.",
+  "How to read these answers": "이 답을 읽는 방법",
+  Answer: "답",
+  "What it means": "의미",
+  "Every answer carries a word and a marker of its own, so none of them depends on its colour.":
+    "모든 답에는 고유한 낱말과 표식이 있으므로, 어느 것도 색에 의존하지 않습니다.",
+  // One attempt, and what it proved.
+  "Read the power state": "전원 상태 읽기",
+  "Cut the power": "전원 차단",
+  "Switch the server on": "서버 전원 켜기",
+  "Switch it back on": "다시 켜기",
+  "Switch it on": "전원 켜기",
+  "Switch this server back on": "이 서버 다시 켜기",
+  "Cut this server's power": "이 서버 전원 차단",
+  "The power state now": "현재 전원 상태",
+  "What has been asked of this controller": "이 제어기에 요청한 내역",
+  "What this settled": "이 작업이 확정한 것",
+  "What was asked": "요청한 작업",
+  "Asked by": "요청자",
+  "Part of the run": "소속 실행",
+  "Why this was done": "사유",
+  "Does this controller belong to this server?": "이 제어기는 이 서버의 것입니까?",
+  "Proven to be this server's": "이 서버의 것으로 증명됨",
+  "Not proven to be this server's": "이 서버의 것으로 증명되지 않음",
+  "What this proved": "증명된 것",
+  "What this did not prove": "증명되지 않은 것",
+  "Nothing was proved": "증명된 것이 없습니다",
+  "Nothing was left unproven": "증명되지 않은 것이 없습니다",
+  "Which reading": "몇 번째 판독",
+  "What the controller said": "제어기의 응답",
+  "What went wrong": "실패 사유",
+  "The power is off": "전원 꺼짐",
+  "The power is on": "전원 켜짐",
+  "The controller did not answer": "제어기가 응답하지 않았습니다",
+  "The power state was never read": "전원 상태를 한 번도 읽지 못했습니다",
+  "Nothing has been asked of this controller": "이 제어기에 요청한 내역이 없습니다",
+  "WHY THIS SERVER'S POWER IS BEING CUT": "이 서버의 전원을 차단하는 사유",
+  "WHY THIS SERVER IS BEING SWITCHED ON": "이 서버를 켜는 사유",
+  "Say why this server's power is being cut": "이 서버의 전원을 차단하는 사유를 입력하세요",
+  "Say why this server is being switched on": "이 서버를 켜는 사유를 입력하세요",
+  "It goes on the record with who asked, when, and what was taken as proof.":
+    "요청자·시각·무엇을 증거로 삼았는지와 함께 기록에 남습니다.",
+  "This asks the controller to switch this server off hard, as if its power had been pulled. Anything the server was writing stops where it is. It cannot be taken back from here.":
+    "전원을 뽑은 것처럼 서버를 강제로 끄도록 제어기에 요청합니다. 서버가 쓰고 있던 작업은 그 자리에서 멈춥니다. 여기서는 되돌릴 수 없습니다.",
+  "Afterwards the power state is read twice and this server's own reports are checked. Only all of that together is a proven fence; anything less reads as not known.":
+    "그다음 전원 상태를 두 번 읽고 이 서버 자신의 보고도 확인합니다. 그 전부가 맞아야 증명된 차단이며, 하나라도 빠지면 알 수 없음으로 표시됩니다.",
+  "This asks the controller to switch this server on. It is a failback and never part of a fence: a server coming back while a replacement is running is how two of them write at once.":
+    "이 서버를 켜도록 제어기에 요청합니다. 이것은 복귀이며 차단의 일부가 아닙니다. 대체 서버가 돌아가는 동안 원래 서버가 살아나면 두 서버가 동시에 쓰게 됩니다.",
+  "A check reads the power state and changes nothing. One reading is never a fence: nothing asked for the power to be cut, nothing read the state a second time, and nothing checked that the server has stopped reporting.":
+    "확인은 전원 상태를 읽을 뿐 아무것도 바꾸지 않습니다. 한 번의 판독은 결코 차단이 아닙니다. 전원 차단을 요청하지도, 상태를 두 번째로 읽지도, 서버가 보고를 멈췄는지 확인하지도 않았습니다.",
+  "Every time this server's power was changed, or a change was refused, newest first. Reading the power state is not kept here, because it changes nothing.":
+    "이 서버의 전원이 바뀌었거나 변경이 거부된 모든 기록이며, 최신 순입니다. 전원 상태 읽기는 아무것도 바꾸지 않으므로 여기에 남기지 않습니다.",
+  // Two people's word.
+  "Two people's word that this server is off": "이 서버가 꺼졌다는 두 사람의 확인",
+  "Where this stands": "현재 상태",
+  "Proven by this product?": "이 제품이 증명했습니까?",
+  "No, and it never becomes proven": "아니요, 그리고 증명으로 바뀌지도 않습니다",
+  "This is people's word and not proof. Nothing here measured whether this server can write, and the word runs out.":
+    "이것은 사람의 확인이지 증명이 아닙니다. 이 서버가 쓰기를 할 수 있는지는 아무것도 측정하지 않았으며, 확인에는 유효 기간이 있습니다.",
+  "People it takes": "필요한 인원",
+  "One person's word counts for": "한 사람의 확인이 유효한 시간",
+  "This pair runs out at": "두 사람의 확인이 만료되는 시각",
+  "Not attested yet": "아직 확인되지 않음",
+  "What the record says": "기록에 적힌 문장",
+  "Who has given their word": "확인한 사람",
+  "Nobody yet": "아직 없음",
+  "Whose word has run out": "유효 기간이 지난 확인",
+  "Who said it": "확인한 사람",
+  "What they say": "확인 내용",
+  "How they checked": "확인 방법",
+  "What they checked": "실제로 확인한 것",
+  "Runs out": "만료",
+  "Nobody has looked at this server and said what they found":
+    "이 서버를 직접 보고 확인한 사람이 아직 없습니다",
+  "Say what you found": "확인 내용 기록",
+  "Record what I found": "확인 내용 기록",
+  "Its power is off": "전원이 꺼져 있음",
+  "It can reach neither its storage nor its network": "스토리지에도 네트워크에도 닿지 못함",
+  "At the rack, by looking at the server": "랙에서 서버를 직접 확인",
+  "At the power strip": "전원 분배 장치에서 확인",
+  "At the switch port": "스위치 포트에서 확인",
+  "At the storage fabric": "스토리지 패브릭에서 확인",
+  "At the controller's own console": "제어기 자체 콘솔에서 확인",
+  "WHAT YOU FOUND": "확인한 내용",
+  "HOW YOU CHECKED IT": "확인 방법",
+  "WHAT YOU ACTUALLY CHECKED": "실제로 확인한 것",
+  "Which outlet, which port, which reading": "어느 콘센트, 어느 포트, 어떤 표시였는지",
+  "Either means this server cannot write. The record keeps which of the two you checked.":
+    "둘 다 이 서버가 쓰기를 할 수 없다는 뜻입니다. 둘 중 어느 쪽을 확인했는지는 기록에 남습니다.",
+  "The whole value of this record is that somebody can weigh it afterwards, so it is required and it is kept.":
+    "이 기록의 가치는 나중에 누군가 판단할 수 있다는 데 있으므로, 반드시 입력해야 하며 그대로 보관됩니다.",
+  "Say what you checked": "확인한 내용을 입력하세요",
+  "Which outlet, which port, which reading. The whole value of this record is that somebody can weigh it afterwards.":
+    "어느 콘센트, 어느 포트, 어떤 표시였는지. 이 기록의 가치는 나중에 누군가 판단할 수 있다는 데 있습니다.",
+  // Who may declare a disaster.
+  "Who may declare": "선언 권한자",
+  "Who may declare a disaster": "재해를 선언할 수 있는 사람",
+  "Standing now": "현재 자격",
+  "Who the team could field": "팀에서 나설 수 있는 사람",
+  "Could declare now": "지금 선언 가능",
+  "Could not declare now": "지금 선언 불가",
+  Person: "사람",
+  Team: "팀",
+  "Nobody may declare a disaster for this group": "이 그룹의 재해를 선언할 수 있는 사람이 없습니다",
+  "Nobody on this list could declare a disaster today":
+    "이 목록에 있는 누구도 오늘 재해를 선언할 수 없습니다",
+  "A list nobody on it can act on is the same as no list at all. Put somebody on it who is still working here.":
+    "아무도 실행할 수 없는 목록은 목록이 없는 것과 같습니다. 아직 재직 중인 사람을 넣으세요.",
+  "The grant a change to this list needs": "이 목록을 바꾸는 데 필요한 권한",
+  "It is separate from editing the group, because somebody who may correct a description is not thereby somebody who may decide which server gets switched off.":
+    "그룹 수정 권한과는 별개입니다. 설명을 고칠 수 있는 사람이 곧 어느 서버를 끌지 정할 수 있는 사람은 아니기 때문입니다.",
+  'Nobody can add themselves to this list, through a team or any other way. Ask somebody else who holds the grant below to add you, so that "add yourself and declare alone" has no first step.':
+    '팀을 통해서든 다른 방법으로든 누구도 자기 자신을 이 목록에 넣을 수 없습니다. 아래 권한을 가진 다른 사람에게 요청하세요. "스스로 넣고 혼자 선언한다"는 첫걸음부터 막혀 있습니다.',
+  // Toasts these screens raise.
+  "Nothing to record": "등록할 것이 없습니다",
+  "Every server this console can see already has a management controller recorded.":
+    "이 콘솔에서 보이는 모든 서버에 이미 관리 제어기가 등록되어 있습니다.",
+  "Say why this server's power is being changed": "이 서버의 전원을 바꾸는 사유를 입력하세요",
+  "It goes on the record with who asked and what was taken as proof. Say why before cutting the power.":
+    "요청자와 무엇을 증거로 삼았는지와 함께 기록에 남습니다. 전원을 차단하기 전에 사유를 입력하세요.",
+  "A failback is a decision somebody makes on purpose. Say why before switching the server on.":
+    "복귀는 누군가 의도적으로 내리는 결정입니다. 서버를 켜기 전에 사유를 입력하세요.",
+
+  // ---- Where a protection group's traffic goes: the one request and the one
+  // DNS update written down beforehand, and what the world outside this server
+  // says the names answer with now. ----
+  //
+  // The three answers keep their own brackets in Korean too: the bracket shape
+  // is one of the four signals that tell them apart, and a reader who sees no
+  // colour reads the same difference in either language.
+  "Where this group's traffic goes": "이 그룹의 트래픽이 가는 곳",
+  "Write down where this group's traffic goes": "이 그룹의 트래픽이 갈 곳 작성",
+  "Edit where this group's traffic goes": "이 그룹의 트래픽이 갈 곳 수정",
+  "Delete where this group's traffic goes": "이 그룹의 트래픽 전환 삭제",
+  "Move this group's traffic now": "지금 이 그룹의 트래픽 이동",
+  "What these names answer now": "지금 이 이름들의 응답",
+  "Move the traffic now": "지금 트래픽 이동",
+  "Move the traffic": "트래픽 이동",
+  "Look from outside": "바깥에서 확인",
+  "Edit what is written down": "작성된 내용 수정",
+  "Delete it": "삭제",
+  "Write one down": "작성하기",
+  "Save it": "저장",
+  // The three answers, each with its own word and its own brackets.
+  "Traffic moved": "트래픽 이동함",
+  "Traffic did not move": "트래픽 이동 안 함",
+  "[TRAFFIC MOVED]": "[트래픽 이동함]",
+  "{TRAFFIC DID NOT MOVE}": "{트래픽 이동 안 함}",
+  "Every name was resolved at every resolver that was declared, and every one answered the address that was asked for. This is the only answer that says traffic is at the replacement.":
+    "지정한 모든 리졸버에서 모든 이름을 조회했고, 전부 요청한 주소로 응답했습니다. 트래픽이 대체 서버에 도달했다고 말하는 답은 이것뿐입니다.",
+  "The resolvers answered, and what they answered is not what was asked for. The DNS server accepting the update does not soften this.":
+    "리졸버들이 응답했고, 그 응답은 요청한 것이 아닙니다. DNS 서버가 업데이트를 받아들였다는 사실은 이 결론을 누그러뜨리지 않습니다.",
+  "Nothing was settled. A request that was accepted and changed nothing looks exactly like this, so a person decides what happens next and looks again from outside.":
+    "아무것도 확정되지 않았습니다. 받아들여졌지만 아무것도 바꾸지 않은 요청도 똑같이 보이므로, 다음 조치는 사람이 결정하고 바깥에서 다시 확인합니다.",
+  "An accepted request is never traffic that moved. A server that answers NOERROR and goes on serving the old address has accepted and changed nothing, so what the call answered is context here and never the verdict.":
+    "요청이 받아들여진 것은 결코 트래픽이 이동한 것이 아닙니다. NOERROR로 응답하고도 계속 이전 주소를 돌려주는 서버는 받아들이기만 하고 아무것도 바꾸지 않은 것이므로, 호출이 돌려준 답은 여기서 참고 정보일 뿐 판정이 아닙니다.",
+  "This update is never sent a second time. The first one may already have changed the zone, so what settles it is looking from outside, which sends nothing.":
+    "이 업데이트는 두 번 보내지 않습니다. 처음 것이 이미 존을 바꿨을 수 있으므로, 결론을 내리는 방법은 아무것도 보내지 않는 바깥에서의 확인입니다.",
+  "The only honest answer to how long clients keep the old address is the TTL the record carried before the update. The new TTL says nothing about the answers already in caches.":
+    "클라이언트가 이전 주소를 얼마나 오래 유지하는지에 대한 정직한 답은, 업데이트 전에 그 레코드가 갖고 있던 TTL뿐입니다. 새 TTL은 이미 캐시에 들어간 응답에 대해 아무것도 말해 주지 않습니다.",
+  // What was written down.
+  "The request this switch sends": "이 전환이 보내는 요청",
+  "The names this switch moves": "이 전환이 옮기는 이름",
+  "The files this switch names": "이 전환이 참조하는 파일",
+  "What has been asked of this switch": "이 전환에 요청한 내역",
+  "Nothing is written down for this group": "이 그룹에 작성된 내용이 없습니다",
+  "This group has no traffic switch written down": "이 그룹에는 작성된 트래픽 전환이 없습니다",
+  "On the day its primary fails, moving its traffic is something somebody types from memory. Write down the one request and the one update now, while there is time to review them.":
+    "주 사이트가 멈추는 날, 트래픽 이동은 누군가 기억에 의존해 직접 입력하는 일이 됩니다. 검토할 시간이 있는 지금 요청 하나와 업데이트 하나를 작성해 두세요.",
+  "This switch has never been carried out or looked at": "이 전환은 실행되거나 확인된 적이 없습니다",
+  "This switch names no files": "이 전환이 참조하는 파일이 없습니다",
+  "This request carries no headers of its own": "이 요청에는 자체 헤더가 없습니다",
+  "This switch moves no names": "이 전환이 옮기는 이름이 없습니다",
+  "This request sends no body.": "이 요청은 본문을 보내지 않습니다.",
+  "No resolver is declared, so nothing could settle this switch":
+    "지정된 리졸버가 없으므로 이 전환의 결과를 확정할 방법이 없습니다",
+  "This switch moves no names, so nothing outside this server could settle it":
+    "이 전환이 옮기는 이름이 없으므로, 이 서버 바깥에서 결과를 확정할 수 있는 것이 없습니다",
+  "No resolver was asked, so nothing was settled": "어떤 리졸버에도 묻지 않았으므로 아무것도 확정되지 않았습니다",
+  "A resolver a customer's clients actually use, never the server the update was sent to: a server answering its own update agrees with itself and proves nothing.":
+    "고객의 클라이언트가 실제로 쓰는 리졸버여야 하며, 업데이트를 보낸 서버는 안 됩니다. 자기 업데이트에 스스로 응답하는 서버는 자기 자신과 일치할 뿐 아무것도 증명하지 못합니다.",
+  "Written down": "작성 시각",
+  "Written down by": "작성자",
+  "Why this is the right move": "이것이 옳은 조치인 이유",
+  "How it is sent": "전송 방식",
+  "Where it is sent": "전송 대상",
+  "How the certificate is checked": "인증서 검증 방식",
+  "How long it is given": "허용 시간",
+  "The server the update is sent to": "업데이트를 보낼 서버",
+  "TSIG key file": "TSIG 키 파일",
+  "The body it sends": "보내는 본문",
+  "Where the result is checked from": "결과를 확인할 곳",
+  "POST, which changes something at the far end": "POST(상대편의 무언가를 바꿈)",
+  "PUT, which changes something at the far end": "PUT(상대편의 무언가를 바꿈)",
+  "Checked against this host's own authorities": "이 호스트의 인증기관으로 검증",
+  "A, an IPv4 address": "A(IPv4 주소)",
+  "AAAA, an IPv6 address": "AAAA(IPv6 주소)",
+  Header: "헤더",
+  "File its value comes from": "값이 담긴 파일",
+  "Field in that file": "그 파일의 필드",
+  "What it must answer with": "응답해야 할 값",
+  "TTL after the update": "업데이트 후 TTL",
+  File: "파일",
+  "Can this server read it?": "이 서버가 읽을 수 있습니까?",
+  "These are file names in the credential directory on the KloudView server's own host. The TSIG key and every header value are read there when the switch is sent, and never pass through this screen, this console, or the server's answers.":
+    "KloudView 서버 호스트의 자격 증명 디렉터리에 있는 파일 이름입니다. TSIG 키와 모든 헤더 값은 전환을 보낼 때 거기서 읽으며, 이 화면에도, 이 콘솔에도, 서버의 응답에도 절대 실리지 않습니다.",
+  // One attempt.
+  Attempt: "시도",
+  "How it was settled": "확정 방법",
+  "It never heard an answer": "응답을 받지 못했습니다",
+  "By resolving the names from outside this server": "이 서버 바깥에서 이름을 조회해서",
+  "By the call that started it answering": "시작한 호출이 응답해서",
+  "What this attempt says in one sentence": "이 시도를 한 문장으로",
+  "How long clients may keep the old address": "클라이언트가 이전 주소를 유지할 수 있는 시간",
+  "No name was updated, so no old TTL was read": "업데이트된 이름이 없어 이전 TTL을 읽지 않았습니다",
+  "The request that was sent": "보낸 요청",
+  "The update that was sent": "보낸 업데이트",
+  "What the far end answered": "상대편의 응답",
+  "It accepted the request, which settles nothing": "요청을 받아들였을 뿐, 아무것도 확정하지 않습니다",
+  "It refused the request": "요청을 거부했습니다",
+  "It was sent and never answered, so the far end may have acted on it":
+    "보냈지만 응답이 없었습니다. 상대 쪽이 이미 실행했을 수 있습니다",
+  "Do not send this switch again. The far end may already have carried it out, and sending it twice is how traffic ends up in two places. Have somebody read the far end's own record, then settle this attempt by looking from outside.":
+    "이 전환을 다시 보내지 마세요. 상대 쪽이 이미 실행했을 수 있고, 두 번 보내면 트래픽이 두 곳으로 갈라집니다. 상대 쪽 기록을 사람이 직접 확인한 뒤, 바깥에서 조회해 이 시도를 매듭지으세요.",
+  "Where it was sent": "전송 대상",
+  "The status it answered with": "응답 상태 코드",
+  "The server it was sent to": "전송한 서버",
+  "What the server answered": "서버의 응답",
+  "What each name answers, from outside this server": "이 서버 바깥에서 본 각 이름의 응답",
+  "What this name settled": "이 이름이 확정한 것",
+  "What was asked for": "요청한 값",
+  "The old record's TTL": "이전 레코드의 TTL",
+  "Where that number came from": "그 숫자의 출처",
+  "The server that holds the zone, so it is the longest a client may hold it":
+    "존을 보유한 서버이므로, 클라이언트가 유지할 수 있는 최장 시간입니다",
+  "A resolver's own cache, so it is a lower bound and the real one may be longer":
+    "리졸버 자신의 캐시이므로 하한값이며, 실제 시간은 더 길 수 있습니다",
+  "Nowhere: this name did not resolve before the update":
+    "없음: 이 이름은 업데이트 전에 조회되지 않았습니다",
+  "What it answered before": "이전 응답 값",
+  "Nothing: it did not resolve": "없음: 조회되지 않았습니다",
+  "What this name answers now": "이 이름의 현재 응답",
+  Resolver: "리졸버",
+  "What it settles": "확정하는 것",
+  "What it answered": "응답 값",
+  "In the server's words": "서버가 쓴 문장",
+  "It answers what was asked for": "요청한 값으로 응답합니다",
+  "It answers something else": "다른 값으로 응답합니다",
+  "This resolver could not be believed": "이 리졸버의 응답은 신뢰할 수 없습니다",
+  "A switch was started and never heard an answer": "전환이 시작되었으나 응답을 받지 못했습니다",
+  "Looking sends nothing. It resolves the names at the resolvers this switch declares and says what they answer, which is what settles an attempt whose answer was lost.":
+    "확인은 아무것도 보내지 않습니다. 이 전환이 지정한 리졸버에서 이름을 조회해 응답을 알려 줄 뿐이며, 응답을 잃어버린 시도는 이렇게 확정합니다.",
+  // The form.
+  "HOW IT IS SENT": "전송 방식",
+  "WHERE IT IS SENT": "전송 대상",
+  "HEADERS IT CARRIES": "함께 보내는 헤더",
+  "THE BODY IT SENDS": "보내는 본문",
+  "HOW LONG THE REQUEST IS GIVEN": "요청 허용 시간",
+  "THE SERVER THE UPDATE IS SENT TO": "업데이트를 보낼 서버",
+  ZONE: "존",
+  "TSIG KEY FILE": "TSIG 키 파일",
+  "THE NAMES AND WHAT THEY MUST ANSWER WITH": "이름과 응답해야 할 값",
+  "WHERE THE RESULT IS CHECKED FROM": "결과를 확인할 곳",
+  "HOW LONG EACH LOOK IS GIVEN": "확인 1회 허용 시간",
+  "WHY THIS IS THE RIGHT MOVE": "이것이 옳은 조치인 이유",
+  "A switch changes something at the far end, so it is a POST or a PUT and never a GET. Leave it empty for a group whose traffic moves by name alone.":
+    "전환은 상대편의 무언가를 바꾸므로 POST나 PUT이며 GET은 아닙니다. 이름만으로 트래픽을 옮기는 그룹이라면 비워 두세요.",
+  "An http or https URL with a host. A URL carrying a user name or a password is refused: name a header and the file its value comes from instead.":
+    "호스트가 있는 http 또는 https URL입니다. 사용자 이름이나 비밀번호가 담긴 URL은 거부됩니다. 대신 헤더와 그 값이 담긴 파일을 지정하세요.",
+  "An https endpoint's certificate is checked one of these three ways. There is no fourth way and nothing on this screen turns the check off; a plain http URL carries none of them, because there is no certificate to check.":
+    "https 엔드포인트의 인증서는 이 세 가지 방식 중 하나로 검증합니다. 네 번째 방식은 없으며 이 화면의 어떤 항목도 검증을 끄지 않습니다. 평문 http URL은 검증할 인증서가 없으므로 어느 방식도 쓰지 않습니다.",
+  "The name of the authority's certificate in the credential directory, for an endpoint checked against a named authority.":
+    "지정한 인증기관으로 검증하는 엔드포인트를 위해, 자격 증명 디렉터리에 있는 인증기관 인증서의 파일 이름입니다.",
+  "The digest of the one certificate accepted. A digest is public: it is not a secret and nothing here asks for one.":
+    "허용할 인증서 하나의 해시값입니다. 해시값은 공개 정보이며 비밀이 아닙니다. 이 화면은 비밀을 묻지 않습니다.",
+  "Only where the name on the certificate is not the host in the URL above.":
+    "인증서에 적힌 이름이 위 URL의 호스트와 다를 때만 입력합니다.",
+  "One header a line, as the header name, then the file in the credential directory, then the field in that file. The value itself is never typed here and never stored.":
+    "한 줄에 헤더 하나씩, 헤더 이름, 자격 증명 디렉터리의 파일, 그 파일의 필드 순으로 적습니다. 값 자체는 여기에 입력하지도, 저장하지도 않습니다.",
+  "Plain text, with {{name}} where a value is filled in. It is checked against a sample when the switch is saved, so a typo is found now rather than on the day.":
+    "값이 채워질 자리에 {{이름}}을 쓴 평문입니다. 전환을 저장할 때 예시로 검사하므로, 오타는 당일이 아니라 지금 발견됩니다.",
+  "Seconds, 1 to 60. A load balancer answers in under a minute or it is not answering.":
+    "1~60초입니다. 로드 밸런서는 1분 안에 응답하거나, 응답하지 않는 것입니다.",
+  "A host or host:port. Leave it empty for a group whose traffic moves by a request alone.":
+    "호스트 또는 호스트:포트입니다. 요청만으로 트래픽을 옮기는 그룹이라면 비워 두세요.",
+  "A server that holds one zone refuses an update about another, so every name below has to be in this one.":
+    "한 존을 보유한 서버는 다른 존에 대한 업데이트를 거부하므로, 아래 모든 이름은 이 존에 속해야 합니다.",
+  "The name of the file in the credential directory holding the algorithm, the key name and the secret. An unsigned update is one anybody on the path could have sent.":
+    "알고리즘·키 이름·비밀이 담긴 자격 증명 디렉터리 파일의 이름입니다. 서명 없는 업데이트는 경로상의 누구든 보낼 수 있었던 업데이트입니다.",
+  "One name a line, as the name, then A or AAAA, then the address it must answer with after the switch, then the TTL in seconds.":
+    "한 줄에 이름 하나씩, 이름, A 또는 AAAA, 전환 후 응답해야 할 주소, TTL(초) 순으로 적습니다.",
+  "One resolver a line, at least one. A resolver a customer's clients actually use, never the server the update was sent to: that one agrees with itself and proves nothing.":
+    "한 줄에 리졸버 하나씩, 최소 하나는 필요합니다. 고객의 클라이언트가 실제로 쓰는 리졸버여야 하며, 업데이트를 보낸 서버는 안 됩니다. 그 서버는 자기 자신과 일치할 뿐 아무것도 증명하지 못합니다.",
+  "Seconds, 1 to 60.": "1~60초입니다.",
+  "For whoever reads this on the day, who will not be whoever wrote it.":
+    "당일에 이 글을 읽을 사람을 위한 것이며, 그 사람은 작성자가 아닙니다.",
+  "The request it sends": "보내는 요청",
+  "This moves this group's traffic to the addresses written down below. Clients that already resolved the old address keep using it until their copy runs out, which is read and reported afterwards.":
+    "이 그룹의 트래픽을 아래에 적힌 주소로 옮깁니다. 이전 주소를 이미 조회한 클라이언트는 자기 사본이 만료될 때까지 그 주소를 계속 씁니다. 그 시간은 이후에 읽어서 알려 드립니다.",
+  "This removes what is written down about where this group's traffic goes. Nothing is sent anywhere and no name changes: what goes is the plan, so on the day its primary fails there is nothing here to carry out.":
+    "이 그룹의 트래픽이 갈 곳에 대해 작성된 내용을 삭제합니다. 아무 데도 전송하지 않고 어떤 이름도 바뀌지 않습니다. 사라지는 것은 계획이며, 주 사이트가 멈추는 날 여기서 실행할 것이 없어집니다.",
+
+  // ---- How a protection group's services can be proved to answer: a person
+  // writing down the question, and this server going and asking it from
+  // outside the node. ----
+  "How these services can be proved to answer": "이 서비스들이 응답함을 증명하는 방법",
+  "Write down how this service answers": "이 서비스의 응답 확인 방법 작성",
+  "Edit this check": "이 점검 수정",
+  "Delete this check": "이 점검 삭제",
+  "What this check reads right now": "이 점검의 현재 판독 결과",
+  "Write it down": "작성",
+  "Check it now": "지금 점검",
+  "+ Add a check": "+ 점검 추가",
+  "A check is this server asking the service, over the network, from outside its node":
+    "점검은 이 서버가 네트워크를 통해, 노드 바깥에서 서비스에 직접 물어보는 것입니다",
+  "It is not a socket an agent reported. An agent reporting at all means the node it runs on is the node that was supposed to be dead.":
+    "에이전트가 보고한 소켓이 아닙니다. 에이전트가 보고를 하고 있다는 것 자체가, 그 에이전트가 도는 노드는 죽었어야 할 바로 그 노드라는 뜻입니다.",
+  // The three answers, each with its own word and its own brackets.
+  "It answered": "응답함",
+  "Not what was asked for": "기대와 다름",
+  "Nothing was concluded": "확인 불가",
+  "[IT ANSWERED]": "[응답함]",
+  "{NOT AS EXPECTED}": "{기대와 다름}",
+  "<NOTHING CONCLUDED>": "<확인 불가>",
+  "Something answered this server at this address, at this moment, and it answered what the declaration asked for. It does not say the service is well; what it leaves open is listed beside it every time.":
+    "이 시각 이 주소에서 무언가가 이 서버에 응답했고, 그 응답은 선언에서 요구한 것이었습니다. 서비스가 정상이라는 뜻은 아닙니다. 확인되지 않은 것은 언제나 바로 옆에 함께 적힙니다.",
+  "An answer came back and it is not the one asked for: the wrong status, the text missing, a database in recovery or read-only, or a connection refused outright by a host that is up.":
+    "응답이 돌아왔지만 요구한 것이 아닙니다. 상태 코드가 다르거나, 문자열이 없거나, 데이터베이스가 복구 중이거나 읽기 전용이거나, 살아 있는 호스트가 연결을 명확히 거부한 경우입니다.",
+  "Nothing was concluded. A timeout, a certificate that is not the expected one, a credential that would not resolve, or a check that did not run all look exactly like this, and none of them is a pass.":
+    "아무것도 결론 내리지 못했습니다. 시간 초과, 기대와 다른 인증서, 읽지 못한 자격 증명, 아예 실행되지 않은 점검이 모두 똑같이 보이며, 그중 어느 것도 통과가 아닙니다.",
+  // What a declaration says before any reading is taken.
+  "This server asks this question": "이 서버가 이 질문을 합니다",
+  "Declared and never checked": "점검 안 함",
+  "Switched off, so it is not asked": "꺼 둠: 묻지 않습니다",
+  "[ASKED]": "[점검함]",
+  "(NEVER CHECKED)": "(점검 안 함)",
+  "/SWITCHED OFF/": "/꺼 둠/",
+  "MySQL is declared here and never checked. The kind is kept so that an operator who writes down how their MySQL would be proved puts the gap on a screen, rather than the service looking as though nobody thought about it. A procedure that reads this as a service being back is reading a check that did not run.":
+    "MySQL은 여기에 선언만 할 뿐 점검하지 않습니다. 이 종류를 남겨 둔 것은, MySQL을 어떻게 증명할지 적어 둔 운영자의 빈틈이 화면에 드러나게 하려는 것입니다. 그래야 그 서비스가 아무도 생각하지 않은 것처럼 보이지 않습니다. 이것을 서비스가 복구된 것으로 읽는 절차는 실행되지 않은 점검을 읽고 있는 것입니다.",
+  "A check kept but not asked. A gap an operator has recorded is better on a screen than deleted, and a reading of a switched-off check concludes nothing and is never a pass.":
+    "남겨 두되 묻지 않는 점검입니다. 운영자가 기록해 둔 빈틈은 지우는 것보다 화면에 두는 편이 낫고, 꺼 둔 점검의 판독은 아무것도 결론 내리지 않으며 결코 통과가 아닙니다.",
+  // What kind of question a check asks.
+  "PostgreSQL, asked whether it would take a write": "PostgreSQL(쓰기를 받을지 물어봄)",
+  "MySQL or MariaDB, declared and never asked": "MySQL 또는 MariaDB(선언만 하고 묻지 않음)",
+  "HTTP, asked for a page": "HTTP(페이지를 요청함)",
+  "TCP, a connection and nothing else": "TCP(연결만 하고 그 외에는 아무것도 하지 않음)",
+  "This server connects, authenticates, and reads whether the session it was given is in recovery or read-only. It never writes.":
+    "이 서버가 접속하고 인증한 뒤, 받은 세션이 복구 중인지 읽기 전용인지 확인합니다. 쓰기는 절대 하지 않습니다.",
+  "This server has no MySQL client, so a check of this kind is stored and never asked. Every reading of it concludes nothing and says so.":
+    "이 서버에는 MySQL 클라이언트가 없으므로, 이 종류의 점검은 저장만 하고 묻지 않습니다. 모든 판독이 아무것도 결론 내리지 않으며 그렇다고 말합니다.",
+  "This server asks for one page and reads the status, and the body only where a string to look for was written down.":
+    "이 서버가 페이지 하나를 요청해 상태 코드를 읽고, 찾을 문자열이 적혀 있을 때만 본문을 읽습니다.",
+  "This server opens a connection and reads nothing but whether it stayed open. It is the weakest check there is.":
+    "이 서버가 연결을 열고, 그 연결이 유지되었는지 외에는 아무것도 읽지 않습니다. 가장 약한 점검입니다.",
+  // One check as the table holds it.
+  "Is it asked?": "묻습니까?",
+  "What it asks": "묻는 내용",
+  "Where this server dials": "이 서버가 접속하는 곳",
+  "What it asks for": "요청 내용",
+  "Statuses it accepts": "기대 상태 코드",
+  "Text the body must hold": "본문 포함 문자열",
+  "Nothing, so the body is not fetched at all": "없음: 본문을 아예 가져오지 않습니다",
+  "No TLS, so nothing authenticated who answered": "TLS 없음: 누가 응답했는지 아무것도 인증하지 않았습니다",
+  "Nothing says how this service can be proved to answer":
+    "이 서비스가 응답함을 증명하는 방법이 적혀 있지 않습니다",
+  "The only answer this product has for it is the node's own agent reporting a listening socket, and a socket being open is not a service answering.":
+    "이 제품이 가진 답은 노드 자신의 에이전트가 보고한 열린 소켓뿐이며, 소켓이 열려 있다는 것은 서비스가 응답한다는 뜻이 아닙니다.",
+  "This group protects no services, so there is nothing to prove":
+    "이 그룹이 보호하는 서비스가 없으므로 증명할 것이 없습니다",
+  "These are file names in the credential directory on the KloudView server's own host. The user name and, where a database asks for one, the password are read there when the check runs, and never pass through this screen, this console, or the server's answers.":
+    "KloudView 서버 호스트의 자격 증명 디렉터리에 있는 파일 이름입니다. 사용자 이름과, 데이터베이스가 요구하는 경우의 비밀번호는 점검을 실행할 때 거기서 읽으며, 이 화면에도, 이 콘솔에도, 서버의 응답에도 절대 실리지 않습니다.",
+  // One reading.
+  "What this reading settled": "이 판독이 확정한 것",
+  // A check proves far less than a fence, so its two lists do not borrow the
+  // fence's word for it: what was confirmed, and what was not.
+  "What this reading proved": "확인된 것",
+  "What this reading did not prove": "확인되지 않은 것",
+  "What was dialled": "실제로 접속한 곳",
+  "What this reading says in one sentence": "이 판독을 한 문장으로",
+  "What came back": "돌아온 값",
+  "The server sent no list of what this reading leaves open":
+    "서버가 이 판독에서 확인되지 않은 것의 목록을 보내지 않았습니다",
+  "No check this server can make says a service is well. What a reading leaves open is therefore never empty and never behind a disclosure: it is the half of the answer a person deciding whether to start a replacement server has to read.":
+    "이 서버가 할 수 있는 어떤 점검도 서비스가 정상이라고 말하지 않습니다. 그래서 판독에서 확인되지 않은 것은 결코 비어 있지 않고 접어 두지도 않습니다. 대체 서버를 띄울지 결정하는 사람이 반드시 읽어야 할 나머지 절반이기 때문입니다.",
+  // The form.
+  "WHAT THIS CHECK IS CALLED": "이 점검의 이름",
+  "WHERE THIS SERVER DIALS": "이 서버가 접속하는 곳",
+  PORT: "포트",
+  "HOW LONG ONE READING IS GIVEN": "판독 1회 허용 시간",
+  "WHAT IT ASKS FOR": "요청 내용",
+  "STATUSES IT ACCEPTS": "기대 상태 코드",
+  "TEXT THE BODY MUST HOLD": "본문 포함 문자열",
+  "CLIENT CERTIFICATE FILE": "클라이언트 인증서 파일",
+  "IS IT ASKED?": "묻습니까?",
+  "WHY THIS IS THE RIGHT QUESTION": "이것이 옳은 질문인 이유",
+  "A check belongs to the service on the node, not to the group. How to prove this database answers does not stop being true because somebody reorganised which group that node fails over with.":
+    "점검은 그룹이 아니라 노드 위의 서비스에 속합니다. 이 데이터베이스가 응답함을 증명하는 방법은, 누군가 그 노드가 어느 그룹과 함께 넘어가는지를 바꿨다고 해서 거짓이 되지 않습니다.",
+  "One service can carry up to four checks, so each needs a name somebody can act on at three in the morning.":
+    "서비스 하나는 최대 네 개의 점검을 가질 수 있으므로, 각 점검에는 새벽 세 시에도 알아보고 조치할 수 있는 이름이 필요합니다.",
+  "Written down separately from anything an agent reported, because the whole point is to reach the service without asking the node. A name nothing answers for yet is kept: on a disaster day the name is one of the things that moves.":
+    "에이전트가 보고한 것과는 별개로 적습니다. 노드에 묻지 않고 서비스에 닿는 것이 핵심이기 때문입니다. 아직 아무도 응답하지 않는 이름도 그대로 남깁니다. 재해 당일에는 이름 자체가 옮겨 가는 것 중 하나이기 때문입니다.",
+  "Seconds, 1 to 30, or empty for 5. A check that has not answered in half a minute has told the operator what they need to know.":
+    "1~30초이며, 비워 두면 5초입니다. 30초 안에 응답하지 않은 점검은 이미 운영자에게 필요한 것을 알려 준 셈입니다.",
+  "A check is a read, so it asks with GET or HEAD and nothing else. This server does not POST into a service to find out whether it is up.":
+    "점검은 읽기이므로 GET 또는 HEAD로만 묻습니다. 이 서버는 서비스가 살아 있는지 알아보려고 POST를 보내지 않습니다.",
+  "Up to eight codes, separated by commas, or empty for 200.":
+    "쉼표로 구분해 최대 여덟 개이며, 비워 두면 200입니다.",
+  "Without it the body is not fetched at all, which is what makes a check against a load balancer's canned 200 worth so much less. A HEAD asks for no body, so it cannot be checked for text.":
+    "이 값이 없으면 본문을 아예 가져오지 않습니다. 로드 밸런서가 기계적으로 돌려주는 200만 보는 점검의 가치가 훨씬 떨어지는 이유입니다. HEAD는 본문을 요청하지 않으므로 문자열을 검사할 수 없습니다.",
+  "PostgreSQL needs one, because there is no connection without one. MySQL takes none: it connects to the server and reads the server's own settings.":
+    "PostgreSQL은 데이터베이스 없이는 접속 자체가 없으므로 반드시 필요합니다. MySQL은 받지 않습니다. 서버에 접속해 서버 자신의 설정을 읽습니다.",
+  "The role a database check connects as needs nothing beyond the right to connect: every reading it takes is a server setting, not a table. Prefer a credential with no password at all and let the database decide by its own host-based rules, or name a client certificate.":
+    "데이터베이스 점검이 접속할 때 쓰는 역할에는 접속 권한 외에 아무것도 필요하지 않습니다. 읽는 값은 모두 테이블이 아니라 서버 설정이기 때문입니다. 비밀번호가 아예 없는 자격 증명을 쓰고 데이터베이스의 호스트 기반 규칙이 판단하게 하거나, 클라이언트 인증서를 지정하는 쪽이 좋습니다.",
+  "A file holding the certificate and its private key this server presents. With it, and a credential with no password, nothing that can reach the database is a secret this server could leak in an answer.":
+    "이 서버가 제시할 인증서와 그 개인 키가 담긴 파일입니다. 이것을 쓰고 자격 증명에 비밀번호가 없으면, 데이터베이스에 닿을 수 있는 것 중 이 서버가 응답으로 흘릴 수 있는 비밀은 하나도 없습니다.",
+  "A service reached over TLS has its certificate checked one of these three ways. There is no fourth way and nothing on this screen turns the check off. A check with no mode reaches the service over plain HTTP, which is allowed because a bank's internal service often answers that way, and every reading taken that way says in so many words that nothing authenticated who answered.":
+    "TLS로 닿는 서비스의 인증서는 이 세 가지 방식 중 하나로 검증합니다. 네 번째 방식은 없으며 이 화면의 어떤 항목도 검증을 끄지 않습니다. 방식을 고르지 않은 점검은 평문 HTTP로 서비스에 닿습니다. 은행 내부 서비스가 그렇게 응답하는 경우가 많아 허용하며, 그렇게 얻은 판독은 누가 응답했는지 아무것도 인증하지 않았다고 분명히 적습니다.",
+  "The name of the authority's certificate in the credential directory, for a service checked against a named authority.":
+    "지정한 인증기관으로 검증하는 서비스를 위해, 자격 증명 디렉터리에 있는 인증기관 인증서의 파일 이름입니다.",
+  "Only where the name on the certificate is not the address above, which is the normal case for a service reached by address.":
+    "인증서에 적힌 이름이 위 주소와 다를 때만 입력합니다. 주소로 접속하는 서비스에서는 보통 그렇습니다.",
+  "For whoever reads it on the day, who will not be whoever wrote it.":
+    "당일에 이것을 읽을 사람을 위한 것이며, 그 사람은 작성자가 아닙니다.",
+  "A check nobody can run right now is better switched off than deleted, so the gap stays on the screen.":
+    "지금 실행할 수 없는 점검은 지우기보다 꺼 두는 편이 낫습니다. 그래야 빈틈이 화면에 남습니다.",
+  "This removes one way of proving this service answers. Nothing is sent to the service and nothing about it changes; what goes is the question, so on the day its node fails there is one less thing to ask.":
+    "이 서비스가 응답함을 증명하는 방법 하나를 삭제합니다. 서비스에는 아무것도 보내지 않고 서비스 자체는 달라지지 않습니다. 사라지는 것은 질문이며, 그 노드가 멈추는 날 물어볼 것이 하나 줄어듭니다.",
 };
 
 // Patterns for text nodes that embed dynamic values (numbers, timestamps) and

@@ -122,6 +122,14 @@ func (s *Server) createProtectionGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "protection group scope is not assigned")
 		return
 	}
+	// Who may declare a disaster for this group is its own grant, and nobody
+	// writes themselves onto the list. A group created with a list already on
+	// it is the same change as one added later. See declarer_authority.go.
+	if refusal := s.declarerChangeRefused(r, nil, body.Declarers, body.Tags); refusal != "" {
+		s.recordAuthorityRefused(r, "protection-group-declarers", "", refusal)
+		writeError(w, http.StatusForbidden, "declare_authority_required", refusal)
+		return
+	}
 	// One scope resolution for the whole request: each call scans every
 	// membership and relation, which on a fleet of tens of thousands of
 	// resources is the most expensive thing a group write does.
@@ -147,6 +155,10 @@ func (s *Server) createProtectionGroup(w http.ResponseWriter, r *http.Request) {
 	}
 	stored := s.store.PutProtectionGroup(body.ProtectionGroup)
 	s.recordProtectionGroup(r, stored, body.Members, nil, nil, "created")
+	if len(stored.Declarers) > 0 {
+		s.recordAuthorityChange(r, "protection-group-declarers", stored.ID,
+			declarerAuditFields(nil), declarerAuditFields(stored.Declarers))
+	}
 	writeJSON(w, http.StatusCreated, protectionBody(stored, s.store.ProtectionMembers(stored.ID), visible))
 }
 
@@ -179,6 +191,14 @@ func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "protection group scope is not assigned")
 		return
 	}
+	// The one field of a group that an editor's grant does not reach. Both tag
+	// sets have just been checked, so the scope this is asked under is the
+	// group's own either way round.
+	if refusal := s.declarerChangeRefused(r, current.Declarers, body.Declarers, body.Tags); refusal != "" {
+		s.recordAuthorityRefused(r, "protection-group-declarers", current.ID, refusal)
+		writeError(w, http.StatusForbidden, "declare_authority_required", refusal)
+		return
+	}
 	scopes := s.store.ResourceScopes()
 	visible := s.resourceAuthorizerWith(r, "protection-groups", "read", scopes)
 	held := s.store.ProtectionMembers(current.ID)
@@ -200,6 +220,13 @@ func (s *Server) updateProtectionGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordProtectionGroup(r, updated, wanted, &current, held, "updated")
+	// A change to the list goes to the authority log as well as the group's
+	// own, so an examiner asking who may declare does not have to read every
+	// description change to find it.
+	if len(addedPrincipals(current.Declarers, updated.Declarers)) > 0 || len(addedPrincipals(updated.Declarers, current.Declarers)) > 0 {
+		s.recordAuthorityChange(r, "protection-group-declarers", updated.ID,
+			declarerAuditFields(current.Declarers), declarerAuditFields(updated.Declarers))
+	}
 	writeJSON(w, http.StatusOK, protectionBody(updated, s.store.ProtectionMembers(updated.ID), visible))
 }
 
@@ -350,6 +377,8 @@ func changedMemberNodes(held, wanted []domain.ProtectionMember) []string {
 func (s *Server) writeProtectionWriteError(w http.ResponseWriter, err error, conflict store.MemberConflict) {
 	var use *store.ProtectionUse
 	switch {
+	case errors.Is(err, store.ErrTrafficInFlight):
+		writeError(w, http.StatusConflict, "traffic_switch_in_flight", "an attempt to move this group's traffic is still open; settle it by looking from outside, then delete the group")
 	case errors.Is(err, store.ErrChanged):
 		writeError(w, http.StatusConflict, "protection_group_changed", "this group changed since it was read; read it again and retry")
 	case errors.Is(err, store.ErrMemberConflict):

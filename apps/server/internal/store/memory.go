@@ -68,7 +68,28 @@ type Memory struct {
 	// domain.ProtectionMemberKey. A service cannot be in two groups because
 	// this map cannot hold two values for it.
 	protectionMembers map[string]domain.ProtectionMember
-	pendingMetrics    []domain.MetricSample
+	// powerControllers is each node's management controller, by node. One node
+	// has one controller, which is why it is a map by node rather than a list.
+	powerControllers map[string]domain.PowerController
+	// fenceAttempts is what has been tried on each node's power, newest first.
+	fenceAttempts map[string][]domain.FenceAttempt
+	// fenceAttestations is each person's word about one server in one run, by
+	// domain.FenceAttestationKey. Keyed by who gave it, so one person can never
+	// be two.
+	fenceAttestations map[string]domain.FenceAttestation
+	// trafficSwitches is each group's traffic switch, by group id, and
+	// trafficAttempts every attempt at one, by attempt id. See
+	// traffic_switch.go; both are created on first write, so a store restored
+	// from a snapshot written before this item has them empty rather than nil
+	// at every read site.
+	trafficSwitches map[string]domain.TrafficSwitch
+	trafficAttempts map[string]domain.TrafficSwitchAttempt
+	// serviceChecks is how each service can be proved to answer from outside
+	// its node, by check id. See service_checks.go. It is created on the
+	// first write rather than at start-up, so a state document written before
+	// this existed restores without one.
+	serviceChecks  map[string]domain.ServiceCheck
+	pendingMetrics []domain.MetricSample
 	// pendingMetricsBase is how many samples have ever left the front of the
 	// queue, written or dropped: the position of pendingMetrics[0] in the
 	// stream of every sample added.
@@ -103,7 +124,7 @@ type Memory struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, protectionGroups: map[string]domain.ProtectionGroup{}, protectionMembers: map[string]domain.ProtectionMember{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
+	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, protectionGroups: map[string]domain.ProtectionGroup{}, protectionMembers: map[string]domain.ProtectionMember{}, powerControllers: map[string]domain.PowerController{}, fenceAttempts: map[string][]domain.FenceAttempt{}, fenceAttestations: map[string]domain.FenceAttestation{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
 }
 
 func (s *Memory) UpsertAgent(agent domain.Agent) domain.Agent {
@@ -225,6 +246,7 @@ func (s *Memory) forgetNodeLocked(id string) {
 			delete(s.serviceDecisions, key)
 		}
 	}
+	s.forgetNodeChecksLocked(id)
 }
 
 // How long a stopped VM or container stays queryable. Each is a named,

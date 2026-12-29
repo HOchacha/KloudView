@@ -352,6 +352,11 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "target resource scope is not assigned")
 		return
 	}
+	// A procedure is not a way round a grant. See runbook_server_steps.go.
+	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs); refusal != "" {
+		writeError(w, http.StatusForbidden, "access_denied", refusal)
+		return
+	}
 	now := time.Now().UTC()
 	if refusals := s.checkRunPrerequisites(r.Context(), runbook, input.TargetIDs, now); len(refusals) > 0 {
 		writeJSON(w, http.StatusConflict, map[string]any{

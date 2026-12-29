@@ -4,6 +4,9 @@ import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
+import { attestFields, controllerFields, declarersView, deleteControllerConfirm, fenceAttemptsView, fencePowerConfirm, powerFencingPage, powerOnConfirm, powerReadView, fenceAttemptView } from "./power-fencing.js";
+import { deleteTrafficSwitchConfirm, switchTrafficConfirm, trafficAttemptView, trafficInFlightView, trafficSwitchFields, trafficSwitchView } from "./traffic-switch.js";
+import { checkResultView, deleteServiceCheckConfirm, serviceCheckFields, serviceChecksView } from "./service-checks.js";
 import {
   formatClock,
   formatDate,
@@ -3854,7 +3857,7 @@ function protectionGroupsTable(data) {
   const row = (g) => {
     const profile = criteriaProfile(g.profileId, g.profileVersion);
     const tier = tierLabel(profile, g.tier);
-    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
+    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="group-declarers" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Who may declare</button> <button class="btn btn-sm" data-action="group-traffic-switch" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Traffic switch</button> <button class="btn btn-sm" data-action="group-service-checks" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Service checks</button> <button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
   };
   return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
     data.length
@@ -3909,6 +3912,393 @@ function protectionGroupsPage() {
     `<div style="height:12px"></div>` +
     unprotectedServicesCard()
   );
+}
+
+// Power fencing: the management controller beside each server, what it says
+// about the power, and what cutting it proved. Nothing here is discovered: an
+// operator writes the controller down, and the three things it may be asked are
+// asked one at a time, by somebody who holds the grant for that one thing.
+
+// The controller recorded for one server, from the list already on screen.
+const powerControllerOf = (nodeId) =>
+  (state.livePowerControllers || []).find((controller) => controller.nodeId === nodeId) || {};
+
+// The servers this console can see with no controller recorded. A server whose
+// power cannot be cut is the thing a recovery finds out about on the worst
+// possible day, so it is on the page rather than behind a filter. Only a
+// machine has one: a VM or a container is wherever the node that runs it is.
+function controllerlessNodes() {
+  const recorded = new Set((state.livePowerControllers || []).map((c) => c.nodeId));
+  return siteNodes()
+    .filter((node) => !recorded.has(node.id))
+    .sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id)));
+}
+
+// One of the three things a controller may be asked, carried out and answered.
+//
+// A refusal comes back as the whole attempt rather than as a message: the
+// server will not send anything to a controller it cannot tie to this server,
+// and what it refused on is exactly what the person in front of it has to read.
+// So a 409 carrying an outcome is an answer here, not a failure.
+async function powerAttempt(nodeId, path, body) {
+  try {
+    return await api(`/api/v1/power-controllers/${encodeURIComponent(nodeId)}/${path}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+  } catch (error) {
+    if (error.payload?.outcome) return error.payload;
+    toast("Request failed", error.message);
+    return null;
+  }
+}
+
+// Cutting a server's power, and switching it back on: a reason, one request,
+// and the answer in the same dialog. The answer replaces the question rather
+// than opening a second dialog, because what was proven is the whole point of
+// having pressed the button, and a toast cannot carry it.
+async function powerChange(el, path, opts) {
+  const nodeId = el.dataset.nodeId;
+  let answered = false;
+  modal(
+    opts.title,
+    opts.body + `<div id="power-result"></div>`,
+    opts.confirm,
+    opts.danger,
+    async () => {
+      // The second press closes the dialog. The attempt has already happened,
+      // and pressing again must never send a second one.
+      if (answered) {
+        closeModal();
+        await hydrate();
+        return true;
+      }
+      const reason = ($(opts.field)?.value || "").trim();
+      if (!reason) {
+        toast(opts.missing[0], opts.missing[1]);
+        return true;
+      }
+      const attempt = await powerAttempt(nodeId, path, { reason });
+      if (!attempt) return true;
+      answered = true;
+      setHTML($("#power-result"), fenceAttemptView(attempt));
+      $(opts.field).disabled = true;
+      $("[data-confirm]").textContent = t("Close");
+      return true;
+    },
+    { wide: true },
+  );
+}
+
+// Where each server a run touches stands on two people's word that it is off.
+//
+// Asked only for a run whose procedure has a step that rests on one: every
+// other run has nothing to say about anybody's word. Asked once per server,
+// because a word is about one server -- somebody who looked at a rack did not
+// look at every server in it -- and the name is put beside the id here, where
+// the console knows it.
+async function loadFenceWords(run) {
+  const rests = (run?.steps || []).some(
+    (step) => step.operation === "fence.attested" || step.operation === "power.fence",
+  );
+  if (!run || !rests) {
+    state.selectedRunFenceWords = [];
+    return;
+  }
+  const words = [];
+  for (const nodeId of run.targetIds || []) {
+    try {
+      const body = await api(
+        `/api/v1/runbook-runs/${encodeURIComponent(run.id)}/fence-attestations?nodeId=${encodeURIComponent(nodeId)}`,
+      );
+      words.push({ ...body, nodeName: resourceName(nodeId) });
+    } catch {
+      // A server outside this reader's scope, or a read that failed. The run
+      // itself is what the page is for, so the other servers still show.
+    }
+  }
+  state.selectedRunFenceWords = words;
+}
+
+// The record the form posts. Both ways of checking a certificate are sent as
+// typed: the server clears whichever the chosen way does not use, so a way
+// changed and changed back still finds its value where it was left.
+//
+// There is no secret here and there is no field for one. The two references
+// are names of files in the credential directory on the server's own host.
+function controllerPayload() {
+  return {
+    kind: $("#controller-kind").value,
+    address: $("#controller-address").value.trim(),
+    systemId: $("#controller-system").value.trim(),
+    verify: $("#controller-verify").value,
+    caRef: $("#controller-ca").value.trim(),
+    serverName: $("#controller-server-name").value.trim(),
+    pin: $("#controller-pin").value.trim(),
+    credentialRef: $("#controller-credential").value.trim(),
+    note: $("#controller-note").value,
+  };
+}
+
+// ---- Where a protection group's traffic goes ----
+//
+// A group's traffic switch and its service checks are read when somebody asks
+// for the group rather than with the rest of the console. A fleet of thirty-five
+// thousand resources is not a reason to fetch every group's DNS plan on every
+// refresh, and the one group in front of the reader is the only one that matters.
+
+// One textarea read as a list, one entry a line. The repeated parts of a
+// switch are written this way rather than as a row of inputs that grows,
+// because a line the server will not take comes back as a refusal naming the
+// line, which is a smaller thing to read on a disaster day than a form that
+// silently dropped a row.
+const dialogLines = (id) =>
+  ($(id)?.value || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+// What the form was filled in with. Either half may be absent -- a site that
+// moves traffic with a load balancer's API has a request and no DNS, one that
+// moves it by name has DNS and no request -- so an empty half is left out
+// rather than sent as an empty object the server would have to refuse.
+function trafficPayload() {
+  const method = $("#traffic-method").value;
+  const server = $("#traffic-dns-server").value.trim();
+  const body = { note: $("#traffic-note").value };
+  if (method) {
+    body.webhook = {
+      method,
+      url: $("#traffic-url").value.trim(),
+      trustMode: $("#traffic-trust").value,
+      caRef: $("#traffic-ca").value.trim(),
+      pin: $("#traffic-pin").value.trim(),
+      serverName: $("#traffic-server-name").value.trim(),
+      headers: dialogLines("#traffic-headers").map((line) => {
+        const [name = "", credentialRef = "", field = ""] = line.split(/\s+/);
+        return { name, credentialRef, field };
+      }),
+      bodyTemplate: $("#traffic-body").value,
+      timeoutSeconds: Number($("#traffic-webhook-timeout").value || 0),
+    };
+  }
+  if (server) {
+    body.dns = {
+      server,
+      zone: $("#traffic-zone").value.trim(),
+      tsigRef: $("#traffic-tsig").value.trim(),
+      records: dialogLines("#traffic-records").map((line) => {
+        const [name = "", type = "", value = "", ttl = "0"] = line.split(/\s+/);
+        return { name, type, value, ttl: Number(ttl) || 0 };
+      }),
+      resolvers: dialogLines("#traffic-resolvers"),
+      timeoutSeconds: Number($("#traffic-dns-timeout").value || 0),
+    };
+  }
+  return body;
+}
+
+const trafficPath = (groupId, tail = "") =>
+  `/api/v1/protection-groups/${encodeURIComponent(groupId)}/traffic-switch${tail}`;
+
+// The switch as the server holds it, null where nothing is written down, and
+// undefined where the request itself failed. A group with no switch is the
+// ordinary case today, so a 404 is an answer here and not a failure.
+async function loadTrafficSwitch(groupId) {
+  try {
+    return await api(trafficPath(groupId));
+  } catch (error) {
+    if (error.status === 404) return null;
+    toast("Request failed", error.message);
+    return undefined;
+  }
+}
+
+async function openTrafficSwitch(groupId, groupName) {
+  const body = await loadTrafficSwitch(groupId);
+  if (body === undefined) return;
+  modal(
+    "Where this group's traffic goes",
+    trafficSwitchView(body, groupName, groupId),
+    "Close",
+    false,
+    null,
+    { wide: true, viewer: true },
+  );
+  bindDialogActions();
+}
+
+// Moving the traffic. The answer replaces the question in the same dialog,
+// because what the names answer from outside is the whole point of having
+// pressed the button and a toast cannot carry it.
+//
+// A switch already in flight is refused with 409, and that refusal offers the
+// look that settles it and nothing else: the first update may already have
+// changed the zone, so it is never sent a second time.
+async function switchTrafficNow(groupId, groupName) {
+  const body = await loadTrafficSwitch(groupId);
+  if (!body) return;
+  let answered = false;
+  modal(
+    "Move this group's traffic now",
+    switchTrafficConfirm(body, groupName) + `<div id="traffic-result"></div>`,
+    "Move the traffic",
+    true,
+    async () => {
+      // The second press closes the dialog. The update has already been sent,
+      // and pressing again must never send another.
+      if (answered) {
+        closeModal();
+        return true;
+      }
+      const done = (markup) => {
+        answered = true;
+        setHTML($("#traffic-result"), markup);
+        bindDialogActions();
+        $("[data-confirm]").textContent = t("Close");
+        return true;
+      };
+      try {
+        return done(trafficAttemptView(await api(trafficPath(groupId, "/switch"), { method: "POST" })));
+      } catch (error) {
+        if (error.code === "traffic_switch_in_flight") {
+          return done(
+            trafficInFlightView({ ...(body.openAttempt || {}), summary: error.message }, groupId),
+          );
+        }
+        toast("Request failed", error.message);
+        return true;
+      }
+    },
+    { wide: true },
+  );
+}
+
+// ---- How a protection group's services can be proved to answer ----
+
+// The services a group protects, with each node's name beside its id, so a
+// card read under pressure names the server rather than only its id.
+function groupServiceMembers(groupId) {
+  const group = (state.liveProtectionGroups || []).find((g) => g.id === groupId) || {};
+  return (group.members || []).map((member) => ({
+    nodeId: member.nodeId,
+    service: member.service,
+    nodeName: resourceName(member.nodeId),
+  }));
+}
+
+// The checks shown in the open dialog, so Edit and Delete work on the record
+// the reader is looking at rather than asking the server for it again.
+const serviceCheckOf = (id) => (state.liveServiceChecks || []).find((check) => check.id === id) || {};
+
+async function openServiceChecks(groupId, groupName) {
+  try {
+    const answer = await api(`/api/v1/service-checks?groupId=${encodeURIComponent(groupId)}`);
+    state.liveServiceChecks = answer.items || [];
+  } catch (error) {
+    toast("Request failed", error.message);
+    return;
+  }
+  state.serviceChecksGroup = { id: groupId, name: groupName };
+  modal(
+    "How these services can be proved to answer",
+    serviceChecksView(state.liveServiceChecks, groupServiceMembers(groupId), groupName, groupId),
+    "Close",
+    false,
+    null,
+    { wide: true, viewer: true },
+  );
+  bindDialogActions();
+}
+
+// Which half of the form the kind asks for. The server refuses a block
+// belonging to another kind rather than ignoring it, because a block that is
+// ignored is an expectation the operator believes is being checked.
+function bindCheckKindBlocks() {
+  const kind = $("#check-kind");
+  if (!kind) return;
+  const apply = () => {
+    const shown =
+      kind.value === "http"
+        ? ["http"]
+        : kind.value === "postgresql"
+          ? ["database", "postgresql"]
+          : kind.value === "mysql"
+            ? ["database"]
+            : [];
+    for (const row of $("#modal-root").querySelectorAll("[data-check-block]"))
+      row.hidden = !shown.includes(row.dataset.checkBlock);
+  };
+  kind.onchange = apply;
+  apply();
+}
+
+// What the form was filled in with. Only the block the chosen kind asks for is
+// sent, for the reason above; a tcp check sends neither, because it opens a
+// connection and reads nothing.
+function serviceCheckPayload() {
+  const [nodeId = "", service = ""] = ($("#check-member").value || "").split("|");
+  const kind = $("#check-kind").value;
+  const trust = {
+    mode: $("#check-trust").value,
+    caRef: $("#check-ca").value.trim(),
+    pin: $("#check-pin").value.trim(),
+    serverName: $("#check-server-name").value.trim(),
+  };
+  const body = {
+    nodeId,
+    service,
+    name: $("#check-name").value.trim(),
+    kind,
+    address: $("#check-address").value.trim(),
+    port: Number($("#check-port").value || 0),
+    timeoutSeconds: Number($("#check-timeout").value || 0),
+    note: $("#check-note").value,
+    disabled: $("#check-disabled").value === "yes",
+  };
+  if (kind === "http") {
+    body.http = {
+      method: $("#check-method").value,
+      path: $("#check-path").value.trim(),
+      acceptStatus: ($("#check-status").value || "")
+        .split(",")
+        .map((code) => Number(code.trim()))
+        .filter((code) => code > 0),
+      bodyContains: $("#check-body").value,
+      trust,
+    };
+  } else if (kind === "postgresql" || kind === "mysql") {
+    body.database = {
+      // MySQL names no database: it connects to the server and reads the
+      // server's own settings, and one sent with a name is refused.
+      database: kind === "mysql" ? "" : $("#check-database").value.trim(),
+      credentialRef: $("#check-credential").value.trim(),
+      clientCertificateRef: $("#check-client-certificate").value.trim(),
+      trust,
+    };
+  }
+  return body;
+}
+
+// A check's declaration, written down or corrected. The dialog it was opened
+// from is replaced by the panel afterwards, so the reader sees what they just
+// saved among the rest rather than a toast and a stale list.
+function serviceCheckForm(title, confirm, check, send) {
+  const group = state.serviceChecksGroup || {};
+  modal(
+    title,
+    serviceCheckFields(check, groupServiceMembers(group.id || "")),
+    confirm,
+    false,
+    async () => {
+      await send();
+      closeModal();
+      await openServiceChecks(group.id || "", group.name || "");
+      return true;
+    },
+    { wide: true },
+  );
+  bindCheckKindBlocks();
 }
 
 // DR readiness: for each protection group, whether it could actually be
@@ -5225,6 +5615,7 @@ function pageContent() {
               state.selectedRunbookRun,
               state.selectedRunbookRunId,
               state.selectedRunbookRecord,
+              state.selectedRunFenceWords,
             )
         : state.page === "overview"
           ? overview()
@@ -5278,6 +5669,11 @@ function pageContent() {
                                                     ? sitesPage()
                                                     : state.page === "protection-groups"
                                                       ? protectionGroupsPage()
+                                                      : state.page === "power-fencing"
+                                                        ? powerFencingPage(
+                                                            state.livePowerControllers || [],
+                                                            controllerlessNodes(),
+                                                          )
                                                       : state.page === "dr-readiness"
                                                         ? drReadinessPage()
                                                         : state.page === "dr-sheets"
@@ -7607,6 +8003,264 @@ async function action(a, el) {
         await hydrate();
       },
     );
+  } else if (a === "create-power-controller") {
+    // The server list the form offers is the servers with nothing recorded yet.
+    // A row in that card names its own server, so the form opens on it.
+    const nodes = controllerlessNodes();
+    if (!nodes.length) {
+      toast(
+        "Nothing to record",
+        "Every server this console can see already has a management controller recorded.",
+      );
+      return;
+    }
+    modal(
+      "Record a management controller",
+      controllerFields({ nodeId: "", nodeName: "" }, nodes),
+      "Record it",
+      false,
+      async () => {
+        const nodeId = $("#controller-node").value;
+        await api(`/api/v1/power-controllers/${encodeURIComponent(nodeId)}`, {
+          method: "PUT",
+          body: JSON.stringify(controllerPayload()),
+        });
+        await hydrate();
+      },
+      { wide: true },
+    );
+    if (el.dataset.nodeId) $("#controller-node").value = el.dataset.nodeId;
+  } else if (a === "edit-power-controller") {
+    const controller = powerControllerOf(el.dataset.nodeId);
+    modal(
+      "Edit this management controller",
+      controllerFields(controller, controllerlessNodes()),
+      "Save changes",
+      false,
+      async () => {
+        await api(`/api/v1/power-controllers/${encodeURIComponent(controller.nodeId)}`, {
+          method: "PUT",
+          body: JSON.stringify(controllerPayload()),
+        });
+        await hydrate();
+      },
+      { wide: true },
+    );
+  } else if (a === "delete-power-controller") {
+    const controller = powerControllerOf(el.dataset.nodeId);
+    modal(
+      "Delete this management controller",
+      deleteControllerConfirm(controller),
+      "Delete",
+      true,
+      async () => {
+        await api(`/api/v1/power-controllers/${encodeURIComponent(el.dataset.nodeId)}`, {
+          method: "DELETE",
+        });
+        await hydrate();
+      },
+    );
+  } else if (a === "check-power-state") {
+    // A check reads the power state and changes nothing, so it asks for no
+    // reason and needs no confirmation: it is the read its own grant allows.
+    const attempt = await powerAttempt(el.dataset.nodeId, "check", {});
+    if (!attempt) return;
+    modal("The power state now", powerReadView(attempt), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
+  } else if (a === "fence-power") {
+    await powerChange(el, "fence", {
+      title: "Cut this server's power",
+      confirm: "Cut the power",
+      danger: true,
+      body: fencePowerConfirm(powerControllerOf(el.dataset.nodeId)),
+      field: "#fence-reason",
+      missing: [
+        "Say why this server's power is being cut",
+        "It goes on the record with who asked and what was taken as proof. Say why before cutting the power.",
+      ],
+    });
+  } else if (a === "power-on-node") {
+    await powerChange(el, "power-on", {
+      title: "Switch this server back on",
+      confirm: "Switch it on",
+      danger: false,
+      body: powerOnConfirm(powerControllerOf(el.dataset.nodeId)),
+      field: "#power-on-reason",
+      missing: [
+        "Say why this server is being switched on",
+        "A failback is a decision somebody makes on purpose. Say why before switching the server on.",
+      ],
+    });
+  } else if (a === "power-fence-attempts") {
+    let items;
+    try {
+      items = (
+        await api(
+          `/api/v1/power-controllers/${encodeURIComponent(el.dataset.nodeId)}/attempts`,
+        )
+      ).items;
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal(
+      "What has been asked of this controller",
+      fenceAttemptsView(items || [], el.dataset.targetName || ""),
+      "Close",
+      false,
+      null,
+      { wide: true, viewer: true },
+    );
+  } else if (a === "attest-fence") {
+    const runId = el.dataset.runId;
+    const nodeId = el.dataset.nodeId;
+    modal(
+      "Say what you found",
+      attestFields(el.dataset.targetName || nodeId),
+      "Record what I found",
+      false,
+      async () => {
+        const checked = ($("#attest-checked")?.value || "").trim();
+        if (!checked) {
+          toast(
+            "Say what you checked",
+            "Which outlet, which port, which reading. The whole value of this record is that somebody can weigh it afterwards.",
+          );
+          return true;
+        }
+        await api(`/api/v1/runbook-runs/${encodeURIComponent(runId)}/fence-attestations`, {
+          method: "POST",
+          body: JSON.stringify({
+            nodeId,
+            state: $("#attest-state").value,
+            method: $("#attest-method").value,
+            checked,
+          }),
+        });
+        await loadFenceWords(state.selectedRunbookRun);
+        render();
+      },
+    );
+  } else if (a === "group-declarers") {
+    let body;
+    try {
+      body = await api(
+        `/api/v1/protection-groups/${encodeURIComponent(el.dataset.groupId)}/declarers`,
+      );
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("Who may declare a disaster", declarersView(body), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
+  } else if (a === "group-traffic-switch") {
+    await openTrafficSwitch(el.dataset.groupId, el.dataset.targetName || "");
+  } else if (a === "write-traffic-switch" || a === "edit-traffic-switch") {
+    const groupId = el.dataset.groupId;
+    const groupName = el.dataset.targetName || "";
+    const current = a === "edit-traffic-switch" ? await loadTrafficSwitch(groupId) : null;
+    if (current === undefined) return;
+    modal(
+      a === "edit-traffic-switch"
+        ? "Edit where this group's traffic goes"
+        : "Write down where this group's traffic goes",
+      trafficSwitchFields(current || {}),
+      "Save it",
+      false,
+      async () => {
+        await api(trafficPath(groupId), {
+          method: "PUT",
+          body: JSON.stringify(trafficPayload()),
+        });
+        closeModal();
+        await openTrafficSwitch(groupId, groupName);
+        return true;
+      },
+      { wide: true },
+    );
+  } else if (a === "switch-traffic-now") {
+    await switchTrafficNow(el.dataset.groupId, el.dataset.targetName || "");
+  } else if (a === "observe-traffic-switch") {
+    // Looking sends nothing, which is why it is also how an attempt whose
+    // answer was lost is settled.
+    let attempt;
+    try {
+      attempt = await api(trafficPath(el.dataset.groupId, "/observe"), { method: "POST" });
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("What these names answer now", trafficAttemptView(attempt), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
+  } else if (a === "delete-traffic-switch") {
+    const groupId = el.dataset.groupId;
+    modal(
+      "Delete where this group's traffic goes",
+      deleteTrafficSwitchConfirm(el.dataset.targetName || ""),
+      "Delete",
+      true,
+      async () => {
+        await api(trafficPath(groupId), { method: "DELETE" });
+      },
+    );
+  } else if (a === "group-service-checks") {
+    await openServiceChecks(el.dataset.groupId, el.dataset.targetName || "");
+  } else if (a === "create-service-check") {
+    const member = el.dataset.nodeId
+      ? { nodeId: el.dataset.nodeId, service: el.dataset.serviceName }
+      : {};
+    serviceCheckForm("Write down how this service answers", "Write it down", member, () =>
+      api("/api/v1/service-checks", {
+        method: "POST",
+        body: JSON.stringify(serviceCheckPayload()),
+      }),
+    );
+  } else if (a === "edit-service-check") {
+    const check = serviceCheckOf(el.dataset.checkId);
+    serviceCheckForm("Edit this check", "Save changes", check, () =>
+      api(`/api/v1/service-checks/${encodeURIComponent(check.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(serviceCheckPayload()),
+      }),
+    );
+  } else if (a === "delete-service-check") {
+    const check = serviceCheckOf(el.dataset.checkId);
+    const group = state.serviceChecksGroup || {};
+    modal(
+      "Delete this check",
+      deleteServiceCheckConfirm(check),
+      "Delete",
+      true,
+      async () => {
+        await api(`/api/v1/service-checks/${encodeURIComponent(check.id)}`, { method: "DELETE" });
+        closeModal();
+        await openServiceChecks(group.id || "", group.name || "");
+        return true;
+      },
+    );
+  } else if (a === "run-service-check") {
+    // A reading that concluded nothing is an answer, not an error, so this
+    // always opens on a result.
+    let result;
+    try {
+      result = await api(
+        `/api/v1/service-checks/${encodeURIComponent(el.dataset.checkId)}/run`,
+        { method: "POST" },
+      );
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("What this check reads right now", checkResultView(result), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
   } else if (a === "confirm-service") {
     const name = el.dataset.serviceName;
     const service =
@@ -9339,6 +9993,42 @@ async function action(a, el) {
   // Unrecognized action: no-op.
 }
 
+// One button that asks the server for something. An identity without the grant
+// gets a button that says so rather than one that fails at the server: the
+// grant is the same one the server checks, read from policy.js.
+function bindAction(b) {
+  const permission = actionPermissions[b.dataset.action];
+  if (permission && !can(...permission)) {
+    b.disabled = true;
+    b.title = `${state.subject}: permission denied`;
+    b.onclick = (e) => {
+      e.stopPropagation();
+      toast(
+        "Permission denied",
+        `${permission[0]}:${permission[1]} is not assigned to this identity.`,
+      );
+    };
+    return;
+  }
+  b.onclick = (e) => {
+    e.stopPropagation();
+    // One press, one request, as in a dialog's confirm.
+    if (b.dataset.busy) return;
+    b.dataset.busy = "1";
+    Promise.resolve(action(b.dataset.action, b)).finally(() => {
+      delete b.dataset.busy;
+    });
+  };
+}
+
+// A dialog is drawn after bind() has already walked the page, so a dialog that
+// offers an action of its own has to wire its own buttons, exactly as
+// bindCopyButtons wires its copy buttons. Called again whenever a dialog
+// redraws part of itself.
+function bindDialogActions() {
+  for (const b of $("#modal-root")?.querySelectorAll("[data-action]") || []) bindAction(b);
+}
+
 function bind() {
   fitScrollLists();
   // A table whose last column holds row controls pins that column, so the
@@ -9545,29 +10235,7 @@ function bind() {
         loadResources(state.query);
       }),
   );
-  document.querySelectorAll("[data-action]").forEach((b) => {
-    let permission = actionPermissions[b.dataset.action];
-    if (permission && !can(...permission)) {
-      b.disabled = true;
-      b.title = `${state.subject}: permission denied`;
-      b.onclick = (e) => {
-        e.stopPropagation();
-        toast(
-          "Permission denied",
-          `${permission[0]}:${permission[1]} is not assigned to this identity.`,
-        );
-      };
-    } else
-      b.onclick = (e) => {
-        e.stopPropagation();
-        // One press, one request, as in a dialog's confirm.
-        if (b.dataset.busy) return;
-        b.dataset.busy = "1";
-        Promise.resolve(action(b.dataset.action, b)).finally(() => {
-          delete b.dataset.busy;
-        });
-      };
-  });
+  document.querySelectorAll("[data-action]").forEach(bindAction);
   document.querySelectorAll("[data-map-group-by]").forEach(
     (b) =>
       (b.onclick = () => {
@@ -11019,6 +11687,7 @@ async function loadRunbookRun(id) {
   if (ticket !== runAsked) return;
   state.selectedRunbookRun = run;
   await loadRecoveryRecord(run, ticket);
+  if (ticket === runAsked) await loadFenceWords(run);
 }
 
 // The recovery record of a run that says what service it was about. Read beside
@@ -11069,6 +11738,7 @@ function openRunbookRun(id) {
     state.selectedRunbookRunId = id;
     state.selectedRunbookRun = runbookRunOf(id);
     state.selectedRunbookRecord = null;
+    state.selectedRunFenceWords = [];
     state.selectedResourceId = null;
     state.selectedResource = null;
     state.selectedAgentId = null;
@@ -11303,6 +11973,7 @@ async function refresh() {
       criteriaProfiles,
       unprotectedServices,
       drReadiness,
+      powerControllers,
       runbookRuns,
       utilization,
     ] = await Promise.all([
@@ -11351,6 +12022,9 @@ async function refresh() {
       // groups themselves because every page that shows a group shows its
       // verdict. It needs the same read permission the groups do.
       api("/api/v1/dr-readiness").catch(() => ({})),
+      // The management controller beside each server. It needs the fencing read
+      // permission, so an identity without it sees none rather than an error.
+      api("/api/v1/power-controllers").catch(() => ({})),
       api("/api/v1/runbook-runs").catch(() => ({})),
       api("/api/v1/utilization").catch(() => null),
     ]);
@@ -11384,6 +12058,7 @@ async function refresh() {
       unknownNodes: unprotectedServices.unknownNodes || 0,
     };
     state.liveDrReadiness = { items: drReadiness.items || [] };
+    state.livePowerControllers = powerControllers.items || [];
     state.liveRunbookRuns = runbookRuns.items || [];
     state.liveBatches = await api("/api/v1/operation-batches")
       .then((r) => r.items || [])

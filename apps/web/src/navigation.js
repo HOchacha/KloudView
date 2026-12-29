@@ -21,6 +21,7 @@ export const nav = [
   { page: "infrastructure", icon: "inventory", name: "Resources" },
   { page: "sites", icon: "groups", name: "Sites" },
   { page: "protection-groups", icon: "groups", name: "Protection groups" },
+  { page: "power-fencing", icon: "access", name: "Power fencing" },
   { page: "utilization", icon: "activity", name: "Utilization" },
   { page: "logs", icon: "audit", name: "Logs" },
   { page: "fleet", icon: "fleet", name: "Agents" },

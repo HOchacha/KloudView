@@ -4204,6 +4204,404 @@
         ]
       }
     },
+    "/api/v1/power-controllers": {
+      "get": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "getApiV1PowerControllers",
+        "summary": "GET /api/v1/power-controllers",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}": {
+      "delete": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "deleteApiV1PowerControllersNodeId",
+        "summary": "DELETE /api/v1/power-controllers/{nodeId}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: protection-groups:declare-authority is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no controller is recorded for this node"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "get": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "getApiV1PowerControllersNodeId",
+        "summary": "GET /api/v1/power-controllers/{nodeId}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "putApiV1PowerControllersNodeId",
+        "summary": "PUT /api/v1/power-controllers/{nodeId}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_controller or invalid_request: a kind other than redfish or ipmi, an address the outbound rules refuse, a certificate with no way to check it, a credential reference that is not a name, or an unknown field"
+          },
+          "403": {
+            "description": "access_denied: protection-groups:declare-authority is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such node, or one that runs no services"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/attempts": {
+      "get": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "getApiV1PowerControllersNodeIdAttempts",
+        "summary": "GET /api/v1/power-controllers/{nodeId}/attempts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/check": {
+      "post": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "postApiV1PowerControllersNodeIdCheck",
+        "summary": "POST /api/v1/power-controllers/{nodeId}/check",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_request: a body with an unknown field, or a reason over 1000 characters"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"
+          },
+          "409": {
+            "description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/fence": {
+      "post": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "postApiV1PowerControllersNodeIdFence",
+        "summary": "POST /api/v1/power-controllers/{nodeId}/fence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required or invalid_request: no reason for cutting the power, one over 1000 characters, or an unknown field"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"
+          },
+          "409": {
+            "description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/power-controllers/{nodeId}/power-on": {
+      "post": {
+        "tags": [
+          "power-controllers"
+        ],
+        "operationId": "postApiV1PowerControllersNodeIdPowerOn",
+        "summary": "POST /api/v1/power-controllers/{nodeId}/power-on",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "nodeId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required or invalid_request: no reason for switching the server on, one over 1000 characters, or an unknown field"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"
+          },
+          "409": {
+            "description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/protection": {
       "get": {
         "tags": [
@@ -4294,7 +4692,7 @@
             "description": "fields_required, invalid_description, invalid_tags, site_not_found, invalid_recovery_site, invalid_profile, invalid_tier, invalid_owner, invalid_declarer, invalid_target, invalid_members, too_many_members, invalid_source, too_many_sources or node_not_found: a group with no name, owner, site or profile, a tier the profile does not have, a target outside 0 to 525600 minutes, a profile version this server does not define, a source that covers nothing, or a node id the fleet does not have. A target looser than the profile allows is not refused: it is saved and reported in findings"
           },
           "403": {
-            "description": "access_denied: the group's tags, or a node this group names, is outside the caller's scope"
+            "description": "access_denied or declare_authority_required: the group's tags, or a node this group names, is outside the caller's scope, or the group names declarers and the caller does not hold protection-groups:declare-authority"
           },
           "409": {
             "description": "service_in_other_group: another group holds a service this one names, and is named in the message; nothing was written"
@@ -4398,13 +4796,321 @@
             "description": "as for creating a group"
           },
           "403": {
-            "description": "access_denied: the group's tags, or a node this write names, adds or releases, is outside the caller's scope"
+            "description": "access_denied or declare_authority_required: the group's tags, or a node this write names, adds or releases, is outside the caller's scope, or the write changes the declarers and the caller does not hold protection-groups:declare-authority"
           },
           "404": {
             "description": "not_found: no such protection group"
           },
           "409": {
             "description": "service_in_other_group or protection_group_changed: another group holds a service this one names, or the group's services changed since they were read; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/declarers": {
+      "get": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "getApiV1ProtectionGroupsIdDeclarers",
+        "summary": "GET /api/v1/protection-groups/{id}/declarers",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the group is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/traffic-switch": {
+      "delete": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "deleteApiV1ProtectionGroupsIdTrafficSwitch",
+        "summary": "DELETE /api/v1/protection-groups/{id}/traffic-switch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the group is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group, or it has no traffic switch"
+          },
+          "409": {
+            "description": "traffic_switch_in_flight: an attempt is still open, and it is the only record that an update may be in flight; settle it with observe, then remove the switch"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "get": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "getApiV1ProtectionGroupsIdTrafficSwitch",
+        "summary": "GET /api/v1/protection-groups/{id}/traffic-switch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the group is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group, or it has no traffic switch"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "putApiV1ProtectionGroupsIdTrafficSwitch",
+        "summary": "PUT /api/v1/protection-groups/{id}/traffic-switch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_request, invalid_note, invalid_timeout, invalid_webhook, invalid_body_template, invalid_zone, invalid_record, invalid_resolver, invalid_tsig or invalid_address: neither a webhook nor a DNS update, a record outside its zone, no TSIG key or one that cannot be read, no resolver to check from, a header credential on a plain http URL, or an address the outbound rules refuse"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the group is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/traffic-switch/observe": {
+      "post": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "postApiV1ProtectionGroupsIdTrafficSwitchObserve",
+        "summary": "POST /api/v1/protection-groups/{id}/traffic-switch/observe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the group is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group, or it has no traffic switch"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/traffic-switch/switch": {
+      "post": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "postApiV1ProtectionGroupsIdTrafficSwitchSwitch",
+        "summary": "POST /api/v1/protection-groups/{id}/traffic-switch/switch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "traffic_switch_refused: a credential could not be read, or it would travel over plain http, and nothing was sent"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the group is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group, or it has no traffic switch"
+          },
+          "409": {
+            "description": "traffic_switch_in_flight: an earlier attempt is still open; settle it with observe rather than by sending the update again"
           },
           "default": {
             "content": {
@@ -5419,7 +6125,7 @@
             "description": "fields_required, invalid_reason, invalid_target or invalid_request: no runbook, no targets, no reason, or a target no agent manages"
           },
           "403": {
-            "description": "access_denied: a node this execution would touch is outside the caller's scope"
+            "description": "access_denied: a node this execution would touch is outside the caller's scope, or the procedure carries a power.fence step and the caller does not hold power-fencing:fence on every target -- a procedure is not a way round a grant"
           },
           "404": {
             "description": "not_found: no such runbook"
@@ -5574,6 +6280,125 @@
           },
           "409": {
             "description": "run_not_awaiting_approval, self_approval_refused, approval_expired or approval_stale: nothing to decide, the requester approving alone without runbook-runs:approve-self, an approval past its validity, or a procedure or target set changed since it was shown"
+          },
+          "503": {
+            "description": "runs_unavailable: the server keeps no database"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/runbook-runs/{id}/fence-attestations": {
+      "get": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "getApiV1RunbookRunsIdFenceAttestations",
+        "summary": "GET /api/v1/runbook-runs/{id}/fence-attestations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required: nodeId is missing from the query"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such run"
+          },
+          "502": {
+            "description": "runs_unreadable: the run could not be read"
+          },
+          "503": {
+            "description": "runs_unavailable: the server keeps no database"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "runbook-runs"
+        ],
+        "operationId": "postApiV1RunbookRunsIdFenceAttestations",
+        "summary": "POST /api/v1/runbook-runs/{id}/fence-attestations",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_attestation or invalid_request: nothing said about what was checked, a state or a method that is not on the list, or an unknown field"
+          },
+          "403": {
+            "description": "access_denied: the grant is missing, or the node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such run, or no such node"
+          },
+          "409": {
+            "description": "run_finished: the run has ended, so a word about its server bears on nothing"
+          },
+          "502": {
+            "description": "runs_unreadable: the run could not be read"
           },
           "503": {
             "description": "runs_unavailable: the server keeps no database"
@@ -6148,6 +6973,237 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-checks": {
+      "get": {
+        "tags": [
+          "service-checks"
+        ],
+        "operationId": "getApiV1ServiceChecks",
+        "summary": "GET /api/v1/service-checks",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "service-checks"
+        ],
+        "operationId": "postApiV1ServiceChecks",
+        "summary": "POST /api/v1/service-checks",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_request, invalid_service, invalid_kind, invalid_port, invalid_timeout, invalid_address, invalid_http, invalid_database, invalid_trust, invalid_credential, invalid_note, invalid_name, too_many_checks or node_not_found: a check with no name or address, a kind that is not one of the four, an address the outbound rules refuse, a block that belongs to another kind, a password over a connection with no TLS, a credential this server cannot read, a name this service's checks already use, or a node id the fleet does not have"
+          },
+          "403": {
+            "description": "access_denied: the node this check names is outside the caller's scope"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-checks/{id}": {
+      "delete": {
+        "tags": [
+          "service-checks"
+        ],
+        "operationId": "deleteApiV1ServiceChecksId",
+        "summary": "DELETE /api/v1/service-checks/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the node this check names is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such check"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "service-checks"
+        ],
+        "operationId": "putApiV1ServiceChecksId",
+        "summary": "PUT /api/v1/service-checks/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "as for creating a check"
+          },
+          "403": {
+            "description": "access_denied: the node this check names, before or after the edit, is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such check"
+          },
+          "409": {
+            "description": "service_check_changed: the check changed since it was read; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-checks/{id}/run": {
+      "post": {
+        "tags": [
+          "service-checks"
+        ],
+        "operationId": "postApiV1ServiceChecksIdRun",
+        "summary": "POST /api/v1/service-checks/{id}/run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the node this check names is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such check"
           },
           "default": {
             "content": {
