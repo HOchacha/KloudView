@@ -161,6 +161,12 @@ func (s *Server) userNamed(subject string) (domain.User, bool) {
 // still on this group's list, and are they still working here. It is exported
 // to the rest of the package rather than to the API, because the declaration
 // itself is the next item and this is the half of it that belongs here.
+//
+// Nothing in the product calls it yet, so its only exercise is its tests. The
+// declaration item should call THIS and not write the check again: the subject
+// on a request is a username and a declarer list names accounts by id, and
+// reading one as the other is the fault that made this whole control worth
+// nothing once already.
 func (s *Server) mayDeclare(group domain.ProtectionGroup, subject string) (bool, string) {
 	if strings.TrimSpace(subject) == "" {
 		return false, "nobody is signed in"
