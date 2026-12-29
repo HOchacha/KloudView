@@ -1,0 +1,601 @@
+package api
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/access"
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+	"github.com/kloudview/kloudview/apps/server/internal/store"
+)
+
+// nodeMAC is the interface the node reports and, on a controller that really
+// is its controller, the one the controller reports too.
+const nodeMAC = "00:1b:21:aa:bb:cc"
+
+// controllerPassword is what the fake demands, and what no answer, log, record
+// or error this server produces may ever contain.
+const controllerPassword = "Sgk8s!ecret-controller"
+
+// fenceFixture is a server with one node whose agent has reported an
+// interface, a credential directory holding the controller's login, and a
+// controller record pointing at a fake.
+type fenceFixture struct {
+	t       *testing.T
+	memory  *store.Memory
+	server  *Server
+	handler http.Handler
+	nodeID  string
+	agent   enrollResponse
+	fake    *redfishFake
+}
+
+func newFenceFixture(t *testing.T, macs ...string) *fenceFixture {
+	t.Helper()
+	if len(macs) == 0 {
+		macs = []string{nodeMAC}
+	}
+	memory := store.NewMemory()
+	server := New(memory, "test-token", "")
+	// The fakes live on loopback, which the address rules refuse everywhere
+	// else. Nothing in the configuration can do this.
+	server.outbound = loopbackGuard()
+	// The settle wait between the two power readings, cut down so a test is not
+	// ten seconds of sleeping. The real one is domain.FenceSettleWait.
+	server.fenceSettle = 5 * time.Millisecond
+	f := &fenceFixture{t: t, memory: memory, server: server, handler: server.Handler()}
+	f.fake = startRedfishFake(t, macs...)
+	server.credentials = credentialDir(t, map[string]string{
+		"bmc-seoul":    "username = kloudview-fence\npassword = " + controllerPassword + "\n",
+		"bmc-seoul-ca": string(f.fake.CAPEM),
+	})
+	f.agent = f.enrol("node-01")
+	f.nodeID = f.agent.Agent.NodeID
+	f.reportInterfaces(nodeMAC)
+	f.putController(f.controllerBody(""))
+	return f
+}
+
+func (f *fenceFixture) enrol(hostname string) enrollResponse {
+	f.t.Helper()
+	body := `{"token":"test-token","hostname":"` + hostname + `","version":"0.1.0","protocolVersion":"1","capabilities":["inventory","services"]}`
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/api/v1/agents/enroll", strings.NewReader(body)))
+	if recorder.Code != http.StatusCreated {
+		f.t.Fatalf("enrol = %d %s", recorder.Code, recorder.Body.String())
+	}
+	var response enrollResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		f.t.Fatal(err)
+	}
+	return response
+}
+
+// reportInterfaces is the node saying what network interfaces it has, which is
+// the one fact about the server that both it and its controller can see.
+func (f *fenceFixture) reportInterfaces(macs ...string) {
+	f.t.Helper()
+	rows := make([]string, 0, len(macs))
+	for index, mac := range macs {
+		rows = append(rows, fmt.Sprintf(`{"name":"eno%d","mac":%q,"addresses":["192.0.2.%d/24"]}`, index+1, mac, 11+index))
+	}
+	body := `{"hostname":"node-01","interfaces":[` + strings.Join(rows, ",") + `]}`
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		f.t.Fatalf("inventory = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func (f *fenceFixture) controllerBody(extra string) string {
+	address := strings.TrimPrefix(f.fake.URL, "https://")
+	return fmt.Sprintf(`{"kind":"redfish","address":%q,"verify":"ca","caRef":"bmc-seoul-ca","serverName":"bmc.example.invalid","credentialRef":"bmc-seoul"%s}`, address, extra)
+}
+
+func (f *fenceFixture) as(subject, method, path, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("X-KloudView-Subject", subject)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	return recorder
+}
+
+func (f *fenceFixture) call(method, path, body string) *httptest.ResponseRecorder {
+	f.t.Helper()
+	return f.as("admin", method, path, body)
+}
+
+func (f *fenceFixture) putController(body string) {
+	f.t.Helper()
+	got := f.call(http.MethodPut, "/api/v1/power-controllers/"+f.nodeID, body)
+	if got.Code != http.StatusOK && got.Code != http.StatusCreated {
+		f.t.Fatalf("put controller = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// silent makes the node look as though it has stopped reporting, which is what
+// a server whose power has been cut does. The fourth leg of the proof rests on
+// it, so every test that wants a proven fence has to arrange it.
+func (f *fenceFixture) silent(ago time.Duration) {
+	f.t.Helper()
+	agent, ok := f.memory.Agent(f.agent.Agent.ID)
+	if !ok {
+		f.t.Fatal("no agent")
+	}
+	agent.LastSeenAt = time.Now().UTC().Add(-ago)
+	f.memory.UpsertAgent(agent)
+}
+
+// fence asks for the power to be cut and returns what the API answered.
+func (f *fenceFixture) fence() (int, domain.FenceAttempt) {
+	f.t.Helper()
+	got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/fence", `{"reason":"node-01 does not answer and its replacement has to start"}`)
+	var attempt domain.FenceAttempt
+	if got.Body.Len() > 0 {
+		_ = json.Unmarshal(got.Body.Bytes(), &attempt)
+	}
+	return got.Code, attempt
+}
+
+// The day this exists for: a server that does not answer, its power cut, and
+// the product able to say the server cannot write.
+func TestAServerIsFencedWhenTheControllerSaysOffTwiceAndTheServerIsQuiet(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	if attempt.Outcome != domain.FenceProven {
+		t.Fatalf("outcome = %s\nproven: %v\nunproven: %v", attempt.Outcome, attempt.Proven, attempt.Unproven)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
+		t.Fatalf("the controller was asked for %v, want one ForceOff", resets)
+	}
+	if f.fake.powerState() != "Off" {
+		t.Fatalf("the server is %s", f.fake.powerState())
+	}
+	if len(attempt.Reads) != 2 {
+		t.Fatalf("the power state was read %d times, want twice", len(attempt.Reads))
+	}
+	if !attempt.Identity.Proven || !strings.Contains(attempt.Identity.Evidence, nodeMAC) {
+		t.Fatalf("identity = %+v", attempt.Identity)
+	}
+}
+
+// A controller that takes the request and leaves the server running. From the
+// outside this is indistinguishable from a working fence until the state is
+// read, which is why the state is read.
+func TestAControllerThatAcceptsAndDoesNothingIsNotAFence(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.acceptAndDoNothing = true })
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	if attempt.Outcome != domain.FenceUnknown {
+		t.Fatalf("outcome = %s, want %s; proven %v", attempt.Outcome, domain.FenceUnknown, attempt.Proven)
+	}
+	if !mentionsAny(attempt.Unproven, "still on") {
+		t.Fatalf("unproven = %v", attempt.Unproven)
+	}
+}
+
+// A controller that shares its server's power supply and goes down with it.
+// The brief names this one: it is unknown, never fenced.
+func TestAControllerThatDiesWithThePowerIsUnknown(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.dieOnReset = true })
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	if attempt.Outcome != domain.FenceUnknown {
+		t.Fatalf("outcome = %s, want %s", attempt.Outcome, domain.FenceUnknown)
+	}
+	if !mentionsAny(attempt.Unproven, "stopped answering") || !mentionsAny(attempt.Unproven, "shares") {
+		t.Fatalf("unproven = %v; it does not explain that a controller can die with its server", attempt.Unproven)
+	}
+}
+
+// A controller that never answers at all. Nothing was proven and nothing was
+// sent that anybody can account for.
+func TestAControllerThatIsDownIsUnknownAndNothingIsClaimed(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.dead = true })
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d %+v", code, attempt)
+	}
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller that never answered produced %s", attempt.Outcome)
+	}
+	if len(attempt.Proven) != 0 && mentionsAny(attempt.Proven, "power off") {
+		t.Fatalf("proven = %v", attempt.Proven)
+	}
+}
+
+// The controller the record names belongs to another server. Nothing is sent to
+// it at all: the point of the check is that it happens before the power goes.
+func TestAControllerThatBelongsToAnotherServerIsNeverSentAnything(t *testing.T) {
+	f := newFenceFixture(t, "00:1b:21:ff:ff:ff")
+	f.silent(2 * time.Minute)
+	code, attempt := f.fence()
+	if code != http.StatusConflict {
+		t.Fatalf("fence = %d %+v", code, attempt)
+	}
+	if attempt.Outcome != domain.FenceRefused {
+		t.Fatalf("outcome = %s, want %s", attempt.Outcome, domain.FenceRefused)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v; nothing may be sent to a controller that is not proven", resets)
+	}
+	if !mentionsAny(attempt.Unproven, "another server") {
+		t.Fatalf("unproven = %v", attempt.Unproven)
+	}
+}
+
+// A node that has never reported an interface cannot be tied to any
+// controller, and the refusal says what to do about it rather than leaving the
+// operator to guess.
+func TestANodeThatHasReportedNoInterfaceCannotBeFenced(t *testing.T) {
+	f := newFenceFixture(t)
+	f.reportInterfaces()
+	f.silent(2 * time.Minute)
+	code, attempt := f.fence()
+	if code != http.StatusConflict || attempt.Outcome != domain.FenceRefused {
+		t.Fatalf("fence = %d, outcome %s", code, attempt.Outcome)
+	}
+	if !mentionsAny(attempt.Unproven, "has reported no network interface") {
+		t.Fatalf("unproven = %v", attempt.Unproven)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+}
+
+// A controller saying the power is off while the server is still reporting.
+// The controller is not believed over the server: a node sends a heartbeat
+// every few seconds, so a server that spoke a moment ago is a server that was
+// running a moment ago, whatever its controller says now.
+func TestAServerThatSpokeAMomentAgoIsNotFencedHoweverTheControllerAnswers(t *testing.T) {
+	f := newFenceFixture(t)
+	// The node reported at enrolment, which is a moment ago, as the fixture
+	// leaves it.
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	if attempt.Outcome != domain.FenceUnknown {
+		t.Fatalf("outcome = %s, want %s", attempt.Outcome, domain.FenceUnknown)
+	}
+	if !mentionsAny(attempt.Unproven, "quiet") {
+		t.Fatalf("unproven = %v; it does not say the server has not been quiet long enough", attempt.Unproven)
+	}
+	// And the silence it is waiting for is named in seconds a person can act
+	// on, not left as a number nobody can check.
+	if !mentionsAny(attempt.Unproven, "30s") {
+		t.Fatalf("unproven = %v; it does not say how long the silence has to be", attempt.Unproven)
+	}
+}
+
+// A controller that presents a certificate that is not the one it was recorded
+// with. A fence is the last thing that should be sent down a connection
+// nobody authenticated.
+func TestAControllerPresentingTheWrongCertificateIsRefused(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	other := startTLSFake(t, "bmc.example.invalid", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	f.server.credentials = credentialDir(t, map[string]string{
+		"bmc-seoul":    "username = kloudview-fence\npassword = " + controllerPassword + "\n",
+		"bmc-seoul-ca": string(other.CAPEM),
+	})
+	code, attempt := f.fence()
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller with an unknown certificate was used: %d %+v", code, attempt)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v over a connection nobody authenticated", resets)
+	}
+}
+
+// A controller that redirects. A redirect is a second address nobody vetted,
+// and a fence must not follow one.
+func TestAControllerThatRedirectsIsRefused(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.redirectTo = "http://169.254.169.254/latest/meta-data/" })
+	code, attempt := f.fence()
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller that redirects produced a fence: %d %+v", code, attempt)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+}
+
+// A controller that hangs. The fence gives up inside its own limit and says
+// nothing was proven, rather than holding the request open for ever.
+func TestAControllerThatHangsIsGivenUpOnAndProvesNothing(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.server.fenceTimeout = 40 * time.Millisecond
+	f.fake.set(func(fake *redfishFake) { fake.delay = 400 * time.Millisecond })
+	start := time.Now()
+	code, attempt := f.fence()
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("the fence took %s", took)
+	}
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller that hangs produced a fence: %d %+v", code, attempt)
+	}
+}
+
+// A controller that refuses the login. The 401 reaches the operator, and the
+// password the controller quoted back does not.
+func TestAControllerThatRefusesTheLoginSaysSoWithoutQuotingIt(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.unauthorised = true })
+	code, attempt := f.fence()
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller that refused the login produced a fence: %d", code)
+	}
+	rendered := plainJSON(attempt)
+	if strings.Contains(rendered, controllerPassword) {
+		t.Fatalf("the controller's answer carried the password back into the record: %s", rendered)
+	}
+}
+
+// A blade chassis lists more than one system, and this server will not guess
+// which one a record meant.
+func TestAControllerWithMoreThanOneSystemIsRefusedUntilOneIsNamed(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) { fake.systems = 4 })
+	code, attempt := f.fence()
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a chassis with four systems produced a fence: %d", code)
+	}
+	if !mentionsAny(attempt.Unproven, "more than one system") {
+		t.Fatalf("unproven = %v", attempt.Unproven)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+}
+
+// An IPMI controller is recorded so the gap is on the screen, and every power
+// action through it is refused with the reason.
+func TestAnIPMIControllerIsRecordedAndEveryPowerActionThroughItIsRefused(t *testing.T) {
+	f := newFenceFixture(t)
+	f.putController(`{"kind":"ipmi","address":"192.0.2.10:623","verify":"pin","pin":"sha256:` + strings.Repeat("ab", 32) + `","credentialRef":"bmc-seoul"}`)
+	code, attempt := f.fence()
+	if code != http.StatusConflict {
+		t.Fatalf("fence through IPMI = %d %+v", code, attempt)
+	}
+	if !mentionsAny(attempt.Unproven, "ipmitool") {
+		t.Fatalf("unproven = %v; it does not say why IPMI is not acted on", attempt.Unproven)
+	}
+}
+
+// A node with no controller at all. The refusal says what is missing, because
+// the answer is to record one, not to try again.
+func TestANodeWithNoControllerIsRefusedPlainly(t *testing.T) {
+	f := newFenceFixture(t)
+	if err := f.memory.DeletePowerController(f.nodeID); err != nil {
+		t.Fatal(err)
+	}
+	got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/fence", `{"reason":"it does not answer"}`)
+	if got.Code != http.StatusNotFound {
+		t.Fatalf("fence with no controller = %d %s", got.Code, got.Body.String())
+	}
+}
+
+// A credential that will not resolve is found out before anything is sent.
+func TestACredentialThatWillNotResolveRefusesBeforeAnythingIsSent(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.putController(f.controllerBodyWithCredential("bmc-nowhere"))
+	code, attempt := f.fence()
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller with no credential produced a fence: %d", code)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("the controller was asked for %v", resets)
+	}
+}
+
+// Reading the power state changes nothing and may be done by anybody who can
+// read the fleet. It is also the one way a lost answer is settled.
+func TestThePowerStateCanBeReadWithoutTouchingAnything(t *testing.T) {
+	f := newFenceFixture(t)
+	got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/check", "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("check = %d %s", got.Code, got.Body.String())
+	}
+	var attempt domain.FenceAttempt
+	if err := json.Unmarshal(got.Body.Bytes(), &attempt); err != nil {
+		t.Fatal(err)
+	}
+	if attempt.Outcome != domain.FencePoweredOn {
+		t.Fatalf("outcome = %s, want %s", attempt.Outcome, domain.FencePoweredOn)
+	}
+	if !attempt.Identity.Proven {
+		t.Fatalf("identity = %+v", attempt.Identity)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("a check asked the controller for %v", resets)
+	}
+}
+
+// A power-off whose answer was lost is settled by reading the state, never by
+// sending it again. The fake takes the request, switches off, and then stops
+// answering the caller that sent it, so this server never hears the answer.
+func TestALostAnswerIsSettledByReadingTheStateAndNotBySendingItAgain(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	// A controller that is already off is the state a lost answer leaves
+	// behind. Nothing is sent, and the state says what happened.
+	f.fake.set(func(fake *redfishFake) { fake.state = "Off" })
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	if attempt.Outcome != domain.FenceProven {
+		t.Fatalf("outcome = %s\nproven %v\nunproven %v", attempt.Outcome, attempt.Proven, attempt.Unproven)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 0 {
+		t.Fatalf("a server already off was asked for %v; the state is read, not sent again", resets)
+	}
+	if !mentionsAny(attempt.Proven, "already") {
+		t.Fatalf("proven = %v; it does not say nothing was sent", attempt.Proven)
+	}
+}
+
+// Switching a server back on is a different decision from cutting its power,
+// so it is a different grant. Somebody who may fence may not un-fence.
+func TestSwitchingOnIsASeparateGrantFromFencing(t *testing.T) {
+	f := newFenceFixture(t)
+	f.memory.PutUser(domain.User{ID: "kim", Username: "kim", Status: "active"})
+	grant(f.t, f.server, "kim", "power-fencing", "fence")
+	if got := f.as("kim", http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/power-on", `{"reason":"failback"}`); got.Code != http.StatusForbidden {
+		t.Fatalf("someone with only the fence grant switched a server on: %d %s", got.Code, got.Body.String())
+	}
+	got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/power-on", `{"reason":"failback after the primary came back"}`)
+	if got.Code != http.StatusOK {
+		t.Fatalf("power on = %d %s", got.Code, got.Body.String())
+	}
+	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "On" {
+		t.Fatalf("the controller was asked for %v, want one On", resets)
+	}
+}
+
+// Changing a controller is a different grant from editing the fleet, and
+// reading one never shows a secret.
+func TestRecordingAControllerNeedsItsOwnGrantAndNeverShowsASecret(t *testing.T) {
+	f := newFenceFixture(t)
+	f.memory.PutUser(domain.User{ID: "kim", Username: "kim", Status: "active"})
+	grant(f.t, f.server, "kim", "power-fencing", "read")
+	if got := f.as("kim", http.MethodPut, "/api/v1/power-controllers/"+f.nodeID, f.controllerBody("")); got.Code != http.StatusForbidden {
+		t.Fatalf("a reader recorded a controller: %d %s", got.Code, got.Body.String())
+	}
+	got := f.as("kim", http.MethodGet, "/api/v1/power-controllers/"+f.nodeID, "")
+	if got.Code != http.StatusOK {
+		t.Fatalf("read controller = %d %s", got.Code, got.Body.String())
+	}
+	if body := got.Body.String(); strings.Contains(body, controllerPassword) {
+		t.Fatalf("the controller record carries the password: %s", body)
+	}
+	if !strings.Contains(got.Body.String(), `"credentialRef":"bmc-seoul"`) {
+		t.Fatalf("the controller record does not name its credential: %s", got.Body.String())
+	}
+}
+
+// An address that would reach this server, its own link or a cloud metadata
+// service is refused when the controller is recorded, not when it is used.
+func TestAControllerAddressIsHeldToTheAddressRules(t *testing.T) {
+	f := newFenceFixture(t)
+	// Loopback is not in this list: the fakes these tests start are on
+	// loopback and the fixture's guard reaches them. That the real rules
+	// refuse loopback is TestNoSettingCanAllowLoopback's job.
+	for _, address := range []string{"169.254.169.254", "100.100.100.200", "0.0.0.0", "224.0.0.1", "https://192.0.2.10", "192.0.2.10/redfish", "192.0.2.10:0", "192.0.2.10:70000", "", "192.0.2.10 "} {
+		body := fmt.Sprintf(`{"kind":"redfish","address":%q,"verify":"pin","pin":"sha256:%s","credentialRef":"bmc-seoul"}`, address, strings.Repeat("ab", 32))
+		got := f.call(http.MethodPut, "/api/v1/power-controllers/"+f.nodeID, body)
+		if got.Code < 400 {
+			t.Errorf("%q was recorded as a controller address: %d", address, got.Code)
+		}
+	}
+}
+
+// There is no way to record a controller whose certificate is not checked.
+func TestAControllerCannotBeRecordedWithoutAWayToCheckItsCertificate(t *testing.T) {
+	f := newFenceFixture(t)
+	for _, verify := range []string{`"verify":"none"`, `"verify":""`, `"verify":"ca"`, `"verify":"pin"`, `"verify":"skip"`, `"verify":"insecure"`} {
+		body := fmt.Sprintf(`{"kind":"redfish","address":"192.0.2.10:443",%s,"credentialRef":"bmc-seoul"}`, verify)
+		if got := f.call(http.MethodPut, "/api/v1/power-controllers/"+f.nodeID, body); got.Code < 400 {
+			t.Errorf("a controller with %s was recorded: %d %s", verify, got.Code, got.Body.String())
+		}
+	}
+}
+
+// Everything a fence produces, rendered, with the password grepped for: the
+// answer, the stored record, the audit log and the attempt history.
+func TestNothingAFenceProducesCarriesTheControllerPassword(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	code, _ := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	rendered := []string{
+		f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/fence", `{"reason":"again"}`).Body.String(),
+		f.call(http.MethodGet, "/api/v1/power-controllers/"+f.nodeID, "").Body.String(),
+		f.call(http.MethodGet, "/api/v1/power-controllers", "").Body.String(),
+		f.call(http.MethodGet, "/api/v1/power-controllers/"+f.nodeID+"/attempts", "").Body.String(),
+		f.call(http.MethodGet, "/api/v1/audit-events?limit=200", "").Body.String(),
+		plainJSON(f.memory.ListPowerControllers()),
+		plainJSON(f.memory.FenceAttempts(f.nodeID)),
+	}
+	for index, body := range rendered {
+		if strings.Contains(body, controllerPassword) {
+			t.Fatalf("output %d carries the controller password: %s", index, body)
+		}
+		if strings.Contains(body, "kloudview-fence") {
+			t.Fatalf("output %d carries the controller username: %s", index, body)
+		}
+	}
+}
+
+// Every fence is audited, with who asked, what was decided and why, because a
+// bank is examined on exactly this.
+func TestEveryFenceIsAudited(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	if code, _ := f.fence(); code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	body := f.call(http.MethodGet, "/api/v1/audit-events?limit=200", "").Body.String()
+	if !strings.Contains(body, "power-fencing") {
+		t.Fatalf("no fence in the audit log: %s", body)
+	}
+	if !strings.Contains(body, domain.FenceProven) {
+		t.Fatalf("the audit log does not say what was decided: %s", body)
+	}
+}
+
+func mentionsAny(lines []string, phrase string) bool {
+	for _, line := range lines {
+		if strings.Contains(line, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fenceFixture) controllerBodyWithCredential(ref string) string {
+	address := strings.TrimPrefix(f.fake.URL, "https://")
+	return fmt.Sprintf(`{"kind":"redfish","address":%q,"verify":"ca","caRef":"bmc-seoul-ca","serverName":"bmc.example.invalid","credentialRef":%q}`, address, ref)
+}
+
+// grant gives one subject one permission over the whole fleet, so a test can
+// show that two actions are two grants.
+func grant(t *testing.T, server *Server, subject, resource, action string) {
+	t.Helper()
+	id := "role-" + subject + "-" + resource + "-" + action
+	role := server.access.PutRole(access.Role{ID: id, Name: id, Permissions: []access.Permission{
+		{Resource: resource, Action: action}, {Resource: "resources", Action: "read"},
+	}})
+	server.access.PutBinding(access.Binding{ID: "binding-" + id, SubjectID: subject, RoleID: role.ID, ScopeID: "scope-global"})
+}

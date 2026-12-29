@@ -68,6 +68,15 @@ type Memory struct {
 	// domain.ProtectionMemberKey. A service cannot be in two groups because
 	// this map cannot hold two values for it.
 	protectionMembers map[string]domain.ProtectionMember
+	// powerControllers is each node's management controller, by node. One node
+	// has one controller, which is why it is a map by node rather than a list.
+	powerControllers map[string]domain.PowerController
+	// fenceAttempts is what has been tried on each node's power, newest first.
+	fenceAttempts map[string][]domain.FenceAttempt
+	// fenceAttestations is each person's word about one server in one run, by
+	// domain.FenceAttestationKey. Keyed by who gave it, so one person can never
+	// be two.
+	fenceAttestations map[string]domain.FenceAttestation
 	pendingMetrics    []domain.MetricSample
 	// pendingMetricsBase is how many samples have ever left the front of the
 	// queue, written or dropped: the position of pendingMetrics[0] in the
@@ -103,7 +112,7 @@ type Memory struct {
 }
 
 func NewMemory() *Memory {
-	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, protectionGroups: map[string]domain.ProtectionGroup{}, protectionMembers: map[string]domain.ProtectionMember{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
+	return &Memory{reports: newReportStore(), agents: map[string]domain.Agent{}, resources: map[string]domain.Resource{}, groups: map[string]domain.Group{}, relations: map[string]domain.Relation{}, members: map[string]domain.GroupMembership{}, metrics: map[string][]domain.MetricSample{}, alerts: map[string]domain.Alert{}, incidents: map[string]domain.Incident{}, incidentEvents: map[string][]domain.IncidentEvent{}, operations: map[string]domain.Operation{}, batches: map[string]domain.OperationBatch{}, alertRules: map[string]domain.AlertRule{}, alertSilences: map[string]domain.AlertSilence{}, alertInhibitions: map[string]domain.AlertInhibition{}, notificationChannels: map[string]domain.NotificationChannel{}, notificationRoutes: map[string]domain.NotificationRoute{}, notificationDeliveries: map[string]domain.NotificationDelivery{}, runbooks: map[string]domain.Runbook{}, executions: map[string]domain.RunbookExecution{}, terminals: map[string]domain.TerminalSession{}, terminalCommands: map[string]domain.TerminalCommand{}, terminalRecordings: map[string]domain.TerminalRecording{}, enrollmentTokens: map[string]domain.EnrollmentToken{}, inventories: map[string]domain.AgentInventory{}, users: map[string]domain.User{}, teams: map[string]domain.Team{}, sites: map[string]domain.Site{}, siteNodes: map[string]string{}, serviceDecisions: map[string]domain.ServiceDecision{}, protectionGroups: map[string]domain.ProtectionGroup{}, protectionMembers: map[string]domain.ProtectionMember{}, powerControllers: map[string]domain.PowerController{}, fenceAttempts: map[string][]domain.FenceAttempt{}, fenceAttestations: map[string]domain.FenceAttestation{}, audit: auditLog{retention: DefaultAuditRetention}, logLines: map[string][]domain.LogLine{}, logMinutes: map[string][]nodeMinute{}, dirtyResources: map[string]bool{}, deletedResources: map[string]bool{}, dirtyInventories: map[string]bool{}}
 }
 
 func (s *Memory) UpsertAgent(agent domain.Agent) domain.Agent {

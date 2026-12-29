@@ -119,6 +119,14 @@ type Server struct {
 	// webhook tokens are kept in, on this server's own host. Nothing read from
 	// it reaches an answer, a log or a record. See credentials.go.
 	credentials credentialStore
+	// fenceSettle is the pause between the two power readings a fence takes,
+	// and fenceTimeout how long one exchange with a controller may take. Both
+	// default to the real figures and are cut down by tests, so a test is not
+	// ten seconds of sleeping. Nothing in the configuration or the API sets
+	// either: they are not an operator's to shorten, because the settle wait is
+	// what makes the second reading a second reading.
+	fenceSettle  time.Duration
+	fenceTimeout time.Duration
 }
 
 // WithCredentialDirectory names where the secrets this server holds are kept.
