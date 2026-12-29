@@ -518,6 +518,14 @@ func (s *Server) deleteAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteAgent(r.PathValue("id")); err != nil {
+		// Removing the agent removes its node, and a node a protection group
+		// would start is not one that disappears while the group still names
+		// it.
+		var use *store.ProtectionUse
+		if errors.As(err, &use) {
+			writeProtectionUse(w, use)
+			return
+		}
 		writeError(w, http.StatusNotFound, "not_found", "agent not found")
 		return
 	}
@@ -1004,6 +1012,11 @@ func (s *Server) deleteResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.store.DeleteResource(resource.ID); err != nil {
+		var use *store.ProtectionUse
+		if errors.As(err, &use) {
+			writeProtectionUse(w, use)
+			return
+		}
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
 		return
 	}

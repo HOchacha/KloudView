@@ -104,4 +104,10 @@ func (s *Server) registerCoreRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/sites", s.require("sites", "create", http.HandlerFunc(s.createSite)))
 	mux.Handle("PUT /api/v1/sites/{id}", s.require("sites", "update", http.HandlerFunc(s.updateSite)))
 	mux.Handle("DELETE /api/v1/sites/{id}", s.require("sites", "delete", http.HandlerFunc(s.deleteSite)))
+	mux.Handle("GET /api/v1/protection-groups", s.require("protection-groups", "read", http.HandlerFunc(s.listProtectionGroups)))
+	mux.Handle("POST /api/v1/protection-groups", s.require("protection-groups", "create", http.HandlerFunc(s.createProtectionGroup)))
+	mux.Handle("PUT /api/v1/protection-groups/{id}", s.require("protection-groups", "update", http.HandlerFunc(s.updateProtectionGroup)))
+	mux.Handle("DELETE /api/v1/protection-groups/{id}", s.require("protection-groups", "delete", http.HandlerFunc(s.deleteProtectionGroup)))
+	mux.Handle("GET /api/v1/criteria-profiles", s.require("protection-groups", "read", http.HandlerFunc(s.listCriteriaProfiles)))
+	mux.Handle("GET /api/v1/criteria-profiles/{id}", s.require("protection-groups", "read", http.HandlerFunc(s.getCriteriaProfile)))
 }

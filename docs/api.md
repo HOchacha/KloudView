@@ -101,6 +101,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Terminal | `/api/v1/terminal-sessions`, `/terminal-sessions/{id}/stream` | Request, independent approval, WebSocket PTY relay, termination |
 | Agent | `/api/v1/agents`, `/inventories` | Enrollment, heartbeat, inventory, and fleet management |
 | Sites | `/api/v1/sites` | Where nodes run: site records, their roles, and which nodes each holds |
+| Protection | `/api/v1/protection-groups`, `/criteria-profiles` | What fails over together, how fast and how completely it must come back, and what protects its data |
 | Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
 | Audit | `GET /api/v1/audit-events` | Mutation and approval audit records |
@@ -540,6 +541,7 @@ Such a reader cannot send back a list naming nodes they never saw, so **a `PUT` 
 | `403 access_denied` | the site's tags are outside the caller's scope, or a node the write names, adds or releases is |
 | `409 node_in_other_site` | another site holds that node; the message names that site and the node by name, not by id |
 | `409 site_changed` | the site's nodes changed between the read this write was authorized against and the write itself; read it again and retry |
+| `409 in_protection_group` | a protection group runs in or recovers to this site; the message names that group and which of the two it is. Change the group first |
 
 ### A node's services
 
@@ -606,11 +608,14 @@ A container rides the same `services` list with `kind: "container"` and an empty
 
 ### Services across the fleet
 
-`GET /api/v1/services` is the same rows across every node the caller may read, each with `nodeId`, `nodeName`, `siteId` and `siteName`, alongside `total`, `limit`, `offset` and `unknownNodes`. It takes `services:read`, and only nodes inside the caller's scope are listed.
+`GET /api/v1/services` is the same rows across every node the caller may read, each with `nodeId`, `nodeName`, `siteId`, `siteName`, `groupId` and `groupName`, alongside `total`, `limit`, `offset` and `unknownNodes`. It takes `services:read`, and only nodes inside the caller's scope are listed.
+
+`groupId` and `groupName` are the protection group this service is in, and are `""` for one in no group. The row carries the group's name and not only its id because **what holds data and no group protects is the first thing a customer has to see**, and a console showing it should not have to join two lists to say which services those are.
 
 | Name | Default | Description |
 |---|---:|---|
 | `site` | none | one site id; nodes in no site are excluded |
+| `group` | none | one protection group id, or `none` for the services no group protects |
 | `kind` | none | `unit` or `container` |
 | `stateful` | none | `yes`, `no` or `unknown`, matched against the verdict an operator would act on: their own correction where they made one, the derived one where they did not |
 | `state` | none | `active`, `failed`, `inactive`, `absent` or `unknown` |
@@ -650,6 +655,165 @@ A confirmed service the report still **lists** but no longer **describes** has n
 | `404 not_found` | no such node |
 
 Confirming also writes its own audit event, `service-decision`, beside the request's own: the request event says a `PUT` succeeded, and this one says which fields the operator corrected and what each changed from, as a rule change does. Its metadata carries `resourceId`, `service`, `change` (`confirmed` or `updated`) and `fields`.
+
+## Protection groups and recovery criteria
+
+A site says where nodes run and a service list says which of them holds data. A **protection group** is the sentence an operator writes with those two: *these services fail over together, this is how fast and how completely they must come back, and this is what protects their data.* It is the record an auditor reads and the record a later phase judges readiness from. Nothing in it is discovered and nothing in it is a verdict.
+
+### Protection groups
+
+`GET /api/v1/protection-groups` returns `{"items": [...]}`, `[]` when none exist. `POST`, `PUT /api/v1/protection-groups/{id}` and `DELETE /api/v1/protection-groups/{id}` take and return the same body; a delete answers `204`. The grants are `protection-groups:read`, `:create`, `:update` and `:delete`; holding everything on `resources`, or on `sites`, grants none of them.
+
+```json
+{"id": "pg-1767000000000000000", "name": "Core banking", "description": "deposits and transfers",
+ "primarySiteId": "site-1766987154000000000", "recoverySiteId": "site-1766987154000000001",
+ "profileId": "finance", "profileVersion": 1, "tier": "core",
+ "rtoMinutes": 120, "rpoMinutes": 5, "coreBusinessFunction": true,
+ "owner": {"kind": "team", "id": "team-dba"},
+ "declarers": [{"kind": "user", "id": "sujin"}],
+ "sources": [{"id": "ps-1767000000000000000-0", "kind": "pgbackrest", "nodeId": "node-r1n10",
+              "name": "main", "paths": ["/var/lib/postgresql/16/main"], "database": "kloudview",
+              "retentionDays": 28, "note": ""}],
+ "tags": {"region": "kr"},
+ "members": [{"nodeId": "node-r1n10", "service": "postgresql.service", "startOrder": 1},
+             {"nodeId": "node-r1n11", "service": "kloudview-server.service", "startOrder": 2}],
+ "hiddenMembers": 0, "hiddenSources": 0,
+ "findings": [], "profileKnown": true, "profileLatestVersion": 1,
+ "createdAt": "...", "updatedAt": "..."}
+```
+
+`primarySiteId` is required: a group runs somewhere. `recoverySiteId` is not, because **a group with nowhere to go is worth writing down** — that is the gap an operator most needs on the screen. A group may not recover to the site it already runs in.
+
+`rtoMinutes` and `rpoMinutes` are the operator's own targets in minutes, and both may be absent. They are absent rather than zero where nobody has decided, because **zero is an answer**: an RPO of 0 is continuous replication. A target over a year is refused as a typing slip.
+
+`coreBusinessFunction` is the operator declaring that this group carries a core business function (핵심업무). Only they can know it, and under 전자금융감독규정 제23조제9항 it is the declaration the recovery time limit hangs on.
+
+`owner` and `declarers` are existing users or teams, `{"kind": "user"|"team", "id": "..."}`. A name typed into a box is nobody to call at three in the morning, so each is checked against the fleet's accounts. **Declaring a disaster is not implemented in this phase**; `declarers` is recorded now so the people are agreed before the day it matters.
+
+`members` are the services the group holds, with the order a recovery would start them in; services that start together share an order. They ride the body the way a site carries `nodeIds`, and a `PUT` writes the whole list: a service left out of it is in no group afterwards. **A service is in at most one group.** That is structural rather than a rule: membership is kept as one record per service, keyed by node and service name, and that map cannot hold two groups for one service. Naming a service another group holds is refused with `409 service_in_other_group`, naming that group, the service and the node by name rather than moving it. Nothing is written when one service is refused, so a group is never left half assigned.
+
+**Putting a service in a group and taking it out are the same statement about the node that runs it, so both need the grant for that node.** Every service whose group a write changes is checked: one the body adds, one it leaves out and so releases, and every one a `DELETE` releases. A service the write leaves where it is needs nothing, and a reorder is a change to the group rather than to any node. The refusal is `403 access_denied` naming that node, and nothing is written.
+
+**`members` and `sources` carry only the nodes the reader may see; `hiddenMembers` and `hiddenSources` count the rest.** A group is readable by whoever its tags admit, which is not the same set as the nodes it names, and a filtered list with nothing beside it would read as the whole of what the group protects. Such a reader cannot send back what they never saw, so **a `PUT` keeps the members and sources its author cannot see** and applies the list it was given to the rest. This is the choice sites make for their nodes, for the same reason and with the same alternative rejected: refusing the write would leave a group nobody can edit unless they can see all of it.
+
+**A check and the write it authorized are one step.** The services a write releases were checked as the group held them when they were read, so the write lands only while the membership is still that one, start order included; otherwise it is refused with `409 protection_group_changed` and the caller reads the group again. The record and the membership are written together under one lock.
+
+### Protection sources
+
+A **protection source** is an operator saying what protects which data. It names the node, kind and name that an agent's protection report will carry its evidence under, and the data it covers — never the evidence itself.
+
+| `kind` | What it points at |
+|---|---|
+| `postgresql-replication` | a PostgreSQL cluster's replication, by database name |
+| `pgbackrest` | a pgBackRest stanza |
+| `restic` | a restic repository |
+| `result-file` | a backup script's own result file |
+| `other` | something kept outside this product: an operator writing down that the data is covered elsewhere |
+
+`paths` are absolute paths the source covers and `database` the database it covers; one or the other is required, because a source that covers nothing is not a statement about data. `other` is the exception: there is nothing here to name, and saying so is the point of recording it. `retentionDays` is the retention the operator committed to, not one any report found.
+
+**A source whose report has not arrived is a source all the same.** The reports are written by the agent half of this system; a group is filled in before an agent is updated, and a missing report is news for a later phase to report, never a reason to refuse the record.
+
+### Criteria profiles
+
+`GET /api/v1/criteria-profiles` returns every version of every built-in profile, and `GET /api/v1/criteria-profiles/{id}` one of them: the newest, or the one a group pinned when `?version=` names it. Both take `protection-groups:read`. **The profiles are read-only.** Every figure lives in exactly one place in the server (`apps/server/internal/domain/criteria_profile.go`), so the console form, the API's findings and this table cannot drift apart.
+
+A group records `profileId` and `profileVersion`, and is read against **that** version for the rest of its life: a figure changing in a later version of a standard must never change what a group already signed up to without anybody saying so. An edit that says nothing about the version keeps it; moving a group to a newer version is a decision somebody takes by sending one. A group pinned to a version this server no longer defines reads with `profileKnown: false` and **is not judged at all** — reading it against whatever the newest version says is exactly what pinning prevents. `profileLatestVersion` is there so a console can offer to move a group that is behind.
+
+Three things are kept apart. A **requirement** is what a document obliges its readers to do, quoted with the article that obliges it. A **suggestion** is a figure a document proposes and leaves editable. And a target the document names without quantifying carries no number at all, because nothing here invents one: the operator is asked instead.
+
+#### `finance` — 전자금융감독규정 (금융위원회고시 제2026-56호, 시행 2026. 12. 17.)
+
+`severity: requirement`. Its tiers are which recovery time limit applies, and `tier` is required.
+
+| Tier | RTO | RPO | Source |
+|---|---|---|---|
+| `core` — core business function | 3시간 이내 (180 min, also the figure a form fills in) | none; the regulation sets no figure | 제23조제9항 |
+| `insurance-core` — core business function of an insurance company | 24시간 이내 (1440 min) | none | 제23조제9항 |
+| `other` — other business | no figure; 업무별 복구목표시간 is obliged all the same | none | 제23조제9항 |
+
+Obligations that are not numbers, each shown beside a group that follows this profile and **checked by nothing in this phase**:
+
+| Code | What it obliges | Source |
+|---|---|---|
+| `failover-drill` | switch over to the recovery centre for real at least once a year | 제23조제10항 |
+| `emergency-drill` | run an emergency response drill once a year and report the result to the Financial Services Commission | 제24조제1항 |
+| `remote-backup` | back up important data regularly by its importance, keep it at a remote safe place, and record what was backed up | 제13조제1항제6호 |
+| `backup-verification` | verify the main backed-up data regularly | 제13조제1항제7호 |
+| `recovery-centre` | run a recovery centre of adequate size and staffing, a distance away from the main centre | 제23조제8항 |
+
+**The regulation names no recovery point objective anywhere.** Every finance tier says so and cites no article for it, and a group with no RPO is asked for one as a suggestion rather than told it breached something. Claiming otherwise would be inventing an obligation.
+
+#### `general` — 행정기관 및 공공기관 정보시스템 안정성 고시 (행정안전부고시 제2026-23호, 시행 2026. 4. 13.)
+
+`severity: suggestion`. 별표 10's grades, proposed and freely editable. Each target is filled in with **the tightest number its source names**, because the annex asks its readers to shorten recovery as far as they can, and carries the whole range beside it as the annex writes it.
+
+| Tier | RTO (filled in / range / as written) | RPO | Build (별표 10's 구축 방식) |
+|---|---|---|---|
+| `a1` | 60 min / up to 60 / 실시간~1시간 內 | 0 / up to 0 / 0(실시간) | Active-Active |
+| `a2` | 180 min / 180–720 / 3~12시간 內 | none / 수 분 | Active-Standby |
+| `a3` | 1440 min / 1440–7200 / 1~5일 內 | none / 수 분 | 스토리지 DR |
+| `a4` | 30240 min / up to 30240 / 3주 內 | 1440 min / 1440–10080 / 1~7일 | 원격지 소산 |
+
+**A2 and A3 say 수 분 and name no number**, so their RPO carries none and the operator enters one. 별표 11's backup policy rides the profile as `backups`, shown beside a group and checked by nothing here:
+
+| Data | Method | Every | Keep |
+|---|---|---|---|
+| OS data | full | quarterly | half a year |
+| Database data | full / incremental | weekly / daily | 4 weeks |
+| File data | full / incremental | weekly / daily | 4 weeks |
+| Virtual machine image | image | weekly | 4 weeks |
+| Container image and settings | image | daily or on change | 4 weeks |
+| Cloud management server | full | daily | 4 weeks |
+
+`keepDays` beside each row (28, or 180 for half a year) is **this product's reading of the annex's words in days**, offered so a form can fill a source's retention in; the annex itself gives 분기, 반기 and 4주 and no day counts.
+
+#### `custom` — the customer's own continuity policy
+
+`severity: none`, no tiers and no figures. `tier` is whatever the customer calls their grades, up to 64 characters, and **nothing is proposed and nothing is reported**: this product does not grade a policy it was not given.
+
+### What a group does not meet
+
+`findings` are derived on every read and never stored, so there is one place that decides whether a target meets a standard. **A finding never blocks a save.** An operator recording what they have today is how a gap becomes visible, and refusing the record would only keep the gap off the screen.
+
+| `code` | When | `severity` |
+|---|---|---|
+| `rto_required` | no `rtoMinutes`, where the document obliges a target time or the tier proposes one | the profile's, as below |
+| `rto_over_limit` | `rtoMinutes` above the tier's range; `limitMinutes` is the figure | the profile's |
+| `rpo_required` | no `rpoMinutes` | see below |
+| `rpo_over_limit` | `rpoMinutes` above the tier's range; `limitMinutes` is the figure | the profile's |
+| `recovery_site_required` | no `recoverySiteId`, where the document obliges a recovery centre | the profile's |
+| `core_tier_mismatch` | `coreBusinessFunction` and the tier disagree about whether this is a core business function | the profile's |
+| `tier_required` | no `tier` on a profile that has them, so nothing says which figures the group was written against | the profile's |
+
+Each finding carries `source` — the `document` and, where there is one, the `article` — and a `message` written for whoever reads the API. **A finding is a requirement only where the figure it is about is written in an article.** Where a document is silent on a figure, the finding asks the operator for one at `suggestion` and says the silence is the document's; it never quotes an obligation that does not exist. A console builds its own sentence from the code and the figures, because a sentence with a number in it cannot be translated whole.
+
+### Deleting a site or a node a group uses
+
+**Refused, naming the group.** `DELETE /api/v1/sites/{id}` answers `409 in_protection_group` for a site a group runs in or recovers to; `DELETE /api/v1/agents/{id}` and `DELETE /api/v1/resources/{id}` answer the same for a node a group holds as a member or names in a protection source. The check runs under the same lock that would have carried the delete out, so a group written in between cannot slip past it, and nothing is touched.
+
+The alternative — deleting anyway and marking the group — was not taken. A group is the record of what a recovery would do, and a member or a site disappearing out of one changes what it says without anybody deciding to. Refusing leaves the operator one step to take, taking it out of the group, and that step is audited.
+
+### Refusals
+
+| Refusal | Why |
+|---|---|
+| `400 fields_required` | no name, no `primarySiteId`, no `profileId`, no `owner`, or no `tier` on a profile that has tiers |
+| `400 site_not_found`, `400 invalid_recovery_site` | a site id the fleet does not have, or a recovery site that is the primary one |
+| `400 invalid_profile`, `400 invalid_tier` | a profile this server does not define, a version of one it does not define, or a tier the profile does not have |
+| `400 invalid_owner`, `400 invalid_declarer` | a kind that is not `user` or `team`, an account the fleet does not have, or the same declarer twice |
+| `400 invalid_target` | a target outside 0 to 525600 minutes |
+| `400 invalid_description`, `400 invalid_tags` | a description over 1000 characters or more than 32 tags |
+| `400 invalid_members`, `400 too_many_members` | a service name a host would not report, one listed twice, a start order outside 1 to 9999, or more than 500 services |
+| `400 invalid_source`, `400 too_many_sources` | an unknown kind, no name, a source covering neither a path nor a database, a path that is not absolute, a retention over 3650 days, or more than 64 sources |
+| `400 node_not_found` | a node id the fleet does not have, or one that is not a node or hypervisor and so runs no services |
+| `403 access_denied` | the group's tags are outside the caller's scope, or a node the write names, adds or releases is |
+| `409 service_in_other_group` | another group holds that service; the message names that group, the service and the node by name |
+| `409 protection_group_changed` | the group's services changed between the read this write was authorized against and the write itself; read it again and retry |
+
+### Audit
+
+Every change writes its own audit event, `protection-group`, beside the request's own: the request event says a `PUT` succeeded, and this one says what the group committed to and what changed, field by field with old and new values, as a rule change does. **What a group commits to is what the customer is examined on.** Its metadata carries `groupId`, `group` (the name), `change` (`created`, `updated` or `deleted`) and `fields`, with the members as `node|service@order`.
 
 ## Inspection exports
 

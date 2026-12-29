@@ -387,6 +387,15 @@
           "2XX": {
             "description": "Successful response"
           },
+          "403": {
+            "description": "access_denied: the agent's node is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such agent"
+          },
+          "409": {
+            "description": "in_protection_group: a protection group names this agent's node as a member or a protection source, and is named in the message; nothing was removed"
+          },
           "default": {
             "content": {
               "application/json": {
@@ -2002,6 +2011,80 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/criteria-profiles": {
+      "get": {
+        "tags": [
+          "criteria-profiles"
+        ],
+        "operationId": "getApiV1CriteriaProfiles",
+        "summary": "GET /api/v1/criteria-profiles",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/criteria-profiles/{id}": {
+      "get": {
+        "tags": [
+          "criteria-profiles"
+        ],
+        "operationId": "getApiV1CriteriaProfilesId",
+        "summary": "GET /api/v1/criteria-profiles/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "invalid_request: version is not a number"
+          },
+          "404": {
+            "description": "not_found: no such profile, or no such version of it"
           },
           "default": {
             "content": {
@@ -3838,6 +3921,185 @@
         ]
       }
     },
+    "/api/v1/protection-groups": {
+      "get": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "getApiV1ProtectionGroups",
+        "summary": "GET /api/v1/protection-groups",
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "postApiV1ProtectionGroups",
+        "summary": "POST /api/v1/protection-groups",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_description, invalid_tags, site_not_found, invalid_recovery_site, invalid_profile, invalid_tier, invalid_owner, invalid_declarer, invalid_target, invalid_members, too_many_members, invalid_source, too_many_sources or node_not_found: a group with no name, owner, site or profile, a tier the profile does not have, a target outside 0 to 525600 minutes, a profile version this server does not define, a source that covers nothing, or a node id the fleet does not have. A target looser than the profile allows is not refused: it is saved and reported in findings"
+          },
+          "409": {
+            "description": "service_in_other_group: another group holds a service this one names, and is named in the message; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}": {
+      "delete": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "deleteApiV1ProtectionGroupsId",
+        "summary": "DELETE /api/v1/protection-groups/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the group's tags, or a node the delete would release, is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group"
+          },
+          "409": {
+            "description": "protection_group_changed: the group's services changed since they were read; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "putApiV1ProtectionGroupsId",
+        "summary": "PUT /api/v1/protection-groups/{id}",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "as for creating a group"
+          },
+          "403": {
+            "description": "access_denied: the group's tags, or a node this write names, adds or releases, is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such protection group"
+          },
+          "409": {
+            "description": "service_in_other_group or protection_group_changed: another group holds a service this one names, or the group's services changed since they were read; nothing was written"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/relations": {
       "get": {
         "tags": [
@@ -4068,6 +4330,15 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "403": {
+            "description": "access_denied: the resource is outside the caller's scope"
+          },
+          "404": {
+            "description": "not_found: no such resource"
+          },
+          "409": {
+            "description": "agent_managed_resource or in_protection_group: an agent owns this resource, or a protection group names it; nothing was removed"
           },
           "default": {
             "content": {
@@ -5215,7 +5486,7 @@
             "description": "not_found: no such site"
           },
           "409": {
-            "description": "site_changed: the site's nodes changed since they were read; nothing was written"
+            "description": "site_changed or in_protection_group: the site's nodes changed since they were read, or a protection group runs in or recovers to this site and is named in the message; nothing was written"
           },
           "default": {
             "content": {
