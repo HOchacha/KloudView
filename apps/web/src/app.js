@@ -5,6 +5,8 @@ import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
 import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import { attestFields, controllerFields, declarersView, deleteControllerConfirm, fenceAttemptsView, fencePowerConfirm, powerFencingPage, powerOnConfirm, powerReadView, fenceAttemptView } from "./power-fencing.js";
+import { deleteTrafficSwitchConfirm, switchTrafficConfirm, trafficAttemptView, trafficInFlightView, trafficSwitchFields, trafficSwitchView } from "./traffic-switch.js";
+import { checkResultView, deleteServiceCheckConfirm, serviceCheckFields, serviceChecksView } from "./service-checks.js";
 import {
   formatClock,
   formatDate,
@@ -3855,7 +3857,7 @@ function protectionGroupsTable(data) {
   const row = (g) => {
     const profile = criteriaProfile(g.profileId, g.profileVersion);
     const tier = tierLabel(profile, g.tier);
-    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="group-declarers" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Who may declare</button> <button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
+    return `<tr><td><div class="resource"><span class="resource-icon">PG</span><div data-i18n-skip>${escapeHTML(g.name)}${g.description ? `<div class="muted">${escapeHTML(g.description)}</div>` : ""}</div></div></td>${protectionSitesCell(g)}${protectionReadinessCell(g)}<td><div data-i18n-skip>${escapeHTML(profile?.name || g.profileId || "—")}</div>${tier ? `<div class="muted" data-i18n-skip>${escapeHTML(tier)}</div>` : ""}</td><td class="num">${targetCell(g.rtoMinutes)}</td><td class="num">${targetCell(g.rpoMinutes)}</td><td class="num"><span class="mono" data-i18n-skip>${Number((g.members || []).length)}</span>${protectionHidden(g)}</td>${findingsCell(g)}<td class="mono muted">${formatWhen(g.updatedAt)}</td><td><button class="btn btn-sm" data-action="group-declarers" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Who may declare</button> <button class="btn btn-sm" data-action="group-traffic-switch" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Traffic switch</button> <button class="btn btn-sm" data-action="group-service-checks" data-group-id="${escapeHTML(g.id)}" data-target-name="${escapeHTML(g.name || "")}">Service checks</button> <button class="btn btn-sm" data-action="edit-protection-group" data-group-id="${escapeHTML(g.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-protection-group" data-target-name="${escapeHTML(g.name || "")}" data-group-id="${escapeHTML(g.id)}">Delete</button></td></tr>`;
   };
   return `<div class="table-wrap"><table class="table"><thead><tr>${table.head}</tr></thead><tbody>${
     data.length
@@ -4036,6 +4038,267 @@ function controllerPayload() {
     credentialRef: $("#controller-credential").value.trim(),
     note: $("#controller-note").value,
   };
+}
+
+// ---- Where a protection group's traffic goes ----
+//
+// A group's traffic switch and its service checks are read when somebody asks
+// for the group rather than with the rest of the console. A fleet of thirty-five
+// thousand resources is not a reason to fetch every group's DNS plan on every
+// refresh, and the one group in front of the reader is the only one that matters.
+
+// One textarea read as a list, one entry a line. The repeated parts of a
+// switch are written this way rather than as a row of inputs that grows,
+// because a line the server will not take comes back as a refusal naming the
+// line, which is a smaller thing to read on a disaster day than a form that
+// silently dropped a row.
+const dialogLines = (id) =>
+  ($(id)?.value || "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+// What the form was filled in with. Either half may be absent -- a site that
+// moves traffic with a load balancer's API has a request and no DNS, one that
+// moves it by name has DNS and no request -- so an empty half is left out
+// rather than sent as an empty object the server would have to refuse.
+function trafficPayload() {
+  const method = $("#traffic-method").value;
+  const server = $("#traffic-dns-server").value.trim();
+  const body = { note: $("#traffic-note").value };
+  if (method) {
+    body.webhook = {
+      method,
+      url: $("#traffic-url").value.trim(),
+      trustMode: $("#traffic-trust").value,
+      caRef: $("#traffic-ca").value.trim(),
+      pin: $("#traffic-pin").value.trim(),
+      serverName: $("#traffic-server-name").value.trim(),
+      headers: dialogLines("#traffic-headers").map((line) => {
+        const [name = "", credentialRef = "", field = ""] = line.split(/\s+/);
+        return { name, credentialRef, field };
+      }),
+      bodyTemplate: $("#traffic-body").value,
+      timeoutSeconds: Number($("#traffic-webhook-timeout").value || 0),
+    };
+  }
+  if (server) {
+    body.dns = {
+      server,
+      zone: $("#traffic-zone").value.trim(),
+      tsigRef: $("#traffic-tsig").value.trim(),
+      records: dialogLines("#traffic-records").map((line) => {
+        const [name = "", type = "", value = "", ttl = "0"] = line.split(/\s+/);
+        return { name, type, value, ttl: Number(ttl) || 0 };
+      }),
+      resolvers: dialogLines("#traffic-resolvers"),
+      timeoutSeconds: Number($("#traffic-dns-timeout").value || 0),
+    };
+  }
+  return body;
+}
+
+const trafficPath = (groupId, tail = "") =>
+  `/api/v1/protection-groups/${encodeURIComponent(groupId)}/traffic-switch${tail}`;
+
+// The switch as the server holds it, null where nothing is written down, and
+// undefined where the request itself failed. A group with no switch is the
+// ordinary case today, so a 404 is an answer here and not a failure.
+async function loadTrafficSwitch(groupId) {
+  try {
+    return await api(trafficPath(groupId));
+  } catch (error) {
+    if (error.status === 404) return null;
+    toast("Request failed", error.message);
+    return undefined;
+  }
+}
+
+async function openTrafficSwitch(groupId, groupName) {
+  const body = await loadTrafficSwitch(groupId);
+  if (body === undefined) return;
+  modal(
+    "Where this group's traffic goes",
+    trafficSwitchView(body, groupName, groupId),
+    "Close",
+    false,
+    null,
+    { wide: true, viewer: true },
+  );
+  bindDialogActions();
+}
+
+// Moving the traffic. The answer replaces the question in the same dialog,
+// because what the names answer from outside is the whole point of having
+// pressed the button and a toast cannot carry it.
+//
+// A switch already in flight is refused with 409, and that refusal offers the
+// look that settles it and nothing else: the first update may already have
+// changed the zone, so it is never sent a second time.
+async function switchTrafficNow(groupId, groupName) {
+  const body = await loadTrafficSwitch(groupId);
+  if (!body) return;
+  let answered = false;
+  modal(
+    "Move this group's traffic now",
+    switchTrafficConfirm(body, groupName) + `<div id="traffic-result"></div>`,
+    "Move the traffic",
+    true,
+    async () => {
+      // The second press closes the dialog. The update has already been sent,
+      // and pressing again must never send another.
+      if (answered) {
+        closeModal();
+        return true;
+      }
+      const done = (markup) => {
+        answered = true;
+        setHTML($("#traffic-result"), markup);
+        bindDialogActions();
+        $("[data-confirm]").textContent = t("Close");
+        return true;
+      };
+      try {
+        return done(trafficAttemptView(await api(trafficPath(groupId, "/switch"), { method: "POST" })));
+      } catch (error) {
+        if (error.code === "traffic_switch_in_flight") {
+          return done(
+            trafficInFlightView({ ...(body.openAttempt || {}), summary: error.message }, groupId),
+          );
+        }
+        toast("Request failed", error.message);
+        return true;
+      }
+    },
+    { wide: true },
+  );
+}
+
+// ---- How a protection group's services can be proved to answer ----
+
+// The services a group protects, with each node's name beside its id, so a
+// card read under pressure names the server rather than only its id.
+function groupServiceMembers(groupId) {
+  const group = (state.liveProtectionGroups || []).find((g) => g.id === groupId) || {};
+  return (group.members || []).map((member) => ({
+    nodeId: member.nodeId,
+    service: member.service,
+    nodeName: resourceName(member.nodeId),
+  }));
+}
+
+// The checks shown in the open dialog, so Edit and Delete work on the record
+// the reader is looking at rather than asking the server for it again.
+const serviceCheckOf = (id) => (state.liveServiceChecks || []).find((check) => check.id === id) || {};
+
+async function openServiceChecks(groupId, groupName) {
+  try {
+    const answer = await api(`/api/v1/service-checks?groupId=${encodeURIComponent(groupId)}`);
+    state.liveServiceChecks = answer.items || [];
+  } catch (error) {
+    toast("Request failed", error.message);
+    return;
+  }
+  state.serviceChecksGroup = { id: groupId, name: groupName };
+  modal(
+    "How these services can be proved to answer",
+    serviceChecksView(state.liveServiceChecks, groupServiceMembers(groupId), groupName, groupId),
+    "Close",
+    false,
+    null,
+    { wide: true, viewer: true },
+  );
+  bindDialogActions();
+}
+
+// Which half of the form the kind asks for. The server refuses a block
+// belonging to another kind rather than ignoring it, because a block that is
+// ignored is an expectation the operator believes is being checked.
+function bindCheckKindBlocks() {
+  const kind = $("#check-kind");
+  if (!kind) return;
+  const apply = () => {
+    const shown =
+      kind.value === "http"
+        ? ["http"]
+        : kind.value === "postgresql"
+          ? ["database", "postgresql"]
+          : kind.value === "mysql"
+            ? ["database"]
+            : [];
+    for (const row of $("#modal-root").querySelectorAll("[data-check-block]"))
+      row.hidden = !shown.includes(row.dataset.checkBlock);
+  };
+  kind.onchange = apply;
+  apply();
+}
+
+// What the form was filled in with. Only the block the chosen kind asks for is
+// sent, for the reason above; a tcp check sends neither, because it opens a
+// connection and reads nothing.
+function serviceCheckPayload() {
+  const [nodeId = "", service = ""] = ($("#check-member").value || "").split("|");
+  const kind = $("#check-kind").value;
+  const trust = {
+    mode: $("#check-trust").value,
+    caRef: $("#check-ca").value.trim(),
+    pin: $("#check-pin").value.trim(),
+    serverName: $("#check-server-name").value.trim(),
+  };
+  const body = {
+    nodeId,
+    service,
+    name: $("#check-name").value.trim(),
+    kind,
+    address: $("#check-address").value.trim(),
+    port: Number($("#check-port").value || 0),
+    timeoutSeconds: Number($("#check-timeout").value || 0),
+    note: $("#check-note").value,
+    disabled: $("#check-disabled").value === "yes",
+  };
+  if (kind === "http") {
+    body.http = {
+      method: $("#check-method").value,
+      path: $("#check-path").value.trim(),
+      acceptStatus: ($("#check-status").value || "")
+        .split(",")
+        .map((code) => Number(code.trim()))
+        .filter((code) => code > 0),
+      bodyContains: $("#check-body").value,
+      trust,
+    };
+  } else if (kind === "postgresql" || kind === "mysql") {
+    body.database = {
+      // MySQL names no database: it connects to the server and reads the
+      // server's own settings, and one sent with a name is refused.
+      database: kind === "mysql" ? "" : $("#check-database").value.trim(),
+      credentialRef: $("#check-credential").value.trim(),
+      clientCertificateRef: $("#check-client-certificate").value.trim(),
+      trust,
+    };
+  }
+  return body;
+}
+
+// A check's declaration, written down or corrected. The dialog it was opened
+// from is replaced by the panel afterwards, so the reader sees what they just
+// saved among the rest rather than a toast and a stale list.
+function serviceCheckForm(title, confirm, check, send) {
+  const group = state.serviceChecksGroup || {};
+  modal(
+    title,
+    serviceCheckFields(check, groupServiceMembers(group.id || "")),
+    confirm,
+    false,
+    async () => {
+      await send();
+      closeModal();
+      await openServiceChecks(group.id || "", group.name || "");
+      return true;
+    },
+    { wide: true },
+  );
+  bindCheckKindBlocks();
 }
 
 // DR readiness: for each protection group, whether it could actually be
@@ -7779,6 +8042,110 @@ async function action(a, el) {
       wide: true,
       viewer: true,
     });
+  } else if (a === "group-traffic-switch") {
+    await openTrafficSwitch(el.dataset.groupId, el.dataset.targetName || "");
+  } else if (a === "write-traffic-switch" || a === "edit-traffic-switch") {
+    const groupId = el.dataset.groupId;
+    const groupName = el.dataset.targetName || "";
+    const current = a === "edit-traffic-switch" ? await loadTrafficSwitch(groupId) : null;
+    if (current === undefined) return;
+    modal(
+      a === "edit-traffic-switch"
+        ? "Edit where this group's traffic goes"
+        : "Write down where this group's traffic goes",
+      trafficSwitchFields(current || {}),
+      "Save it",
+      false,
+      async () => {
+        await api(trafficPath(groupId), {
+          method: "PUT",
+          body: JSON.stringify(trafficPayload()),
+        });
+        closeModal();
+        await openTrafficSwitch(groupId, groupName);
+        return true;
+      },
+      { wide: true },
+    );
+  } else if (a === "switch-traffic-now") {
+    await switchTrafficNow(el.dataset.groupId, el.dataset.targetName || "");
+  } else if (a === "observe-traffic-switch") {
+    // Looking sends nothing, which is why it is also how an attempt whose
+    // answer was lost is settled.
+    let attempt;
+    try {
+      attempt = await api(trafficPath(el.dataset.groupId, "/observe"), { method: "POST" });
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("What these names answer now", trafficAttemptView(attempt), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
+  } else if (a === "delete-traffic-switch") {
+    const groupId = el.dataset.groupId;
+    modal(
+      "Delete where this group's traffic goes",
+      deleteTrafficSwitchConfirm(el.dataset.targetName || ""),
+      "Delete",
+      true,
+      async () => {
+        await api(trafficPath(groupId), { method: "DELETE" });
+      },
+    );
+  } else if (a === "group-service-checks") {
+    await openServiceChecks(el.dataset.groupId, el.dataset.targetName || "");
+  } else if (a === "create-service-check") {
+    const member = el.dataset.nodeId
+      ? { nodeId: el.dataset.nodeId, service: el.dataset.serviceName }
+      : {};
+    serviceCheckForm("Write down how this service answers", "Write it down", member, () =>
+      api("/api/v1/service-checks", {
+        method: "POST",
+        body: JSON.stringify(serviceCheckPayload()),
+      }),
+    );
+  } else if (a === "edit-service-check") {
+    const check = serviceCheckOf(el.dataset.checkId);
+    serviceCheckForm("Edit this check", "Save changes", check, () =>
+      api(`/api/v1/service-checks/${encodeURIComponent(check.id)}`, {
+        method: "PUT",
+        body: JSON.stringify(serviceCheckPayload()),
+      }),
+    );
+  } else if (a === "delete-service-check") {
+    const check = serviceCheckOf(el.dataset.checkId);
+    const group = state.serviceChecksGroup || {};
+    modal(
+      "Delete this check",
+      deleteServiceCheckConfirm(check),
+      "Delete",
+      true,
+      async () => {
+        await api(`/api/v1/service-checks/${encodeURIComponent(check.id)}`, { method: "DELETE" });
+        closeModal();
+        await openServiceChecks(group.id || "", group.name || "");
+        return true;
+      },
+    );
+  } else if (a === "run-service-check") {
+    // A reading that concluded nothing is an answer, not an error, so this
+    // always opens on a result.
+    let result;
+    try {
+      result = await api(
+        `/api/v1/service-checks/${encodeURIComponent(el.dataset.checkId)}/run`,
+        { method: "POST" },
+      );
+    } catch (error) {
+      toast("Request failed", error.message);
+      return;
+    }
+    modal("What this check reads right now", checkResultView(result), "Close", false, null, {
+      wide: true,
+      viewer: true,
+    });
   } else if (a === "confirm-service") {
     const name = el.dataset.serviceName;
     const service =
@@ -9537,6 +9904,14 @@ function bindAction(b) {
       delete b.dataset.busy;
     });
   };
+}
+
+// A dialog is drawn after bind() has already walked the page, so a dialog that
+// offers an action of its own has to wire its own buttons, exactly as
+// bindCopyButtons wires its copy buttons. Called again whenever a dialog
+// redraws part of itself.
+function bindDialogActions() {
+  for (const b of $("#modal-root")?.querySelectorAll("[data-action]") || []) bindAction(b);
 }
 
 function bind() {
