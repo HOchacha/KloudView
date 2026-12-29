@@ -1696,10 +1696,12 @@ are), or a bad service name each say which thing was wrong.
 
 **Adapting one means storing it.** A built-in is never in the runbook table, so a copy is
 an ordinary `POST /api/v1/runbooks` carrying the steps as read, which needs
-`runbooks:create`. The copy must declare the risk its steps need — the validator refuses a
-`service.restart` step below `high` — so the console derives risk from the steps rather
-than letting the two disagree. A stored action step may be `inventory.refresh`,
-`service.status`, `service.restart` or `logs.capture`; the last was added for exactly this,
+`runbooks:create`. The copy must declare the risk its steps need — the validator refuses
+any step that changes the host below `high` — so the console derives risk from the steps
+rather than letting the two disagree. A stored action step may be `inventory.refresh`,
+`service.status`, `logs.capture`, or one of the actions that change the host:
+`service.restart`, `service.start`, `service.fence`, `service.unfence`,
+`postgres.promote`, `vip.add`, `vip.remove`. `logs.capture` was added for exactly this,
 since every built-in captures the service's logs before it touches anything and without it
 no built-in could be stored at all. A copied procedure runs under the engine rather than
 `POST /api/v1/runbooks/{id}/execute`, because its steps carry a failure policy and that
@@ -1729,7 +1731,44 @@ in the diagnosis.
 
 No built-in sends any action but `logs.capture` and `service.restart`, which are the two
 the agent already had. That is held by a test that walks every step of every procedure,
-including declared undos, so the invariant cannot be dodged through an undo.
+including declared undos, so the invariant cannot be dodged through an undo. The actions
+below are available to a procedure an operator writes, and to none of the built-ins.
+
+### The actions that need the privileged helper
+
+The agent runs as an unprivileged account with `NoNewPrivileges=true`, so systemd refuses
+it every `systemctl` verb but a read. Everything that changes a service, a cluster or an
+address goes through a root-owned helper on the host, the actuator, which does only what
+`/etc/kloudview/actions.json` on that host declares. See
+[docs/actuator.md](actuator.md) for the file format, the proofs and the limits.
+
+| Operation | Parameters | What it does |
+|---|---|---|
+| `service.start` | `service` | Starts a declared unit. Refused while the actuator is holding it down |
+| `service.fence` | `service` | Stops a declared unit and holds it stopped so no timer, dependency, `Restart=`, manual start or reboot brings it back, then proves it: the unit is inactive, the hold is the file systemd loads, nothing is left in its control group, and the declared ports have no listener. Reports `fenced` only when all four hold, and otherwise names what is still alive and leaves the hold on |
+| `service.unfence` | `service` | Releases a hold this actuator put there, and only that. **It does not start the service**: a procedure that wants both says `service.unfence` then `service.start`. A unit a person had already masked keeps that state |
+| `postgres.promote` | `cluster`, `systemIdentifier`, optional `minReceiveLsn` | Promotes a declared standby by calling `pg_promote()` as a declared role. Never a primary; never a cluster whose system identifier is not the one the step names; never past a `minReceiveLsn` it has not received. Waits until the cluster accepts writes and reports the new timeline |
+| `vip.add` | `vip` | Adds the declared address to the declared interface, after an ARP probe refuses it if another host already answers for it, announces the move to neighbours, and reads the result back. The address is not persistent, so a server that was fenced does not come back holding it |
+| `vip.remove` | `vip` | Takes it off again and proves it is gone |
+
+Every one of them is high risk, needs an approval, and is never retried on its own after a
+lost lease: an action nobody can account for is an action a person decides about.
+`service.fence`/`service.unfence` and `vip.add`/`vip.remove` undo each other, and a
+`postgres.promote` may not be a step's undo — a cluster that has accepted writes cannot be
+put back.
+
+A step names a declared entry and never a value: `vip.add` carries the *name* of an address
+entry, not an address, and `postgres.promote` carries a cluster name plus the system
+identifier it *expects*, which is a check and not a target. No action carries a path, a
+command, an environment or any free text.
+
+**A host without the helper is refused before the run starts.** `POST
+/api/v1/runbook-runs` answers `409` with `limit: "actuator_missing"` and a reason naming
+the host, every action it cannot carry out, and `reinstall the agent with --actuator
+(docs/actuator.md)`. `POST /api/v1/runbook-runs/plan` says the same thing without starting
+anything. A procedure that only restarts is not refused: a host installed before the helper
+existed, where the agent was given root, still restarts services. An agent reports the
+`actuator` capability when the helper's socket is there.
 
 ### Whether this host will allow it
 

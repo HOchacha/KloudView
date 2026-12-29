@@ -25,6 +25,7 @@ type Client struct {
 	baseURL, enrollmentToken, credential, version string
 	terminalEnabled, logStreamEnabled             bool
 	runbookLedger                                 bool
+	actuator                                      bool
 	// http carries the API calls, which are short enough for one deadline.
 	// stream carries the release download, which a heartbeat's ten seconds
 	// would cut off mid-binary, and the terminal websocket beside it. Both
@@ -78,6 +79,12 @@ type Operation struct {
 	// again. Empty for everything created outside the engine, which is every
 	// operation an operator starts from the console.
 	IdempotencyKey string `json:"idempotencyKey"`
+	// RunID is the procedure execution this step belongs to. It is read so
+	// that the privileged helper's own journal on the host and the run's
+	// record on the server name each other: an operator holding a line from
+	// /var/lib/kloudview-actuator/journal.log can find the run it came from
+	// without the server, and the other way round.
+	RunID string `json:"runId"`
 }
 
 type TerminalCommand struct {
@@ -116,6 +123,14 @@ func (c *Client) WithRunbookLedger(open bool) *Client {
 	return c
 }
 
+// WithActuator says whether this host has the privileged helper installed.
+// It decides the "actuator" capability, and so whether the server will send
+// this node a procedure that needs one.
+func (c *Client) WithActuator(installed bool) *Client {
+	c.actuator = installed
+	return c
+}
+
 func (c *Client) SetCredential(credential string) {
 	c.credential = credential
 }
@@ -144,6 +159,15 @@ func (c *Client) capabilities() []string {
 		// records one before it runs it. The second name is what tells the
 		// server this is not an agent from before that contract.
 		capabilities = append(capabilities, "runbook", "runbook_safe")
+	}
+	if c.actuator {
+		// This host has a privileged helper to ask. Without it the agent can
+		// read a service's state and nothing else: with the installer's unit
+		// settings its own systemctl is refused by polkit. The server refuses
+		// a procedure that stops a service, promotes a standby or moves an
+		// address on a node that does not report this, before the run starts,
+		// rather than failing a step on the host.
+		capabilities = append(capabilities, "actuator")
 	}
 	return capabilities
 }

@@ -1007,11 +1007,19 @@ export const ko = {
   rack: "랙",
   service: "서비스",
   label: "레이블",
-  // Agent capabilities, granted at install time.
+  // Agent capabilities, granted at install time. "actuator" is the host's
+  // privileged helper: without it the agent can read a service's state and
+  // change nothing, so it is named for what it lets the node do rather than
+  // after the program.
   inventory: "인벤토리",
   metrics: "메트릭",
   terminal: "터미널",
   logs: "로그",
+  services: "서비스 목록",
+  protection: "보호 선언 수집",
+  runbook: "절차 수행",
+  runbook_safe: "절차 안전 수행",
+  actuator: "호스트 조치 도우미",
 
 
   // Overview
@@ -1862,8 +1870,41 @@ export const ko = {
   "Continue matching": "계속 매칭",
   OPERATION: "작업",
   SERVICE: "서비스",
-  "containerd.service · service operations only":
-    "containerd.service · 서비스 작업 전용",
+  // The step editor: what each action does, and the inputs it takes. A step
+  // carries the name of an entry in the host's own declaration, never an
+  // address, an interface or a connection string, so the notes say where the
+  // value is looked up.
+  "Reads this node's inventory again. It changes nothing.":
+    "이 노드의 인벤토리를 다시 읽습니다. 바뀌는 것은 없습니다.",
+  "Reads what systemd says about one unit. It changes nothing.":
+    "systemd가 유닛 하나에 대해 보고하는 내용을 읽습니다. 바뀌는 것은 없습니다.",
+  "Restarts the unit on the host.": "호스트에서 해당 유닛을 재시작합니다.",
+  "Starts the unit on the host.": "호스트에서 해당 유닛을 시작합니다.",
+  "Stops the unit and holds it down, so nothing on the host brings it back.":
+    "해당 유닛을 중지하고 내려간 상태로 붙잡아 두어, 호스트의 어떤 것도 다시 올리지 못하게 합니다.",
+  "Releases the hold. It does not start the unit.":
+    "붙잡아 둔 상태를 해제합니다. 유닛을 시작하지는 않습니다.",
+  "Promotes the standby this entry names. A cluster that has accepted writes cannot be put back, so this has no undo.":
+    "이 항목이 가리키는 스탠바이를 승격합니다. 쓰기를 받아들인 클러스터는 되돌릴 수 없으므로, 이 작업에는 되돌리기가 없습니다.",
+  "Brings up the address this entry names, on the interface the host's own file gives it.":
+    "이 항목이 가리키는 주소를, 호스트 파일에 적힌 인터페이스에 올립니다.",
+  "Takes down the address this entry names.": "이 항목이 가리키는 주소를 내립니다.",
+  "This console does not write this action. The step is kept exactly as it was stored.":
+    "이 콘솔은 이 작업을 작성하지 않습니다. 이 단계는 저장된 그대로 유지됩니다.",
+  CLUSTER: "클러스터",
+  "SYSTEM IDENTIFIER": "시스템 식별자",
+  "LEAST WAL RECEIVED": "최소 수신 WAL 위치",
+  "ADDRESS ENTRY": "주소 항목",
+  "Names an entry in the host's /etc/kloudview/actions.json, not a connection string.":
+    "호스트의 /etc/kloudview/actions.json에 선언된 항목 이름이며, 접속 문자열이 아닙니다.",
+  "The cluster's own identifier, as SELECT system_identifier FROM pg_control_system() reports it. The host reads its own and refuses a promote on any other cluster.":
+    "SELECT system_identifier FROM pg_control_system()이 보고하는 클러스터 자신의 식별자입니다. 호스트는 자기 값을 읽어, 다른 클러스터에 대한 승격은 거부합니다.",
+  "Optional. The host refuses the promote unless the standby has received at least this much. Leave it empty to promote whatever it has.":
+    "선택 입력입니다. 스탠바이가 최소한 이만큼 수신하지 않았다면 호스트가 승격을 거부합니다. 비워 두면 수신한 만큼으로 승격합니다.",
+  "Names an entry in the host's /etc/kloudview/actions.json. The address and the interface live there.":
+    "호스트의 /etc/kloudview/actions.json에 선언된 항목 이름입니다. 주소와 인터페이스는 그 파일에 들어 있습니다.",
+  "This procedure changes the host, so it is high risk and needs an approval. The server refuses it at any lower risk.":
+    "이 절차는 호스트를 변경하므로 위험도는 높음이며 승인이 필요합니다. 서버는 더 낮은 위험도로는 이 절차를 거부합니다.",
   RISK: "위험도",
   DESCRIPTION: "설명",
   "Node inventory refresh": "노드 인벤토리 새로고침",
@@ -2800,6 +2841,11 @@ export const ko = {
   Priority: "우선순위",
   "Logs from": "로그 수집 시작 시각",
   "Lines at most": "최대 줄 수",
+  // What a privileged action is told to act on. Each names an entry in the
+  // host's own declaration, not an address or a connection string.
+  "Cluster system identifier": "클러스터 시스템 식별자",
+  "Least write-ahead log it must have received": "최소한 수신해야 하는 WAL 위치",
+  "Address entry": "주소 항목",
   "It must stay up for": "유지되어야 하는 시간",
   "WHY THIS RECOVERY IS NEEDED": "이 복구가 필요한 이유",
   "Why this recovery is needed": "이 복구가 필요한 이유를 입력하세요",
@@ -3032,8 +3078,11 @@ const patterns = [
   [/^(\d+)–(\d+) of (\d+)$/, (m) => `${m[3]}개 중 ${m[1]}–${m[2]}`],
   [/^(\d+) of (\d+) match$/, (m) => `${m[2]}개 중 ${m[1]}개 일치`],
   // An agent's granted capabilities arrive as one comma-separated text node.
+  // Every name an agent can report has to be here: a list holding one that is
+  // not leaves the whole cell in English, which is what services and
+  // protection -- reported by every agent there is -- did until now.
   [
-    /^(inventory|metrics|terminal|logs)(, (inventory|metrics|terminal|logs))*$/,
+    /^(inventory|metrics|services|protection|terminal|logs|runbook_safe|runbook|actuator)(, (inventory|metrics|services|protection|terminal|logs|runbook_safe|runbook|actuator))*$/,
     (m) => m[0].split(", ").map((word) => ko[word] ?? word).join(", "),
   ],
   [/^(\d+) critical · (\d+) active incidents?$/, (m) => `심각 ${m[1]}건 · 진행 중 장애 ${m[2]}건`],

@@ -507,11 +507,12 @@ export function runbookRunPlanView(plan) {
     (list.length
       ? `<ol class="run-steps">${list.map(block).join("")}</ol>`
       : `<div class="empty">This procedure has no steps</div>`) +
-    (refusals.length
-      ? `<div class="warning-box"><div>Would be refused</div>${refusals
-          .map((reason) => `<div class="mono" data-i18n-skip>${escapeHTML(reason)}</div>`)
-          .join("")}</div>`
-      : `<div class="field-hint">Nothing would be refused.</div>`)
+    // The same block the recovery dialog shows, because it is the same answer
+    // from the same function on the server: each refusal is a limit and the
+    // sentence that names the host, what it cannot do and what to do about it.
+    // Read as a bare string, every one of them printed as [object Object], so
+    // a node without the privileged helper refused a run for no stated reason.
+    refusalsBlock(refusals)
   );
 }
 
@@ -718,6 +719,70 @@ export const STEP_PARAMETER_TEXT = {
   priority: "Priority",
   since: "Logs from",
   lines: "Lines at most",
+  cluster: "Cluster",
+  systemIdentifier: "Cluster system identifier",
+  minReceiveLsn: "Least write-ahead log it must have received",
+  vip: "Address entry",
+};
+
+// Every parameter key each action takes, in the order a person fills them in.
+// It mirrors RunbookActionParameters in the server's engine: the server refuses
+// a stored procedure carrying any key the action does not take, so the editor
+// offers exactly these and sends nothing else.
+//
+// logs.capture is deliberately absent. It is an action the engine runs and a
+// stored procedure may hold one, but this console does not write one, so a step
+// that already names it is carried through rather than edited.
+export const RUNBOOK_STEP_PARAMETERS = {
+  "inventory.refresh": [],
+  "service.status": ["service"],
+  "service.restart": ["service"],
+  "service.start": ["service"],
+  "service.fence": ["service"],
+  "service.unfence": ["service"],
+  "postgres.promote": ["cluster", "systemIdentifier", "minReceiveLsn"],
+  "vip.add": ["vip"],
+  "vip.remove": ["vip"],
+};
+
+// The actions the host carries out through its privileged helper. Every one of
+// them changes the host, so the server refuses a procedure holding one at any
+// risk below high -- risk is what the console shows an approver above the
+// steps, and a procedure that holds a bank's database down must not be stored
+// as a low-risk one. It mirrors the engine's own actuatorActions.
+export const HOST_CHANGING_OPERATIONS = new Set([
+  "service.restart",
+  "service.start",
+  "service.fence",
+  "service.unfence",
+  "postgres.promote",
+  "vip.add",
+  "vip.remove",
+]);
+
+// Whether a procedure's steps, or any undo they declare, reach the host. A
+// procedure of these steps may only be stored at high risk.
+export const changesTheHost = (steps = []) =>
+  steps.some(
+    (step) =>
+      HOST_CHANGING_OPERATIONS.has(step?.operation) ||
+      HOST_CHANGING_OPERATIONS.has(step?.undoOperation),
+  );
+
+// What each action does, in the words a person on duty reads before choosing
+// it. A verb alone does not say what a fence or an unfence leaves behind, and
+// the step editor shows nothing else about the action it is about to write.
+export const RUNBOOK_OPERATION_TEXT = {
+  "inventory.refresh": "Reads this node's inventory again. It changes nothing.",
+  "service.status": "Reads what systemd says about one unit. It changes nothing.",
+  "service.restart": "Restarts the unit on the host.",
+  "service.start": "Starts the unit on the host.",
+  "service.fence": "Stops the unit and holds it down, so nothing on the host brings it back.",
+  "service.unfence": "Releases the hold. It does not start the unit.",
+  "postgres.promote":
+    "Promotes the standby this entry names. A cluster that has accepted writes cannot be put back, so this has no undo.",
+  "vip.add": "Brings up the address this entry names, on the interface the host's own file gives it.",
+  "vip.remove": "Takes down the address this entry names.",
 };
 
 // The instants a recovery is measured by, in the order they happen.
@@ -973,9 +1038,12 @@ function diagnosisBlock(diagnosis, recoverFirst = "") {
 // server will refuse or silently accept wrongly.
 //
 // Risk follows the steps rather than the built-in's own declaration, for the
-// same reason the server derives it: the validator refuses a restart step at
-// any risk below high, so the two must not be able to disagree. A procedure
-// that only reads is stored at low risk and needs no further approval to edit.
+// same reason the server derives it: the validator refuses any step that
+// reaches the host at a risk below high, so the two must not be able to
+// disagree. It is the whole set and not the restart alone: a copy holding a
+// fence, a promote or an address move would otherwise be stored as low risk and
+// refused on save. A procedure that only reads is stored at low risk and needs
+// no further approval to edit.
 export function serviceProcedureCopy(procedure, serviceName = "") {
   const steps = procedure?.steps || [];
   return {
@@ -983,7 +1051,7 @@ export function serviceProcedureCopy(procedure, serviceName = "") {
     // be 128 of its own, so the name is cut here rather than refused there.
     name: [procedure?.name || "", serviceName].join(" \u00b7 ").slice(0, 128),
     description: "Copied from " + (procedure?.id || "") + " version " + Number(procedure?.version || 0),
-    risk: steps.some((step) => step.operation === "service.restart") ? "high" : "low",
+    risk: changesTheHost(steps) ? "high" : "low",
     steps,
   };
 }

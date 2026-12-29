@@ -18,7 +18,8 @@
     "services",
     "protection",
     "runbook",
-    "runbook_safe"
+    "runbook_safe",
+    "actuator"
   ],
   "_runbookComment": [
     "An agent advertises 'runbook' only while its ledger of finished procedure",
@@ -503,7 +504,61 @@
     "inventory.refresh",
     "service.status",
     "service.restart",
+    "service.start",
+    "service.fence",
+    "service.unfence",
+    "postgres.promote",
+    "vip.add",
+    "vip.remove",
     "logs.capture"
+  ],
+  "_actuatorComment": [
+    "The agent runs as the unprivileged kloudview account with",
+    "NoNewPrivileges=true, so its own systemctl is refused by polkit with",
+    "'Interactive authentication required'. Everything that changes a service,",
+    "promotes a cluster or moves an address goes through a separate root-owned",
+    "helper, the actuator, over a local unix socket at",
+    "/run/kloudview-actuator.sock. The agent advertises 'actuator' only while",
+    "that socket is there; the server refuses a procedure naming one of these",
+    "actions on a node that does not, before the run starts.",
+    "",
+    "service.restart is the one with a fall-back: a host installed before the",
+    "actuator existed, where the agent was given root, goes on calling",
+    "systemctl itself. Every other action here needs the helper.",
+    "",
+    "What the helper may do is decided only by /etc/kloudview/actions.json, a",
+    "root-owned file on the host. Neither the server nor the agent can read or",
+    "write it, and nothing is allowed by default."
+  ],
+  "actuatorProtocolVersion": 1,
+  "actuatorSocketPath": "/run/kloudview-actuator.sock",
+  "actuatorDeclarationPath": "/etc/kloudview/actions.json",
+  "actuatorActions": [
+    "postgres.promote",
+    "service.fence",
+    "service.restart",
+    "service.start",
+    "service.unfence",
+    "vip.add",
+    "vip.remove"
+  ],
+  "actuatorStatuses": [
+    "succeeded",
+    "failed",
+    "refused",
+    "unknown"
+  ],
+  "actuatorDeclarationStates": [
+    "read",
+    "missing",
+    "unsafe-permissions",
+    "malformed",
+    "too-large"
+  ],
+  "actuatorServiceVerbs": [
+    "restart",
+    "start",
+    "fence"
   ],
   "_operationCompletionComment": [
     "The fields an agent sends when it reports an operation's outcome.",

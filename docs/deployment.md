@@ -195,6 +195,15 @@ enrols. Collections are on by default and declined with `--no-logs`, `--no-conta
 off unless asked for, and refused over plain http; see
 [Terminal and automatic updates](agent-installation.md#terminal-and-automatic-updates).
 
+Nothing on a node changes until that node also has the actuator, which is
+`--actuator` and off by default. It is a separate root-owned helper, and
+installing it grants nothing on its own. What it may do is decided by
+`/etc/kloudview/actions.json` on the node, which the installer creates empty, and
+which neither the server nor the agent can read or write. Install it on the nodes
+whose services a recovery has to act on, then write that file on each of them.
+See [The actuator](agent-installation.md#the-actuator) and
+[the actuator guide](actuator.md).
+
 Hostnames identify agents and must be unique across the fleet. Re-running the command on
 a host keeps its identity, which is how a host takes a new build after being pinned, or
 picks up a runtime installed after the agent.
@@ -227,6 +236,7 @@ actually use and the check will confirm it is `https://`.
 - [ ] Pin the CA that signs the server's certificate on every agent with `KLOUDVIEW_SERVER_CA`, so no public CA can vouch for something standing in for the server. See [A private CA for the agents](#a-private-ca-for-the-agents)
 - [ ] No agent is running with `KLOUDVIEW_ALLOW_INSECURE_HTTP=true`. Each one that is says so in its own journal at startup, and the server offers it no build while it reaches the server in the clear. See [Moving agents from http to https](#moving-agents-from-http-to-https)
 - [ ] Close the plaintext port once the fleet is on https: `KLOUDVIEW_PORT=127.0.0.1:8080`
+- [ ] On every node with `--actuator`, `/etc/kloudview/actions.json` names only what a recovery on that node needs. It is the whole of what a compromised agent account could ask for, so an entry nobody uses is power nobody is watching. `kloudview-actuator actuator check` prints what each node allows; run it after any change to the file. See [the actuator guide](actuator.md)
 - [ ] Establish a PostgreSQL backup policy (state and metrics are persisted in the `kloudview` DB)
 - [ ] Automate large-scale group management with **Dynamic groups → Auto-group by label** (minimize manual mapping)
 

@@ -644,8 +644,95 @@ var RunbookActionParameters = map[string][]string{
 	"inventory.refresh": {},
 	"service.status":    {"service"},
 	"service.restart":   {"service"},
+	"service.start":     {"service"},
+	"service.fence":     {"service"},
+	"service.unfence":   {"service"},
+	"postgres.promote":  {"cluster", "systemIdentifier", "minReceiveLsn"},
+	"vip.add":           {"vip"},
+	"vip.remove":        {"vip"},
 	"logs.capture":      {"source", "since", "until", "priority", "lines"},
 }
+
+// ActuatorActions are the actions a node carries out through its privileged
+// helper rather than by itself. The agent runs unprivileged, so every one of
+// these is refused on the host without the helper; a procedure naming one is
+// refused before it starts on a node whose agent does not report the
+// capability, which is the only honest answer -- the alternative is a
+// procedure that fails its first action on every run.
+//
+// service.restart is here too, because on a correctly installed host that is
+// how it is carried out. It is the one with a fall-back: a host installed
+// before the helper existed, where the agent was given root, goes on calling
+// systemctl itself, so a procedure that only restarts is not refused for want
+// of a helper.
+var actuatorActions = map[string]bool{
+	"service.restart":  true,
+	"service.start":    true,
+	"service.fence":    true,
+	"service.unfence":  true,
+	"postgres.promote": true,
+	"vip.add":          true,
+	"vip.remove":       true,
+}
+
+// ActuatorActions lists them in a stable order.
+func ActuatorActions() []string {
+	names := make([]string, 0, len(actuatorActions))
+	for name := range actuatorActions {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// ActuatorAction reports whether an action needs the privileged helper.
+func ActuatorAction(action string) bool { return actuatorActions[action] }
+
+// ActuatorActionNeedsHelper reports whether a node without the helper can
+// carry the action out at all. Only service.restart can, and only on a host
+// whose agent was given root.
+func ActuatorActionNeedsHelper(action string) bool {
+	return actuatorActions[action] && action != "service.restart"
+}
+
+// serviceUnitActions are the actions whose "service" parameter names a unit,
+// so a procedure that names one is held to the node's own allow list before
+// the run starts rather than failing on the host.
+var serviceUnitActions = map[string]bool{
+	"service.restart": true,
+	"service.start":   true,
+	"service.fence":   true,
+	"service.unfence": true,
+}
+
+// ServiceUnitAction reports whether this action acts on the unit in its
+// "service" parameter.
+func ServiceUnitAction(action string) bool { return serviceUnitActions[action] }
+
+// actuatorUndo pairs the actions that undo each other, for a procedure that
+// says what to do when a step fails. A promote has no entry on purpose:
+// demoting a cluster that has accepted writes is a second decision with its
+// own data loss, not an undo. A restart and a start have none either, because
+// there is no earlier state to put back.
+var actuatorUndo = map[string]string{
+	"service.fence":   "service.unfence",
+	"service.unfence": "service.fence",
+	"vip.add":         "vip.remove",
+	"vip.remove":      "vip.add",
+}
+
+// ActuatorUndo is the action that undoes this one, and false when there is no
+// safe one.
+func ActuatorUndo(action string) (string, bool) {
+	undo, ok := actuatorUndo[action]
+	return undo, ok
+}
+
+// HighRiskActions are the actions a runbook may hold only at high risk. They
+// are every action that changes something: a procedure that stops a bank's
+// database must not be stored as a low-risk one, because risk is what the
+// console shows an approver before they read a step.
+func HighRiskActions() []string { return ActuatorActions() }
 
 // RunbookActions lists the actions a procedure may name, in a stable order.
 func RunbookActions() []string {
@@ -697,6 +784,20 @@ const RunbookCapability = "runbook"
 // such a node is refused before it starts, which is the only honest answer: the
 // alternative is a procedure that hands over half way through every time.
 const RunbookSafeCapability = "runbook_safe"
+
+// ActuatorCapability is what an agent reports when its host has the
+// privileged helper installed and listening. Without it the agent can read a
+// service's state and change nothing: it runs as an unprivileged account with
+// NoNewPrivileges=true, and systemd refuses it every systemctl verb but a
+// read. A procedure naming an action that needs the helper is refused on a
+// node that does not report this, before the run starts.
+const ActuatorCapability = "actuator"
+
+// ActuatorInstallInstruction is what an operator has to do about a node
+// without the helper. It is here rather than in the message that uses it
+// because the installer option and the documentation have to say the same
+// thing, and a test holds them to it.
+const ActuatorInstallInstruction = "reinstall the agent with --actuator (docs/actuator.md)"
 
 // ---- the procedure and the run ----
 

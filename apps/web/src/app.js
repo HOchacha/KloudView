@@ -3,7 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
+import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -5715,17 +5715,65 @@ function modal(
         row.querySelector("[data-remove-step]").disabled =
           stepList.querySelectorAll("[data-runbook-step]").length === 1;
       });
+    // Every action that reaches the host may only be stored at high risk: the
+    // server refuses the procedure otherwise, and risk is what the console
+    // shows an approver above the steps. So choosing such a step sets the risk
+    // and holds it there, with the reason beside it, rather than letting the
+    // dialog send something that comes back a 400 an operator has to decode.
+    let applyRisk = () => {
+      let risk = $("#runbook-risk");
+      if (!risk) return;
+      let forced = changesTheHost(
+        [...stepList.querySelectorAll("[data-step-operation]")].map((select) => ({
+          operation: select.value,
+        })),
+      );
+      if (forced) risk.value = "high";
+      risk.disabled = forced;
+      setHTML(
+        $("[data-runbook-risk-note]"),
+        forced
+          ? "<span>This procedure changes the host, so it is high risk and needs an approval. The server refuses it at any lower risk.</span>"
+          : "",
+      );
+    };
     stepList.onclick = (event) => {
       let remove = event.target.closest("[data-remove-step]");
       if (!remove || remove.disabled) return;
       remove.closest("[data-runbook-step]").remove();
       renumber();
+      applyRisk();
+    };
+    // A step shows the inputs its action takes, so choosing another action
+    // rewrites them. Written through setHTML, as the protection group's tier
+    // control is, so what is inserted is sanitised and translated like the rest
+    // of the dialog.
+    stepList.onchange = (event) => {
+      let select = event.target.closest("[data-step-operation]");
+      if (!select) return;
+      let row = select.closest("[data-runbook-step]");
+      // What is already typed survives a change that still takes it: a unit
+      // name is the same unit name whether it is restarted, started or fenced.
+      let kept = Object.fromEntries(
+        [...row.querySelectorAll("[data-step-parameter]")].map((field) => [
+          field.dataset.stepParameter,
+          field.value,
+        ]),
+      );
+      let holder = document.createElement("div");
+      setHTML(holder, runbookStepParameters(select.value, kept));
+      row.querySelector("[data-step-parameters]").replaceWith(holder.firstChild);
+      applyRisk();
     };
     $("[data-add-runbook-step]").onclick = () => {
-      stepList.insertAdjacentHTML("beforeend", runbookStepFields({}, stepList.children.length));
+      let holder = document.createElement("div");
+      setHTML(holder, runbookStepFields({}, stepList.children.length));
+      while (holder.firstChild) stepList.appendChild(holder.firstChild);
       renumber();
+      applyRisk();
     };
     renumber();
+    applyRisk();
   }
   // A protection group's sources are a list an operator adds rows to. A row
   // added after the dialog opened is written through setHTML, so it is
@@ -6807,12 +6855,74 @@ function channelFields(item = {}) { return `<div class="form-row"><label>NAME</l
 function channelPayload(item = {}) { return {name:$("#channel-name").value,type:"webhook",url:$("#channel-url").value,headers:item.headers,bodyTemplate:item.bodyTemplate,enabled:$("#channel-enabled").value === "true"}; }
 function routeFields(item = {}) { let options=state.liveNotificationChannels.map((channel)=>`<option value="${escapeHTML(channel.id)}" ${(item.channelIds || []).includes(channel.id)?"selected":""}>${escapeHTML(channel.name)}</option>`).join(""); return `<div class="form-row"><label>NAME</label><input id="route-name" value="${escapeHTML(item.name || "")}" placeholder="Critical production"></div><div class="form-row"><label>CHANNELS</label><select id="route-channels" multiple>${options}</select></div>${selectField("route-severities", "SEVERITIES", ["critical", "warning"], item.severities || ["critical"], { multiple: true })}${selectField("route-events", "EVENTS", ["firing", "resolved"], item.events || ["firing", "resolved"], { multiple: true })}${scopeField("route-scope", item.scopePath || state.scopePath)}<div class="form-row"><label>CONTINUE</label><select id="route-continue"><option value="false">Stop after route</option><option value="true" ${item.continue ? "selected" : ""}>Continue matching</option></select></div><div class="form-row"><label>ENABLED</label><select id="route-enabled"><option value="true">Enabled</option><option value="false" ${item.enabled === false ? "selected" : ""}>Disabled</option></select></div>`; }
 function routePayload(item = {}) { return {...item,name:$("#route-name").value,channelIds:[...$("#route-channels").selectedOptions].map((option)=>option.value),severities:[...$("#route-severities").selectedOptions].map((option)=>option.value),events:[...$("#route-events").selectedOptions].map((option)=>option.value),scopePath:$("#route-scope").value,continue:$("#route-continue").value === "true",enabled:$("#route-enabled").value === "true"}; }
+// The form label, example and note for each parameter an action takes. The
+// label is upper case like every other field in these dialogs. The note says
+// where the value is looked up, because a cluster and an address name an entry
+// in the host's own /etc/kloudview/actions.json rather than anything the
+// console or the step knows: the address, the interface and the data directory
+// live there, under a name, and that name is all a procedure carries.
+const RUNBOOK_PARAMETER_FIELDS = {
+  service: { label: "SERVICE", placeholder: "containerd.service", hint: "" },
+  cluster: {
+    label: "CLUSTER",
+    placeholder: "main",
+    hint: "Names an entry in the host's /etc/kloudview/actions.json, not a connection string.",
+  },
+  systemIdentifier: {
+    label: "SYSTEM IDENTIFIER",
+    placeholder: "7891234567890123456",
+    hint: "The cluster's own identifier, as SELECT system_identifier FROM pg_control_system() reports it. The host reads its own and refuses a promote on any other cluster.",
+  },
+  minReceiveLsn: {
+    label: "LEAST WAL RECEIVED",
+    placeholder: "0/3000000",
+    hint: "Optional. The host refuses the promote unless the standby has received at least this much. Leave it empty to promote whatever it has.",
+  },
+  vip: {
+    label: "ADDRESS ENTRY",
+    placeholder: "db-primary",
+    hint: "Names an entry in the host's /etc/kloudview/actions.json. The address and the interface live there.",
+  },
+};
+// What this console does with a step whose action it does not write.
+const UNWRITTEN_OPERATION_TEXT =
+  "This console does not write this action. The step is kept exactly as it was stored.";
+
+// The inputs one action takes, and nothing else. The server refuses a stored
+// step carrying a key its action does not take, so an operator must not be able
+// to write a promote with a unit name in it, nor a fence with a cluster in it.
+//
+// An action this editor does not write -- a log capture copied from a built-in
+// recovery -- keeps the parameters it was stored with, carried through
+// untouched rather than dropped by an edit about something else.
+function runbookStepParameters(operation, parameters = {}) {
+  const keys = RUNBOOK_STEP_PARAMETERS[operation];
+  const inputs = keys
+    ? keys
+        .map((key) => {
+          const field = RUNBOOK_PARAMETER_FIELDS[key];
+          return `<div class="form-row"><label>${escapeHTML(field.label)}</label><input data-step-parameter="${escapeHTML(key)}" value="${escapeHTML(parameters[key] ?? "")}" placeholder="${escapeHTML(field.placeholder)}">${field.hint ? `<div class="field-hint">${escapeHTML(field.hint)}</div>` : ""}</div>`;
+        })
+        .join("")
+    : Object.entries(parameters)
+        .map(
+          ([key, value]) =>
+            `<input type="hidden" data-step-parameter="${escapeHTML(key)}" value="${escapeHTML(value ?? "")}">`,
+        )
+        .join("");
+  return `<div data-step-parameters><div class="field-hint">${RUNBOOK_OPERATION_TEXT[operation] || UNWRITTEN_OPERATION_TEXT}</div>${inputs}</div>`;
+}
 function runbookStepFields(step = {}, index = 0) {
-  return `<div class="card-body" data-runbook-step><div style="display:flex;align-items:center;justify-content:space-between"><label data-step-number>STEP ${index + 1}</label><button type="button" class="btn btn-sm btn-danger" data-remove-step>Remove</button></div><div class="form-row"><label>NAME</label><input data-step-name value="${escapeHTML(step.name || "")}" placeholder="Step ${index + 1}"></div><div class="form-row"><label>OPERATION</label><select data-step-operation>${["inventory.refresh", "service.status", "service.restart"].map((x) => `<option value="${x}" ${x === (step.operation || "inventory.refresh") ? "selected" : ""}>${x}</option>`).join("")}</select></div><div class="form-row"><label>SERVICE</label><input data-step-service value="${escapeHTML(step.parameters?.service || "")}" placeholder="containerd.service · service operations only"></div></div>`;
+  const chosen = step.operation || "inventory.refresh";
+  // A stored action this editor does not offer is kept as an option, the way
+  // the scope select keeps a path no group matches, so opening a procedure to
+  // rename it cannot silently rewrite a step nobody touched.
+  const operations = [...new Set([...Object.keys(RUNBOOK_STEP_PARAMETERS), chosen])];
+  return `<div class="card-body" data-runbook-step><div style="display:flex;align-items:center;justify-content:space-between"><label data-step-number>STEP ${index + 1}</label><button type="button" class="btn btn-sm btn-danger" data-remove-step>Remove</button></div><div class="form-row"><label>NAME</label><input data-step-name value="${escapeHTML(step.name || "")}" placeholder="Step ${index + 1}"></div><div class="form-row"><label>OPERATION</label><select data-step-operation data-i18n-skip>${operations.map((x) => `<option value="${escapeHTML(x)}" ${x === chosen ? "selected" : ""}>${escapeHTML(x)}</option>`).join("")}</select></div>${runbookStepParameters(chosen, step.parameters || {})}</div>`;
 }
 function runbookFields(runbook = {}) {
   let steps = runbook.steps?.length ? runbook.steps : [{}];
-  return `<div class="form-row"><label>NAME</label><input id="runbook-name" value="${escapeHTML(runbook.name || "")}" placeholder="Node inventory refresh"></div><div class="form-row"><label>RISK</label><select id="runbook-risk">${["low", "medium", "high"].map((x) => `<option value="${x}" ${x === (runbook.risk || "low") ? "selected" : ""}>${x}</option>`).join("")}</select></div><div class="form-row"><label>DESCRIPTION</label><textarea id="runbook-description">${escapeHTML(runbook.description || "")}</textarea></div><div class="card" data-runbook-steps>${steps.map(runbookStepFields).join("")}</div><button type="button" class="btn" data-add-runbook-step>+ Add step</button>`;
+  return `<div class="form-row"><label>NAME</label><input id="runbook-name" value="${escapeHTML(runbook.name || "")}" placeholder="Node inventory refresh"></div><div class="form-row"><label>RISK</label><select id="runbook-risk">${["low", "medium", "high"].map((x) => `<option value="${x}" ${x === (runbook.risk || "low") ? "selected" : ""}>${x}</option>`).join("")}</select><div class="field-hint" data-runbook-risk-note></div></div><div class="form-row"><label>DESCRIPTION</label><textarea id="runbook-description">${escapeHTML(runbook.description || "")}</textarea></div><div class="card" data-runbook-steps>${steps.map(runbookStepFields).join("")}</div><button type="button" class="btn" data-add-runbook-step>+ Add step</button>`;
 }
 function runbookPayload(runbook = {}) {
   return {
@@ -6823,12 +6933,17 @@ function runbookPayload(runbook = {}) {
     steps: [...document.querySelectorAll("[data-runbook-step]")].map(
       (row, index) => {
         let operation = row.querySelector("[data-step-operation]").value;
+        // Only what is on the row, which is only what this action takes: a key
+        // the action does not take is a 400 from the server, so a value left
+        // behind by an action the operator had chosen before must not be sent.
+        let parameters = {};
+        for (const field of row.querySelectorAll("[data-step-parameter]")) {
+          parameters[field.dataset.stepParameter] = field.value.trim();
+        }
         return {
           name: row.querySelector("[data-step-name]").value || `Step ${index + 1}`,
           operation,
-          parameters: operation.startsWith("service.")
-            ? { service: row.querySelector("[data-step-service]").value }
-            : {},
+          parameters,
         };
       },
     ),

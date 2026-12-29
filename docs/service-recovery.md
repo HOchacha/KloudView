@@ -88,8 +88,13 @@ then edit and run like any other. It needs permission to create a procedure, and
 it starts nothing. The copy is a snapshot: later changes to the built-in do not
 reach it, and changes to your copy do not reach the built-in.
 
-The product sends only two kinds of request to a node: read a log, and restart a
-service. There is no third.
+The product sends a node a short, fixed list of requests: read a log, read a
+service's state, refresh its inventory, restart a service, start one, hold one
+stopped and let it go again, promote a PostgreSQL standby, and add or remove a
+declared address. There is nothing else, and none of them carries a command, a
+path or a shell. Everything past reading a state needs the privileged helper on
+the host, which does only what a root-owned file on that host declares. See
+[docs/actuator.md](actuator.md).
 
 ### Recover a stopped or failed service
 

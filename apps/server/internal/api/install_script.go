@@ -37,7 +37,7 @@ func (s *Server) agentInstallScript(w http.ResponseWriter, r *http.Request) {
 }
 
 func installScript(origin, digests string) string {
-	return fmt.Sprintf(installScriptTemplate, shellQuote(origin), installOptionsScript+persistJournalScript+remoteControlScript+serverCAScript, digests)
+	return fmt.Sprintf(installScriptTemplate, shellQuote(origin), installOptionsScript+persistJournalScript+remoteControlScript+serverCAScript+actuatorScript, digests)
 }
 
 // shellQuote single-quotes value for sh. The origin is validated before it
@@ -164,6 +164,30 @@ const installScriptTemplate = `#!/bin/sh
 #
 # --no-terminal and --no-auto-update are still accepted and keep them off.
 #
+# The actuator is the privileged half of service recovery, and it is off:
+#
+#   --actuator        install a separate root-owned helper that can restart,
+#                     start, stop and hold down a service, promote a
+#                     PostgreSQL standby and move a virtual IP on this host.
+#
+#                     WHAT THIS ADDS. Without it this host can be read and
+#                     nothing on it changed: the agent runs as the
+#                     unprivileged kloudview account and systemd refuses it
+#                     every systemctl verb but a read. With it, a procedure
+#                     an approver signs off in the console can stop a service
+#                     on this host and hold it down so nothing starts it
+#                     again, promote a database, and move a service address.
+#
+#                     What it may do is decided by /etc/kloudview/actions.json
+#                     on this host and by nothing else. The installer creates
+#                     that file empty, which allows nothing, so installing the
+#                     actuator adds no power until somebody with root on this
+#                     host writes into it. Neither the server nor the agent
+#                     can read that file or change it.
+#
+#                     --no-actuator removes it, after letting go of any unit
+#                     it is holding down and saying which those are.
+#
 # The CA that signed the server's certificate. Installed, it becomes the only
 # authority this agent accepts for the server, so no public CA can vouch for
 # anything standing in its place:
@@ -179,7 +203,7 @@ server_url=%s
 %s
 parse_options "$@"
 [ -n "$token" ] || token="${KLOUDVIEW_ENROLLMENT_TOKEN:-}"
-[ -n "$token" ] || { echo "usage: sh -s -- <enrollment-token> [--no-logs] [--no-containers] [--no-vms] [--no-persistent-journal] [--terminal] [--auto-update] [--ca-file <path>|--ca-url <url>] [--ca-sha256 <hex>]" >&2; exit 2; }
+[ -n "$token" ] || { echo "usage: sh -s -- <enrollment-token> [--no-logs] [--no-containers] [--no-vms] [--no-persistent-journal] [--terminal] [--auto-update] [--actuator] [--ca-file <path>|--ca-url <url>] [--ca-sha256 <hex>]" >&2; exit 2; }
 [ "$(id -u)" = "0" ] || { echo "run as root" >&2; exit 2; }
 arch=$(uname -m)
 case "$arch" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; esac
@@ -321,6 +345,7 @@ WantedBy=multi-user.target
 UNIT
 
 [ "$want_persistent_journal" = 1 ] && persist_journal ""
+settle_actuator ""
 
 systemctl daemon-reload
 systemctl enable kloudview-agent
@@ -335,9 +360,11 @@ systemctl --no-pager --lines=5 status kloudview-agent
 echo "kloudview-agent $(/var/lib/kloudview/bin/kloudview-agent --version) installed"
 echo "groups granted: ${extra:-none}"
 echo "terminal: $([ "$want_terminal" = 1 ] && echo on || echo off)"
+echo "actuator: $([ "$want_actuator" = 1 ] && echo on || echo off)"
 echo "auto-update: $([ "$want_auto_update" = 1 ] && echo on || echo off)"
 echo "server CA: ${server_ca:-none pinned; the system roots verify the server}"
 [ -z "$remote_notes" ] || printf '%%s' "$remote_notes" >&2
+[ -z "$actuator_notes" ] || printf '%%s' "$actuator_notes" >&2
 if [ -n "$missing" ]; then
   echo "WARNING: no such group on this host:$missing" >&2
   case "$missing" in
@@ -362,6 +389,7 @@ parse_options() {
   want_vms=1
   want_terminal=0
   want_auto_update=0
+  want_actuator=0
   want_persistent_journal=1
   want_ca_file=""
   want_ca_url=""
@@ -387,6 +415,8 @@ parse_options() {
       --no-terminal) want_terminal=0 ;;
       --auto-update) want_auto_update=1 ;;
       --no-auto-update) want_auto_update=0 ;;
+      --actuator) want_actuator=1 ;;
+      --no-actuator) want_actuator=0 ;;
       --no-persistent-journal) want_persistent_journal=0 ;;
       --ca-file=*) want_ca_file=${arg#*=} ;;
       --ca-url=*) want_ca_url=${arg#*=} ;;
@@ -547,6 +577,256 @@ insecure_http_optin() { # url
   allow_insecure_http=true
   remote_notes="${remote_notes}WARNING: $1 is plain http. This agent is being installed with KLOUDVIEW_ALLOW_INSECURE_HTTP=true, so its credential, its readings and anything it is told to run all cross the network readable and alterable by anyone on the path.
 WARNING: this installer was itself served by $1, so nothing in it can be trusted, this warning included: whoever can alter that connection can alter the script. Serve the console over https with a private CA, then reinstall with its https address, --ca-file or --ca-url, and --ca-sha256 (docs/agent-installation.md).
+"
+  return 0
+}
+`
+
+// actuatorScript installs, removes and starts the privileged helper. It is the
+// one option that lets anything change this host at all: without it the agent
+// account can read a service's state and nothing else, because systemd refuses
+// an unprivileged caller every verb but a read.
+//
+// Three things make installing it safe to offer. The binary is a root-owned
+// copy at a path the agent account cannot write, so the agent's own
+// self-update -- which writes /var/lib/kloudview/bin as the kloudview account
+// -- cannot replace it. The socket is created by a root-owned socket unit,
+// group kloudview and mode 0660, so the agent can connect and cannot change
+// who else may. And what the helper will do is decided by
+// /etc/kloudview/actions.json, which this installer creates empty: installing
+// the actuator adds no power at all until somebody with root on the host
+// writes into that file.
+//
+// Like the rest, every function takes the root it works under so a test can
+// run it against a scratch directory.
+const actuatorScript = `
+actuator_notes=""
+
+# settle_actuator root: installs the helper, removes it, or leaves a host that
+# never had one alone. A rerun without --actuator removes it, because the
+# installer is what decides this host's answer and a silent keep would leave
+# power in place that nobody asked for twice.
+settle_actuator() { # root
+  if [ "$want_actuator" = 1 ]; then
+    install_actuator "$1"
+  elif [ -e "$1/usr/local/lib/kloudview/kloudview-actuator" ] || [ -e "$1/etc/systemd/system/kloudview-actuator.socket" ]; then
+    remove_actuator "$1"
+  fi
+  return 0
+}
+
+install_actuator() { # root
+  # Root-owned, and in a directory the agent account cannot write. This is
+  # what keeps the agent's self-update out of the actuator: self-update
+  # replaces /var/lib/kloudview/bin/kloudview-agent as the kloudview account,
+  # and that account can write neither this directory nor this file. The
+  # actuator is updated by running this installer again with --actuator, and
+  # by nothing else.
+  # The installer runs as root, so everything here lands root-owned without
+  # being told to. The modes are what is said: no group and no other may write
+  # any of it, which is the whole of why the agent account cannot replace it.
+  install -d -m 0755 "$1/usr/local/lib/kloudview"
+  # Renamed rather than overwritten: replacing a running executable in place
+  # fails with ETXTBSY, which is what a re-run hits.
+  install -m 0755 "$1/var/lib/kloudview/bin/kloudview-agent" \
+    "$1/usr/local/lib/kloudview/kloudview-actuator.new"
+  mv -f "$1/usr/local/lib/kloudview/kloudview-actuator.new" "$1/usr/local/lib/kloudview/kloudview-actuator"
+
+  # The record of what it started, the journal of what it was asked, and what
+  # each hold changed. 0700 root: the agent account can neither read it nor
+  # write it, which is the point.
+  install -d -m 0700 "$1/var/lib/kloudview-actuator"
+
+  # The one directory under /etc the actuator is allowed to write, and the
+  # only place a mask can be put for a unit whose own file is already at
+  # /etc/systemd/system/<unit>. It is the first entry in systemd's unit load
+  # path and systemd creates it itself for systemctl set-property; this makes
+  # sure it is there before a failover needs it, because the actuator's own
+  # unit leaves the rest of /etc read-only and cannot create it. 0755 root, as
+  # systemd makes it.
+  install -d -m 0755 "$1/etc/systemd/system.control"
+
+  # Nothing is allowed by default, and that is what an empty declaration says.
+  # Created only when there is none, so a rerun never widens or narrows what
+  # an operator wrote. 0600 root: the agent cannot read it either, so a
+  # compromised agent learns nothing about what it might ask for.
+  # Its own directory, because this function runs on a host where the rest of
+  # the installer may have been run before this option existed, and because
+  # the actuator refuses a declaration whose directory anyone else can write.
+  install -d -m 0755 "$1/etc/kloudview"
+  if [ ! -e "$1/etc/kloudview/actions.json" ]; then
+    printf '%s\n' '{"version":1}' > "$1/etc/kloudview/actions.json"
+    chmod 0600 "$1/etc/kloudview/actions.json"
+    actuator_notes="${actuator_notes}NOTE: the actuator is installed and allows nothing. Write $1/etc/kloudview/actions.json to say what this host allows; $1/etc/kloudview/actions.json.example is a filled-in copy to start from (docs/actuator.md).
+"
+  fi
+  # A worked example beside it, world-readable because it is documentation and
+  # holds nothing about this host. It is never read by the actuator.
+  cat > "$1/etc/kloudview/actions.json.example" <<'ACTIONS'
+{
+  "version": 1,
+  "services": [
+    {
+      "unit": "nginx.service",
+      "restart": true,
+      "start": true,
+      "fence": true,
+      "ports": [80, 443]
+    }
+  ],
+  "postgres": [
+    {
+      "cluster": "core-banking",
+      "systemIdentifier": "7312345678901234567",
+      "socketDir": "/var/run/postgresql",
+      "port": 5432,
+      "database": "postgres",
+      "user": "kloudview_promote"
+    }
+  ],
+  "vips": [
+    {
+      "name": "core-banking",
+      "address": "192.0.2.50/24",
+      "interface": "eth0"
+    }
+  ]
+}
+ACTIONS
+  chmod 0644 "$1/etc/kloudview/actions.json.example"
+
+  # The socket. systemd creates it, so its owner is root and its group is the
+  # agent's: the agent may connect and may not change that, and nothing on the
+  # network can reach it at all because it is not on the network.
+  cat > "$1/etc/systemd/system/kloudview-actuator.socket" <<'SOCKET'
+[Unit]
+Description=KloudView actuator socket
+Documentation=https://github.com/HOchacha/KloudView/blob/main/docs/actuator.md
+
+[Socket]
+ListenStream=/run/kloudview-actuator.sock
+SocketUser=root
+SocketGroup=kloudview
+SocketMode=0660
+# One service for every connection, not one process per connection: the
+# actuator serializes everything it does to this host in that one process,
+# and two actions half-done on one machine is the state nobody recovers from.
+Accept=no
+# More than this waiting is not a recovery, and the kernel refusing the rest
+# is a faster answer than a queue nobody is reading.
+# A burst of requests can arrive while socket activation is still starting the
+# actuator, when nothing is accepting yet. A backlog this deep holds them until
+# it is, rather than letting the kernel turn most of them away: a live host with
+# a backlog of 16 refused 23 of 40 requests sent at once.
+Backlog=128
+
+[Install]
+WantedBy=sockets.target
+SOCKET
+  chmod 0644 "$1/etc/systemd/system/kloudview-actuator.socket"
+
+  cat > "$1/etc/systemd/system/kloudview-actuator.service" <<'SERVICE'
+[Unit]
+Description=KloudView actuator: the privileged half of service recovery
+Documentation=https://github.com/HOchacha/KloudView/blob/main/docs/actuator.md
+Requires=kloudview-actuator.socket
+After=kloudview-actuator.socket
+# Socket activation starts this on every request after an idle stop, so a
+# start limit would turn a host that recovers often into a host that cannot.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+# root, and there is no way around it: systemd authorises stop, start and mask
+# by the caller's uid rather than by a capability, so a helper that was not
+# root could not do the one thing it exists for.
+User=root
+ExecStart=/usr/local/lib/kloudview/kloudview-actuator actuator serve --peer kloudview
+# It stops when nothing has asked for anything for a while and the socket
+# starts it again, so a host that recovers nothing for weeks runs no
+# privileged process in between.
+Restart=no
+# Everything below narrows what a bug in it could reach. None of it narrows
+# what it may DO: that is /etc/kloudview/actions.json, and nothing else.
+NoNewPrivileges=true
+# CAP_NET_ADMIN adds and removes the address; CAP_NET_RAW sends the ARP probe
+# that asks whether another host already answers for it and the announcement
+# that says it moved. Those two are the whole set.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+ProtectSystem=strict
+ReadWritePaths=/var/lib/kloudview-actuator
+# The hold for a unit whose own file is at /etc/systemd/system/<unit>, which
+# systemd will not mask over, is a symlink to /dev/null one directory higher in
+# systemd's load path. systemctl has no verb that writes there, so this is the
+# one path under /etc the actuator may write, and the rest of /etc, the
+# customer's own unit files included, stays read-only to it. The leading dash
+# is so a host whose directory was removed still runs every other action and
+# refuses only a fence that would need it.
+ReadWritePaths=-/etc/systemd/system.control
+ProtectHome=true
+PrivateTmp=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+DevicePolicy=closed
+KeyringMode=private
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@mount @swap @reboot @module @obsolete @raw-io
+# AF_UNIX reaches systemd and a local database, AF_NETLINK is how ip talks to
+# the kernel, AF_PACKET is the ARP probe, and the two internet families are
+# for a declared cluster that is not on this host.
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET AF_INET AF_INET6
+UMask=0077
+SERVICE
+  chmod 0644 "$1/etc/systemd/system/kloudview-actuator.service"
+
+  # Only on a real host. A test runs these functions against a scratch root
+  # and must not enable anything on the machine it is running on.
+  if [ -z "$1" ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable kloudview-actuator.socket >/dev/null 2>&1 || true
+    # restart rather than start: on a rerun the socket is already listening
+    # and would keep the unit file it was started from.
+    systemctl restart kloudview-actuator.socket
+    if ! /usr/local/lib/kloudview/kloudview-actuator actuator check; then
+      actuator_notes="${actuator_notes}WARNING: the actuator will refuse every action until /etc/kloudview/actions.json is readable; the line above says why.
+"
+    fi
+  fi
+  return 0
+}
+
+# remove_actuator root: takes the helper off this host, and first lets go of
+# anything it is holding down. A host left with a unit masked and nobody told
+# is the worst thing an uninstall can leave behind, so every released unit is
+# named and the lines say it is still stopped.
+remove_actuator() { # root
+  echo "actuator: removing it from this host"
+  if [ -x "$1/usr/local/lib/kloudview/kloudview-actuator" ]; then
+    released=$("$1/usr/local/lib/kloudview/kloudview-actuator" actuator release 2>&1) || true
+    [ -z "$released" ] || actuator_notes="${actuator_notes}${released}
+"
+  fi
+  if [ -z "$1" ] && [ -d /run/systemd/system ]; then
+    systemctl disable --now kloudview-actuator.socket >/dev/null 2>&1 || true
+    systemctl stop kloudview-actuator.service >/dev/null 2>&1 || true
+  fi
+  rm -f "$1/etc/systemd/system/kloudview-actuator.socket" "$1/etc/systemd/system/kloudview-actuator.service"
+  rm -f "$1/usr/local/lib/kloudview/kloudview-actuator"
+  rmdir "$1/usr/local/lib/kloudview" 2>/dev/null || true
+  # The journal, the record and the declaration stay. The journal is this
+  # host's account of what it was told to do and by which run, and an
+  # uninstall is not a reason to destroy it; the declaration is an operator's
+  # and not this installer's to delete. Nothing reads either of them now.
+  actuator_notes="${actuator_notes}NOTE: the actuator is gone. Its journal and record are kept at $1/var/lib/kloudview-actuator and the declaration at $1/etc/kloudview/actions.json; nothing reads either now. Delete them by hand if this host is being decommissioned.
 "
   return 0
 }

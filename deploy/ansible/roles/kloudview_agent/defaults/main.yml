@@ -39,6 +39,42 @@ kloudview_agent_options: []
 kloudview_agent_terminal: false
 kloudview_agent_auto_update: false
 
+# The privileged half of service recovery. The agent runs unprivileged and
+# systemd refuses it every systemctl verb but a read, so with this false nothing
+# on the host changes. true installs a separate root-owned helper that can
+# restart, start and hold down a service, promote a PostgreSQL standby and move
+# a virtual IP. Installing it adds no power on its own: what it may do is
+# decided by /etc/kloudview/actions.json on the host, which the installer
+# creates empty. Rerunning the installer applies this, so a host that had the
+# actuator loses it unless it is true here, and that removal first lets go of
+# every unit the helper was holding stopped and names each one. Unlike the two
+# above it is not refused over plain http, because nothing the server sends
+# decides what the helper does. See docs/actuator.md.
+#
+# The installer is skipped on a host that has already enrolled, so turning this
+# on or off on an enrolled host needs kloudview_agent_reinstall=true. The
+# declaration below is written whether or not the installer runs.
+kloudview_agent_actuator: false
+
+# What that host allows, as the path of a JSON file on the control machine. Set,
+# it is copied to /etc/kloudview/actions.json as root:root 0600 before the
+# installer runs, so a fresh install comes up already knowing what it allows and
+# the installer's own check validates the real file.
+#
+#   kloudview_agent_actuator_declaration: files/actions-ledger.json
+#
+# A declaration names one host's own units, cluster and address, so per host is
+# the usual case:
+#
+#   kloudview_agent_actuator_declaration: "files/actions-{{ inventory_hostname }}.json"
+#
+# Precedence. Set, Ansible owns the file: it is written on every play and
+# whatever was on the host is replaced. Empty, the file is not managed at all,
+# so a declaration an operator wrote on the host by hand is kept and the
+# installer creates an empty one only where there is none. There is no third
+# state, and nothing merges the two.
+kloudview_agent_actuator_declaration: ""
+
 # The installer keeps the journal across reboots, so the logs that say why a
 # host went down survive it: it creates /var/log/journal where it is missing,
 # and leaves a Storage= the host already sets alone. false passes --no-persistent-journal and leaves journald as it is.
