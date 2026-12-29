@@ -50,6 +50,12 @@ var walLSN = regexp.MustCompile(`^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$`)
 // whole thing including the open.
 const promoteWait = 120 * time.Second
 
+// promoteStatement is the one statement that changes a cluster. It is a
+// constant so a test can hold its exact arguments: a zero wait_seconds is an
+// error PostgreSQL raises before it looks at anything else, and this is the
+// only place the product can get that wrong.
+const promoteStatement = `SELECT pg_promote(false, 1)`
+
 // pgStatementTimeout is what the server is told to cut its own queries off at,
 // so a wedged cluster is ended by the server that is wedged.
 const pgStatementTimeout = 10 * time.Second
@@ -215,7 +221,13 @@ func (h *hostOps) PostgresPromote(ctx context.Context, cluster DeclaredCluster, 
 	// pg_promote(wait => false): the wait below is this helper's own, so a
 	// cluster that takes longer than pg_promote's default still gets an answer
 	// that says how far it got rather than a driver timeout.
-	if _, err := session.query(ctx, `SELECT pg_promote(false, 0)`); err != nil {
+	//
+	// wait_seconds is 1 and not 0 even though nothing waits on it. PostgreSQL
+	// checks the argument before it reads wait, and raises 22003 on zero:
+	// "wait_seconds" must not be negative or zero. Measured against a real
+	// standby on PostgreSQL 17.2, where pg_promote(false, 0) raised that and
+	// left the cluster in recovery; the same check is in 13 through 17.
+	if _, err := session.query(ctx, promoteStatement); err != nil {
 		facts["outcome"] = "not-promoted"
 		return facts, fmt.Errorf("pg_promote was refused on %s: %v", cluster.Cluster, pgReason(err))
 	}

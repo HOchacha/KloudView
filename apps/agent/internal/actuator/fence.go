@@ -33,9 +33,12 @@ type FenceRecord struct {
 	WasMasked bool `json:"wasMasked"`
 	// MaskedByUs is whether this fence is what put the mask there. It is the
 	// only thing an unfence removes.
-	MaskedByUs bool   `json:"maskedByUs"`
-	RunID      string `json:"runId,omitempty"`
-	StepID     string `json:"stepId,omitempty"`
+	MaskedByUs bool `json:"maskedByUs"`
+	// WasFragmentPath is the file systemd loaded before the fence, which is
+	// what says whether a mask could be made at all.
+	WasFragmentPath string `json:"wasFragmentPath,omitempty"`
+	RunID           string `json:"runId,omitempty"`
+	StepID          string `json:"stepId,omitempty"`
 }
 
 // fenceStore is the directory of fence records, one file per unit. A unit's

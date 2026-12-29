@@ -55,6 +55,10 @@ var unitProperties = []string{
 // sooner would call a service unfenced that was still shutting down.
 const settleTimeout = 100 * time.Second
 
+// etcUnitDir is where an ordinary mask puts its symlink. A unit whose own file
+// is already in there cannot be masked the ordinary way.
+const etcUnitDir = "/etc/systemd/system/"
+
 // hostOps is the real machine. Its fields are the seams a test replaces: the
 // programs it runs, where it reads cgroups and sockets, and its clock.
 type hostOps struct {
@@ -249,10 +253,29 @@ func (h *hostOps) ServiceFence(ctx context.Context, service DeclaredService) (ma
 		return nil, refuse("%s is not a unit on this host", service.Unit)
 	}
 	wasMasked := strings.HasPrefix(before["UnitFileState"], "masked")
+	// A mask is a symlink at /etc/systemd/system/<unit>. When the unit's own
+	// file is already that path -- one an operator wrote by hand, or one a
+	// product installed there -- systemd will not put the symlink over it, and
+	// there is no second place to put it: /etc/systemd/system outranks
+	// /run/systemd/system, so a runtime mask of such a unit has no effect at
+	// all. Both were measured on a live host, systemd 255.
+	//
+	// So this unit cannot be held down, and the fence says so before it
+	// changes anything. A service stopped with nothing holding it is worse
+	// than a refusal: a timer, a dependency or Restart= brings it back
+	// seconds later while the procedure carries on believing it is down.
+	// kloudview-actuator check reports this at install time, which is where
+	// an operator should find it rather than during a failover.
+	if !wasMasked && strings.HasPrefix(before["FragmentPath"], etcUnitDir) {
+		return nil, refuse("%s cannot be held down and was left alone: its own unit file is %s, which is the path a mask would use, and systemd will not mask over it. "+
+			"Move the unit to /usr/lib/systemd/system and keep only a drop-in in /etc/systemd/system/%s.d/, then fence it",
+			service.Unit, before["FragmentPath"], service.Unit)
+	}
 	record := FenceRecord{
 		Unit: service.Unit, At: fenceNow(h.now),
 		WasUnitFileState: before["UnitFileState"], WasMasked: wasMasked,
-		MaskedByUs: !wasMasked,
+		MaskedByUs:      !wasMasked,
+		WasFragmentPath: before["FragmentPath"],
 	}
 	// The record goes down before the mask. A kill between the two leaves a
 	// record of a fence that did nothing, which an unfence handles; the other
@@ -322,15 +345,17 @@ func (h *hostOps) proveFenced(ctx context.Context, service DeclaredService, reco
 		alive = append(alive, fmt.Sprintf("the unit is %s (%s)", properties["ActiveState"], properties["SubState"]))
 	}
 
-	// The mask has to be the file systemd loads. A unit in /run/systemd/system
-	// takes precedence over the /etc mask, so a mask that was accepted and has
-	// no effect is a real state and one a fence must never report as held.
-	masked := strings.HasPrefix(properties["UnitFileState"], "masked") && properties["FragmentPath"] == "/dev/null"
+	// The hold has to be one systemd is acting on, not one that was merely
+	// accepted. LoadState is systemd's own answer to that: it reads "masked"
+	// only when the unit it would load is the mask. FragmentPath is not the
+	// test -- on systemd 255 it is the symlink's own path and never /dev/null,
+	// which a live host settled.
+	masked := properties["LoadState"] == "masked"
 	facts["proofHeld"] = strconv.FormatBool(masked)
+	facts["fragmentPath"] = properties["FragmentPath"]
 	if !masked {
-		facts["fragmentPath"] = properties["FragmentPath"]
-		alive = append(alive, fmt.Sprintf("the hold is not in force: systemd loads %s with unit file state %q, so a dependency, a timer or a reboot can still start it",
-			orNone(properties["FragmentPath"]), properties["UnitFileState"]))
+		alive = append(alive, fmt.Sprintf("the hold is not in force: systemd reports this unit as %q with unit file state %q, so a dependency, a timer or a reboot can still start it",
+			orNone(properties["LoadState"]), orNone(properties["UnitFileState"])))
 	}
 
 	facts["proofNoProcesses"] = strconv.FormatBool(len(processes) == 0)
@@ -411,7 +436,14 @@ func (h *hostOps) ServiceUnfence(ctx context.Context, service DeclaredService) (
 		return facts, fmt.Errorf("%s was released but the record of the fence could not be removed, so a later unfence will try again: %v", service.Unit, err)
 	}
 	facts["outcome"] = "released"
-	facts["note2"] = "the hold is gone and the service is still stopped; start it with service.start"
+	// What the service is doing now, read rather than assumed. A fence that
+	// never managed to stop it leaves it running, and saying it is stopped
+	// would be the one sentence an operator must not be given.
+	if properties["ActiveState"] == "inactive" || properties["ActiveState"] == "failed" {
+		facts["note2"] = "the hold is gone and the service is still stopped; start it with service.start"
+	} else {
+		facts["note2"] = fmt.Sprintf("the hold is gone and the service is %s; nothing here stopped it", properties["ActiveState"])
+	}
 	return facts, nil
 }
 

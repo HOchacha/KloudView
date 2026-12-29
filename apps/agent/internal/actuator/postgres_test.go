@@ -261,3 +261,36 @@ func TestPromoteRefusesWhenTheClusterCannotBeReached(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// The one statement that changes a cluster, held to its exact arguments.
+// PostgreSQL checks wait_seconds before it reads wait, and raises
+// 22003 "wait_seconds must not be negative or zero" on a zero -- so
+// pg_promote(false, 0) fails on every standby and promotes nothing. This was
+// in the first build of this helper and a real standby on PostgreSQL 17.2
+// found it, not a fake: the fakes here match on the function name and never
+// look at the arguments, which is exactly why this test reads the text.
+func TestThePromoteStatementAsksForAWaitPostgresAccepts(t *testing.T) {
+	if !strings.Contains(promoteStatement, "pg_promote(false, 1)") {
+		t.Fatalf("the promote statement is %q; a zero wait_seconds is refused by PostgreSQL 13 through 17", promoteStatement)
+	}
+}
+
+// And the helper really does run that statement, rather than one built
+// somewhere else on the way.
+func TestThePromoteRunsThatStatement(t *testing.T) {
+	cluster := standby()
+	host := promoteHost(t, cluster)
+	if _, err := host.PostgresPromote(context.Background(), testCluster,
+		PromoteParameters{Cluster: "pg-main", SystemIdentifier: testCluster.SystemIdentifier}); err != nil {
+		t.Fatalf("promote: %v", err)
+	}
+	ran := false
+	for _, sql := range cluster.queries {
+		if sql == promoteStatement {
+			ran = true
+		}
+	}
+	if !ran {
+		t.Errorf("the promote ran %v, none of which is %q", cluster.queries, promoteStatement)
+	}
+}

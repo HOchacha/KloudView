@@ -38,7 +38,7 @@ func newFakeSystemd() *fakeSystemd {
 func (f *fakeSystemd) add(unit string, properties map[string]string) {
 	base := map[string]string{
 		"Id": unit, "LoadState": "loaded", "ActiveState": "active", "SubState": "running",
-		"UnitFileState": "enabled", "FragmentPath": "/etc/systemd/system/" + unit,
+		"UnitFileState": "enabled", "FragmentPath": "/usr/lib/systemd/system/" + unit,
 		"MainPID": "4242", "ControlPID": "0", "ControlGroup": "/system.slice/" + unit,
 		"NRestarts": "0", "Result": "success",
 		"ActiveEnterTimestamp": "Mon 2026-12-29 10:00:00 UTC", "InvocationID": "aaaabbbbccccdddd",
@@ -97,9 +97,21 @@ func (f *fakeSystemd) run(_ context.Context, _ string, args ...string) (string, 
 		if !known {
 			return "", fmt.Errorf("Unit %s not found", unit)
 		}
+		// systemd's own refusal, measured on a live host: a mask is a symlink
+		// at /etc/systemd/system/<unit> and it will not be put over the unit's
+		// own file when that is already the path.
+		if strings.HasPrefix(properties["FragmentPath"], "/etc/systemd/system/") {
+			return "", fmt.Errorf("Failed to mask unit: File %s already exists", properties["FragmentPath"])
+		}
 		properties["UnitFileState"] = "masked"
+		// What a live host reports: FragmentPath becomes the symlink's own
+		// path, never /dev/null, and LoadState is what says the mask is in
+		// force. A unit in /run/systemd/system does not shadow the mask,
+		// because /etc outranks /run; a unit in /etc is the case above.
+		properties["wasFragmentPath"] = properties["FragmentPath"]
+		properties["FragmentPath"] = "/etc/systemd/system/" + unit
 		if !f.shadowed[unit] {
-			properties["FragmentPath"] = "/dev/null"
+			properties["LoadState"] = "masked"
 		}
 		return "", nil
 	case "unmask":
@@ -107,7 +119,12 @@ func (f *fakeSystemd) run(_ context.Context, _ string, args ...string) (string, 
 			return "", fmt.Errorf("Unit %s not found", unit)
 		}
 		properties["UnitFileState"] = "disabled"
-		properties["FragmentPath"] = "/etc/systemd/system/" + unit
+		properties["LoadState"] = "loaded"
+		if was := properties["wasFragmentPath"]; was != "" {
+			properties["FragmentPath"] = was
+		} else {
+			properties["FragmentPath"] = "/usr/lib/systemd/system/" + unit
+		}
 		return "", nil
 	}
 	return "", fmt.Errorf("the fake does not know %q", verb)
@@ -297,23 +314,30 @@ func TestFenceIsNotFencedWhileThePortIsOpen(t *testing.T) {
 	}
 }
 
-// A unit with a copy in /run/systemd/system is masked without effect:
-// systemd goes on loading the copy, so a dependency or a reboot can still
-// start it. The proof is the fragment path, not the exit code of the mask.
-func TestFenceIsNotFencedWhenTheMaskHasNoEffect(t *testing.T) {
+// A mask systemd accepted but is not acting on holds nothing. The proof is
+// LoadState, which is systemd's own answer to "what would I load for this
+// unit", and not the exit code of the mask or the unit file state the mask
+// wrote. A fence that trusted either would report a bank's database held
+// down while a timer could still start it.
+func TestFenceIsNotFencedWhenSystemdIsNotActingOnTheMask(t *testing.T) {
 	systemd := newFakeSystemd()
-	systemd.add("kv-dract-target.service", map[string]string{"FragmentPath": "/run/systemd/system/kv-dract-target.service"})
+	systemd.add("kv-dract-target.service", nil)
 	systemd.shadowed["kv-dract-target.service"] = true
 	host, _ := testHostOps(t, systemd)
 	facts, err := host.ServiceFence(context.Background(), declaredUnit("kv-dract-target.service"))
 	if err == nil {
-		t.Fatal("a unit the mask did not reach was reported as fenced")
+		t.Fatal("a mask systemd is not acting on was reported as a fence")
 	}
 	if facts["proofHeld"] != "false" || facts["outcome"] != "not-fenced" {
 		t.Fatalf("facts = %v", facts)
 	}
-	if !strings.Contains(err.Error(), "/run/systemd/system") {
-		t.Errorf("the failure does not name the file systemd loads: %v", err)
+	// The mask was accepted: the unit file state says masked and the fence
+	// still refuses, which is the whole point of the test.
+	if facts["unitFileState"] != "masked" {
+		t.Fatalf("the mask was not accepted, so this is not the case under test: %v", facts)
+	}
+	if !strings.Contains(err.Error(), "loaded") {
+		t.Errorf("the failure does not say what systemd reports: %v", err)
 	}
 }
 
@@ -383,8 +407,9 @@ func TestUnfenceReleasesWhatTheFencePutThere(t *testing.T) {
 func TestAUnitAPersonMaskedKeepsItsMask(t *testing.T) {
 	systemd := newFakeSystemd()
 	systemd.add("kv-dract-target.service", map[string]string{
-		"UnitFileState": "masked", "FragmentPath": "/dev/null",
-		"ActiveState": "inactive", "SubState": "dead", "MainPID": "0", "ControlGroup": "",
+		"UnitFileState": "masked", "LoadState": "masked",
+		"FragmentPath": "/etc/systemd/system/kv-dract-target.service",
+		"ActiveState":  "inactive", "SubState": "dead", "MainPID": "0", "ControlGroup": "",
 	})
 	host, _ := testHostOps(t, systemd)
 	facts, err := host.ServiceFence(context.Background(), declaredUnit("kv-dract-target.service"))
@@ -470,4 +495,90 @@ func asRefusal(err error, into *Refusal) bool {
 		*into = refusal
 	}
 	return ok
+}
+
+// ---- the unit whose own file sits where a mask would go ----
+//
+// Found on a live host, not in a fake: an ordinary mask is a symlink at
+// /etc/systemd/system/<unit>, and systemd refuses to put it over a unit file
+// already at that path. That is every unit an operator wrote by hand and
+// every unit this product installs, so the fence has to have an answer.
+
+// Such a unit cannot be held down at all, so the fence refuses it and leaves
+// the host exactly as it found it. Stopping a service with nothing holding it
+// would be worse than refusing: a timer or Restart= brings it back seconds
+// later while the procedure carries on believing it is down.
+func TestAUnitWhoseOwnFileIsWhereAMaskWouldGoIsRefused(t *testing.T) {
+	systemd := newFakeSystemd()
+	systemd.add("kv-dract-target.service", map[string]string{
+		"FragmentPath": "/etc/systemd/system/kv-dract-target.service",
+	})
+	host, _ := testHostOps(t, systemd)
+
+	_, err := host.ServiceFence(context.Background(), declaredUnit("kv-dract-target.service", 19443))
+	var refusal Refusal
+	if !asRefusal(err, &refusal) {
+		t.Fatalf("a unit that cannot be masked was not refused: %v", err)
+	}
+	// The operator is told why and what to do about it, naming the file.
+	for _, want := range []string{"/etc/systemd/system/kv-dract-target.service", "/usr/lib/systemd/system", "drop-in"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the reason does not say %q: %v", want, err)
+		}
+	}
+	// Nothing was touched: not the unit, not the record.
+	if systemd.called("mask", "kv-dract-target.service") || systemd.called("stop", "kv-dract-target.service") {
+		t.Errorf("a refused fence still touched the unit: %v", systemd.calls)
+	}
+	if systemd.units["kv-dract-target.service"]["ActiveState"] != "active" {
+		t.Error("the service was stopped by a fence that refused")
+	}
+	if _, held := host.fences.get("kv-dract-target.service"); held {
+		t.Error("a refused fence left a record behind, so an unfence has work it should not have")
+	}
+}
+
+// A unit a package installed is fenced, and the hold is a file under /etc
+// that a reboot keeps.
+func TestAPackageUnitIsFencedWithAHoldARebootKeeps(t *testing.T) {
+	systemd := newFakeSystemd()
+	systemd.add("kv-dract-target.service", nil)
+	host, _ := testHostOps(t, systemd)
+
+	facts, err := host.ServiceFence(context.Background(), declaredUnit("kv-dract-target.service", 19443))
+	if err != nil {
+		t.Fatalf("fence: %v (%v)", err, facts)
+	}
+	if facts["outcome"] != "fenced" || facts["proofHeld"] != "true" {
+		t.Errorf("facts = %v", facts)
+	}
+	// The hold is a mask under /etc, which is on disk and outlives a reboot.
+	// /run would not, and /etc is the only place systemd will take one.
+	if !strings.HasPrefix(facts["fragmentPath"], "/etc/systemd/system/") {
+		t.Errorf("the hold is at %q, which a reboot would clear", facts["fragmentPath"])
+	}
+}
+
+// An unfence says what the service is doing, read rather than assumed. A
+// fence that never managed to stop it leaves it running, and "the service is
+// still stopped" is the one sentence an operator must not be handed then.
+func TestAnUnfenceSaysWhatTheServiceIsActuallyDoing(t *testing.T) {
+	systemd := newFakeSystemd()
+	systemd.add("kv-dract-target.service", nil)
+	host, _ := testHostOps(t, systemd)
+	// A fence whose stop does nothing: the record is written, the mask goes
+	// on, and the unit stays up.
+	systemd.fail["stop kv-dract-target.service"] = fmt.Errorf("Job for kv-dract-target.service failed")
+	_, _ = host.ServiceFence(context.Background(), declaredUnit("kv-dract-target.service", 19443))
+
+	facts, err := host.ServiceUnfence(context.Background(), declaredUnit("kv-dract-target.service", 19443))
+	if err != nil {
+		t.Fatalf("unfence: %v", err)
+	}
+	if strings.Contains(facts["note2"], "still stopped") {
+		t.Errorf("the unfence said the service is stopped while it is %s: %q", facts["activeState"], facts["note2"])
+	}
+	if !strings.Contains(facts["note2"], facts["activeState"]) {
+		t.Errorf("the unfence does not say what the service is doing: %q (it is %s)", facts["note2"], facts["activeState"])
+	}
 }
