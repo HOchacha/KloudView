@@ -1,0 +1,412 @@
+package api
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kloudview/kloudview/apps/server/internal/domain"
+)
+
+// serviceCapability is what an agent advertises when it reports what each
+// service runs from and writes, rather than only the four columns
+// systemctl list-units prints. See docs/contracts/agent-server.json.
+const serviceCapability = "services"
+
+// reasonServiceMissing is why a confirmed service's verdict is unknown: the
+// current report does not carry it, so nothing can be read of it now.
+const reasonServiceMissing = "missing"
+
+// servicePathLimit and serviceNameLimit bound what one reported service may
+// carry into a response. The agent bounds its own report; these bound what a
+// report that ignored its caps can make the server hold.
+const (
+	servicePathLimit = 16
+	serviceListLimit = 16
+	serviceNameLimit = 128
+)
+
+// serviceReport is what one node's latest inventory says about its services.
+// The three flags answer three different questions, and a reader needs all
+// three to tell "this node runs nothing stateful" from "nobody can say":
+//
+//   - stale: the report is older than twice the collection cadence, so it says
+//     nothing about now, whatever it carries.
+//   - reported: this agent reports service discovery at all. False is an agent
+//     older than it, which is "not reported by this agent", not "nothing here".
+//   - listed: this report carried a services list. False from an agent that
+//     does discovery is systemctl unread, which is unknown too.
+type serviceReport struct {
+	services  []domain.NodeService
+	reported  bool
+	listed    bool
+	truncated bool
+}
+
+// readServices parses a node's services out of one decoded inventory.
+// discovers says the agent advertises the services capability.
+//
+// It is a pure function over the report so it tests without a server, and it
+// is where the agent's ambiguous wire shape becomes an unambiguous model: a
+// missing dataPaths key, a null one and an empty one are three different
+// things on the wire and are three different verdicts here, while every list
+// it returns is a list so no reader has to check for null.
+//
+// The list the agent sends is much longer than the list this returns. The
+// agent keeps reporting every unit, because a unit it stopped listing would
+// read as absent to a service alert rule watching it; its DR filter decides
+// only which units carry discovery detail. A unit with a null dataPaths and no
+// unreadable reason is one outside that filter - a oneshot, a transient unit,
+// a unit file that is gone - and is left out here. Nothing is unknown about
+// it; it is not a service this model is about.
+func readServices(data map[string]any, discovers bool) serviceReport {
+	rows, listed := reportedRows(data, "services")
+	report := serviceReport{services: []domain.NodeService{}, reported: discovers, listed: listed}
+	report.truncated, _ = data["servicesTruncated"].(bool)
+	for _, row := range rows {
+		if _, carries := row["dataPaths"]; carries {
+			report.reported = true
+		}
+	}
+	for _, row := range rows {
+		name, _ := row["name"].(string)
+		if name == "" || len(name) > serviceNameLimit {
+			continue
+		}
+		service := domain.NodeService{
+			Name:              name,
+			Kind:              domain.ObserveServiceKind(stringField(row, "kind")),
+			State:             domain.ObserveService(stringField(row, "load"), stringField(row, "active")),
+			Sub:               stringField(row, "sub"),
+			ContainerID:       stringField(row, "containerId"),
+			Image:             stringField(row, "image"),
+			Unreadable:        stringField(row, "unreadable"),
+			DataPaths:         []domain.ServicePath{},
+			ConfigPaths:       []domain.ServicePath{},
+			DependsOn:         []string{},
+			NeedsMounts:       []string{},
+			OperatorDataPaths: []string{},
+			HealthCheck:       domain.ServiceHealthCheck{Type: domain.HealthCheckNone},
+		}
+		service.Truncated, _ = row["truncated"].(bool)
+		if port, err := strconv.Atoi(fmt.Sprint(row["listenPort"])); err == nil && port > 0 && port <= 65535 {
+			service.ListenPort = port
+		}
+		// An agent older than service discovery sends the four list-units
+		// columns and nothing else. Every service it reports is listed with
+		// the question open, because what each holds was never looked at.
+		if !report.reported {
+			service.StatefulCandidate, service.StatefulReason = domain.StatefulUnknown, reasonAgentUpdate
+			report.services = append(report.services, service)
+			continue
+		}
+		raw, carries := row["dataPaths"]
+		paths, enriched := raw.([]any)
+		switch {
+		case !carries:
+			// A row with no key at all in a report that otherwise carries
+			// discovery: nothing says this unit was looked at.
+			continue
+		case enriched:
+			service.DataPaths = readServicePaths(paths)
+			service.ConfigPaths = readServicePaths(listField(row, "configPaths"))
+			service.DependsOn = readServiceList(row, "dependsOn")
+			service.NeedsMounts = readServiceList(row, "needsMounts")
+			service.StatefulCandidate, service.StatefulReason = statefulVerdict(service.DataPaths)
+		case service.Unreadable != "":
+			// Enriched, and the unit's properties or the container's mounts
+			// would not be read. Unreadable is not empty.
+			service.StatefulCandidate, service.StatefulReason = domain.StatefulUnknown, service.Unreadable
+		default:
+			// Null with no reason: a unit outside the agent's DR filter.
+			continue
+		}
+		report.services = append(report.services, service)
+	}
+	sort.Slice(report.services, func(i, j int) bool { return report.services[i].Name < report.services[j].Name })
+	return report
+}
+
+// statefulVerdict is whether a service holds data a recovery would have to
+// bring with it, derived from its data paths every time it is read rather than
+// stored beside them. One source of truth: the paths say it.
+func statefulVerdict(paths []domain.ServicePath) (domain.StatefulCandidate, string) {
+	if len(paths) == 0 {
+		return domain.StatefulNo, ""
+	}
+	signals := []string{}
+	for _, candidate := range paths {
+		if candidate.Signal != "" && !slices.Contains(signals, candidate.Signal) {
+			signals = append(signals, candidate.Signal)
+		}
+	}
+	return domain.StatefulYes, strings.Join(signals, ", ")
+}
+
+func stringField(row map[string]any, key string) string {
+	value, _ := row[key].(string)
+	return value
+}
+
+func listField(row map[string]any, key string) []any {
+	value, _ := row[key].([]any)
+	return value
+}
+
+// readServicePaths reads a path list, each path with the signal that found it.
+// A path without a signal is dropped: a candidate data directory with nothing
+// behind it is a claim an operator cannot judge.
+func readServicePaths(raw []any) []domain.ServicePath {
+	paths := []domain.ServicePath{}
+	for _, item := range raw {
+		row, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		candidate := domain.ServicePath{Path: stringField(row, "path"), Signal: stringField(row, "signal")}
+		if candidate.Path == "" || candidate.Signal == "" || len(candidate.Path) > pathLimit {
+			continue
+		}
+		if slices.ContainsFunc(paths, func(seen domain.ServicePath) bool { return seen.Path == candidate.Path }) {
+			continue
+		}
+		if paths = append(paths, candidate); len(paths) == servicePathLimit {
+			break
+		}
+	}
+	return paths
+}
+
+func readServiceList(row map[string]any, key string) []string {
+	values := []string{}
+	for _, item := range listField(row, key) {
+		value, ok := item.(string)
+		if !ok || value == "" || len(value) > pathLimit || slices.Contains(values, value) {
+			continue
+		}
+		if values = append(values, value); len(values) == serviceListLimit {
+			break
+		}
+	}
+	return values
+}
+
+// withDecisions puts what operators decided beside what the agent discovered,
+// and adds a row for each confirmed service this report no longer carries. The
+// two never overwrite each other: a decision is only ever read onto the
+// operator's own fields, so a new report cannot undo a confirmation and a
+// confirmation cannot restate a discovered fact.
+func withDecisions(report serviceReport, decisions map[string]domain.ServiceDecision, observedAt time.Time) []domain.NodeService {
+	seen := observedAt
+	services := make([]domain.NodeService, 0, len(report.services)+len(decisions))
+	for _, service := range report.services {
+		decision, confirmed := decisions[service.Name]
+		if confirmed {
+			service = confirm(service, decision)
+		}
+		if !seen.IsZero() {
+			service.LastSeenAt = &seen
+		}
+		services = append(services, service)
+	}
+	// A confirmed service the current report does not list is shown as
+	// missing rather than deleted: an operator's decision outlives the
+	// service going away, and its absence is the news. While the list is
+	// unknown nothing is missing, because nothing is known.
+	if report.reported && report.listed {
+		for name, decision := range decisions {
+			if slices.ContainsFunc(report.services, func(service domain.NodeService) bool { return service.Name == name }) {
+				continue
+			}
+			missing := domain.NodeService{
+				Name: name, Kind: decision.Kind, State: domain.ServiceAbsent, Missing: true,
+				StatefulCandidate: domain.StatefulUnknown, StatefulReason: reasonServiceMissing,
+				DataPaths: []domain.ServicePath{}, ConfigPaths: []domain.ServicePath{},
+				DependsOn: []string{}, NeedsMounts: []string{}, OperatorDataPaths: []string{},
+			}
+			services = append(services, confirm(missing, decision))
+		}
+	}
+	sort.Slice(services, func(i, j int) bool { return services[i].Name < services[j].Name })
+	return services
+}
+
+// confirm reads an operator's decision onto a service's operator fields.
+func confirm(service domain.NodeService, decision domain.ServiceDecision) domain.NodeService {
+	service.Confirmed = true
+	service.ConfirmedBy = decision.ConfirmedBy
+	service.OperatorStateful = decision.Stateful
+	service.OperatorNote = decision.Note
+	service.OperatorDataPaths = decision.DataPaths
+	if service.OperatorDataPaths == nil {
+		service.OperatorDataPaths = []string{}
+	}
+	service.HealthCheck = domain.ServiceHealthCheck{Type: decision.HealthCheck.EffectiveType(), Port: decision.HealthCheck.Port}
+	if !decision.ConfirmedAt.IsZero() {
+		confirmedAt := decision.ConfirmedAt
+		service.ConfirmedAt = &confirmedAt
+	}
+	if !decision.FirstSeenAt.IsZero() {
+		firstSeenAt := decision.FirstSeenAt
+		service.FirstSeenAt = &firstSeenAt
+	}
+	if service.Missing && !decision.LastSeenAt.IsZero() {
+		lastSeenAt := decision.LastSeenAt
+		service.LastSeenAt = &lastSeenAt
+	}
+	return service
+}
+
+// nodeServices reads one node's services: what its latest inventory discovered
+// and what operators decided about each.
+func (s *Server) nodeServices(resource domain.Resource, now time.Time) (serviceReport, []domain.NodeService, domain.AgentInventory, bool) {
+	inventory, _ := s.store.Inventory(resource.AgentID)
+	stale := inventoryStale(inventory, now)
+	data := inventory.Data
+	if stale {
+		data = nil
+	}
+	report := readServices(data, s.agentDiscoversServices(resource.AgentID))
+	return report, withDecisions(report, s.store.ServiceDecisionsByNode()[resource.ID], inventory.ObservedAt), inventory, stale
+}
+
+func (s *Server) agentDiscoversServices(agentID string) bool {
+	agent, ok := s.store.Agent(agentID)
+	return ok && slices.Contains(agent.Capabilities, serviceCapability)
+}
+
+// listResourceServices is what runs on one node and which of it holds data a
+// recovery would have to bring along. A node whose agent does not report
+// service discovery, whose report carries no services list, or whose report is
+// too old to speak for now answers no services and says which of the three it
+// is, rather than answering that the node holds nothing.
+func (s *Server) listResourceServices(w http.ResponseWriter, r *http.Request) {
+	resource, ok := s.store.Resource(r.PathValue("id"))
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "resource not found")
+		return
+	}
+	if !s.authorizeResourceTarget(r, "resources", "read", resource.ID) {
+		writeError(w, http.StatusForbidden, "access_denied", "resource scope is not assigned")
+		return
+	}
+	report, items, inventory, stale := s.nodeServices(resource, time.Now().UTC())
+	var observedAt *time.Time
+	if !inventory.ObservedAt.IsZero() {
+		observedAt = &inventory.ObservedAt
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "observedAt": observedAt,
+		"reported": report.reported, "listed": report.listed && !stale, "stale": stale, "truncated": report.truncated,
+	})
+}
+
+// fleetService is one service on one node as the fleet list returns it.
+type fleetService struct {
+	NodeID   string `json:"nodeId"`
+	NodeName string `json:"nodeName"`
+	SiteID   string `json:"siteId"`
+	SiteName string `json:"siteName"`
+	domain.NodeService
+}
+
+// listServices is every service the caller's nodes run, for the one question a
+// site has to answer before a recovery: what runs here and what holds data.
+// unknownNodes counts the caller's nodes that could not say, so an operator
+// reading an empty list knows whether it means nothing or nobody said.
+func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
+	limit := 200
+	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 {
+		limit = min(value, 1000)
+	}
+	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	site := r.URL.Query().Get("site")
+	kind := r.URL.Query().Get("kind")
+	stateful := r.URL.Query().Get("stateful")
+	state := r.URL.Query().Get("state")
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+	now := time.Now().UTC()
+	// One pass over the fleet's scopes, rather than one scope resolution per
+	// row: asking per row scans every membership and relation.
+	allowed := s.resourceAuthorizer(r, "services", "read")
+	nodeSites := s.store.NodeSites()
+	siteNames := map[string]string{}
+	for _, stored := range s.store.ListSites() {
+		siteNames[stored.ID] = stored.Name
+	}
+	items, unknown := []fleetService{}, 0
+	for _, resource := range s.store.ListResources() {
+		if resource.AgentID == "" || !allowed(resource.ID) {
+			continue
+		}
+		siteID := nodeSites[resource.ID]
+		if site != "" && siteID != site {
+			continue
+		}
+		report, services, _, stale := s.nodeServices(resource, now)
+		if stale || !report.reported || !report.listed {
+			unknown++
+		}
+		for _, service := range services {
+			if !matchesServiceFilters(service, kind, stateful, state, query, resource) {
+				continue
+			}
+			items = append(items, fleetService{NodeID: resource.ID, NodeName: resource.DisplayName(), SiteID: siteID, SiteName: siteNames[siteID], NodeService: service})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].NodeName != items[j].NodeName {
+			return items[i].NodeName < items[j].NodeName
+		}
+		return items[i].Name < items[j].Name
+	})
+	total := len(items)
+	if offset > total {
+		offset = total
+	}
+	end := min(offset+limit, total)
+	response := map[string]any{"items": items[offset:end], "total": total, "limit": limit, "offset": offset, "unknownNodes": unknown}
+	if end < total {
+		response["nextOffset"] = end
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+// matchesServiceFilters applies the fleet list's filters to one row. stateful
+// matches the verdict an operator would act on: their own correction where
+// they made one, the derived verdict where they did not.
+func matchesServiceFilters(service domain.NodeService, kind, stateful, state, query string, resource domain.Resource) bool {
+	if kind != "" && string(service.Kind) != kind {
+		return false
+	}
+	if state != "" && string(service.State) != state {
+		return false
+	}
+	if stateful != "" {
+		verdict := service.StatefulCandidate
+		if service.OperatorStateful != "" {
+			verdict = service.OperatorStateful
+		}
+		if string(verdict) != stateful {
+			return false
+		}
+	}
+	if query == "" {
+		return true
+	}
+	searchable := strings.ToLower(service.Name + " " + service.Image + " " + resource.Name + " " + resource.Alias)
+	for _, path := range service.DataPaths {
+		searchable += " " + strings.ToLower(path.Path)
+	}
+	for _, path := range service.OperatorDataPaths {
+		searchable += " " + strings.ToLower(path)
+	}
+	return strings.Contains(searchable, query)
+}

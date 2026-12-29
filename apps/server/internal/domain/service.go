@@ -103,6 +103,10 @@ func (c ServiceHealthCheck) EffectiveType() string {
 type ServiceDecision struct {
 	NodeID  string `json:"nodeId"`
 	Service string `json:"service"`
+	// Kind is recorded at confirmation time, as RunbookExecution records the
+	// name of the runbook it ran: a decision outlives the service it is
+	// about, and once the service is gone nothing can say what it was.
+	Kind ServiceKind `json:"kind,omitempty"`
 	// Stateful is the operator's correction of the derived verdict. Empty
 	// means they accepted what was derived rather than that they said "no".
 	Stateful StatefulCandidate `json:"stateful,omitempty"`

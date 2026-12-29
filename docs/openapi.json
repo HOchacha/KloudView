@@ -4210,6 +4210,45 @@
         ]
       }
     },
+    "/api/v1/resources/{id}/services": {
+      "get": {
+        "tags": [
+          "resources"
+        ],
+        "operationId": "getApiV1ResourcesIdServices",
+        "summary": "GET /api/v1/resources/{id}/services",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/resources/{id}/watches": {
       "get": {
         "tags": [
@@ -4962,6 +5001,35 @@
           },
           "required": true
         },
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/services": {
+      "get": {
+        "tags": [
+          "services"
+        ],
+        "operationId": "getApiV1Services",
+        "summary": "GET /api/v1/services",
         "responses": {
           "2XX": {
             "description": "Successful response"
