@@ -749,7 +749,7 @@ Obligations that are not numbers, each shown beside a group that follows this pr
 
 #### `general` — 행정기관 및 공공기관 정보시스템 안정성 고시 (행정안전부고시 제2026-23호, 시행 2026. 4. 13.)
 
-`severity: suggestion`. 별표 10's grades, proposed and freely editable. Each target is filled in with **the tightest number its source names**, because the annex asks its readers to shorten recovery as far as they can, and carries the whole range beside it as the annex writes it.
+`severity: suggestion`. The profile is named **General recommended values (행정안전부고시)** rather than after the 고시 alone, because private companies use it too and the figures in it are recommended values taken from that 고시 rather than an obligation on whoever chooses the profile. 별표 10's grades, proposed and freely editable. Each target is filled in with **the tightest number its source names**, because the annex asks its readers to shorten recovery as far as they can, and carries the whole range beside it as the annex writes it.
 
 | Tier | RTO (filled in / range / as written) | RPO | Build (별표 10's 구축 방식) |
 |---|---|---|---|
@@ -890,6 +890,138 @@ The answer is `202` with `{"accepted": true, "signature": "...", "since": "..."}
 An agent counts as reading protection when it advertises the `protection` capability, the way service discovery is read off the `services` one. Only a `node` or `hypervisor` with an agent is listed: every process, container and VM an inventory materializes carries its node's agent id, so listing them would repeat one node's evidence under each of its processes.
 
 **`since` is the heart of it.** `signature` is a digest of the part of a reading that a person would call a change: which side of replication a cluster is on, whether its upstream is connected, whether archiving is on and whether it is failing, which standbys and slots exist and in what state, whether each source could be read and why not, and which copy is newest. It deliberately leaves out everything that moves on its own — LSNs, byte counts, lag, archived counts, copy sizes, every timestamp. `since` is when the current signature was first seen, so a node streaming cleanly for three days reads `since` three days ago rather than `since` the last report. The history behind it holds one row per time a node's signature moved, at most 100 per node, newest kept; `observedAt` is when the agent took the reading and `receivedAt` when the server got it, so a clock that disagrees is visible rather than hidden.
+
+## Recovery readiness
+
+The [recovery evidence](#recovery-evidence) above is facts. This is the judgement made from them: for each protection group, **if this fails now, can we recover it, and within the target?** Every verdict carries the evidence it was read from, the document that obliges it — or the statement that nothing does — and the next step. The server judges; these routes report what it judged and why.
+
+**These five verdicts, their order and the fencing rule are KloudView's own rules, not an official standard.** The citations say what a published document obliges; the verdict beside them is this product's judgement about the evidence. [DR readiness](dr-readiness.md) is the whole rule table, read next to the Go table that decides it, with the constants and what is not checked yet.
+
+| Endpoint | Permission | What it does |
+| --- | --- | --- |
+| `GET /api/v1/dr-readiness` | `protection-groups:read` | Every group the reader may read, with its current verdict and everything it was read from. |
+| `GET /api/v1/dr-readiness/{groupId}` | `protection-groups:read` | One group, the same body as a list entry. |
+| `GET /api/v1/dr-sheets` | `protection-groups:read` | The days snapshotted, newest first. `limit` defaults to 30 and is capped at 180. |
+| `GET /api/v1/dr-sheets/{date}` | `protection-groups:read` | One day, frozen. `format=csv` downloads the spreadsheet. |
+| `POST /api/v1/dr-sheets` | `dr-sheets:create` | Takes today's snapshot. Body `{"date": "2026-12-29"}`; without a date, today. |
+| `POST /api/v1/dr-sheets/{date}/confirm` | `dr-sheets:confirm` | The person on duty signs the day off. Body `{"generatedAt": "...", "note": "..."}`; the note is at most 1000 characters and `generatedAt` is required. |
+
+`dr-sheets` is its own permission resource, as `judgement-sheets` is, so taking and signing a day off can be granted to the person on duty alone. Reading a verdict or a day needs only `protection-groups:read`; holding everything on `resources`, or on `sites`, grants none of these.
+
+Every group is judged again on a one-minute pass, and a new protection report marks its nodes' groups for the next tick rather than judging inline, so an agent's `POST` never waits on a verdict. A verdict change raises or resolves one alert per group, severity `critical` for `not-recoverable` and `unknown` and `warning` for `misses-target` and `needs-work`. Such an alert carries the group id as its `unit` and **no `resourceId`**, because a protection group is not a resource: an id there would give an operator a link that opens nothing and a Silence button that covers nothing.
+
+### Scope: a partial reader is never shown a better verdict
+
+**A reader who cannot see every member or source is shown the group's real verdict.** The group verdict, every event verdict and every item verdict are the stored ones, computed over the whole group. Only the *findings* are filtered: a finding about a node outside the reader's scope is removed whole, counted in `hiddenFindings`, and `fullyVisible` is `false`. Nothing about a hidden node — not its name, not its id, not its paths — reaches such a reader, and the console tells them in words that part of the reason is outside their scope.
+
+The alternative, showing the verdict of the part a reader happens to be allowed to see, would be a false ready, which is the worst thing this product can do. **A partial reader is never shown a better verdict than the real one.** They are shown the real one with less of the reason.
+
+A finding is hidden on the node ids in its `evidence` and never on its prose. Every finding that names a node in its `subject` or its `reason` carries that node's id in its evidence, which the engine guarantees and a test holds it to, so one piece of evidence naming a hidden node hides the whole finding: keeping it with that node's evidence taken out would leave the node's name in the sentence. Which groups a reader may read at all is decided by the group's own tags, exactly as the protection group list decides it.
+
+### Reading a group's verdict
+
+```json
+{"items": [{
+  "groupId": "pg-1767000000000000000", "groupName": "Core banking",
+  "verdict": "not-recoverable",
+  "evaluatedAt": "2026-12-29T05:28:00Z", "since": "2026-12-27T21:00:00Z",
+  "fullyVisible": false, "hiddenFindings": 2,
+  "events": [
+    {"event": "server-failure", "verdict": "needs-work", "items": [
+      {"item": "coverage", "verdict": "ready", "findings": []},
+      {"item": "freshness", "verdict": "ready", "findings": []},
+      {"item": "integrity", "verdict": "ready", "findings": []},
+      {"item": "location", "verdict": "ready", "findings": []},
+      {"item": "restore-test", "verdict": "needs-work", "findings": [
+        {"code": "restore-test.not-recorded", "event": "server-failure", "item": "restore-test",
+         "verdict": "needs-work", "subject": "Core banking",
+         "reason": "nothing records a recovery drill of Core banking, so this product cannot confirm that a recovery works or how long it takes",
+         "nextStep": "Rehearse a recovery of this group and record it. 제23조제10항 asks of this group: ...",
+         "basis": [{"productRule": true}, {"document": "NIST SP 800-53 Rev. 5", "article": "CP-4"}],
+         "evidence": [{"kind": "none", "name": "Core banking",
+                       "detail": "no drill record exists for any group: recording them is not built yet"}],
+         "since": "2026-12-27T21:00:00Z"}]}]},
+    {"event": "data-damage", "verdict": "not-recoverable", "items": ["..."]},
+    {"event": "site-disaster", "verdict": "unknown", "items": ["..."]}],
+  "notChecked": [{"code": "unchecked.encryption-keys",
+                  "text": "Whether the key a copy was encrypted with still exists and is held somewhere the disaster would not take is not read yet.",
+                  "basis": [{"document": "NIST SP 800-209", "article": "RA-SS-R1"},
+                            {"document": "NIST SP 800-209", "article": "RA-SS-R2"}]}],
+  "status": "evaluated"}]}
+```
+
+`status` is `evaluated`, or `awaiting-evaluation` for a group the judging pass has not reached yet. Such a group carries `verdict: "unknown"` with no events, no `evaluatedAt` and no `since`: **an unjudged group is never shown as ready**, and the times are absent rather than zero because a zero time reads on a screen as a judgement made in the year one.
+
+The three events are always all three, in the order `server-failure`, `data-damage`, `site-disaster`, and each carries its own items in the order the console shows them. `data-damage` has no `location` item: a copy on the same server still undoes a deletion. An item with no findings is `ready`, because the questions are asked of the evidence and nothing to report is the evidence answering; an item whose question could not be asked at all is `unknown`.
+
+`figures` on a finding are the numbers its sentence names, by name (`rpoMinutes`, `ageMinutes`, `sizeBytes`, `earlierSizeBytes`, `limitMinutes`), because a sentence with a number in it cannot be translated whole: `reason` is the API's own sentence and a console builds its own from `code` and `figures`. `evidence[].kind` is one of `protection-report`, `backup-copy`, `replica`, `archive`, `declaration`, `service`, `group`, `agent` and `none`; `none` is a finding read from the absence of something, so a reader is never shown an empty evidence list and left wondering whether it was dropped.
+
+`since` on the group is when its current signature was first seen, as a node's `since` is on the protection routes: the signature is a digest of the group verdict, each event's verdict and each finding's code and subject, and leaves out every timestamp, figure and piece of evidence. A group that has been `needs-work` for a week reads `since` a week ago rather than `since` the last pass. Each finding carries its own `since` on the same basis. At most 100 verdict changes are kept per group.
+
+**A basis with no document is this product's own rule and says so: `{"productRule": true}`.** It is not an empty object and it is not a document named `product-rule`. A client reading `{}` cannot tell a product rule from a field that failed to encode, and `document` is left out rather than filled with a word of this product's own because every client that shows a document shows it verbatim as the standard's own name. A product rule is `{"productRule": true}` with no other field; a cited one is `{"document": "...", "article": "..."}` with no `productRule`. The Korean articles are filtered by profile: 전자금융감독규정 is cited only to a group on the `finance` profile and 행정안전부고시 only to one on `general`, because each binds its own readers and nobody else. NIST citations and product rules are shown to every group.
+
+`notChecked` is the five questions this product cannot answer yet. Every group carries all of them and **none is ever counted as passed**: a check nobody runs that reads as a pass is the one thing this product must never do.
+
+### Daily DR sheets
+
+A DR sheet is one day's verdicts frozen as the record of that day. It is a **snapshot and not a period**, so it has no from/to: its date is the plain calendar date in the site's zone (`KLOUDVIEW_SITE_TIMEZONE`), and unlike a judgement sheet its day does not end at 09:00. The judging pass takes the day's sheet once, when the site-zone date has none or has one that failed.
+
+```json
+{"items": [{
+  "date": "2026-12-29", "timezone": "Asia/Seoul", "generatedAt": "2026-12-29T00:05:00Z",
+  "status": "generated", "failureReason": "", "groups": 7,
+  "counts": {"not-recoverable": 1, "unknown": 2, "misses-target": 0, "needs-work": 4, "ready": 0},
+  "confirmation": {"by": "sujin", "at": "2026-12-29T01:00:00Z", "note": ""}}],
+ "limit": 30}
+```
+
+`counts` is keyed by verdict with every verdict present, so a client reads a zero rather than a missing key, and both it and `groups` count only the groups this reader may see — a stored total is never the wrong total for a scoped reader. `confirmation` is absent until the day is signed off.
+
+```json
+{"sheet": {"date": "2026-12-29", "timezone": "Asia/Seoul", "generatedAt": "2026-12-29T00:05:00Z",
+           "status": "generated", "failureReason": "",
+           "groups": ["... exactly as /api/v1/dr-readiness sends them ..."],
+           "confirmation": null},
+ "counts": {"not-recoverable": 1, "unknown": 2, "misses-target": 0, "needs-work": 4, "ready": 0},
+ "fullyVisible": true}
+```
+
+**A frozen day's groups are the same objects the live route sends**, which is why one renderer draws both and why a day read back next year reads exactly as it did on the day. Each group keeps the `status`, `fullyVisible` and `hiddenFindings` it had when the snapshot was taken, filtered for this reader as the live route filters: a group nobody had judged that day is in the record as one nobody had judged, never as one with nothing wrong. A group deleted since the snapshot was taken carries no tags anybody can be judged against and is not shown.
+
+`status` is `generated`, or `failed` for a day whose verdicts could not be read, which carries `failureReason` and no groups. A day is never silently absent from the list, because a day absent from it reads as a day nothing was wrong on. `failureReason` is the fixed line `the recovery verdicts could not be read`: every reader with `protection-groups:read` sees it, so it names the class of the failure and the server's log keeps the error itself.
+
+**Only today can be taken.** A sheet is a snapshot of how things stand now, so dating one as another day would record today's evidence as that day's, which is the one thing a frozen record may not do. `POST /api/v1/dr-sheets` answers `201` with the same body as the GET, and refuses any date but today in the site zone with `400 not_today`. Taking a day again replaces an unconfirmed snapshot of it, so taking it twice leaves one snapshot.
+
+**Confirming names the version it signs.** A day is taken again until somebody signs it, so a confirmation is of one snapshot of a day rather than of the date. The caller sends `generatedAt` copied from the sheet it read; without it the answer is `400 generated_at_required`, and a value other than the stored one is `409 sheet_changed` with "the DR sheet changed; read it again and confirm". The version is also a condition of the write itself, so a snapshot landing between the read and the write answers the same `409` rather than signing groups nobody checked. After a confirmation the day never changes: confirming again and taking it again both answer `409 dr_sheet_confirmed`. **A failed day cannot be confirmed** (`409 dr_sheet_failed_not_confirmable`), because a confirmed sheet is never rewritten and the day could then never be taken at all.
+
+**Confirming needs the whole day.** Signing a day off stands behind every group the snapshot holds, while the reader saw only the groups their scope admits, so `dr-sheets:confirm` is not enough on its own: a reader the day is only partly visible to is refused with `403 dr_sheet_not_fully_visible` and nothing is written. The day read reports `fullyVisible` so a console can say why the day cannot be signed off rather than offering a button that fails.
+
+A server with no database answers `503 dr_sheets_unavailable` on every sheet endpoint: a sheet is the record of a day and has to outlive a restart. The live readiness routes still answer there, from a store that keeps no history.
+
+The CSV leads with a UTF-8 byte order mark so a spreadsheet reads the Korean, and has **one line per finding** with the day and the group on it, so a line stands on its own: `date`, `group`, `groupId`, `verdict`, `event`, `eventVerdict`, `item`, `itemVerdict`, `code`, `subject`, `reason`, `nextStep`, `basis`, `evidence`, `evidenceAt`, `since`. A group with no findings has one line with its verdict and nothing else, because a group missing from the file would read as a group the day did not judge. `basis` is `article document` per entry, or `KloudView's own rule` for a product rule, and `evidence` is `kind name` per piece, each separated by `; `. `evidenceAt` is the newest time on the finding's evidence. Times are written to the minute in the day's own zone with its offset.
+
+Taking and confirming are both audited as `dr-sheet` events carrying the date, the `change` (`generated` or `confirmed`), the scope, the group count or the note, and for a confirmation the `generatedAt` that was signed — so the audit log alone names the snapshot of the day that was signed off.
+
+### Refusals
+
+| Refusal | Why |
+| --- | --- |
+| `400 invalid_date` | a date that is not `YYYY-MM-DD` |
+| `400 not_today` | a snapshot is of now, so only today's date in the site zone can be taken; the message names it and the zone |
+| `400 generated_at_required` | a confirmation without the `generatedAt` of the snapshot that was read |
+| `400 invalid_request` | a body that is not JSON, or a note over 1000 characters |
+| `400 invalid_export` | a `format` other than `csv` or `json` |
+| `403 access_denied` | the group's tags are outside the caller's scope |
+| `403 dr_sheet_not_fully_visible` | the day covers protection groups outside the caller's scope, and confirming it would sign for every group of it |
+| `404 not_found` | no such protection group, or no DR sheet for that date |
+| `409 dr_sheet_confirmed` | the day is signed off: it is neither taken again nor confirmed again |
+| `409 dr_sheet_failed_not_confirmable` | the day could not be taken, so there is nothing to sign off; take the day again first |
+| `409 sheet_changed` | the snapshot changed since it was read; read it again and confirm |
+| `502 readiness_unreadable` | the verdicts could not be read |
+| `502 dr_sheets_unreadable` | the DR sheets could not be read |
+| `502 dr_sheet_not_saved` | the snapshot, or the confirmation, could not be saved |
+| `502 dr_sheet_failed` | the day was taken and its verdicts could not be read; the body names the reason and the failed day is on the list |
+| `503 dr_sheets_unavailable` | this server keeps no database, and a DR sheet has to outlive a restart |
 
 ## Inspection exports
 
