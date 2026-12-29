@@ -3495,15 +3495,10 @@ function teamsPage() {
   );
 }
 
-// A site is where nodes physically are. Recovery is where a service comes
-// back up when its primary site cannot run it, so the pair is the whole
-// vocabulary this phase needs.
-const SITE_ROLES = [
-  ["primary", "Primary"],
-  ["recovery", "Recovery"],
-];
-const SITE_ROLE_LABELS = { primary: "Primary", recovery: "Recovery" };
-const SITE_ROLE_TONES = { primary: "ok", recovery: "warn" };
+// The roles the server accepts: where services run today, where they are meant
+// to come back, and a site that holds none and only breaks a tie.
+const SITE_ROLE_LABELS = { primary: "Primary", secondary: "Recovery", witness: "Witness" };
+const SITE_ROLE_TONES = { primary: "ok", secondary: "warn", witness: "muted" };
 
 // Only a machine can belong to a site; a VM or a container is wherever the
 // node that runs it is.
@@ -3513,21 +3508,29 @@ const siteNodes = () =>
 function siteFields(site = {}) {
   const assigned = new Set(site.nodeIds || []);
   const role = site.role || "primary";
+  const offered = siteNodes().map((x) => [x.id, x.name || x.id]);
+  // An assigned node this page has not loaded is offered by its id. Left out,
+  // saving the form would quietly take it off the site.
+  const known = new Set(offered.map(([id]) => id));
+  const options = [...offered, ...[...assigned].filter((id) => !known.has(id)).map((id) => [id, id])];
   return (
     `<div class="form-row"><label>NAME</label><input id="site-name" value="${escapeHTML(site.name || "")}" placeholder="Seoul DC-1"></div>` +
-    `<div class="form-row"><label>ROLE</label><select id="site-role">${SITE_ROLES.map(([value, label]) => `<option value="${value}" ${role === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>` +
+    `<div class="form-row"><label>ROLE</label><select id="site-role">${Object.entries(SITE_ROLE_LABELS).map(([value, label]) => `<option value="${value}" ${role === value ? "selected" : ""}>${label}</option>`).join("")}</select></div>` +
     `<div class="form-row"><label>DESCRIPTION</label><input id="site-desc" value="${escapeHTML(site.description || "")}" placeholder="Primary rack room"></div>` +
-    `<div class="form-row"><label>NODES</label><select id="site-nodes" multiple size="8">${siteNodes()
+    `<div class="form-row"><label>NODES</label><select id="site-nodes" multiple size="8">${options
       .map(
-        (x) =>
-          `<option value="${escapeHTML(x.id)}" ${assigned.has(x.id) ? "selected" : ""}>${escapeHTML(x.name || x.id)}</option>`,
+        ([id, name]) =>
+          `<option value="${escapeHTML(id)}" ${assigned.has(id) ? "selected" : ""}>${escapeHTML(name)}</option>`,
       )
       .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div></div>`
   );
 }
 
-function sitePayload() {
+// The server stores the site as sent, so the tags this form does not edit are
+// sent back as they were: they decide who may see and change the site.
+function sitePayload(site = {}) {
   return {
+    tags: site.tags || {},
     name: $("#site-name").value,
     role: $("#site-role").value,
     description: $("#site-desc").value,
@@ -5956,7 +5959,7 @@ async function action(a, el) {
     modal("Edit site", siteFields(site), "Save changes", false, async () => {
       await api(`/api/v1/sites/${encodeURIComponent(site.id)}`, {
         method: "PUT",
-        body: JSON.stringify(sitePayload()),
+        body: JSON.stringify(sitePayload(site)),
       });
       await hydrate();
     });
