@@ -371,6 +371,14 @@ func claimTargets(ctx context.Context, tx pgx.Tx, run domain.RunbookRun) error {
 	return err
 }
 
+// A step sent again by a person carries a new key, and the table holds one row
+// per step and phase. The superseded row goes in the same transaction as the
+// new one: it is an index from a key to a step, not the record, and the record
+// of every attempt is in the timeline, which nothing may rewrite.
+const supersededStepSQL = `
+DELETE FROM runbook_run_steps
+WHERE run_id = $1 AND step_index = $2 AND phase = $3 AND idempotency_key <> $4`
+
 const stepRowSQL = `
 INSERT INTO runbook_run_steps (idempotency_key, run_id, step_index, phase, operation, operation_id, status, started_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -386,10 +394,12 @@ func writeStepRows(ctx context.Context, tx pgx.Tx, run domain.RunbookRun) error 
 	batch := &pgx.Batch{}
 	for _, step := range run.Steps {
 		if step.IdempotencyKey != "" {
+			batch.Queue(supersededStepSQL, run.ID, step.Index, domain.RunPhaseAction, step.IdempotencyKey)
 			batch.Queue(stepRowSQL, step.IdempotencyKey, run.ID, step.Index, domain.RunPhaseAction,
 				step.Operation, step.OperationID, step.Status, step.StartedAt)
 		}
 		if step.Undo != nil && step.Undo.IdempotencyKey != "" {
+			batch.Queue(supersededStepSQL, run.ID, step.Index, domain.RunPhaseUndo, step.Undo.IdempotencyKey)
 			batch.Queue(stepRowSQL, step.Undo.IdempotencyKey, run.ID, step.Index, domain.RunPhaseUndo,
 				step.Undo.Operation, step.Undo.OperationID, step.Undo.Status, nil)
 		}

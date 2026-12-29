@@ -139,6 +139,21 @@ remembered from a previous page. Each step block carries its number, its kind, i
 and, for the step happening now, what it will do if it fails. Finished steps carry the
 node's own answer as evidence.
 
+A check that follows an action is marked **Waiting for a new reading** rather than drawn as
+though something were wrong: the engine will not read such a check off a fact the node
+collected before the action, so it rests until the node reports again, which is about
+twenty seconds. Its evidence line is labelled *Waiting for* in place of *Evidence*, because
+it says what the step is waiting for rather than what it found. The dry run marks the same
+checks, since the wait is time the operator will be spending.
+
+A run the engine handed over leads with **A person has to decide**: the step it stopped on,
+the last thing the node said about it, when that was, and the three choices beside that
+reading — carry on from the next step, run this step on the host again, or record this and
+stop. Each button carries the line that says what it does to the host, because "again"
+really does send the action a second time. The dialog repeats the reading and asks what was
+found on the host; nothing is recorded without it. Where the run has passed its time limit
+the dialog also asks how many seconds to give it, within the four-hour cap.
+
 A run whose record touches a node outside the reader's scope is marked **Parts hidden**
 with a count, rather than being drawn as though it were complete. The record downloads as
 JSON or CSV from the same page.

@@ -208,7 +208,7 @@ func (s *Server) buildRun(runbook domain.Runbook, targetIDs []string, requestedB
 			Operation:      step.Operation,
 			OnFailure:      domain.RunStepFailurePolicy(step),
 			Status:         domain.RunStepPending,
-			IdempotencyKey: domain.StepIdempotencyKey(run.ID, index, version),
+			IdempotencyKey: domain.StepIdempotencyKey(run.ID, index, version, 0),
 		})
 	}
 	return run

@@ -171,6 +171,13 @@ var documentedResponses = map[string]map[string]any{
 		"409": map[string]any{"description": "run_not_awaiting_approval, self_approval_refused, approval_expired or approval_stale: nothing to decide, the requester approving alone without runbook-runs:approve-self, an approval past its validity, or a procedure or target set changed since it was shown"},
 		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
 	},
+	"post /api/v1/runbook-runs/{id}/observe": {
+		"400": map[string]any{"description": "invalid_choice or invalid_reason: a choice that is not continue, again or stop, or nothing written down about what was found on the host"},
+		"403": map[string]any{"description": "access_denied: a node this execution touches is outside the caller's scope, or the caller does not hold runbook-runs:approve"},
+		"404": map[string]any{"description": "not_found: no such execution, or none the caller may read"},
+		"409": map[string]any{"description": "run_not_awaiting_person, self_observation_refused, run_refused, run_past_deadline, run_not_past_deadline or run_past_lifetime_cap: nothing to decide or somebody else decided first, the requester deciding alone without runbook-runs:approve-self, a limit refusing the step being sent again, a run past its time limit with no extension asked for, an extension asked for by a run still inside its limit, or a run past the four-hour cap no extension may pass"},
+		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
+	},
 	"post /api/v1/runbook-runs/{id}/stop": {
 		"403": map[string]any{"description": "access_denied: a node this execution touches is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such execution, or none the caller may read"},

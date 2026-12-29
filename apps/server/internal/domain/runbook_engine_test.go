@@ -405,19 +405,32 @@ func TestEveryActionTheEngineRunsDeclaresItsParameters(t *testing.T) {
 
 // The key is the same after a restart and the same on a retry. That is what
 // lets the agent refuse a repeat and answer with the result it already has.
-
+//
+// Attempt 0 is also the key as it was before reruns existed. A run that
+// started before this change is mid-procedure on a host whose ledger holds the
+// old keys, so the string it produces is fixed here by its value and not only
+// by the function being called the same way.
 func TestAStepKeyIsTheSameEveryTimeItIsAsked(t *testing.T) {
-	first := StepIdempotencyKey("run-1", 2, 7)
-	if first != StepIdempotencyKey("run-1", 2, 7) {
+	first := StepIdempotencyKey("run-1", 2, 7, 0)
+	if first != StepIdempotencyKey("run-1", 2, 7, 0) {
 		t.Fatal("the same step produced two keys")
 	}
 	if len(first) != 32 {
 		t.Fatalf("the key is %d characters, want 32", len(first))
 	}
+	// sha256("run-1/2/7"), first 16 bytes: what every agent in the fleet
+	// already holds for that step of that run.
+	if want := "f48da41a8297ca31d9f58c8ccc151627"; first != want {
+		t.Fatalf("the key for a step is %s, and agents hold %s for it", first, want)
+	}
 	different := []string{
-		StepIdempotencyKey("run-2", 2, 7),
-		StepIdempotencyKey("run-1", 3, 7),
-		StepIdempotencyKey("run-1", 2, 8),
+		StepIdempotencyKey("run-2", 2, 7, 0),
+		StepIdempotencyKey("run-1", 3, 7, 0),
+		StepIdempotencyKey("run-1", 2, 8, 0),
+		// A rerun is a different step as far as the agent is concerned: that
+		// is the whole point of asking for one.
+		StepIdempotencyKey("run-1", 2, 7, 1),
+		StepIdempotencyKey("run-1", 2, 7, 2),
 	}
 	for _, key := range different {
 		if key == first {

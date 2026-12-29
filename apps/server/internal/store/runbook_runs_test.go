@@ -51,7 +51,7 @@ func aRun(id, target, status string, created time.Time) domain.RunbookRun {
 			Kind:           domain.RunStepKind(step),
 			Operation:      step.Operation,
 			Status:         domain.RunStepPending,
-			IdempotencyKey: domain.StepIdempotencyKey(id, index, 2),
+			IdempotencyKey: domain.StepIdempotencyKey(id, index, 2, 0),
 		})
 	}
 	return domain.RunbookRun{
@@ -701,7 +701,7 @@ func TestAStepIsFoundByItsOperationAndByItsKey(t *testing.T) {
 	if !ok || runID != run.ID || stepIndex != 0 || phase != domain.RunPhaseAction {
 		t.Errorf("op-7 found run %q step %d phase %q ok=%v", runID, stepIndex, phase, ok)
 	}
-	key := domain.StepIdempotencyKey(run.ID, 2, 2)
+	key := domain.StepIdempotencyKey(run.ID, 2, 2, 0)
 	runID, stepIndex, phase, ok, err = runs.StepByKey(ctx, key)
 	if err != nil {
 		t.Fatal(err)
@@ -732,7 +732,7 @@ func TestAStepsUndoIsASecondDispatchOnTheSameStep(t *testing.T) {
 	if err := runs.CreateRun(ctx, run, nil, nil); err != nil {
 		t.Fatal(err)
 	}
-	action := domain.StepIdempotencyKey(run.ID, 0, 2)
+	action := domain.StepIdempotencyKey(run.ID, 0, 2, 0)
 	dispatched := run
 	dispatched.Steps[0].Status = domain.RunStepDispatched
 	dispatched.Steps[0].OperationID = "op-action"

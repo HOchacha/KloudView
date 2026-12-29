@@ -94,6 +94,31 @@ export const STEP_MARKS = {
   person: "Needs you",
 };
 
+// A check resting until a reading taken after the action before it lands. The
+// engine reports such a step as running, which is the one thing it is not: no
+// request is out to the host, nothing has failed, and nobody need act. Shown
+// in the same class as running, because nothing is wrong.
+export const WAITING_FOR_READING_TEXT = "Waiting for a new reading";
+
+// The three ways out of a run the engine handed over, in the order a person
+// reads them. The button says the act; the line under it says what reaches
+// the host, because "again" really does run the action a second time and must
+// not be read as asking the engine to look again.
+export const OBSERVE_CHOICE_TEXT = {
+  continue: "Carry on from the next step",
+  again: "Run this step on the host again",
+  stop: "Record this and stop the run",
+};
+export const OBSERVE_CHOICE_CONSEQUENCE = {
+  continue:
+    "The step did take effect. Nothing more is sent to the host for it, and the run carries on from the next step.",
+  again:
+    "The step did not take effect. The action is sent to the host a second time, under a new key, so it really does run again.",
+  // The same sentence the stop button is written with: one consequence, one
+  // way of saying it, whichever control reaches it.
+  stop: "This stops the run where it is. Steps already done are not undone, and the run cannot be restarted.",
+};
+
 // A run is live while the procedure can still do something. The stop button
 // belongs on exactly these states and on no others.
 const LIVE_STATUSES = ["awaiting_approval", "running", "waiting", "needs_person"];
@@ -101,6 +126,15 @@ export const runIsLive = (run) => LIVE_STATUSES.includes(run?.status || "");
 
 // Statuses that mean a person has to act before anything else happens.
 const PERSON_STATUSES = ["awaiting_approval", "needs_person"];
+
+// Whether the run is already out of its total time, which is the only state
+// the server takes an extension in. Read from the run's own deadline against
+// this machine's clock; the server's clock has the last word and says so by
+// refusing with run_past_deadline.
+export const runPastDeadline = (run, now = Date.now()) => {
+  const at = Date.parse(run?.deadlineAt ?? "");
+  return Number.isFinite(at) && at <= now;
+};
 
 const steps = (run) => (run?.steps || []);
 
@@ -199,6 +233,9 @@ function liveBar(run) {
 function stepBlock(run, step, at) {
   const mark = stepMark(run, at);
   const current = at === currentStepIndex(run);
+  // A step resting on a reading nobody has taken yet. Its evidence is what it
+  // is waiting for rather than what it found, so the line is labelled as that.
+  const waiting = step.waitingForNewReading === true;
   const policy = current
     ? `<div class="run-fact"><span>If this step fails</span><span>${
         FAILURE_POLICY_TEXT[step.onFailure || DEFAULT_FAILURE_POLICY] ||
@@ -206,7 +243,7 @@ function stepBlock(run, step, at) {
       }</span></div>`
     : "";
   const facts = [
-    step.evidence ? fact("Evidence", step.evidence) : "",
+    step.evidence ? fact(waiting ? "Waiting for" : "Evidence", step.evidence) : "",
     step.error ? fact("Error", step.error) : "",
     step.decision ? fact("Decision", step.decision) : "",
     Number(step.attempts || 0) > 1 ? fact("Attempts", String(Number(step.attempts))) : "",
@@ -219,9 +256,9 @@ function stepBlock(run, step, at) {
     mark ? `<span class="run-step-mark"><span>${mark}</span></span>` : ""
   }<b data-i18n-skip>${escapeHTML(step.name || "")}</b><span class="status-pill">${
     STEP_KIND_TEXT[step.kind] || escapeHTML(step.kind || "")
-  }</span><span class="mono muted" data-i18n-skip>${escapeHTML(step.operation || "")}</span><span style="margin-left:auto">${stepStatusMark(step.status)}</span></div>${
-    facts ? `<div class="step-result">${facts}</div>` : ""
-  }</li>`;
+  }</span><span class="mono muted" data-i18n-skip>${escapeHTML(step.operation || "")}</span><span style="margin-left:auto">${
+    waiting ? toneMark("info", WAITING_FOR_READING_TEXT) : stepStatusMark(step.status)
+  }</span></div>${facts ? `<div class="step-result">${facts}</div>` : ""}</li>`;
 }
 
 // What a run is waiting for approval on: the version of the procedure, the
@@ -242,6 +279,73 @@ function approvalCard(run) {
         run.reason ? fact("Why this run is needed", run.reason) : ""
       }<button class="btn btn-primary" data-action="approve-runbook-run" data-run-id="${escapeHTML(run.id || "")}">Approve this run</button></div>`,
     ) + `<div style="height:12px"></div>`
+  );
+}
+
+// The reading the engine stopped on: the step it was carrying out, what it
+// reported, and when it was last heard from. Shared by the card and the
+// dialog, because a choice made from the page behind a dialog is a choice made
+// from memory.
+function lastKnown(run) {
+  const step = steps(run)[currentStepIndex(run)];
+  const reading =
+    (step?.error ? fact("Error", step.error) : "") + (step?.evidence ? fact("Evidence", step.evidence) : "");
+  return {
+    step,
+    // A step that came back unknown often carries neither, which is itself the
+    // thing to know: the engine has nothing to offer and the host must be
+    // looked at.
+    reading:
+      reading ||
+      `<div class="field-hint">The engine recorded nothing about how this step ended.</div>`,
+  };
+}
+
+// A run the engine handed over, because it could not tell whether the host was
+// touched. Led by the last thing it knew, with the three choices beside that
+// reading: a choice is only as good as the evidence it was made from.
+function needsPersonCard(run) {
+  if (run.status !== "needs_person") return "";
+  const { step, reading } = lastKnown(run);
+  const choice = (key) =>
+    `<div class="run-choice"><button class="btn ${
+      key === "continue" ? "btn-primary" : "btn-danger"
+    }" data-action="observe-runbook-run" data-choice="${key}" data-run-id="${escapeHTML(
+      run.id || "",
+    )}">${OBSERVE_CHOICE_TEXT[key]}</button><div class="field-hint">${
+      OBSERVE_CHOICE_CONSEQUENCE[key]
+    }</div></div>`;
+  return (
+    card(
+      "A person has to decide",
+      `<div class="spec-grid">${specMark("Status", stepStatusMark(step?.status))}${spec(
+        "Step",
+        step?.name || "—",
+      )}${specAt("Last seen", formatDateTime(step?.finishedAt))}</div><div class="card-body">${reading}<div class="run-choices">${Object.keys(
+        OBSERVE_CHOICE_TEXT,
+      )
+        .map(choice)
+        .join("")}</div></div>`,
+    ) + `<div style="height:12px"></div>`
+  );
+}
+
+// What one choice is about to do, written at the moment of choosing it. The
+// extension is asked for only where the run is already out of time, because
+// that is the only state the server takes one in.
+export function observeRunConfirm(run, choice, extendable = false) {
+  const { step, reading } = lastKnown(run);
+  return (
+    `<p class="confirm-target"><strong>${escapeHTML(run?.runbookName || run?.id || "")}</strong></p>` +
+    `<p>${OBSERVE_CHOICE_CONSEQUENCE[choice] || ""}</p>` +
+    `<div class="spec-grid">${spec("Step", step?.name || "—")}${specAt(
+      "Last seen",
+      formatDateTime(step?.finishedAt),
+    )}</div><div class="card-body">${reading}</div>` +
+    `<div class="form-row"><label>WHAT YOU FOUND</label><textarea id="run-observation" maxlength="500" placeholder="Say what you found on the host"></textarea></div>` +
+    (extendable
+      ? `<div class="form-row"><label>EXTEND BY (SECONDS)</label><input id="run-extend-seconds" type="number" min="1" step="1"><div class="field-hint">This run has passed its time limit, so it needs more time before it can go on. No run may go past four hours from when it started.</div></div>`
+      : "")
   );
 }
 
@@ -306,6 +410,7 @@ export function runbookRunPage(run, id = "") {
     hiddenNotice(run) +
     standing +
     `<div style="height:12px"></div>` +
+    needsPersonCard(run) +
     approvalCard(run) +
     stoppedCard(run) +
     card(
@@ -375,6 +480,12 @@ export function runbookRunPlanView(plan) {
     }</span><span class="mono muted" data-i18n-skip>${escapeHTML(step.operation || "")}</span></div><div class="step-result">${
       fact("Targets", (step.targetIds || []).join(", ") || "—") +
       (step.checks ? fact("What would be checked", step.checks) : "") +
+      // A check the engine will not read off a fact collected before the step
+      // in front of it. Said here so an operator reading the plan knows the
+      // run will rest on it rather than pass on what it already holds.
+      (step.waitsForNewReading
+        ? `<div class="run-fact"><span>What this check waits for</span><span>A reading taken after the step before it</span></div>`
+        : "") +
       `<div class="run-fact"><span>If this step fails</span><span>${
         FAILURE_POLICY_TEXT[step.onFailure || DEFAULT_FAILURE_POLICY] ||
         escapeHTML(step.onFailure || "")

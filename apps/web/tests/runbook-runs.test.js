@@ -7,15 +7,19 @@ import { readSources, scan } from "./html-scan.js";
 import { loadApp } from "./app-harness.js";
 import {
   FAILURE_POLICY_TEXT,
+  OBSERVE_CHOICE_TEXT,
   RUN_STATUS_TEXT,
   RUN_STATUS_TONES,
   STEP_KIND_TEXT,
   STEP_MARKS,
   STEP_STATUS_TEXT,
   STEP_STATUS_TONES,
+  WAITING_FOR_READING_TEXT,
   approveRunConfirm,
   currentStepIndex,
+  observeRunConfirm,
   requestRunFields,
+  runPastDeadline,
   runbookRunPage,
   runbookRunPlanView,
   runbookRunsPage,
@@ -319,6 +323,182 @@ test("a run that has not arrived yet says it is being read, not that it is empty
   assert.doesNotMatch(html, /No runs|data-action="stop-runbook-run"/);
 });
 
+// A run the engine handed over: it sent the restart, nothing came back, and
+// nobody knows whether the host was touched. The step is where the engine
+// stopped, and its error and evidence are the last reading it had.
+const handedOver = (over = {}) =>
+  runOf({
+    status: "needs_person",
+    cursor: 1,
+    steps: [
+      stepAt(0, { name: "Check the unit", status: "succeeded", finishedAt: "2026-12-29T01:02:00Z" }),
+      stepAt(1, {
+        name: "Restart the unit",
+        status: "unknown",
+        error: "the agent stopped answering mid-restart",
+        evidence: "sshd.service was active when the restart was sent",
+        startedAt: "2026-12-29T01:03:00Z",
+        finishedAt: "2026-12-29T01:04:00Z",
+      }),
+      stepAt(2, { name: "Confirm it answers", kind: "verify" }),
+    ],
+    ...over,
+  });
+
+// A verify resting until a reading taken after the restart lands. The engine
+// calls this running; it is not the host being worked on.
+const waitingForReading = () =>
+  runOf({
+    cursor: 1,
+    steps: [
+      stepAt(0, { name: "Restart the unit", status: "succeeded", finishedAt: "2026-12-29T01:02:00Z" }),
+      stepAt(1, {
+        name: "Confirm it answers",
+        kind: "verify",
+        status: "running",
+        waitingForNewReading: true,
+        evidence: "the service state collected after the restart",
+      }),
+    ],
+  });
+
+// The engine stopped because it could not tell whether the host was touched.
+// What it last knew is what the decision rests on, so it leads the card.
+test("a run the engine handed over leads with the last thing it knew", () => {
+  const html = runbookRunPage(handedOver(), "run-1");
+  assert.match(html, /class="card-title">A person has to decide</);
+  assert.match(html, /<label>Step<\/label><span class="mono" data-i18n-skip>Restart the unit<\/span>/);
+  assert.match(
+    html,
+    /<span>Error<\/span><span class="mono" data-i18n-skip>the agent stopped answering mid-restart<\/span>/,
+  );
+  assert.match(
+    html,
+    /<span>Evidence<\/span><span class="mono" data-i18n-skip>sshd\.service was active when the restart was sent<\/span>/,
+  );
+  assert.match(html, /<label>Last seen<\/label><span class="mono">[^<]*2026[^<]*<\/span>/);
+  // No other state offers any of this: a run nobody is waiting on is not a
+  // run a person may mark done.
+  for (const status of ["running", "waiting", "awaiting_approval", "succeeded", "failed", "stopped"])
+    assert.doesNotMatch(
+      runbookRunPage(runOf({ status }), "run-1"),
+      /data-action="observe-runbook-run"/,
+      `a ${status} run offers a person's choices`,
+    );
+  // Where the engine knew nothing, the card says so rather than showing a
+  // blank where the reading should be.
+  const blank = handedOver();
+  blank.steps[1] = { ...blank.steps[1], error: "", evidence: "" };
+  assert.match(
+    runbookRunPage(blank, "run-1"),
+    /The engine recorded nothing about how this step ended\./,
+  );
+});
+
+// A person is choosing what reaches the host, so each button says what that
+// is. "Again" really does run the action a second time, and must not be read
+// as a way of asking the engine to look again.
+test("the three choices say what each one does to the host", () => {
+  const html = runbookRunPage(handedOver(), "run-1");
+  for (const choice of ["continue", "again", "stop"])
+    assert.match(
+      html,
+      new RegExp(`data-action="observe-runbook-run" data-choice="${choice}" data-run-id="run-1"`),
+      choice,
+    );
+  assert.deepEqual(
+    [...html.matchAll(/data-choice="(\w+)"/g)].map((m) => m[1]),
+    ["continue", "again", "stop"],
+  );
+  assert.match(html, new RegExp(OBSERVE_CHOICE_TEXT.again));
+  assert.match(html, /The action is sent to the host a second time/);
+  // And the one that sends nothing says that too.
+  assert.match(html, /Nothing more is sent to the host for it/);
+});
+
+// The extension is the server's condition for letting a run past its time
+// limit go on, so the console asks for it exactly when it applies.
+test("the extension is asked for only once the run is past its deadline", () => {
+  const run = handedOver();
+  const deadline = Date.parse(run.deadlineAt);
+  assert.equal(runPastDeadline(run, deadline - 1000), false);
+  assert.equal(runPastDeadline(run, deadline + 1000), true);
+  assert.equal(runPastDeadline({ ...run, deadlineAt: null }, deadline + 1000), false);
+  const late = observeRunConfirm(run, "continue", true);
+  assert.match(late, /id="run-extend-seconds"/);
+  assert.match(late, /No run may go past four hours from when it started\./);
+  assert.doesNotMatch(observeRunConfirm(run, "continue", false), /run-extend-seconds/);
+  // Every one of the three asks what was found, and shows the reading the
+  // choice is being made from rather than leaving it on the page behind.
+  for (const choice of ["continue", "again", "stop"]) {
+    const dialog = observeRunConfirm(run, choice, false);
+    assert.match(dialog, /id="run-observation"/, choice);
+    assert.match(dialog, /the agent stopped answering mid-restart/, choice);
+    assert.match(dialog, /<strong>Bring the payment gateway back<\/strong>/, choice);
+  }
+});
+
+// A check resting on a reading nobody has taken yet is not the host being
+// worked on, and an operator deciding whether to wait reads the difference.
+test("a step waiting for a reading taken after the action says so, not Running", () => {
+  const html = runbookRunPage(waitingForReading(), "run-1");
+  const blocks = [...html.matchAll(/<li class="step run-step[^"]*">([\s\S]*?)<\/li>/g)].map((m) => m[1]);
+  assert.equal(blocks.length, 2);
+  assert.match(
+    blocks[1],
+    new RegExp(`<span class="info"><i class="dot"></i><span>${WAITING_FOR_READING_TEXT}</span></span>`),
+  );
+  assert.doesNotMatch(blocks[1], new RegExp(`<span>${STEP_STATUS_TEXT.running}</span>`));
+  // And what it is waiting for, in the server's own words, beside it.
+  assert.match(
+    blocks[1],
+    /<span>Waiting for<\/span><span class="mono" data-i18n-skip>the service state collected after the restart<\/span>/,
+  );
+  // A step that really is working on the host still reads as running.
+  const working = [...runbookRunPage(runOf(), "run-1").matchAll(/<li class="step run-step[^"]*">([\s\S]*?)<\/li>/g)];
+  assert.match(working[1][1], new RegExp(`<span>${STEP_STATUS_TEXT.running}</span>`));
+  assert.doesNotMatch(working[1][1], new RegExp(WAITING_FOR_READING_TEXT));
+});
+
+// The dry run is read before anybody presses anything, so a check that cannot
+// pass on the facts the console holds now says what it will wait for.
+test("the dry run says which checks wait for a reading taken after the step before them", () => {
+  const html = runbookRunPlanView({
+    steps: [
+      {
+        index: 0,
+        name: "Restart the unit",
+        kind: "action",
+        operation: "service.restart",
+        targetIds: ["node-01"],
+        checks: "",
+        onFailure: "handover",
+        timeoutSeconds: 300,
+        refusal: "",
+      },
+      {
+        index: 1,
+        name: "Confirm it answers",
+        kind: "verify",
+        operation: "",
+        targetIds: ["node-01"],
+        checks: "sshd.service is active",
+        onFailure: "handover",
+        timeoutSeconds: 300,
+        refusal: "",
+        waitsForNewReading: true,
+      },
+    ],
+    refusals: [],
+  });
+  assert.match(
+    html,
+    /<span>What this check waits for<\/span><span>A reading taken after the step before it<\/span>/,
+  );
+  // Said on the check that waits and on nothing else.
+  assert.equal(html.match(/What this check waits for/g).length, 1);
+});
+
 // Every plain <span>, <label>, <th> and card title in these views is a word
 // from the dictionary; anything carrying somebody's data is marked skipped or
 // classed. So the dictionary has to hold every one of them.
@@ -362,13 +542,19 @@ const EVERY_VIEW = () => {
     runbookRunPage(runOf(), "run-1"),
     runbookRunPage(stopped, "run-1"),
     runbookRunPage(approving, "run-1"),
+    runbookRunPage(handedOver(), "run-1"),
+    runbookRunPage(waitingForReading(), "run-1"),
     runbookRunPage(null, "run-1"),
     runbookRunPlanView({
-      steps: [{ index: 0, name: "Check", kind: "action", operation: "service.status", targetIds: ["node-01"], checks: "it is active", onFailure: "stop", timeoutSeconds: 60, refusal: "no" }],
+      steps: [{ index: 0, name: "Check", kind: "action", operation: "service.status", targetIds: ["node-01"], checks: "it is active", onFailure: "stop", timeoutSeconds: 60, refusal: "no", waitsForNewReading: true }],
       refusals: ["node-03 is outside your scope"],
     }),
     stopRunConfirm(runOf()),
     approveRunConfirm(approving),
+    ...["continue", "again", "stop"].flatMap((choice) => [
+      observeRunConfirm(handedOver(), choice, false),
+      observeRunConfirm(handedOver(), choice, true),
+    ]),
     requestRunFields([{ id: "runbook-1", name: "Bring it back" }], [{ id: "node-01", name: "r1n10" }]),
   ].join("\n");
 };
@@ -387,6 +573,8 @@ test("every status, kind, policy and mark word this module names has Korean", ()
     ...Object.values(STEP_KIND_TEXT),
     ...Object.values(FAILURE_POLICY_TEXT),
     ...Object.values(STEP_MARKS),
+    ...Object.values(OBSERVE_CHOICE_TEXT),
+    WAITING_FOR_READING_TEXT,
   ];
   for (const word of words) {
     assert.ok(ko[word], word);
@@ -422,6 +610,17 @@ test("the controls and headings these views add have Korean", () => {
     "This procedure has no steps",
     "Nothing would be refused.",
     "Steps already done were not undone. Each step below says where it was left.",
+    // What a person reads, and types, when the engine hands a run over.
+    "A person has to decide",
+    "Record what you found",
+    "The engine recorded nothing about how this step ended.",
+    "The step did take effect. Nothing more is sent to the host for it, and the run carries on from the next step.",
+    "The step did not take effect. The action is sent to the host a second time, under a new key, so it really does run again.",
+    "Say what you found on the host",
+    "Say what you found before this is recorded",
+    "This run has passed its time limit, so it needs more time before it can go on. No run may go past four hours from when it started.",
+    // A check resting on a reading nobody has taken yet.
+    "A reading taken after the step before it",
     // The toasts the console raises about a run.
     "Nothing to run",
     "No agent is connected to carry a procedure out on.",
@@ -448,6 +647,10 @@ test("the words these views add render in Korean exactly as they are written", (
       "Stopped by",
       "Targets outside your scope",
       "Procedure version",
+      WAITING_FOR_READING_TEXT,
+      "Waiting for",
+      "What this check waits for",
+      "Last seen",
     ]) {
       assert.ok(rendered.includes(words), `${words} is not rendered as written`);
       assert.notEqual(translateLive(words), words, words);
@@ -485,4 +688,86 @@ test("the console routes the run list and one run on their own pages", async () 
     state.selectedRunbookRun = null;
     state.liveRunbookRuns = [];
   }
+});
+
+// What the three choices send. The console is the only place a person's
+// reading of a half-finished recovery is written down, so the body is checked
+// rather than the dialog that collects it.
+const { stepRunObservation } = await loadApp(["stepRunObservation"]);
+
+// Stands in for the server: answers each request with the next reply in turn
+// and records what was sent.
+function server(...replies) {
+  const sent = [];
+  globalThis.fetch = async (path, options) => {
+    sent.push({ path, body: options?.body });
+    const [status, payload] = replies.shift();
+    return { ok: status < 400, status, json: async () => payload };
+  };
+  return sent;
+}
+
+test("each choice sends the observation and the choice the server takes", async () => {
+  for (const choice of ["continue", "again", "stop"]) {
+    const sent = server([200, handedOver()]);
+    const result = await stepRunObservation("run-1", "  the unit was already back up  ", choice);
+    assert.equal(result.observed.id, "run-1");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].path, "/api/v1/runbook-runs/run-1/observe");
+    // No extension is sent for a run that has time left: the server takes one
+    // only past the deadline, and an unasked-for extension is still an
+    // extension in the audit log.
+    assert.deepEqual(JSON.parse(sent[0].body), {
+      observation: "the unit was already back up",
+      choice,
+    });
+  }
+});
+
+test("an extension is sent as whole seconds beside the choice", async () => {
+  const sent = server([200, handedOver()]);
+  await stepRunObservation("run-1", "the unit never came back", "again", "600");
+  assert.deepEqual(JSON.parse(sent[0].body), {
+    observation: "the unit never came back",
+    choice: "again",
+    extendSeconds: 600,
+  });
+});
+
+// The reading is the record of why a recovery was let through. An empty one is
+// refused here, so nothing is sent and the dialog stays open on it.
+test("an empty observation is refused before anything is sent", async () => {
+  const sent = server([200, handedOver()]);
+  await assert.rejects(
+    stepRunObservation("run-1", "   ", "continue"),
+    /Say what you found before this is recorded/,
+  );
+  assert.deepEqual(sent, []);
+});
+
+// The console reads the deadline off the run with this machine's clock. When
+// the server's clock disagrees it refuses, and that must not leave the only
+// way out of a handover pressed and failing.
+test("a run the server says is out of time is read again, not dead-ended", async () => {
+  const sent = server(
+    [409, { error: { code: "run_past_deadline", message: "the run is past its deadline" } }],
+    [200, handedOver()],
+  );
+  const result = await stepRunObservation("run-1", "the unit was already back up", "continue");
+  assert.equal(result.pastDeadline, true);
+  assert.equal(result.observed, undefined);
+  assert.deepEqual(
+    sent.map((request) => request.path),
+    ["/api/v1/runbook-runs/run-1/observe", "/api/v1/runbook-runs/run-1"],
+  );
+  // Any other refusal is the reader's to see, not something to swallow as a
+  // clock that moved.
+  server([
+    409,
+    { error: { code: "self_observation_refused", message: "the person who requested this run cannot observe it" } },
+  ]);
+  await assert.rejects(
+    stepRunObservation("run-1", "the unit was already back up", "continue"),
+    /cannot observe it/,
+  );
 });

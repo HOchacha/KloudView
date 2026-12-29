@@ -881,11 +881,14 @@ the route that cannot keep them.
 | `POST /api/v1/runbook-runs/plan` | `runbook-runs:read` | Dry run; changes nothing |
 | `GET /api/v1/runbook-runs/{id}` | `runbook-runs:read` | One run and its steps |
 | `POST /api/v1/runbook-runs/{id}/approve` | `runbook-runs:approve` | Grants the gate the run waits at |
+| `POST /api/v1/runbook-runs/{id}/observe` | `runbook-runs:approve` | Records what a person found on the host, and what happens next |
 | `POST /api/v1/runbook-runs/{id}/stop` | `runbook-runs:stop` | Stops it where it is |
 | `GET /api/v1/runbook-runs/{id}/timeline` | `runbook-runs:read` | The record, as JSON or CSV |
 
 Four permissions, because editing a procedure, asking for it to run, approving it and
-stopping it are four decisions about one person's authority. `runbooks:update` edits the
+stopping it are four decisions about one person's authority. Recording what was found on a
+host the engine lost track of carries the approve grant rather than a fifth: it is the same
+judgement about the same fleet, made with less information. `runbooks:update` edits the
 procedure and grants nothing here; a person who may edit cannot thereby approve their own
 edit where the separation rule is on. Stopping is deliberately the cheapest to grant: it
 only ever moves a fleet towards doing less.
@@ -895,8 +898,7 @@ only ever moves a fleet towards doing less.
 A run is in one of seven states. Three are live — `awaiting_approval`, `running`,
 `waiting` — and the engine keeps moving them. Three are finished and never move again:
 `succeeded`, `failed`, `stopped`. The seventh, `needs_person`, is where a run goes when
-the product cannot honestly say what happened, and the only way out of it is a person
-pressing stop.
+the product cannot honestly say what happened, and nothing but a person moves it.
 
 ```
 awaiting_approval --approved-------> running
@@ -912,8 +914,13 @@ running           --unknown-------> needs_person
 waiting           --condition----> running
 waiting           --out of time--> needs_person
 any live state    --stop---------> stopped
+needs_person      --observed-done--> running
+needs_person      --observed-redo--> running
 needs_person      --stop---------> stopped
 ```
+
+The two moves out of `needs_person` carry a person's reading of the host and nothing else
+can make them. See "What a person found".
 
 A step that fails does one of three things, declared per step: `stop` ends the run,
 `handover` asks a person, `undo` runs the step's declared undo and then ends the run. The
@@ -1017,14 +1024,15 @@ Every refusal names the limit it hit, in a `refusals` list on the 409.
 | Parallel runs | 8 | `KLOUDVIEW_RUN_PARALLEL` | Bounds how much of a fleet can be in motion at once, so one bad procedure cannot reach everything before a person notices. |
 | Step time limit | 300s | `KLOUDVIEW_RUN_STEP_TIMEOUT_SECONDS` | Longer than any action the agent carries out, short enough that a lost agent is noticed while an operator is still watching. |
 | Run time limit | 3600s | `KLOUDVIEW_RUN_TIMEOUT_SECONDS` | An hour is a long incident; past it, the procedure is no longer the thing that will fix this. |
+| Run lifetime cap | 4h | not configurable | The longest a run may be extended to, counted from its start. Somebody who keeps extending a procedure that is not working is holding a node to a plan nobody is reviewing; the cap is where that stops being their decision. |
 | Approval validity | 900s | `KLOUDVIEW_RUN_APPROVAL_SECONDS` | An approval speaks for a fleet as it was. Fifteen minutes later it is speaking about a fleet nobody has looked at. |
 
 A step time limit longer than the run's is refused at startup rather than silently capped.
 
 ### Resume, duplicates and the unknown
 
-Every step has a stable idempotency key, derived from the run, the step's position and the
-procedure's version. A step that already
+Every step has a stable idempotency key, derived from the run, the step's position, the
+procedure's version and how many times a person has sent it again. A step that already
 carries an operation is never sent again, whatever restarts in between. The agent keeps
 its own ledger, refuses a repeat and answers with the result it recorded, so a duplicate
 delivery cannot act twice. A result that arrives for a step the record already closed
@@ -1057,6 +1065,51 @@ for.
 When a step passes its time limit with no answer, the product does not guess and does not
 retry. The step is recorded as `unknown`, its operation is closed so no agent can pick it
 up afterwards, and the run goes to `needs_person`.
+
+### What a person found
+
+A run in `needs_person` is a recovery the product cannot account for, and a run that could
+only ever be stopped means every unknown outcome ends with somebody finishing the recovery
+by hand, outside the record. So `POST /api/v1/runbook-runs/{id}/observe` takes what a
+person found on the host and what they decided:
+
+```json
+{"observation": "systemctl says the unit is active", "choice": "continue", "extendSeconds": 0}
+```
+
+`choice` is one of three sentences about the host, not about the screen:
+
+| Choice | What it says | What happens |
+|---|---|---|
+| `continue` | The step did take effect | Nothing more is sent for that step; the run carries on from the next one |
+| `again` | It did not | The action goes to the host a second time, under a new key, so it really does run. For a `verify`, `wait` or `branch` step it is read again instead, and only from a reading the node took after the person looked |
+| `stop` | Neither; this needs something else | The run stops where it is, with the reading as its reason |
+
+`observation` is required and a blank one is refused: the record of why a half-finished
+recovery was let through is the whole point of asking a person.
+
+Carrying on does **not** record the step as done. It keeps its `unknown` status and gains
+a decision naming who said the host carries the change. A run that reads "succeeded" on
+the strength of somebody's word is the thing the engine is built against.
+
+Sending it again is the only place an idempotency key is ever replaced. The agent answers
+a key it has already seen from its ledger without touching the host, so a real second
+attempt needs a key it has not seen — which is why it takes an explicit choice by a named
+person and happens on no retry, sweep or restart. Every limit still applies: the cap on
+one action per node per hour refuses the rerun, naming itself, because a person pressing a
+button is exactly the hand a restart loop needs.
+
+The approve permission, and the same separation rule as an approval: the person who asked
+for the run cannot also be the person who looked at the host, unless a role names
+`runbook-runs:approve-self`. Two people deciding at once settle on one choice — the second
+is refused with `409 run_not_awaiting_person` — so a handover is never acted on twice.
+
+A run already past its time limit is not carried on by a button press. More time is asked
+for explicitly in `extendSeconds`, by the same person, in the same request, and no run runs
+longer than `RunLifetimeCap` (4 hours) from when it started, however often it is asked. An
+extension inside the cap is cut to it rather than quietly granted in full. Stopping never
+needs more time. Every choice goes on the run's timeline as an `observed` event with who
+and what they saw, and into the audit log beside every other reach for the fleet.
 
 ### The record
 

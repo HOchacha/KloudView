@@ -3,7 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
-import { approveRunConfirm, requestRunFields, runIsLive, runbookRunPage, runbookRunPlanView, runbookRunsPage, stopRunConfirm } from "./runbook-runs.js";
+import { OBSERVE_CHOICE_TEXT, approveRunConfirm, observeRunConfirm, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, stopRunConfirm } from "./runbook-runs.js";
 import {
   formatClock,
   formatDate,
@@ -6934,6 +6934,36 @@ async function action(a, el) {
       await loadRunbookRun(id).catch(() => {});
       await hydrate();
     });
+  } else if (a === "observe-runbook-run") {
+    // The three ways out of a handover. The dialog is asked again, with the
+    // extension on it, when it is the server's clock rather than this one that
+    // says the run is out of time.
+    const id = el.dataset.runId;
+    const choice = el.dataset.choice;
+    const ask = (extendable) =>
+      modal(
+        "Record what you found",
+        observeRunConfirm(runbookRunOf(id), choice, extendable),
+        OBSERVE_CHOICE_TEXT[choice] || "Record what you found",
+        choice !== "continue",
+        async () => {
+          const answer = await stepRunObservation(
+            id,
+            $("#run-observation").value,
+            choice,
+            $("#run-extend-seconds")?.value,
+          );
+          if (answer.pastDeadline) {
+            ask(true);
+            // The dialog asking for the extension replaced this one; the
+            // caller must not close it.
+            return true;
+          }
+          await loadRunbookRun(id).catch(() => {});
+          await hydrate();
+        },
+      );
+    ask(choice !== "stop" && runPastDeadline(runbookRunOf(id)));
   } else if (a === "export-runbook-run") {
     try {
       await downloadExport(
@@ -9204,6 +9234,38 @@ async function stepJudgementConfirm(date, generatedAt, note) {
     if (error.code !== "sheet_changed") throw error;
     await loadJudgementSheet(date);
     return { changed: true };
+  }
+}
+
+// What a person found on the host, and what they chose to do about it. Apart
+// from the dialog that collects it, so the body the server reads can be
+// checked without a browser.
+//
+// An empty reading is refused here rather than sent: the record of why a
+// half-finished recovery was let through is the whole point of the handover.
+//
+// The console offers the extension by this machine's clock. Where the server's
+// clock says the run is out of time and this one does not, the refusal is not
+// a dead end: the run is read again and the caller asks for the extension.
+async function stepRunObservation(id, observation, choice, extendSeconds = 0) {
+  const found = (observation || "").trim();
+  if (!found) throw new Error("Say what you found before this is recorded");
+  const seconds = Number(extendSeconds) || 0;
+  try {
+    return {
+      observed: await api(`/api/v1/runbook-runs/${encodeURIComponent(id)}/observe`, {
+        method: "POST",
+        body: JSON.stringify({
+          observation: found,
+          choice,
+          ...(seconds > 0 ? { extendSeconds: Math.trunc(seconds) } : {}),
+        }),
+      }),
+    };
+  } catch (error) {
+    if (error.code !== "run_past_deadline") throw error;
+    await loadRunbookRun(id).catch(() => {});
+    return { pastDeadline: true };
   }
 }
 

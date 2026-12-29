@@ -124,8 +124,13 @@ const (
 	RunEventConditionMet    RunEvent = "condition-met"
 	RunEventApprovalGate    RunEvent = "approval-gate"
 	RunEventRunTimeout      RunEvent = "run-timeout"
-	RunEventFinished        RunEvent = "finished"
-	RunEventStopped         RunEvent = "stopped"
+	// A person who looked at the host and said what they found. Done: the step
+	// took effect and the procedure goes on from the next one. Redo: it did
+	// not, and the step is sent again under a new key.
+	RunEventObservedDone RunEvent = "observed-done"
+	RunEventObservedRedo RunEvent = "observed-redo"
+	RunEventFinished     RunEvent = "finished"
+	RunEventStopped      RunEvent = "stopped"
 )
 
 // RunTransition is one row of the state machine.
@@ -171,7 +176,12 @@ var runTransitions = map[runMove]string{
 	{RunWaiting, RunEventRunTimeout}:     RunNeedsPerson,
 	{RunWaiting, RunEventStopped}:        RunStopped,
 
-	{RunNeedsPerson, RunEventStopped}: RunStopped,
+	// A run the engine handed over moves again only on what a person records
+	// about the host. There is no path from needs_person to running that does
+	// not carry an observation and the identity of whoever made it.
+	{RunNeedsPerson, RunEventObservedDone}: RunRunning,
+	{RunNeedsPerson, RunEventObservedRedo}: RunRunning,
+	{RunNeedsPerson, RunEventStopped}:      RunStopped,
 }
 
 // NextRunStatus is the status a run moves to, and whether the move is one the
@@ -623,6 +633,10 @@ type RunbookRunStep struct {
 	Error          string `json:"error,omitempty"`
 	// Decision is what the engine did next and why, in plain words.
 	Decision string `json:"decision,omitempty"`
+	// Reruns is how many times a person has looked at the host and sent this
+	// step again. It is part of the step's key, so a rerun really does reach
+	// the host rather than being answered from the agent's ledger.
+	Reruns int `json:"reruns,omitempty"`
 	// WaitingForNewReading says this check is waiting for the first reading
 	// the node takes after the step before it, rather than for anything the
 	// node is doing. The console says so, because the wait is time the
@@ -642,7 +656,7 @@ type RunbookRunStep struct {
 // persisted parts as the step's own key, with the index pushed below zero, so
 // the two can never collide and both survive a restart unchanged.
 func UndoIdempotencyKey(runID string, stepIndex, runbookVersion int) string {
-	return StepIdempotencyKey(runID, -(stepIndex + 1), runbookVersion)
+	return StepIdempotencyKey(runID, -(stepIndex + 1), runbookVersion, 0)
 }
 
 // RunbookRun is one carrying-out of one version of one procedure.
@@ -761,10 +775,33 @@ func TargetsFingerprint(targetIDs []string) string {
 // step index and the procedure version are all persisted, so the key is the
 // same after a restart and the same on a retry: that is what lets the agent
 // refuse a repeat and answer with the result it already has.
-func StepIdempotencyKey(runID string, stepIndex, runbookVersion int) string {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d", runID, stepIndex, runbookVersion)))
+//
+// A rerun is the one thing that earns a new key. A person who has looked at
+// the host and says the step did not take effect is asking for the action to
+// really happen, and the agent answers a key it has already seen from its
+// ledger instead of acting. The attempt count goes into the key, so each rerun
+// is a key of its own and every one of them is still fixed by the run, the
+// step and the version: the key is the same after a restart, which is what
+// stops a restart from being a rerun.
+//
+// Attempt 0 is the key as it was before reruns existed, byte for byte, so a
+// run that started before this change keeps the keys its agent already holds.
+func StepIdempotencyKey(runID string, stepIndex, runbookVersion, attempt int) string {
+	seed := fmt.Sprintf("%s/%d/%d", runID, stepIndex, runbookVersion)
+	if attempt > 0 {
+		seed = fmt.Sprintf("%s/rerun-%d", seed, attempt)
+	}
+	sum := sha256.Sum256([]byte(seed))
 	return hex.EncodeToString(sum[:16])
 }
+
+// RunLifetimeCap is the longest a run may be given, counted from when it
+// started, whatever anybody extends it by. Past its time limit a procedure is
+// no longer the thing that will fix the incident, and a person who keeps
+// extending it is holding a node hostage to a plan that is not working; the
+// cap is where that stops being their decision. Four hours is twice the
+// longest incident the run limit itself allows for.
+const RunLifetimeCap = 4 * time.Hour
 
 // ApprovalMatches reports whether an approval still speaks for the run in
 // front of it, and why not when it does not. An approval binds to the version

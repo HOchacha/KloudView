@@ -824,6 +824,21 @@ button {
   border-color: var(--blue);
   box-shadow: inset 3px 0 0 var(--blue);
 }
+/* The three ways out of a handover. Each button carries the line that says
+   what it does to the host, so neither is ever read without the other. */
+.run-choices {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+.run-choice {
+  display: grid;
+  gap: 3px;
+  justify-items: start;
+}
+.run-choice .field-hint {
+  margin-top: 0;
+}
 .run-fact {
   display: flex;
   gap: 10px;

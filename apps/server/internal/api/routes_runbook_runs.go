@@ -14,6 +14,10 @@ func (s *Server) registerRunbookRunRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/runbook-runs/plan", readOnly(s.require("runbook-runs", "read", http.HandlerFunc(s.planRunbookRun)).ServeHTTP))
 	mux.Handle("GET /api/v1/runbook-runs/{id}", s.require("runbook-runs", "read", http.HandlerFunc(s.getRunbookRun)))
 	mux.Handle("POST /api/v1/runbook-runs/{id}/approve", s.require("runbook-runs", "approve", http.HandlerFunc(s.approveRunbookRun)))
+	// Recording what was found on a host the engine lost track of, and
+	// choosing what happens next, carries the approve grant: it is the same
+	// judgement about the same fleet, made with less information.
+	mux.Handle("POST /api/v1/runbook-runs/{id}/observe", s.require("runbook-runs", "approve", http.HandlerFunc(s.observeRunbookRun)))
 	mux.Handle("POST /api/v1/runbook-runs/{id}/stop", s.require("runbook-runs", "stop", http.HandlerFunc(s.stopRunbookRun)))
 	mux.Handle("GET /api/v1/runbook-runs/{id}/timeline", egress(s.require("runbook-runs", "read", http.HandlerFunc(s.getRunbookRunTimeline))))
 }

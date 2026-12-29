@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -560,4 +561,271 @@ func (s *Server) getRunbookRunTimeline(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	writeExport(w, "run-"+run.ID, query, false, timelineRecordColumns, items, timelineRecord.cells)
+}
+
+// ---- what a person found on the host ----
+
+// The three things a person may do with a run the engine handed over. Each is
+// a sentence about the host, not about the screen: the engine stopped because
+// it could not tell whether the step took effect, and only somebody who has
+// looked can say.
+const (
+	observeContinue = "continue"
+	observeAgain    = "again"
+	observeStop     = "stop"
+)
+
+// observeRunbookRun records what a person found on a host the engine could not
+// account for, and carries out what they chose to do about it. It is the only
+// way out of needs_person other than stopping, and it exists because the
+// alternative -- a run that can only ever be stopped -- means every unknown
+// outcome in a recovery ends with somebody doing the rest of the recovery by
+// hand, outside the record.
+//
+// What makes it safe is not the endpoint but what it demands: the approve
+// permission, a second identity, and a sentence saying what was seen. Running
+// the step again is a new idempotency key, which is the one way to make an
+// action really reach a host that may already have had it -- so it happens
+// only on an explicit choice, never on a retry, a sweep or a restart.
+func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
+	if s.runsUnavailable(w) {
+		return
+	}
+	var input struct {
+		Observation string `json:"observation"`
+		Choice      string `json:"choice"`
+		// ExtendSeconds is more time for a run already past its limit, which
+		// is refused unless the person asking for it says how much.
+		ExtendSeconds int `json:"extendSeconds"`
+	}
+	if err := readJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	switch input.Choice {
+	case observeContinue, observeAgain, observeStop:
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_choice",
+			"choice is continue (the step did take effect), again (it did not) or stop")
+		return
+	}
+	observation := strings.TrimSpace(input.Observation)
+	if observation == "" {
+		// The record of why a half-finished recovery was let through is the
+		// whole point of asking a person, so there is no path past this.
+		writeError(w, http.StatusBadRequest, "invalid_reason", "say what you found on the host")
+		return
+	}
+	observation = auditCut(observation, ruleReasonLimit)
+	run, readable, ok := s.loadRun(w, r)
+	if !ok {
+		return
+	}
+	// The same permission as approving the run, because it is the same
+	// judgement: whether this fleet may be acted on next.
+	if !s.authorizeAllTargets(r, "runbook-runs", "approve", run.TargetIDs) {
+		writeError(w, http.StatusForbidden, "access_denied", "execution target scope is not assigned")
+		return
+	}
+	observer := s.subjectFromRequest(r)
+	// The same separation rule as an approval. Somebody has to have looked
+	// who is not the person whose procedure this was.
+	if run.RequestedBy == observer && !s.authorizeAllTargets(r, "runbook-runs", "approve-self", run.TargetIDs) {
+		writeError(w, http.StatusConflict, "self_observation_refused",
+			"the person who asked for this execution cannot also record what was found on the host; "+
+				"this needs a second identity, or a role holding runbook-runs:approve-self")
+		return
+	}
+	// Held while the run is read and written, and released before the engine
+	// is asked to carry on: advanceRun takes the same lock. Two people looking
+	// at the same handover is the ordinary case, and the second one's choice
+	// must land on the run as the first one left it or not at all.
+	s.runMu.Lock()
+	decided := false
+	defer func() {
+		if !decided {
+			s.runMu.Unlock()
+		}
+	}()
+	current, found, err := s.runs.Run(r.Context(), run.ID)
+	if err != nil || !found {
+		writeError(w, http.StatusBadGateway, "runs_unreadable", "the execution could not be read")
+		return
+	}
+	if current.Status != domain.RunNeedsPerson {
+		writeError(w, http.StatusConflict, "run_not_awaiting_person",
+			"this execution is "+current.Status+" and is not waiting for anybody to record what they found")
+		return
+	}
+	now := time.Now().UTC()
+	expected := current.UpdatedAt
+	events := []domain.RunbookTimelineEvent{}
+	step := &current.Steps[min(max(current.Cursor, 0), len(current.Steps)-1)]
+	// What was found goes on the record before anything is decided on it, so
+	// the record reads the way it happened even if the move below is refused.
+	events = append(events, s.event(&current, now, "observed", step.Index, observer,
+		observationDetail(input.Choice, s.resourceName(current.TargetIDs[0])), observation))
+
+	if input.Choice != observeStop {
+		if extended, refusal := s.extendRun(&current, input.ExtendSeconds, now, observer); refusal != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    map[string]string{"code": refusal.Limit, "message": refusal.Reason},
+				"refusals": []runRefusal{*refusal},
+			})
+			return
+		} else if extended != nil {
+			events = append(events, *extended)
+		}
+	}
+
+	switch input.Choice {
+	case observeStop:
+		current.StoppedBy = observer
+		current.StopReason = observation
+		step.Decision = "stopped by " + observer
+		events = append(events, s.moveRun(&current, domain.RunEventStopped, now, step.Index, observer, observation)...)
+	case observeContinue:
+		// The step keeps the status the engine gave it. Nothing was verified:
+		// a person says the host carries the change, and the record says that
+		// is who says so. A run that reads "succeeded" on the strength of
+		// somebody's word is the thing this whole item is against.
+		step.Decision = "a person found that this step took effect: " + observer
+		step.FinishedAt = &now
+		step.WaitingForNewReading = false
+		events = append(events, s.moveRun(&current, domain.RunEventObservedDone, now, step.Index, observer, observation)...)
+		next, done := domain.NextStep(current.Procedure, step.Index, domain.ConditionTrue)
+		if done {
+			current.Cursor = len(current.Steps)
+			events = append(events, s.moveRun(&current, domain.RunEventFinished, now, -1, observer, "every step is done")...)
+		} else {
+			current.Cursor = next
+		}
+	case observeAgain:
+		if refusal := s.rerunRefusal(r.Context(), current, *step, now); refusal != nil {
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error":    map[string]string{"code": "run_refused", "message": refusal.Reason},
+				"refusals": []runRefusal{*refusal},
+			})
+			return
+		}
+		step.Reruns++
+		if step.Kind == domain.RunStepAction {
+			// A new key, because the agent answers a key it has already seen
+			// from its ledger without touching the host. This is the only
+			// place a key is ever replaced, and it takes a person saying they
+			// looked.
+			step.IdempotencyKey = domain.StepIdempotencyKey(current.ID, step.Index, current.RunbookVersion, step.Reruns)
+		} else {
+			// A check reads a fact and touches nothing, so there is no key to
+			// replace. What it must not do is answer from the reading it
+			// already failed on: whatever the person did to the host happened
+			// after that, so the check waits for a reading taken after now --
+			// and the node is asked for one, because a person who has just
+			// put a host right is not going to wait out the five-minute
+			// cadence to hear whether it worked.
+			s.factsTouched(&current, now)
+		}
+		step.Status = domain.RunStepPending
+		step.OperationID = ""
+		step.Error = ""
+		step.Evidence = ""
+		step.FinishedAt = nil
+		step.WaitingForNewReading = false
+		step.Decision = fmt.Sprintf("a person found that this step did not take effect and sent it again: %s", observer)
+		current.Cursor = step.Index
+		events = append(events, s.moveRun(&current, domain.RunEventObservedRedo, now, step.Index, observer, observation)...)
+	}
+	current.UpdatedAt = now
+	if err := s.runs.SaveRun(r.Context(), current, expected, events, nil); err != nil {
+		status, code, message := runStoreError(err)
+		writeError(w, status, code, message)
+		return
+	}
+	// The decision is on the record; from here the engine owns the run again.
+	decided = true
+	s.runMu.Unlock()
+	s.advanceRun(r.Context(), current.ID)
+	stored, _, _ := s.runs.Run(r.Context(), current.ID)
+	s.auditRun(r, stored, "observed-"+input.Choice, observation)
+	writeJSON(w, http.StatusOK, s.decorateRun(r, stored, readable))
+}
+
+// observationDetail is the line the record carries beside what was found: what
+// the person decided, in the words the console offered them.
+func observationDetail(choice, node string) string {
+	switch choice {
+	case observeContinue:
+		return "a person looked at " + node + " and found that the step took effect"
+	case observeAgain:
+		return "a person looked at " + node + " and found that the step did not take effect, so it goes again"
+	default:
+		return "a person looked at " + node + " and stopped the execution"
+	}
+}
+
+// extendRun gives a run past its time limit more time, which only an explicit
+// number of seconds from the person recording what they found can do. The run
+// limit exists because a procedure that has been going for an hour is no
+// longer the thing that will fix the incident; carrying on past it is a
+// decision, so it is made by a person, in writing, and bounded.
+func (s *Server) extendRun(run *domain.RunbookRun, seconds int, now time.Time, observer string) (*domain.RunbookTimelineEvent, *runRefusal) {
+	if run.DeadlineAt == nil || now.Before(*run.DeadlineAt) {
+		if seconds > 0 {
+			return nil, &runRefusal{Limit: "run_not_past_deadline",
+				Reason: "this execution still has time on its limit, so it cannot be given more"}
+		}
+		return nil, nil
+	}
+	limits := s.runLimitsOf()
+	if seconds <= 0 {
+		return nil, &runRefusal{Limit: "run_past_deadline",
+			Reason: fmt.Sprintf("this execution has passed its %s limit, so carrying on needs more time asked for in so many seconds, "+
+				"and no execution may run longer than %s from when it started", limits.RunTimeout, domain.RunLifetimeCap)}
+	}
+	started := run.CreatedAt
+	if run.StartedAt != nil {
+		started = *run.StartedAt
+	}
+	cap := started.Add(domain.RunLifetimeCap)
+	if !now.Before(cap) {
+		return nil, &runRefusal{Limit: "run_past_lifetime_cap",
+			Reason: fmt.Sprintf("this execution started %s ago and no execution runs longer than %s, "+
+				"so it cannot be given more time; what is left of this recovery is a new procedure", now.Sub(started).Round(time.Minute), domain.RunLifetimeCap)}
+	}
+	deadline := now.Add(time.Duration(seconds) * time.Second)
+	if deadline.After(cap) {
+		deadline = cap
+	}
+	run.DeadlineAt = &deadline
+	event := s.event(run, now, "run-extended", run.Cursor, observer,
+		fmt.Sprintf("a person gave this execution until %s, within the %s cap", deadline.Format(time.RFC3339), domain.RunLifetimeCap), "")
+	return &event, nil
+}
+
+// rerunRefusal is every limit that still applies to sending a step again. The
+// per-hour cap on one action against one node is the one that matters here: it
+// is what stands between a recovery and a restart loop, and a person pressing
+// the button is exactly the hand a loop needs.
+func (s *Server) rerunRefusal(ctx context.Context, run domain.RunbookRun, step domain.RunbookRunStep, now time.Time) *runRefusal {
+	declared := run.Procedure[step.Index]
+	switch step.Kind {
+	case domain.RunStepAction:
+	case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
+		// A check reads a fact and sends nothing to a host, so it answers to
+		// no action limit. Reading it again is what a person asks for when
+		// they have put the host right by hand.
+		return nil
+	default:
+		return &runRefusal{Limit: "step_kind",
+			Reason: "a " + step.Kind + " step cannot be done again; carry on from the next step, or stop the execution"}
+	}
+	target := run.TargetIDs[0]
+	limits := s.runLimitsOf()
+	count, err := s.runs.CountActionsSince(ctx, target, declared.Operation, now.Add(-time.Hour))
+	if err == nil && count >= limits.ActionsPerTargetPerHour {
+		return &runRefusal{Limit: domain.LimitActionsPerHour,
+			Reason: fmt.Sprintf("%s has already been sent %s %d times in the last hour, the most this node takes; "+
+				"more than that is a crash loop rather than a recovery", s.resourceName(target), declared.Operation, count)}
+	}
+	return nil
 }
