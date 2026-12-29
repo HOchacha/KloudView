@@ -1,0 +1,18 @@
+uuid = 2a4b5c6d-7e8f-11ec-9d3f-0242ac130002
+name = 
+tool_name = xtrabackup
+tool_command = --backup --target-dir=/var/backups/mysql/2026-12-27_22-00-01 --user=kloudview_backup --password=hunter2 --host=192.0.2.31
+tool_version = 8.0.35-30
+ibbackup_version = 8.0.35-30
+server_version = 8.0.35
+start_time = 2026-12-27 22:00:01
+end_time = 2026-12-27 22:41:03
+lock_time = 0
+binlog_pos = filename 'binlog.000037', position '1234', GTID of the last change '3ff3b0a1-f0e9-11ec-9a1a-0242ac130002:1-5'
+innodb_from_lsn = 0
+innodb_to_lsn = 15188961605
+partial = N
+incremental = N
+format = file
+compressed = N
+encrypted = N

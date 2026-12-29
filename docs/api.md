@@ -760,10 +760,14 @@ A **protection source** is an operator saying what protects which data. It names
 | `kind` | What it points at |
 |---|---|
 | `postgresql-replication` | a PostgreSQL cluster's replication, by database name |
+| `mysql-replication` | a MySQL **or MariaDB** server's replication, by the name the declaration gives it |
 | `pgbackrest` | a pgBackRest stanza |
+| `xtrabackup` | a Percona XtraBackup **or mariabackup** backup directory |
 | `restic` | a restic repository |
 | `result-file` | a backup script's own result file |
 | `other` | something kept outside this product: an operator writing down that the data is covered elsewhere |
+
+One kind covers MySQL and MariaDB together, and one covers XtraBackup and mariabackup together: the agent reports which engine answered, so an operator is not asked to get a fork's name right. A kind that names an engine covers only that engine's services — `pgbackrest` and `postgresql-replication` a `postgres` or `postmaster` service, `mysql-replication` and `xtrabackup` a `mysqld` or `mariadbd` one — and is read as **not covering** a service of another engine, rather than as covering it by default. `restic`, `result-file` and `other` name no engine and cover whatever they are declared over.
 
 `paths` are absolute paths the source covers and `database` the database it covers; one or the other is required, because a source that covers nothing is not a statement about data. `other` is the exception: there is nothing here to name, and saying so is the point of recording it. `retentionDays` is the retention the operator committed to, not one any report found.
 
@@ -892,7 +896,7 @@ Before a failover someone has to answer one question: if this service fails now,
 {"nodeId": "node-r1n10", "report": {"schema": 1, "observedAt": "2026-12-29T05:27:03Z",
   "declaration": {"path": "/etc/kloudview/protection.json", "state": "read", "digest": "d41d8c", "sources": 2},
   "databases": [{"name": "main", "source": "/var/run/postgresql:5432", "observedAt": "...", "durationMs": 12,
-    "state": "read", "cluster": {"role": "primary", "systemIdentifier": "7311...", "timelineId": 1,
+    "state": "read", "engine": "postgresql", "cluster": {"role": "primary", "systemIdentifier": "7311...", "timelineId": 1,
       "version": "16.2", "serverVersionNum": 160002, "databaseName": "postgres",
       "primary": {"currentLsn": "0/3000000",
         "standbys": [{"applicationName": "r1n11", "clientAddress": "192.0.2.11", "state": "streaming", "syncState": "async"}],
@@ -903,6 +907,41 @@ Before a failover someone has to answer one question: if this service fails now,
     "copies": [{"id": "20261228-010000F", "type": "full", "finishedAt": "2026-12-28T01:10:00Z",
       "covers": {"database": "main"}, "location": {"site": "seoul-idc", "medium": "nfs"}}]}]}}
 ```
+
+`engine` is which database answered: `postgresql`, `mysql` or `mariadb`. **Absent means `postgresql`**, because every report written before this product read more than one engine carries no engine at all, and nothing that reads a position, a log or a durability setting may read an absent engine as anything else. A MySQL or MariaDB reading carries the same `cluster` with that engine's own fields in place of PostgreSQL's — `primary.binaryLog`, `primary.semiSync`, `primary.gtid` and `primary.standbysReason` instead of `primary.archive` and `primary.currentLsn`, and `standby.applier` beside `standby.upstream`:
+
+```json
+{"name": "ledger", "source": "/var/run/mysqld/mysqld.sock", "state": "read", "engine": "mysql",
+ "cluster": {"role": "standby", "systemIdentifier": "6eb70b4f-...", "version": "8.4.13",
+   "distribution": "MySQL Community Server - GPL", "dataDirectory": "/var/lib/mysql",
+   "readOnly": true, "superReadOnly": true,
+   "standby": {"pendingReplayBytes": 0, "replayPaused": false,
+     "upstream": {"configured": true, "connected": true, "status": "Yes",
+       "senderHost": "192.0.2.10", "senderPort": 3306},
+     "applier": {"sourceIdentifier": "68531c40-...", "ioThread": "Yes", "sqlThread": "Yes",
+       "readFile": "binlog.000012", "readPosition": 84213,
+       "appliedFile": "binlog.000012", "appliedPosition": 84213,
+       "received": {"known": true, "set": "68531c40-...:1-4096", "transactions": 4096},
+       "applied": {"known": true, "mode": "ON", "set": "68531c40-...:1-4096", "transactions": 4096},
+       "pendingTransactions": 0, "secondsBehind": 0, "delaySeconds": 0, "autoPosition": true}}}}
+```
+
+An XtraBackup or mariabackup copy carries its own metadata under `copies[].xtrabackup`, and no other tool sets it:
+
+```json
+{"name": "card-switch", "tool": "xtrabackup", "state": "read",
+  "copies": [{"id": "2026-12-29_02-00-00", "type": "full-prepared",
+    "startedAt": "2026-12-29T02:00:00Z", "finishedAt": "2026-12-29T02:41:12Z",
+    "covers": {"database": "switch"}, "location": {"site": "seoul-idc", "medium": "disk"},
+    "xtrabackup": {"prepared": true, "fromLsn": 0, "toLsn": 48217334,
+      "binlogFile": "binlog.000037", "binlogPosition": 4412,
+      "compressed": false, "encrypted": false, "partial": false,
+      "format": "file", "toolName": "xtrabackup", "serverVersion": "8.4.13"}}]}
+```
+
+`prepared` is the field to read first and the reason this evidence exists: a copy that is complete and not prepared will not start, and on disk it is the same size, shape and files as one that would. It is `null`, never `false`, for a `backup_type` from a release the agent was not written against. Where it is `false` or absent the copy's recovery point is read as the moment it **began** rather than the moment it finished — see [Readiness verdicts](dr-readiness.md#a-copy-is-placed-where-it-is-certain-not-where-it-stopped). `fromLsn` of `0` is a figure and not an absence: it is what a full backup starts from.
+
+Three fields in the cluster reading are worth reading twice. `applier.secondsBehind` is `Seconds_Behind_Source` exactly as the server gives it, and `null` for `NULL`, which is a different answer from `0`; what it can and cannot prove is in [Recovery evidence](dr-protection.md#reading-a-mysql-or-mariadb-replicas-position) and no verdict is placed from it alone. `primary.standbysReason` says why `primary.standbys` is not what the server would say — on these engines the statement that names each replica needs a privilege this product refuses to ask for — so an empty list **beside a reason** means nobody told us and an empty list **with no reason** means this server has no replicas. `cluster.membership` says the server is in a Group Replication group or a Galera cluster, and a member of either is replicated whether or not it has a replica thread.
 
 The answer is `202` with `{"accepted": true, "signature": "...", "since": "..."}`. Every closed vocabulary in the report — declaration and observation states, unreadable reasons, cluster roles, backup tools, result file states — and every cap on it is listed in `docs/contracts/agent-server.json`, and both sides test against that file.
 

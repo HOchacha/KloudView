@@ -77,6 +77,8 @@ func (r BackupReader) Read(ctx context.Context, declared DeclaredBackup) Backup 
 		return r.readRestic(ctx, declared)
 	case ToolResultFile:
 		return r.readResultFile(declared)
+	case ToolXtraBackup:
+		return r.readXtraBackup(ctx, declared)
 	default:
 		// LoadDeclaration cannot produce this. A runner that built a source
 		// by hand can, and a source this agent does not know how to read is

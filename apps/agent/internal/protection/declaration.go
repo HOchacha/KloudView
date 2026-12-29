@@ -37,6 +37,7 @@ const DeclarationVersion = 1
 // stale by the next morning.
 const (
 	DefaultPostgresPort     = 5432
+	DefaultMySQLPort        = 3306
 	DefaultResultFileMaxAge = int64(26 * 60 * 60)
 )
 
@@ -61,6 +62,13 @@ const maxPathChars = 4096
 //	      "user": "kloudview"
 //	    }
 //	  ],
+//	  "mysql": [
+//	    {
+//	      "name": "card-switch",
+//	      "socket": "/var/run/mysqld/mysqld.sock",
+//	      "user": "kloudview_monitor"
+//	    }
+//	  ],
 //	  "backups": [
 //	    {
 //	      "name": "core-banking",
@@ -73,6 +81,11 @@ const maxPathChars = 4096
 //	      "tool": "restic",
 //	      "repositoryFile": "/etc/kloudview/restic-repository",
 //	      "passwordFile": "/etc/kloudview/restic-password"
+//	    },
+//	    {
+//	      "name": "card-switch",
+//	      "tool": "xtrabackup",
+//	      "directory": "/var/backups/mysql"
 //	    },
 //	    {
 //	      "name": "tape-nightly",
@@ -93,6 +106,7 @@ type Declared struct {
 	Digest   string // first 16 hex digits of the file's SHA-256
 	Reason   string // why it was refused, naming nothing inside it
 	Postgres []DeclaredPostgres
+	MySQL    []DeclaredMySQL
 	Backups  []DeclaredBackup
 }
 
@@ -115,6 +129,34 @@ type DeclaredPostgres struct {
 	User      string `json:"user"`
 }
 
+// DeclaredMySQL is one MySQL or MariaDB server to read. Exactly one of
+// Socket and Host says where it is, and Socket is preferred: it is the only
+// way the server can authenticate this agent by the account it runs as, so
+// it is the only way to read a database with no credential at all.
+//
+// Which of the two engines it is, and which distribution, is read from the
+// server rather than declared. An operator cannot get it wrong, and a server
+// that was migrated from one to the other does not need its declaration
+// changed.
+//
+// There is no password and no password file, and that absence is the format
+// rather than a default. See [MySQLReader] for what the agent does instead,
+// and what it refuses to do.
+//
+// There is no schema either. The one thing a schema would buy is the size of
+// the data, and information_schema.tables lists only the tables the account
+// may see, so a least-privilege monitoring account would be answered nought
+// bytes by a two terabyte database. A figure like that is unreadable wearing
+// the clothes of a reading, which is the one thing this collection must
+// never produce, so no size is read from these engines at all.
+type DeclaredMySQL struct {
+	Name   string `json:"name"`   // matches ^[a-z][a-z0-9_-]*$, at most MaxNameChars
+	Socket string `json:"socket"` // absolute path of the server's socket file, e.g. /var/run/mysqld/mysqld.sock
+	Host   string `json:"host"`   // used only when Socket is empty
+	Port   int    `json:"port"`   // 1-65535, default 3306
+	User   string `json:"user"`
+}
+
 // DeclaredBackup is one backup source to read. Tool decides which of the
 // other fields may be set; a field belonging to another tool refuses the
 // document, so there is no entry whose tool and contents disagree.
@@ -127,6 +169,12 @@ type DeclaredBackup struct {
 	PasswordFile   string `json:"passwordFile"`   // restic, absolute
 	Path           string `json:"path"`           // result-file, absolute
 	MaxAgeSeconds  int64  `json:"maxAgeSeconds"`  // result-file, default 26h
+	// Directory is where XtraBackup or mariabackup leaves its copies, one
+	// subdirectory each, absolute. It is the whole of what this tool is told:
+	// there is no command to prepare a copy, no server to ask about it and no
+	// credential, because the metadata the tool already wrote beside each
+	// copy is the evidence and reading a file needs none of those.
+	Directory string `json:"directory"` // xtrabackup, absolute
 }
 
 // declarationFile is the document itself. Version is required: a file
@@ -134,6 +182,7 @@ type DeclaredBackup struct {
 type declarationFile struct {
 	Version  int                `json:"version"`
 	Postgres []DeclaredPostgres `json:"postgres"`
+	MySQL    []DeclaredMySQL    `json:"mysql"`
 	Backups  []DeclaredBackup   `json:"backups"`
 }
 
@@ -162,7 +211,7 @@ func (l Loader) Load(path string) Declared {
 	if err != nil {
 		return Declared{State: DeclarationMalformed, Digest: digest, Reason: err.Error()}
 	}
-	return Declared{State: StateRead, Digest: digest, Postgres: file.Postgres, Backups: file.Backups}
+	return Declared{State: StateRead, Digest: digest, Postgres: file.Postgres, MySQL: file.MySQL, Backups: file.Backups}
 }
 
 // read returns the file's bytes, or the state that says why there are none.
@@ -326,12 +375,18 @@ func decodeDeclaration(raw []byte) (declarationFile, error) {
 	if file.Version != DeclarationVersion {
 		return declarationFile{}, fmt.Errorf("the declaration is not version %d", DeclarationVersion)
 	}
-	if len(file.Postgres) > MaxDatabases {
+	// The cap counts both engines together because they share one round, and
+	// the staleness limit whatever judges this evidence applies is derived
+	// from how many sources a round can hold.
+	if len(file.Postgres)+len(file.MySQL) > MaxDatabases {
 		return declarationFile{}, fmt.Errorf("the declaration names more than %d databases", MaxDatabases)
 	}
 	if len(file.Backups) > MaxBackups {
 		return declarationFile{}, fmt.Errorf("the declaration names more than %d backups", MaxBackups)
 	}
+	// One name space across both engines: the report lists every database
+	// under one name, so a name used twice would be two readings a reader of
+	// the evidence could not tell apart.
 	names := map[string]bool{}
 	for i := range file.Postgres {
 		if err := checkPostgres(&file.Postgres[i]); err != nil {
@@ -341,6 +396,15 @@ func decodeDeclaration(raw []byte) (declarationFile, error) {
 			return declarationFile{}, errors.New("the declaration names a database twice")
 		}
 		names[file.Postgres[i].Name] = true
+	}
+	for i := range file.MySQL {
+		if err := checkMySQL(&file.MySQL[i]); err != nil {
+			return declarationFile{}, err
+		}
+		if names[file.MySQL[i].Name] {
+			return declarationFile{}, errors.New("the declaration names a database twice")
+		}
+		names[file.MySQL[i].Name] = true
 	}
 	names = map[string]bool{}
 	for i := range file.Backups {
@@ -395,11 +459,48 @@ func checkPostgres(declared *DeclaredPostgres) error {
 	return nil
 }
 
+func checkMySQL(declared *DeclaredMySQL) error {
+	if err := checkName(declared.Name); err != nil {
+		return err
+	}
+	for _, value := range []string{declared.Socket, declared.Host, declared.User} {
+		if err := checkNotAFlag(value); err != nil {
+			return err
+		}
+	}
+	switch {
+	case declared.Socket == "" && declared.Host == "":
+		return errors.New("the declaration gives a database neither a socket nor a host")
+	case declared.Socket != "" && declared.Host != "":
+		return errors.New("the declaration gives a database both a socket and a host")
+	}
+	if declared.Socket != "" {
+		if err := checkAbsolute(declared.Socket); err != nil {
+			return err
+		}
+	}
+	if declared.Host != "" && !declaredHostname.MatchString(declared.Host) {
+		if _, err := netip.ParseAddr(declared.Host); err != nil {
+			return errors.New("the declaration gives a host that is neither a name nor an address")
+		}
+	}
+	if declared.Port == 0 {
+		declared.Port = DefaultMySQLPort
+	}
+	if declared.Port < 1 || declared.Port > 65535 {
+		return errors.New("the declaration gives a port outside 1 to 65535")
+	}
+	if !declaredIdentifier.MatchString(declared.User) || len(declared.User) > MaxNameChars {
+		return errors.New("the declaration gives a user name this agent does not connect as")
+	}
+	return nil
+}
+
 func checkBackup(declared *DeclaredBackup) error {
 	if err := checkName(declared.Name); err != nil {
 		return err
 	}
-	for _, value := range []string{declared.Stanza, declared.ConfigPath, declared.RepositoryFile, declared.PasswordFile, declared.Path} {
+	for _, value := range []string{declared.Stanza, declared.ConfigPath, declared.RepositoryFile, declared.PasswordFile, declared.Path, declared.Directory} {
 		if err := checkNotAFlag(value); err != nil {
 			return err
 		}
@@ -410,7 +511,7 @@ func checkBackup(declared *DeclaredBackup) error {
 	// declaring.
 	switch declared.Tool {
 	case ToolPgBackRest:
-		if declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 {
+		if declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 || declared.Directory != "" {
 			return errors.New("the declaration gives a backup a field that belongs to another tool")
 		}
 		if declared.Stanza != "" && !declaredName.MatchString(declared.Stanza) {
@@ -420,7 +521,7 @@ func checkBackup(declared *DeclaredBackup) error {
 			return checkAbsolute(declared.ConfigPath)
 		}
 	case ToolRestic:
-		if declared.Stanza != "" || declared.ConfigPath != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 {
+		if declared.Stanza != "" || declared.ConfigPath != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 || declared.Directory != "" {
 			return errors.New("the declaration gives a backup a field that belongs to another tool")
 		}
 		if declared.RepositoryFile == "" || declared.PasswordFile == "" {
@@ -431,7 +532,7 @@ func checkBackup(declared *DeclaredBackup) error {
 		}
 		return checkAbsolute(declared.PasswordFile)
 	case ToolResultFile:
-		if declared.Stanza != "" || declared.ConfigPath != "" || declared.RepositoryFile != "" || declared.PasswordFile != "" {
+		if declared.Stanza != "" || declared.ConfigPath != "" || declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Directory != "" {
 			return errors.New("the declaration gives a backup a field that belongs to another tool")
 		}
 		if declared.Path == "" {
@@ -441,6 +542,14 @@ func checkBackup(declared *DeclaredBackup) error {
 			declared.MaxAgeSeconds = DefaultResultFileMaxAge
 		}
 		return checkAbsolute(declared.Path)
+	case ToolXtraBackup:
+		if declared.Stanza != "" || declared.ConfigPath != "" || declared.RepositoryFile != "" || declared.PasswordFile != "" || declared.Path != "" || declared.MaxAgeSeconds != 0 {
+			return errors.New("the declaration gives a backup a field that belongs to another tool")
+		}
+		if declared.Directory == "" {
+			return errors.New("the declaration gives an xtrabackup backup without a directory")
+		}
+		return checkAbsolute(declared.Directory)
 	default:
 		return errors.New("the declaration names a backup tool this agent does not read")
 	}
