@@ -2159,8 +2159,13 @@ function servicesSection(inventory, services, resourceID = "") {
   // A whole report with nothing in it is the only case that may say this node
   // runs nothing. Every other empty table is a filter, a cut list or a
   // non-answer.
+  // A runtime that would not answer leaves its containers out of this list, so
+  // an empty table is not a node that runs nothing, exactly as a cut list is
+  // not. The node named the runtimes rather than leaving the absence to read
+  // as "none installed".
+  const unreadableRuntimes = services.containerRuntimesUnreadable || [];
   const empty =
-    source.reported && !services.truncated && !all.length
+    source.reported && !services.truncated && !unreadableRuntimes.length && !all.length
       ? "This node runs no service"
       : "No service matches the current filters";
   const rows = shown.length
@@ -2173,13 +2178,21 @@ function servicesSection(inventory, services, resourceID = "") {
   const observed = services.observedAt
     ? `<span class="muted">Observed ${formatDateTime(services.observedAt)}</span>`
     : "";
-  const note = !source.reported
-    ? source.status
-      ? `<span class="muted"><span>Service discovery</span> · <span>${SERVICE_STATUS_NOTES[source.status] || escapeHTML(source.status)}</span></span>`
-      : ""
-    : services.truncated
-      ? `<span class="muted">Only part of this node's services is shown</span>${observed ? ` · ${observed}` : ""}`
-      : observed;
+  const containers = unreadableRuntimes.length
+    ? `<span class="muted"><span>This node's containers could not be read</span> <span class="mono" data-i18n-skip>${unreadableRuntimes.map(escapeHTML).join(", ")}</span></span>`
+    : "";
+  const note = [
+    !source.reported
+      ? source.status
+        ? `<span class="muted"><span>Service discovery</span> · <span>${SERVICE_STATUS_NOTES[source.status] || escapeHTML(source.status)}</span></span>`
+        : ""
+      : services.truncated
+        ? `<span class="muted">Only part of this node's services is shown</span>${observed ? ` · ${observed}` : ""}`
+        : observed,
+    containers,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     `<div class="filterbar"><input id="service-filter" placeholder="Filter services…" value="${escapeHTML(state.serviceQuery || "")}">${SERVICE_FILTERS.map(chip).join("")}<span class="result-count">${shown.length} of ${all.length}</span></div>` +
     card(

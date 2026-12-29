@@ -560,7 +560,8 @@ Such a reader cannot send back a list naming nodes they never saw, so **a `PUT` 
     "operatorStateful": "yes", "operatorDataPaths": ["/srv/dump"], "operatorNote": "replicated nightly",
     "healthCheck": {"type": "listen-port", "port": 3306},
     "missing": false, "firstSeenAt": "2026-12-28T21:00:00Z", "lastSeenAt": "2026-12-29T05:27:03Z"}],
- "observedAt": "2026-12-29T05:27:03Z", "status": "ok", "truncated": false}
+ "observedAt": "2026-12-29T05:27:03Z", "status": "ok", "truncated": false,
+ "containerRuntimesUnreadable": []}
 ```
 
 `dataPaths`, `configPaths`, `dependsOn`, `needsMounts` and `operatorDataPaths` are always arrays, never `null`, so nothing reading them has to check. Each discovered path carries the signal that found it, from the closed vocabulary in `docs/contracts/agent-server.json`, because "this is a data directory" is a guess and an operator confirming it has to see what the guess rests on: a `state-directory` is near certain, a container's `bind-mount` could be either, and a `database-data-directory` was read from how the process was started.
@@ -595,6 +596,8 @@ Such a reader cannot send back a list naming nodes they never saw, so **a `PUT` 
 
 An agent counts as reporting discovery when it advertises the `services` capability or any row carries a `dataPaths` key, so a discovery agent on a node that runs nothing still reads `ok` rather than `not-reported`.
 
+**`containerRuntimesUnreadable` are the node's container runtimes that are installed and would not answer** — a daemon that is down, a socket the agent is refused. Their containers are missing from the list, so the list is partial in the same way a cut one is, and an empty services table on such a node is not a node that runs nothing. The agent tells this apart from a host with no runtime, where it would otherwise report the same empty list: a missing binary is a host without a runtime and names nothing here, and `containerd` is named only where no other runtime answered, because `ctr` refuses an unprivileged agent on every host and that costs nothing where docker has already listed the same containers. The console says so over the table and never says the node runs nothing while it is set.
+
 `truncated` is separate because it is orthogonal: `ok` with `truncated` is a real combination and the other three are not. The agent's list stopped at its cap, so what was dropped is unknown rather than absent and a cut-short list is never read as a node holding nothing. A single service's own lists hitting their caps sets `truncated` on that row.
 
 **The list the agent sends is much longer than the list this returns** — 167 rows against 41 on one measured host — and that is deliberate, not a bug. The agent keeps reporting every unit exactly as before, because a unit it stopped listing would read as absent to a service alert rule watching it and fire forever. Its DR filter decides only which units carry discovery detail. A unit with a null `dataPaths` and no `unreadable` reason is one outside that filter, a oneshot, a transient unit or a unit file that is gone, and is left out here: nothing is unknown about it, it is simply not a service this model is about.
@@ -615,7 +618,7 @@ A container rides the same `services` list with `kind: "container"` and an empty
 | `limit` | 200 | up to 1000 |
 | `offset` | 0 | starting position; `nextOffset` is returned while a next page exists |
 
-`unknownNodes` counts the caller's nodes whose `status` is not `ok`, plus those whose list was cut short. An operator reading an empty list can then tell "nothing here" from "nobody said", and any count above zero means the list is partial.
+`unknownNodes` counts the caller's nodes whose `status` is not `ok`, plus those whose list was cut short or whose container runtime would not answer. An operator reading an empty list can then tell "nothing here" from "nobody said", and any count above zero means the list is partial.
 
 ### Confirming a service
 

@@ -86,7 +86,11 @@ four tabs:
   data directory nothing found reads as holding data, with "database data
   directory not found" and the program's name under the verdict: the packages
   start mysqld, mariadbd and redis-server with no path on the command line, and
-  the operator is the one who can fill it in
+  the operator is the one who can fill it in. A node whose container runtime is
+  installed and would not answer says its containers could not be read, and
+  names the runtime: its containers are missing from the table, so the table is
+  not the whole of what the node runs. A host with no runtime installed says
+  nothing of the sort
 
 **Utilization** — capacity-aware usage: headroom, idle and saturated nodes,
 rightsizing candidates, and a linear-regression capacity forecast. The *Workloads*

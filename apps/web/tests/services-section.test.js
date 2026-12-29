@@ -456,6 +456,38 @@ test("a database name is escaped, and a reading that failed is still shown", asy
   assert.match(html, /<span>Container mounts unreadable<\/span>/);
 });
 
+// A runtime that is installed and will not answer leaves the same empty list
+// as a host with no runtime, and this table is where an operator would read
+// that as "no containers here".
+test("a node whose containers could not be read says so instead of listing none", async () => {
+  const { servicesSection } = await loadApp(["servicesSection"]);
+  const refused = (items, over = {}) =>
+    servicesSection({}, report(items, { containerRuntimesUnreadable: ["docker"], ...over }), "node-1");
+
+  const html = refused([service({ name: "ssh.service" })]);
+  assert.match(
+    html,
+    /<span class="muted"><span>This node's containers could not be read<\/span> <span class="mono" data-i18n-skip>docker<\/span><\/span>/,
+  );
+  // An empty table on such a node is not a node that runs nothing.
+  const empty = refused([]);
+  assert.match(empty, /This node's containers could not be read/);
+  assert.doesNotMatch(empty, /This node runs no service/);
+  // A host with no runtime installed says nothing of the sort.
+  assert.doesNotMatch(
+    servicesSection({}, report([service()]), "node-1"),
+    /containers could not be read/,
+  );
+  // The runtime's name comes from the node, so it can carry markup.
+  const evil = servicesSection(
+    {},
+    report([], { containerRuntimesUnreadable: ["<img src=x>", "podman"] }),
+    "node-1",
+  );
+  assert.match(evil, /&lt;img src=x&gt;, podman/);
+  assert.doesNotMatch(evil, /<img/);
+});
+
 test("every word the services section adds has Korean", () => {
   const strings = [
     "Kind",
@@ -490,6 +522,7 @@ test("every word the services section adds has Korean", () => {
     "Volume",
     "Database data directory",
     "Database data directory not found",
+    "This node's containers could not be read",
     "Configuration directory",
     "Unit file",
     "Health check",

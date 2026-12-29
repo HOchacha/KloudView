@@ -110,10 +110,24 @@ func (f *serviceModelFixture) report(rows ...string) {
 
 // serviceList is the answer of a per-node services read.
 type serviceList struct {
-	Items      []domain.NodeService `json:"items"`
-	ObservedAt *time.Time           `json:"observedAt"`
-	Status     string               `json:"status"`
-	Truncated  bool                 `json:"truncated"`
+	Items                       []domain.NodeService `json:"items"`
+	ObservedAt                  *time.Time           `json:"observedAt"`
+	Status                      string               `json:"status"`
+	Truncated                   bool                 `json:"truncated"`
+	ContainerRuntimesUnreadable []string             `json:"containerRuntimesUnreadable"`
+}
+
+// postInventory sends one inventory body as the fixture's agent, for the
+// readings that ride beside the services list.
+func (f *serviceModelFixture) postInventory(body string) {
+	f.t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+f.agent.Agent.ID+"/inventory", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+f.agent.Credential)
+	recorder := httptest.NewRecorder()
+	f.handler.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		f.t.Fatalf("inventory = %d %s", recorder.Code, recorder.Body.String())
+	}
 }
 
 func (l serviceList) byName(name string) (domain.NodeService, bool) {
@@ -991,5 +1005,36 @@ func TestAnOlderAgentIsUnaffectedByTheDatabaseVerdict(t *testing.T) {
 	}
 	if service.Database != "" || service.DatabaseDataUnknown {
 		t.Errorf("an older agent's service claims a database: %+v", service)
+	}
+}
+
+// A container runtime that is installed and will not answer leaves the same
+// empty list as a host with no runtime. The node says which of its runtimes
+// could not be read, so the services section can say that instead of showing
+// an ordinary list, and the fleet count calls the list partial.
+func TestANodeWhoseContainersCouldNotBeReadSaysSoRatherThanListingNone(t *testing.T) {
+	f := newServiceModelFixture(t)
+	f.postInventory(`{"hostname":"node-01","containerRuntimesUnreadable":["docker","podman"],"services":[` + sshRow + `]}`)
+
+	list := f.services()
+	if strings.Join(list.ContainerRuntimesUnreadable, ",") != "docker,podman" {
+		t.Fatalf("the node reports %v, want docker and podman", list.ContainerRuntimesUnreadable)
+	}
+	// The units it did read still read: this is not a node that said nothing.
+	if list.Status != serviceStatusOK || len(list.Items) != 1 {
+		t.Fatalf("list = %q with %d items", list.Status, len(list.Items))
+	}
+	// A list that cannot carry the containers is a partial list, and the fleet
+	// count is what tells an operator reading it that it is.
+	if fleet := f.fleet("admin", ""); fleet.UnknownNodes != 1 {
+		t.Fatalf("unknownNodes = %d, want 1 for a node whose containers could not be read", fleet.UnknownNodes)
+	}
+	// A host with no runtime installed reports none, and nothing is partial.
+	f.postInventory(`{"hostname":"node-01","services":[` + sshRow + `]}`)
+	if list := f.services(); len(list.ContainerRuntimesUnreadable) != 0 {
+		t.Fatalf("a host with no runtime reports %v", list.ContainerRuntimesUnreadable)
+	}
+	if fleet := f.fleet("admin", ""); fleet.UnknownNodes != 0 {
+		t.Fatalf("unknownNodes = %d for a node that read everything", fleet.UnknownNodes)
 	}
 }

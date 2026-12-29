@@ -1231,6 +1231,7 @@ export const ko = {
   "No longer described": "더 이상 상세 정보가 보고되지 않음",
   "Unknown kind": "종류 알 수 없음",
   "The agent could not read this node's services": "에이전트가 이 노드의 서비스를 읽지 못했습니다",
+  "This node's containers could not be read": "이 노드의 컨테이너를 읽지 못했습니다",
   "This report is out of date": "이 보고가 오래되었습니다",
   "This node runs no service": "이 노드에서 실행 중인 서비스가 없습니다",
   Missing: "사라짐",

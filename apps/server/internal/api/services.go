@@ -79,6 +79,35 @@ type serviceReport struct {
 	// detail has only left the agent's DR filter.
 	rows      map[string]reportedUnit
 	truncated bool
+	// containersUnreadable are the node's container runtimes that are
+	// installed and would not answer. Their containers are missing from the
+	// list, so the list is partial in the same way a truncated one is: an
+	// empty services table on such a node is not a node running nothing.
+	containersUnreadable []string
+}
+
+// containerRuntimeLimit and containerRuntimeNameLimit bound what one report's
+// unreadable runtimes may make the server hold. The agent asks four runtimes
+// by name; a report naming more is not describing runtimes.
+const (
+	containerRuntimeLimit     = 8
+	containerRuntimeNameLimit = 32
+)
+
+// readUnreadableRuntimes reads the container runtimes a node says it could not
+// list. A name is machine text from the node, so it is bounded here.
+func readUnreadableRuntimes(data map[string]any) []string {
+	names := []string{}
+	for _, item := range listField(data, "containerRuntimesUnreadable") {
+		name, ok := item.(string)
+		if !ok || name == "" || len(name) > containerRuntimeNameLimit || slices.Contains(names, name) {
+			continue
+		}
+		if names = append(names, name); len(names) == containerRuntimeLimit {
+			break
+		}
+	}
+	return names
 }
 
 // readServices parses a node's services out of one decoded inventory.
@@ -101,6 +130,7 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 	rows, listed := reportedRows(data, "services")
 	report := serviceReport{services: []domain.NodeService{}, discovery: discovers, rows: map[string]reportedUnit{}}
 	report.truncated, _ = data["servicesTruncated"].(bool)
+	report.containersUnreadable = readUnreadableRuntimes(data)
 	for _, row := range rows {
 		if _, carries := row["dataPaths"]; carries {
 			report.discovery = true
@@ -412,7 +442,10 @@ func (s *Server) listResourceServices(w http.ResponseWriter, r *http.Request) {
 	if !inventory.ObservedAt.IsZero() {
 		observedAt = &inventory.ObservedAt
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "observedAt": observedAt, "status": report.status, "truncated": report.truncated})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "observedAt": observedAt, "status": report.status, "truncated": report.truncated,
+		"containerRuntimesUnreadable": report.containersUnreadable,
+	})
 }
 
 // fleetService is one service on one node as the fleet list returns it.
@@ -427,8 +460,8 @@ type fleetService struct {
 // listServices is every service the caller's nodes run, for the one question a
 // site has to answer before a recovery: what runs here and what holds data.
 // unknownNodes counts the caller's nodes that could not answer in full: no
-// discovery, no list, a report too old to speak for now, or a list cut short at
-// the agent's cap. An operator reading an empty list can then tell "nothing
+// discovery, no list, a report too old to speak for now, a list cut short at
+// the agent's cap, or a container runtime that would not answer. An operator reading an empty list can then tell "nothing
 // here" from "nobody said", and a count above zero means the list is partial.
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	limit := 200
@@ -463,7 +496,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		report, services, _ := s.nodeServices(resource, now)
-		if report.status != serviceStatusOK || report.truncated {
+		if report.status != serviceStatusOK || report.truncated || len(report.containersUnreadable) > 0 {
 			unknown++
 		}
 		for _, service := range services {
