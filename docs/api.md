@@ -2222,14 +2222,14 @@ there is one, `outcomeNames`, `groupId` and `updated`. The first four are not ac
 ```json
 {"id": "ts-1767000000000000000", "groupId": "pg-1767000000000000000", "outcome": "unknown",
  "summary": "the update for core.example.com was accepted and whether it took effect is unknown: 198.51.100.54 still answers core.example.com with 192.0.2.10, which it may be holding from before the update for another 4 minutes; look again after that",
- "dns": {"server": "192.0.2.53:53", "zone": "example.com.", "accepted": true, "rcode": "NOERROR",
+ "dns": {"server": "192.0.2.53:53", "zone": "example.com.", "accepted": true, "rcode": "NOERROR", "answerLost": false,
          "records": [{"name": "core.example.com.", "type": "A", "value": "203.0.113.10", "ttl": 60,
            "oldValues": ["192.0.2.10"], "oldTtlKnown": true, "oldTtlSeconds": 240, "oldTtlFromZone": true,
            "oldTtlSummary": "clients may keep the old address for up to 4 minutes: that is the TTL this record carried before the update",
            "observations": [{"resolver": "198.51.100.53", "at": "...", "values": ["203.0.113.10"], "agrees": true, "summary": "..."},
                             {"resolver": "198.51.100.54", "at": "...", "values": ["192.0.2.10"], "agrees": false, "problem": "...", "summary": "..."}],
            "outcome": "unknown", "summary": "..."}]},
- "settledFromOutside": false, "startedBy": "sujin", "startedAt": "...", "finishedAt": "..."}
+ "settledFromOutside": false, "startedBy": "sujin", "startedAt": "...", "sentAt": "...", "finishedAt": "..."}
 ```
 
 | `outcome` | What it is |
