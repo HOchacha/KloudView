@@ -4288,6 +4288,12 @@
           "2XX": {
             "description": "Successful response"
           },
+          "400": {
+            "description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"
+          },
+          "404": {
+            "description": "not_found: no such node"
+          },
           "default": {
             "content": {
               "application/json": {
@@ -5157,6 +5163,12 @@
           "2XX": {
             "description": "Successful response"
           },
+          "400": {
+            "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary, secondary or witness, a bound exceeded, or a node id the fleet does not have"
+          },
+          "409": {
+            "description": "node_in_other_site: another site holds a node this one names, and is named in the message; nothing was written"
+          },
           "default": {
             "content": {
               "application/json": {
@@ -5195,6 +5207,9 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "404": {
+            "description": "not_found: no such site"
           },
           "default": {
             "content": {
@@ -5242,6 +5257,15 @@
         "responses": {
           "2XX": {
             "description": "Successful response"
+          },
+          "400": {
+            "description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: as for creating a site"
+          },
+          "404": {
+            "description": "not_found: no such site"
+          },
+          "409": {
+            "description": "node_in_other_site: another site holds a node this one names; nothing was written"
           },
           "default": {
             "content": {

@@ -138,6 +138,22 @@ var documentedResponses = map[string]map[string]any{
 		"409": map[string]any{"description": "sheet_confirmed, sheet_failed_not_confirmable or sheet_changed: the day is already signed off, could not be judged, or was judged again since it was read"},
 		"503": map[string]any{"description": "sheets_unavailable: the server keeps no database"},
 	},
+	"post /api/v1/sites": {
+		"400": map[string]any{"description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: a site with no name, a role that is not primary, secondary or witness, a bound exceeded, or a node id the fleet does not have"},
+		"409": map[string]any{"description": "node_in_other_site: another site holds a node this one names, and is named in the message; nothing was written"},
+	},
+	"put /api/v1/sites/{id}": {
+		"400": map[string]any{"description": "fields_required, invalid_role, invalid_description, invalid_tags, too_many_nodes, invalid_nodes or node_not_found: as for creating a site"},
+		"404": map[string]any{"description": "not_found: no such site"},
+		"409": map[string]any{"description": "node_in_other_site: another site holds a node this one names; nothing was written"},
+	},
+	"delete /api/v1/sites/{id}": {
+		"404": map[string]any{"description": "not_found: no such site"},
+	},
+	"put /api/v1/resources/{id}/services/{service}": {
+		"400": map[string]any{"description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"},
+		"404": map[string]any{"description": "not_found: no such node"},
+	},
 }
 
 func buildOperation(method, path string) operation {
