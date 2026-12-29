@@ -2334,6 +2334,12 @@ export const ko = {
   "A copy of this source does not say when it finished, so it cannot be counted as a recovery point":
     "이 보호 수단의 사본에 끝난 시각이 없어, 복구 시점으로 셀 수 없습니다",
   "A copy of this source failed": "이 보호 수단의 사본 생성이 실패했습니다",
+  "The tool recorded an error against this copy, whatever it recorded as its result":
+    "결과값과 무관하게, 도구가 이 사본에 오류를 기록했습니다",
+  "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.":
+    "오류가 기록된 백업 도구 자체 보고서에서 이 사본을 확인하고, 사본을 다시 생성하십시오. 도구가 기록한 오류의 의미는 이 화면에서 알 수 없습니다.",
+  "A copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed":
+    "사본의 결과값이 이 제품이 알지 못하는 단어여서, 사본 생성의 성공 여부를 판단할 수 없습니다",
   "A copy of this source holds nothing": "이 보호 수단의 사본에 아무것도 들어 있지 않습니다",
   "A copy of this source is dated later than the node's own clock, so no time on it is trusted":
     "이 보호 수단의 사본 시각이 노드 자신의 시계보다 뒤여서, 그 사본의 시각을 믿을 수 없습니다",
@@ -2409,6 +2415,8 @@ export const ko = {
     "이 보호 수단이 무엇을 복사했는지, 아직 전부 복사하고 있는지 확인하세요.",
   "Check this source records when each copy finished.":
     "이 보호 수단이 사본이 끝난 시각을 남기는지 확인하세요.",
+  "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.":
+    "생성에 성공한 사본에는 succeeded, success, ok 중 하나를, 실패한 사본에는 failed, failure, fail, error, aborted, cancelled, timeout, timed-out 중 하나를 기록하십시오. 백업 도구가 쓰는 단어는 직접 정하시면 되고, 이 제품은 이 단어들을 읽습니다.",
   "Read this source's own log on the node, and make a copy that finishes.":
     "노드에서 이 보호 수단의 로그를 읽고, 끝까지 완료되는 사본을 만드세요.",
   "Check this source is copying what it is meant to.":

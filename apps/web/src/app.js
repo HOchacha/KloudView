@@ -3988,6 +3988,10 @@ const READINESS_REASONS = {
   "copy.undated":
     "A copy of this source does not say when it finished, so it cannot be counted as a recovery point",
   "copy.failed": "A copy of this source failed",
+  "copy.errored":
+    "The tool recorded an error against this copy, whatever it recorded as its result",
+  "copy.result-unrecognised":
+    "A copy's result is a word this product does not recognise, so it says neither that the copy worked nor that it failed",
   "copy.size-zero": "A copy of this source holds nothing",
   "copy.future-dated":
     "A copy of this source is dated later than the node's own clock, so no time on it is trusted",
@@ -4059,6 +4063,10 @@ const READINESS_NEXT_STEPS = {
     "Check what this source copied, and whether it is still copying everything.",
   "copy.undated": "Check this source records when each copy finished.",
   "copy.failed": "Read this source's own log on the node, and make a copy that finishes.",
+  "copy.errored":
+    "Read this copy in the backup tool's own report, where the error was recorded, and take the copy again. Nothing here can tell you what the tool meant by it.",
+  "copy.result-unrecognised":
+    "Write one of succeeded, success or ok for a copy that worked, or failed, failure, fail, error, aborted, cancelled, timeout or timed-out for one that did not. Your backup tool's own word is yours to choose, and this product reads these.",
   "copy.size-zero": "Check this source is copying what it is meant to.",
   "copy.future-dated": "Put this node's clock back in step, then make a copy.",
   "copy.base-missing": "Make a full copy of this source, so the increments have a base.",
