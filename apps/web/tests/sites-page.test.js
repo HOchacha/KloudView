@@ -76,6 +76,69 @@ test("editing a site keeps its tags and the nodes this page cannot name", async 
   assert.deepEqual(sitePayload(site).tags, { env: "prod" });
 });
 
+// A reader scoped to part of the fleet is shown the nodes they may name and
+// told how many more the site holds. A filtered list with nothing beside it
+// reads as the whole of what the site holds, which is the wrong thing to
+// believe before a recovery.
+test("a site holding nodes the reader cannot see says how many", async () => {
+  const { sitesPage, siteFields, state } = await loadApp(["sitesPage", "siteFields", "state"]);
+  state.liveResources = [{ id: "n1", name: "r1n10", type: "node" }];
+  state.liveSites = [
+    { id: "s1", name: "Seoul", role: "primary", description: "", nodeIds: ["n1"], hiddenNodes: 2, updatedAt: null },
+    { id: "s2", name: "Busan", role: "recovery", description: "", nodeIds: ["n1"], hiddenNodes: 0, updatedAt: null },
+  ];
+  try {
+    const html = sitesPage();
+    assert.match(
+      html,
+      /<span>Nodes outside your scope<\/span> <span class="mono" data-i18n-skip>2<\/span>/,
+    );
+    // A site with nothing hidden says nothing.
+    assert.equal(html.match(/Nodes outside your scope/g).length, 1);
+    // And the form says what saving will do with them, because the list it
+    // posts cannot name them.
+    assert.match(
+      siteFields(state.liveSites[0]),
+      /Nodes outside your scope stay in this site when it is saved\./,
+    );
+    assert.doesNotMatch(siteFields(state.liveSites[1]), /stay in this site/);
+  } finally {
+    state.liveSites = [];
+    state.liveResources = [];
+  }
+});
+
+// As on the services table: the words the page renders have to be the words
+// the dictionary holds.
+test("the words this adds render in Korean exactly as they are written", async () => {
+  const { siteFields, sitesPage, setLang, state, translateLive } = await loadApp([
+    "siteFields",
+    "sitesPage",
+    "setLang",
+    "state",
+    "translateLive",
+  ]);
+  const site = { id: "s1", name: "Seoul", role: "primary", description: "", nodeIds: [], hiddenNodes: 3, updatedAt: null };
+  state.liveSites = [site];
+  setLang("ko");
+  try {
+    const rendered = [
+      ...sitesPage().matchAll(/<span>([^<]+)<\/span>/g),
+      ...siteFields(site).matchAll(/<div class="field-hint">([^<]+)<\/div>/g),
+    ].map((m) => m[1]);
+    for (const words of [
+      "Nodes outside your scope",
+      "Nodes outside your scope stay in this site when it is saved.",
+    ]) {
+      assert.ok(rendered.includes(words), `${words} is not rendered as written`);
+      assert.notEqual(translateLive(words), words, words);
+    }
+  } finally {
+    setLang("en");
+    state.liveSites = [];
+  }
+});
+
 test("every word the sites page adds has Korean", () => {
   const strings = [
     "Sites",
@@ -101,6 +164,8 @@ test("every word the sites page adds has Korean", () => {
     "Actions",
     "NAME",
     "DESCRIPTION",
+    "Nodes outside your scope",
+    "Nodes outside your scope stay in this site when it is saved.",
   ];
   for (const s of strings) {
     assert.ok(ko[s], s);

@@ -1231,6 +1231,7 @@ export const ko = {
   "No longer described": "더 이상 상세 정보가 보고되지 않음",
   "Unknown kind": "종류 알 수 없음",
   "The agent could not read this node's services": "에이전트가 이 노드의 서비스를 읽지 못했습니다",
+  "This node's containers could not be read": "이 노드의 컨테이너를 읽지 못했습니다",
   "This report is out of date": "이 보고가 오래되었습니다",
   "This node runs no service": "이 노드에서 실행 중인 서비스가 없습니다",
   Missing: "사라짐",
@@ -1247,6 +1248,7 @@ export const ko = {
   "Bind mount": "바인드 마운트",
   Volume: "볼륨",
   "Database data directory": "데이터베이스 데이터 디렉터리",
+  "Database data directory not found": "데이터베이스 데이터 디렉터리를 찾지 못했습니다",
   "Configuration directory": "설정 디렉터리",
   "Unit file": "유닛 파일",
   "Health check": "상태 점검",
@@ -1286,6 +1288,9 @@ export const ko = {
   NODES: "노드",
   "A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.":
     "노드는 사이트 하나에만 속합니다. 다른 사이트가 가진 노드를 지정하면 거부되며, 거부 메시지에 그 사이트 이름이 들어갑니다.",
+  "Nodes outside your scope": "권한 밖 노드",
+  "Nodes outside your scope stay in this site when it is saved.":
+    "권한 밖 노드는 저장해도 이 사이트에 그대로 남습니다.",
   "This removes the site. The nodes it held are not affected, and belong to no site until one is assigned.":
     "사이트를 삭제합니다. 속해 있던 노드는 그대로이며, 다시 지정하기 전까지 어느 사이트에도 속하지 않습니다.",
 

@@ -3,6 +3,7 @@ package inventory
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -47,6 +48,8 @@ type serviceContract struct {
 	DataSignals       []string `json:"serviceDataSignals"`
 	ConfigSignals     []string `json:"serviceConfigSignals"`
 	UnreadableReasons []string `json:"serviceUnreadableReasons"`
+	DatabasePrograms  []string `json:"serviceDatabasePrograms"`
+	DatabaseDataFlags []string `json:"serviceDatabaseDataFlags"`
 	Filter            struct {
 		LoadState    string   `json:"loadState"`
 		Transient    bool     `json:"transient"`
@@ -870,5 +873,121 @@ func TestTheDescribeFilterIsTheOneTheContractPublishes(t *testing.T) {
 	}
 	if keepUnit(propertySet{"LoadState": {"not-found"}, "Type": {"simple"}}) {
 		t.Error("a unit the node does not have is described")
+	}
+}
+
+// A packaged database is configured from its own file, so its data directory
+// is nowhere in argv: Debian's mysqld, mariadbd and redis-server are all
+// started with no path on the command line. The service still runs a database
+// and still holds data, so the report names the database it runs whether or
+// not a directory was found, and the server reads a database with no data
+// directory as "holds data, nobody said where" rather than as a service that
+// writes nothing.
+func TestADatabaseStartedWithoutADataDirectoryStillSaysItIsADatabase(t *testing.T) {
+	procs := []Process{
+		// Exactly how the packages start them: a config file and nothing else.
+		{PID: 10, Name: "mysqld", Args: []string{"/usr/sbin/mysqld"}, Unit: "mysql.service"},
+		{PID: 20, Name: "mariadbd", Args: []string{"/usr/sbin/mariadbd"}, Unit: "mariadb.service"},
+		{PID: 30, Name: "redis-server", Args: []string{"redis-server", "192.0.2.10:6379"}, ContainerID: "cafe1234beef"},
+		// Started with the directory named, which keeps working as it did.
+		{PID: 40, Name: "mongod", Args: []string{"mongod", "--dbpath", "/srv/mongo"}, Unit: "mongod.service"},
+		{PID: 50, Name: "postgres", Args: []string{"postgres", "--pgdata=/srv/pg"}, Unit: "postgresql.service"},
+		// Not a database: nothing is claimed about it either way.
+		{PID: 60, Name: "nginx", Args: []string{"nginx", "-g", "daemon off;"}, Unit: "nginx.service"},
+	}
+	units := []string{"mysql.service", "mariadb.service", "mongod.service", "postgresql.service", "nginx.service"}
+	listed, show := "", ""
+	for _, unit := range units {
+		listed += unitLine(unit, "loaded", "active", "running")
+		show += "Id=" + unit + "\nLoadState=loaded\nTransient=no\nType=notify\n\n"
+	}
+	runner := &fakeRunner{
+		listUnits:  listed,
+		show:       show,
+		containers: map[string]string{"docker": "cafe1234beef\t\n"},
+	}
+	running := []Container{{ID: "cafe1234beef", Name: "redis", Image: "redis:7", State: "running", Runtime: "docker"}}
+	services, _ := discoverServices(runner.run, procs, running)
+	got := byName(services)
+
+	for _, want := range []struct{ service, database string }{
+		{"mysql.service", "mysqld"},
+		{"mariadb.service", "mariadbd"},
+		{"redis", "redis-server"},
+	} {
+		row := got[want.service]
+		if row.Database != want.database {
+			t.Errorf("%s database = %q, want %q", want.service, row.Database, want.database)
+		}
+		// The directory is genuinely unknown: nothing is invented for it.
+		if len(row.DataPaths) != 0 {
+			t.Errorf("%s data paths = %+v, want none; a default path is a guess", want.service, row.DataPaths)
+		}
+		if row.DataPaths == nil {
+			t.Errorf("%s was looked at, so its path list is [] and not null", want.service)
+		}
+	}
+	// A directory the arguments do name still lands on the service, by every
+	// flag spelling the packages use.
+	for _, want := range []struct{ service, database, directory string }{
+		{"mongod.service", "mongod", "/srv/mongo"},
+		{"postgresql.service", "postgres", "/srv/pg"},
+	} {
+		row := got[want.service]
+		path := []ServicePath{{Path: want.directory, Signal: SignalDatabaseDataDirectory}}
+		if row.Database != want.database || !reflect.DeepEqual(row.DataPaths, path) {
+			t.Errorf("%s = %q with %+v, want %q at %s", want.service, row.Database, row.DataPaths, want.database, want.directory)
+		}
+	}
+	if row := got["nginx.service"]; row.Database != "" {
+		t.Errorf("nginx.service database = %q, want none", row.Database)
+	}
+}
+
+// Every database the contract names is one this agent recognises, and every
+// one it recognises is in the contract: a program missing from the allowlist
+// is a database the whole feature reads as holding no data.
+func TestEveryDatabaseProgramTheContractNamesIsRecognised(t *testing.T) {
+	contract := loadServiceContract(t)
+	if len(contract.DatabasePrograms) == 0 {
+		t.Fatal("the contract names no database programs")
+	}
+	mine := slices.Sorted(maps.Keys(databaseProcesses))
+	if document := slices.Sorted(slices.Values(contract.DatabasePrograms)); !reflect.DeepEqual(mine, document) {
+		t.Errorf("serviceDatabasePrograms: the agent has %v, the contract has %v", mine, document)
+	}
+	flags := slices.Sorted(maps.Keys(databaseDataFlags))
+	if document := slices.Sorted(slices.Values(contract.DatabaseDataFlags)); !reflect.DeepEqual(flags, document) {
+		t.Errorf("serviceDatabaseDataFlags: the agent has %v, the contract has %v", flags, document)
+	}
+	// And each one is recognised through the whole discovery path, not just in
+	// the map: the packages run these under systemd with no directory named.
+	for _, program := range contract.DatabasePrograms {
+		unit := program + ".service"
+		runner := &fakeRunner{
+			listUnits: unitLine(unit, "loaded", "active", "running"),
+			show:      "Id=" + unit + "\nLoadState=loaded\nTransient=no\nType=notify\n",
+		}
+		procs := []Process{{PID: 1, Name: program, Args: []string{program}, Unit: unit}}
+		services, _ := discoverServices(runner.run, procs, nil)
+		if row := byName(services)[unit]; row.Database != program {
+			t.Errorf("%s database = %q, want %q", unit, row.Database, program)
+		}
+	}
+}
+
+// A unit outside the agent's DR filter keeps its null lists, database or not:
+// one process does not make a boot-time task a service worth recovering, and
+// claiming it does would say the rest of its paths were looked for.
+func TestADatabaseUnderAnUndescribedUnitDoesNotDescribeIt(t *testing.T) {
+	runner := &fakeRunner{
+		listUnits: unitLine("mysql-init.service", "loaded", "active", "exited"),
+		show:      "Id=mysql-init.service\nLoadState=loaded\nTransient=no\nType=oneshot\n",
+	}
+	procs := []Process{{PID: 9, Name: "mysqld", Args: []string{"mysqld"}, Unit: "mysql-init.service"}}
+	services, _ := discoverServices(runner.run, procs, nil)
+	row := byName(services)["mysql-init.service"]
+	if row.Database != "" || row.DataPaths != nil {
+		t.Errorf("an undescribed unit was described: %+v", row)
 	}
 }

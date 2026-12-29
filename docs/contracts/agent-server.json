@@ -136,7 +136,19 @@
     "names.",
     "",
     "serviceUnreadableReasons say why a service's detail is missing, so it",
-    "reads as unreadable rather than as absent."
+    "reads as unreadable rather than as absent.",
+    "",
+    "serviceDatabasePrograms are the process names a packaged database runs",
+    "as, and serviceDatabaseDataFlags the flags whose value is its data",
+    "directory. A service running one of these programs carries it as its",
+    "'database' field, whether or not a directory was found: the packages",
+    "start mysqld, mariadbd and redis-server from their own config file with",
+    "no path in argv, so the directory is genuinely unknown and the service",
+    "still holds data. The server reads a database with no",
+    "database-data-directory path as statefulCandidate 'yes' with",
+    "'database-data-unknown' in its reason, never as a service that writes",
+    "nothing. Nothing guesses a default path, and no config file is read: a",
+    "guessed path would read exactly like a discovered one."
   ],
   "serviceKinds": [
     "unit",
@@ -158,6 +170,23 @@
   "serviceUnreadableReasons": [
     "properties",
     "mounts"
+  ],
+  "serviceDatabasePrograms": [
+    "postgres",
+    "postmaster",
+    "mysqld",
+    "mariadbd",
+    "redis-server",
+    "valkey-server",
+    "mongod"
+  ],
+  "serviceDatabaseDataFlags": [
+    "-D",
+    "--datadir",
+    "--data-dir",
+    "--dir",
+    "--pgdata",
+    "--dbpath"
   ],
   "_serviceDescribeFilterComment": [
     "The agent reports every service unit it can list, always, because a",

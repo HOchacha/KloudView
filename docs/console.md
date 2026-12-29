@@ -49,7 +49,10 @@ containers. Filter by name or by load state.
 back) and the nodes assigned to it. A node belongs to at most one site, and a node
 another site already holds is refused by name rather than moved, so no site changes
 behind the back of whoever is looking at it. Sites never auto-populate from tags: a
-site says where recovery would go, which no selector can answer.
+site says where recovery would go, which no selector can answer. A site lists the
+nodes its reader may see and counts the rest as nodes outside their scope: saving
+the form keeps those where they are, and the form says so, because the list it
+posts cannot name them.
 
 **Resources** — the inventory: type, health, group, agent, and last update. Search
 matches name, id, type, and tags on the server. A row opens the resource detail. The
@@ -79,7 +82,15 @@ four tabs:
   and processes do not. When the agent is older than service discovery, or its
   report is stale or unreadable, the tab says which of those it is and falls back
   to the node's last unit list rather than drawing an empty table — only a report
-  that answered says the node runs nothing
+  that answered says the node runs nothing. A service running a database whose
+  data directory nothing found reads as holding data, with "database data
+  directory not found" and the program's name under the verdict: the packages
+  start mysqld, mariadbd and redis-server with no path on the command line, and
+  the operator is the one who can fill it in. A node whose container runtime is
+  installed and would not answer says its containers could not be read, and
+  names the runtime: its containers are missing from the table, so the table is
+  not the whole of what the node runs. A host with no runtime installed says
+  nothing of the sort
 
 **Utilization** — capacity-aware usage: headroom, idle and saturated nodes,
 rightsizing candidates, and a linear-regression capacity forecast. The *Workloads*

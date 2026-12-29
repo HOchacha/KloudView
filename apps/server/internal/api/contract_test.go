@@ -32,6 +32,7 @@ type agentContract struct {
 	ProtectionBackupTools       []string         `json:"protectionBackupTools"`
 	ProtectionFileStates        []string         `json:"protectionFileStates"`
 	ProtectionLimits            map[string]int64 `json:"protectionLimits"`
+	DatabasePrograms            []string         `json:"serviceDatabasePrograms"`
 }
 
 // contractPath finds docs/contracts/agent-server.json by walking up from the

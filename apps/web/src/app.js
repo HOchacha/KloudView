@@ -1911,6 +1911,25 @@ function statefulLabel(x) {
   if (x.statefulCandidate === "no") return "No data path found";
   return statefulUnknown(x.statefulReason);
 }
+// A service running a database holds data wherever that data is, and the
+// packages start mysqld, mariadbd and redis-server from a config file with no
+// path on the command line. The verdict is then "holds data" with no path
+// under it, which would read as a contradiction, so the row says what the
+// server derived: the paths beside it are not the data, and the operator is
+// the one who can say where it is.
+const databaseNote = (x) =>
+  x.databaseDataUnknown
+    ? `<div class="muted"><span>Database data directory not found</span> <span class="mono" data-i18n-skip>${escapeHTML(x.database || "—")}</span></div>`
+    : "";
+
+// Why part of this service could not be read, kept visible where the verdict
+// is no longer unknown: a database settles the verdict, and what the runtime
+// would not say is still a thing an operator wants to know.
+const unreadableNote = (x) =>
+  x.unreadable && x.statefulCandidate !== "unknown"
+    ? `<div class="muted"><span>${statefulUnknown(x.unreadable)}</span></div>`
+    : "";
+
 const STATEFUL_TONES = { yes: "warn", no: "muted" };
 const statefulTone = (x) => STATEFUL_TONES[x.statefulCandidate] || "unknown";
 const OPERATOR_VERDICTS = { yes: "Holds data", no: "No data path found", unknown: "Verdict unknown" };
@@ -2032,7 +2051,7 @@ function statefulCell(x) {
   const note = x.operatorNote
     ? `<div class="muted" data-i18n-skip>${escapeHTML(x.operatorNote)}</div>`
     : "";
-  return `<td class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span>${correction}${confirmed}${note}</td>`;
+  return `<td class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span>${databaseNote(x)}${unreadableNote(x)}${correction}${confirmed}${note}</td>`;
 }
 
 function servicePathsCell(x) {
@@ -2064,7 +2083,7 @@ function serviceCorrectionFields(x) {
     `<option value="${escapeHTML(value)}" ${current === value ? "selected" : ""}>${label}</option>`;
   return (
     `<div class="form-row"><label>SERVICE</label><div class="mono" data-i18n-skip>${escapeHTML(x.name || "")}</div></div>` +
-    `<div class="form-row"><label>DISCOVERED</label><div class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span></div>${discovered}${listening}</div>` +
+    `<div class="form-row"><label>DISCOVERED</label><div class="${statefulTone(x)}"><i class="dot"></i><span>${statefulLabel(x)}</span></div>${databaseNote(x)}${unreadableNote(x)}${discovered}${listening}</div>` +
     `<div class="form-row"><label>OPERATOR VERDICT</label><select id="service-stateful">${option("", "Keep the discovered verdict", x.operatorStateful || "")}${Object.entries(OPERATOR_VERDICTS)
       .map(([value, label]) => option(value, label, x.operatorStateful || ""))
       .join("")}</select><div class="field-hint">Keeping the discovered verdict also clears a correction already recorded.</div></div>` +
@@ -2138,10 +2157,11 @@ function servicesSection(inventory, services, resourceID = "") {
     ? `<th>Service</th><th>Kind</th><th>State</th><th>Sub</th><th>Stateful candidate</th><th>Candidate paths</th><th>Actions</th>`
     : `<th>Service</th><th>State</th><th>Sub</th>`;
   // A whole report with nothing in it is the only case that may say this node
-  // runs nothing. Every other empty table is a filter, a cut list or a
-  // non-answer.
+  // runs nothing. Every other empty table is a filter, a cut list, a runtime
+  // that would not answer and left its containers out, or a non-answer.
+  const unreadableRuntimes = services.containerRuntimesUnreadable || [];
   const empty =
-    source.reported && !services.truncated && !all.length
+    source.reported && !services.truncated && !unreadableRuntimes.length && !all.length
       ? "This node runs no service"
       : "No service matches the current filters";
   const rows = shown.length
@@ -2154,13 +2174,21 @@ function servicesSection(inventory, services, resourceID = "") {
   const observed = services.observedAt
     ? `<span class="muted">Observed ${formatDateTime(services.observedAt)}</span>`
     : "";
-  const note = !source.reported
-    ? source.status
-      ? `<span class="muted"><span>Service discovery</span> · <span>${SERVICE_STATUS_NOTES[source.status] || escapeHTML(source.status)}</span></span>`
-      : ""
-    : services.truncated
-      ? `<span class="muted">Only part of this node's services is shown</span>${observed ? ` · ${observed}` : ""}`
-      : observed;
+  const containers = unreadableRuntimes.length
+    ? `<span class="muted"><span>This node's containers could not be read</span> <span class="mono" data-i18n-skip>${unreadableRuntimes.map(escapeHTML).join(", ")}</span></span>`
+    : "";
+  const note = [
+    !source.reported
+      ? source.status
+        ? `<span class="muted"><span>Service discovery</span> · <span>${SERVICE_STATUS_NOTES[source.status] || escapeHTML(source.status)}</span></span>`
+        : ""
+      : services.truncated
+        ? `<span class="muted">Only part of this node's services is shown</span>${observed ? ` · ${observed}` : ""}`
+        : observed,
+    containers,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
     `<div class="filterbar"><input id="service-filter" placeholder="Filter services…" value="${escapeHTML(state.serviceQuery || "")}">${SERVICE_FILTERS.map(chip).join("")}<span class="result-count">${shown.length} of ${all.length}</span></div>` +
     card(
@@ -3508,6 +3536,12 @@ const siteNodes = () =>
 function siteFields(site = {}) {
   const assigned = new Set(site.nodeIds || []);
   const role = site.role || "primary";
+  // The list this form posts holds only the nodes its reader may see, so the
+  // server keeps the rest where they are rather than reading their absence as
+  // a release. Saying so is the difference between a kept node and a surprise.
+  const hidden = site.hiddenNodes
+    ? `<div class="field-hint">Nodes outside your scope stay in this site when it is saved.</div>`
+    : "";
   const offered = siteNodes().map((x) => [x.id, x.name || x.id]);
   // An assigned node this page has not loaded is offered by its id. Left out,
   // saving the form would quietly take it off the site.
@@ -3522,7 +3556,7 @@ function siteFields(site = {}) {
         ([id, name]) =>
           `<option value="${escapeHTML(id)}" ${assigned.has(id) ? "selected" : ""}>${escapeHTML(name)}</option>`,
       )
-      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div></div>`
+      .join("")}</select><div class="field-hint">A node belongs to one site. Assigning one that another site holds is refused, and the refusal names that site.</div>${hidden}</div>`
   );
 }
 
@@ -3537,6 +3571,14 @@ function sitePayload(site = {}) {
     nodeIds: [...$("#site-nodes").selectedOptions].map((o) => o.value),
   };
 }
+
+// What a site holds and its reader may not name. The server answers the nodes
+// in their scope and a count of the rest, because a filtered list with nothing
+// beside it reads as the whole of what the site holds.
+const siteHiddenNodes = (site) =>
+  site.hiddenNodes
+    ? `<div class="muted"><span>Nodes outside your scope</span> <span class="mono" data-i18n-skip>${Number(site.hiddenNodes)}</span></div>`
+    : "";
 
 function sitesPage() {
   const data = state.liveSites || [];
@@ -3562,7 +3604,7 @@ function sitesPage() {
           ? table.rows
               .map(
                 (s) =>
-                  `<tr><td><div class="resource"><span class="resource-icon">ST</span>${escapeHTML(s.name)}</div></td><td class="${SITE_ROLE_TONES[s.role] || "unknown"}"><i class="dot"></i><span>${SITE_ROLE_LABELS[s.role] || escapeHTML(s.role)}</span></td><td class="muted" data-i18n-skip>${escapeHTML(s.description || "—")}</td><td>${(s.nodeIds || []).length ? `<span data-i18n-skip>${(s.nodeIds || []).map((id) => escapeHTML(nodeName.get(id) || id)).join(", ")}</span>` : '<span class="muted">—</span>'}</td><td class="mono muted">${formatWhen(s.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-site" data-site-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-site" data-target-name="${escapeHTML(s.name || "")}" data-site-id="${escapeHTML(s.id)}">Delete</button></td></tr>`,
+                  `<tr><td><div class="resource"><span class="resource-icon">ST</span>${escapeHTML(s.name)}</div></td><td class="${SITE_ROLE_TONES[s.role] || "unknown"}"><i class="dot"></i><span>${SITE_ROLE_LABELS[s.role] || escapeHTML(s.role)}</span></td><td class="muted" data-i18n-skip>${escapeHTML(s.description || "—")}</td><td>${(s.nodeIds || []).length ? `<span data-i18n-skip>${(s.nodeIds || []).map((id) => escapeHTML(nodeName.get(id) || id)).join(", ")}</span>` : '<span class="muted">—</span>'}${siteHiddenNodes(s)}</td><td class="mono muted">${formatWhen(s.updatedAt)}</td><td><button class="btn btn-sm" data-action="edit-site" data-site-id="${escapeHTML(s.id)}">Edit</button> <button class="btn btn-sm btn-danger" data-action="delete-site" data-target-name="${escapeHTML(s.name || "")}" data-site-id="${escapeHTML(s.id)}">Delete</button></td></tr>`,
               )
               .join("")
           : '<tr><td colspan="6"><div class="empty">No sites</div></td></tr>'

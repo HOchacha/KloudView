@@ -25,7 +25,17 @@ const (
 	reasonServiceMissing      = "missing"
 	reasonServiceNotDescribed = "not-described"
 	reasonServiceTruncated    = "truncated"
+	// reasonDatabaseDataUnknown is a service that runs a database and whose
+	// data directory nothing found. It is a reason for a yes, not for an
+	// unknown: the service holds data either way, and the reason says the
+	// paths beside it are not where that data lives.
+	reasonDatabaseDataUnknown = "database-data-unknown"
 )
+
+// signalDatabaseDataDirectory is the one signal with a meaning the verdict
+// turns on: it is the database's own directory, read from how the process was
+// started, so a database report carrying it has said where the data is.
+const signalDatabaseDataDirectory = "database-data-directory"
 
 // servicePathLimit and serviceNameLimit bound what one reported service may
 // carry into a response. The agent bounds its own report; these bound what a
@@ -69,6 +79,35 @@ type serviceReport struct {
 	// detail has only left the agent's DR filter.
 	rows      map[string]reportedUnit
 	truncated bool
+	// containersUnreadable are the node's container runtimes that are
+	// installed and would not answer. Their containers are missing from the
+	// list, so the list is partial in the same way a truncated one is: an
+	// empty services table on such a node is not a node running nothing.
+	containersUnreadable []string
+}
+
+// containerRuntimeLimit and containerRuntimeNameLimit bound what one report's
+// unreadable runtimes may make the server hold. The agent asks four runtimes
+// by name; a report naming more is not describing runtimes.
+const (
+	containerRuntimeLimit     = 8
+	containerRuntimeNameLimit = 32
+)
+
+// readUnreadableRuntimes reads the container runtimes a node says it could not
+// list. A name is machine text from the node, so it is bounded here.
+func readUnreadableRuntimes(data map[string]any) []string {
+	names := []string{}
+	for _, item := range listField(data, "containerRuntimesUnreadable") {
+		name, ok := item.(string)
+		if !ok || name == "" || len(name) > containerRuntimeNameLimit || slices.Contains(names, name) {
+			continue
+		}
+		if names = append(names, name); len(names) == containerRuntimeLimit {
+			break
+		}
+	}
+	return names
 }
 
 // readServices parses a node's services out of one decoded inventory.
@@ -91,6 +130,7 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 	rows, listed := reportedRows(data, "services")
 	report := serviceReport{services: []domain.NodeService{}, discovery: discovers, rows: map[string]reportedUnit{}}
 	report.truncated, _ = data["servicesTruncated"].(bool)
+	report.containersUnreadable = readUnreadableRuntimes(data)
 	for _, row := range rows {
 		if _, carries := row["dataPaths"]; carries {
 			report.discovery = true
@@ -127,6 +167,9 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 			OperatorDataPaths: []string{},
 			HealthCheck:       domain.ServiceHealthCheck{Type: domain.HealthCheckNone},
 		}
+		if database := stringField(row, "database"); len(database) <= serviceNameLimit {
+			service.Database = database
+		}
 		service.Truncated, _ = row["truncated"].(bool)
 		if port, err := strconv.Atoi(fmt.Sprint(row["listenPort"])); err == nil && port > 0 && port <= 65535 {
 			service.ListenPort = port
@@ -151,7 +194,12 @@ func readServices(data map[string]any, discovers bool) serviceReport {
 			service.ConfigPaths = readServicePaths(listField(row, "configPaths"))
 			service.DependsOn = readServiceList(row, "dependsOn")
 			service.NeedsMounts = readServiceList(row, "needsMounts")
-			service.StatefulCandidate, service.StatefulReason = statefulVerdict(service.DataPaths)
+			service.StatefulCandidate, service.StatefulReason, service.DatabaseDataUnknown = statefulVerdict(service.DataPaths, service.Database)
+		case service.Unreadable != "" && service.Database != "":
+			// Nothing could be read of this one, and it does not have to be: a
+			// service running a database holds data whatever its mounts would
+			// have said. The unreadable reason rides along beside the verdict.
+			service.StatefulCandidate, service.StatefulReason, service.DatabaseDataUnknown = statefulVerdict(nil, service.Database)
 		case service.Unreadable != "":
 			// Enriched, and the unit's properties or the container's mounts
 			// would not be read. Unreadable is not empty.
@@ -181,19 +229,33 @@ func observeServiceState(row map[string]any) domain.ServiceState {
 }
 
 // statefulVerdict is whether a service holds data a recovery would have to
-// bring with it, derived from its data paths every time it is read rather than
-// stored beside them. One source of truth: the paths say it.
-func statefulVerdict(paths []domain.ServicePath) (domain.StatefulCandidate, string) {
-	if len(paths) == 0 {
-		return domain.StatefulNo, ""
-	}
+// bring with it, derived from its data paths and the database it runs every
+// time it is read rather than stored beside them. One source of truth: the
+// report says it.
+//
+// A service running a database holds data wherever that data is. The packaged
+// mysqld, mariadbd and redis-server are started from a config file with no
+// path on the command line, so the data directory is genuinely unknown and the
+// paths that were found -- a config directory, a log directory, the runtime's
+// own volume -- are not it. Deriving "no" from that is the one mistake this
+// model exists to avoid, so a database with no data directory is a yes whose
+// reason says the directory was not found, and an operator fills it in. The
+// third result is that fact, kept so the console can say it in words rather
+// than by reading the reason back apart.
+func statefulVerdict(paths []domain.ServicePath, database string) (domain.StatefulCandidate, string, bool) {
 	signals := []string{}
 	for _, candidate := range paths {
 		if candidate.Signal != "" && !slices.Contains(signals, candidate.Signal) {
 			signals = append(signals, candidate.Signal)
 		}
 	}
-	return domain.StatefulYes, strings.Join(signals, ", ")
+	if database != "" && !slices.Contains(signals, signalDatabaseDataDirectory) {
+		return domain.StatefulYes, strings.Join(append(signals, reasonDatabaseDataUnknown), ", "), true
+	}
+	if len(paths) == 0 {
+		return domain.StatefulNo, "", false
+	}
+	return domain.StatefulYes, strings.Join(signals, ", "), false
 }
 
 func stringField(row map[string]any, key string) string {
@@ -380,7 +442,10 @@ func (s *Server) listResourceServices(w http.ResponseWriter, r *http.Request) {
 	if !inventory.ObservedAt.IsZero() {
 		observedAt = &inventory.ObservedAt
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": items, "observedAt": observedAt, "status": report.status, "truncated": report.truncated})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "observedAt": observedAt, "status": report.status, "truncated": report.truncated,
+		"containerRuntimesUnreadable": report.containersUnreadable,
+	})
 }
 
 // fleetService is one service on one node as the fleet list returns it.
@@ -395,8 +460,8 @@ type fleetService struct {
 // listServices is every service the caller's nodes run, for the one question a
 // site has to answer before a recovery: what runs here and what holds data.
 // unknownNodes counts the caller's nodes that could not answer in full: no
-// discovery, no list, a report too old to speak for now, or a list cut short at
-// the agent's cap. An operator reading an empty list can then tell "nothing
+// discovery, no list, a report too old to speak for now, a list cut short at
+// the agent's cap, or a container runtime that would not answer. An operator reading an empty list can then tell "nothing
 // here" from "nobody said", and a count above zero means the list is partial.
 func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 	limit := 200
@@ -431,7 +496,7 @@ func (s *Server) listServices(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		report, services, _ := s.nodeServices(resource, now)
-		if report.status != serviceStatusOK || report.truncated {
+		if report.status != serviceStatusOK || report.truncated || len(report.containersUnreadable) > 0 {
 			unknown++
 		}
 		for _, service := range services {
