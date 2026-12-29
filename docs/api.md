@@ -729,6 +729,7 @@ A site says where nodes run and a service list says which of them holds data. A 
  "rtoMinutes": 120, "rpoMinutes": 5, "coreBusinessFunction": true,
  "owner": {"kind": "team", "id": "team-dba"},
  "declarers": [{"kind": "user", "id": "sujin"}],
+ "dependsOn": ["pg-1767000000000000001"],
  "sources": [{"id": "ps-1767000000000000000-0", "kind": "pgbackrest", "nodeId": "node-r1n10",
               "name": "main", "paths": ["/var/lib/postgresql/16/main"], "database": "kloudview",
               "retentionDays": 28, "note": ""}],
@@ -746,7 +747,22 @@ A site says where nodes run and a service list says which of them holds data. A 
 
 `coreBusinessFunction` is the operator declaring that this group carries a core business function (핵심업무). Only they can know it, and under 전자금융감독규정 제23조제9항 it is the declaration the recovery time limit hangs on.
 
-`owner` and `declarers` are existing users or teams, `{"kind": "user"|"team", "id": "..."}`. A name typed into a box is nobody to call at three in the morning, so each is checked against the fleet's accounts. **Declaring a disaster is not implemented yet**; `declarers` is recorded now so the people are agreed before the day it matters. Changing `declarers` needs `protection-groups:declare-authority` as well: see [Who may declare a disaster](#who-may-declare-a-disaster).
+`owner` and `declarers` are existing users or teams, `{"kind": "user"|"team", "id": "..."}`. A name typed into a box is nobody to call at three in the morning, so each is checked against the fleet's accounts. **The list is read at the moment somebody declares and again at the moment somebody approves**, not when the group was written, because a list written months earlier may name a person who has left: see [Who may declare a disaster](#who-may-declare-a-disaster) and [Failing a protection group over](#failing-a-protection-group-over). Changing `declarers` needs `protection-groups:declare-authority` as well.
+
+`dependsOn` names the groups this one needs in place before it can come up: the shared base, which in practice is DNS, authentication, or whatever every other group resolves a name or checks a password against. It is one way round on purpose. Bringing an application up against a directory that is half moved is how a recovery produces a service that answers and rejects every login.
+
+**A dependency is refused when the list is saved, not on the night.** Each of these is `400 invalid_request`, with the code below and nothing written:
+
+| Refusal | When |
+|---|---|
+| `invalid_dependency` | the group names itself |
+| `invalid_dependency` | the same group is named twice |
+| `invalid_dependency` | more than 8 groups are named. A shared base is one or two things, and a longer list is an estate rather than an order |
+| `invalid_dependency` | a dependency has no group id |
+| `invalid_dependency` | the list would make a circle of groups that each need the other first. The walk starts from the group as it would be saved, so a circle an edit would create is refused by that edit. No order satisfies a circle, and the night of the disaster is the worst time to find that out |
+| `group_not_found` | a named group does not exist |
+
+A group's own plan is **blocked**, not warned, while a group it depends on is itself part way through its own failover. That is the `dependency-not-ready` gap, and it is blocking: see [the gaps](#what-stands-in-the-way).
 
 `members` are the services the group holds, with the order a recovery would start them in; services that start together share an order. They ride the body the way a site carries `nodeIds`, and a `PUT` writes the whole list: a service left out of it is in no group afterwards. **A service is in at most one group.** That is structural rather than a rule: membership is kept as one record per service, keyed by node and service name, and that map cannot hold two groups for one service. Naming a service another group holds is refused with `409 service_in_other_group`, naming that group, the service and the node by name rather than moving it. Nothing is written when one service is refused, so a group is never left half assigned.
 
@@ -2267,9 +2283,10 @@ product`. A change to a controller is a `declare-authority` event, field by fiel
 ## Who may declare a disaster
 
 A protection group's `declarers` are the people and teams who may declare a disaster for it.
-**The declaration itself is not implemented yet.** Nothing on this page asks whether a disaster
-was declared: a fence and a traffic switch are held to their own grants, and being a declarer
-grants neither.
+Declaring one, and the failover it authorises, are [below](#failing-a-protection-group-over).
+**Being on this list is not a grant and a grant is not a place on this list.** A declaration needs
+both, checked at the moment it is made. A single fence and a single traffic switch are held to
+their own grants and ask nothing about a declaration, so being a declarer grants neither.
 
 `GET /api/v1/protection-groups/{id}/declarers` (`protection-groups:read`) says where each of them
 stands now, because a list is written months before the day.
@@ -2304,6 +2321,226 @@ themselves in it.
 
 A change is a `declare-authority` audit event beside the group's own. The route's refusals are
 `404 not_found` for no such group and `403 access_denied` for one outside the caller's scope.
+
+## Failing a protection group over
+
+Bringing a whole protection group up somewhere else: one person declares, a second approves, and
+the procedure the plan generated is started against the declaration that authorises it. [Failing a
+protection group over](dr-failover.md) is the operator's guide and the place the procedure itself
+is explained. This section is the fields.
+
+Two rules shape every route here, and both are enforced by the server rather than asked of the
+caller. **Nothing on the recovery side is promoted, given an address or given traffic until every
+server that could still be writing has been stopped from writing.** And **nobody approves without
+naming the loss they were shown.** A client cannot opt out of either, and a hand-written runbook
+meets the same refusals.
+
+Every declaration route needs a database. On a server with none they are `503 no_store`: a
+declaration authorises a failover against real hosts and must outlive a restart, so it is refused
+rather than kept somewhere it could be lost.
+
+### The plan
+
+`GET /api/v1/protection-groups/{id}/failover-plan` (`protection-groups:read`) is the dry run. It
+changes nothing, and it answers every question that can be answered without touching a host.
+
+`?kind=` is `failover`, `planned-switch` or `failback`, and defaults to `failover`. Anything else is
+`400 invalid_kind` naming the three. A failback runs the other way round: what was the recovery side
+is the side that gets fenced.
+
+The body is the plan, plus `steps` in the shape the run screens already read, plus `declaration`
+where one is live for this group, so the page that shows the plan also shows what authorises it.
+
+| Field | What it is |
+|---|---|
+| `fenceable`, `notFenceable` | whether every server that could still be writing can be stopped from writing. **False means there is no procedure at all**, and `notFenceable` says why in words. `procedure` is empty |
+| `runnable` | fenceable, and no blocking gap left open |
+| `primarySideNodes`, `recoverySideNodes` | the member nodes on each side, sorted |
+| `targetIds` | every node a step would touch. The caller needs `runbook-runs:create` on all of them |
+| `fenceRequired` | the servers that have to be settled before anything may write. The engine holds every write behind this list, read from the run's own record |
+| `procedure` | the generated steps, in order |
+| `states` | one entry per step: `after` is where the group is if the run stops there, `safe` and `unsafe` what may and may not be done from that state, and `noUndo` marks the step past which there is no simple way back |
+| `gaps` | below |
+| `loss`, `rtoMinutes`, `rpoMinutes` | what would be lost, and what the group committed to |
+| `dependsOn` | each group this one needs first, with `ready` and a `reason` where it is not |
+| `byHand` | the whole procedure as numbered instructions somebody can follow with no KloudView at all, because KloudView may be on the site that was lost |
+
+### What stands in the way
+
+A gap is one thing this plan cannot do or cannot check, and what would close it. Every gap carries a
+`close`, even where it is "nothing here can close this", because a gap with no next step is a screen
+that tells somebody off.
+
+`severity` is `blocking` or `warning`, and it belongs to the occurrence rather than to the code.
+The same code arrives at either severity depending on what is missing. A controller nobody has
+proven is a `warning`; a controller whose login cannot be read is `blocking`, because that fence
+will be refused on the night.
+
+| `code` | What it means |
+|---|---|
+| `no-recovery-site` | the group has no recovery site, so there is nowhere for it to come back |
+| `no-members` | the group has no member services, or none on a node at one of the two sides |
+| `member-site-unknown` | a node carrying a member is in neither site. A failover that guessed which side a node was on could fence the wrong one |
+| `cannot-fence` | a step would get round the rule against two writers, or fewer than two people hold the grant to attest |
+| `actuator-missing` | the node has no actuator, is not managed by an agent at all, or its agent does not record a step before running it |
+| `actuator-unreported` | the node has an actuator and has not said what its declaration allows |
+| `action-not-declared` | the host will not hold a member down, or will not promote a cluster, and the refusal says why |
+| `cluster-identity-unknown` | the cluster's own system identifier has not reached this server, and a promote names it |
+| `standby-unknown` | the cluster does not say it is a standby, or the group declares nothing that replicates onto the side it would come up on |
+| `standby-behind` | how far behind the copy is, in the loss summary's own words |
+| `standby-not-connected` | the standby is not connected to its primary, so how much was written after it was cut off cannot be known |
+| `controller-unproven` | no controller is recorded, or it has not been proven to answer and to belong to this server, or its login cannot be read |
+| `no-declarers` | nobody on the group's list could declare today |
+| `address-not-declared` | the host declares no service address, so the plan adds none |
+| `address-ambiguous` | the host declares more than one and nothing says which is this group's. **An address this product guessed at is an address two hosts could end up holding** |
+| `traffic-unset` | the group has no traffic settings, so nothing here moves customers |
+| `no-service-check` | no check asks the recovery side whether it answers, so nothing proves the service |
+| `engine-has-no-promotion` | the data is protected by MySQL or MariaDB replication, which this product does not promote |
+| `rebuild-required` | the cluster is not a standby of the side the group is on now, so there is nothing here to promote |
+| `capacity-unknown` | whether the recovery side can carry the real load is not known. Always a warning, and never absent |
+| `kloudview-on-this-site` | KloudView itself runs at this group's primary site |
+| `dependency-not-ready` | a group this one depends on is not where it needs to be. **Blocking** |
+
+### Declaring
+
+`POST /api/v1/protection-groups/{id}/declarations` (`protection-groups:declare`) takes
+`{"event": "...", "observed": "...", "why": "...", "drill": false}`. A drill says `DRILL` in
+`drillWords`, on every screen, in every message and in every record, for ever.
+
+The declaration pins the evidence, the expected loss, `fenceRequired` and `targetIds` as they are
+now. A declaration that only named the group would authorise whatever the group happened to say when
+somebody started the run. It stands for **30 minutes**.
+
+`event` of `planned-switch` is the one event that is not a disaster. It is declared through this
+same path so that the approval, the record and the fence are the same for both, and it is carried
+out as a `planned-switch`.
+
+The answer carries `secondsLeft` beside `expiresAt`, because the one question somebody under
+pressure asks is how long they have, and working it out from two timestamps at three in the morning
+is how mistakes happen. It also carries `mayApprove`, `mayWithdraw` and `mayStart` for the caller
+right now, each with a refusal where they may not, so a console does not keep a second copy of these
+rules. `evidenceChanges` is what has moved since the declaration was approved, read at this request.
+
+| Refusal | When |
+|---|---|
+| `403 not_a_declarer` | the caller is not on the group's list **at this moment**. A declarer who has left, or whose account is disabled, is not a declarer |
+| `400 invalid_declaration` | the declaration does not say what was seen. An account of what was seen is the first thing an examiner asks for |
+| `409 cannot_be_fenced` | nothing could stop this group's servers writing. There is no procedure to authorise |
+| `409 already_declared` | somebody else's declaration stands. The message names them and says to approve theirs rather than declare again, because that is what makes this two people |
+
+### Approving, and the loss figure
+
+`POST /api/v1/disaster-declarations/{id}/approve` (`protection-groups:approve-declaration`) takes
+`{"why": "...", "acknowledgedLossSeconds": 42}`.
+
+The second person has to be somebody who could have declared this themselves, so the group's list is
+checked again here. `declare` and `approve-declaration` are two grants because the whole of this step
+is that one account cannot be both people, and a product that guarded them with one grant would be
+relying on nobody holding it twice. An approval with no `why` is `400 fields_required`: an approval
+with no words is a second button press and not a second judgement.
+
+**`acknowledgedLossSeconds` is required, and it is checked against what the declaration says.** The
+figure travels back so that an approval is tied to a reading. Without it a console that failed to
+render the loss, or rendered a stale one, would collect an approval of a loss nobody saw. Send `-1`
+where the page said the loss could not be known. The refusal is `409 loss_not_acknowledged` in three
+cases, each naming both figures:
+
+- the field is absent. An approval that does not name the loss is not an approval of it
+- a figure was sent where the loss cannot be read from the evidence, or `-1` was sent where the
+  evidence does place a recovery point
+- the figure no longer matches. The evidence moved while the approver was reading it, and they are
+  asked to read it again
+
+On approval the window shortens from 30 minutes to **15**. Whoever approved read evidence that was
+new, and a quarter of an hour later it is not. The other refusals are `409 cannot_approve` with the
+reason, which covers the declarer approving their own declaration, and `409 declaration_changed`
+where somebody else acted on it first.
+
+### Withdrawing
+
+`POST /api/v1/disaster-declarations/{id}/withdraw` (`protection-groups:declare`) takes an optional
+`{"why": "..."}`. It is one request until the first host is touched and `409 cannot_withdraw` for
+ever afterwards, which the refusal says in words. There is nothing to withdraw once a fence has run.
+
+### Reading them
+
+`GET /api/v1/disaster-declarations` (`protection-groups:read`) lists them, `?groupId=` narrows and
+`?limit=` caps; a bad limit is `400 invalid_limit`. `GET /api/v1/disaster-declarations/{id}` is one.
+Anything whose window has closed is aged out before either answers, so nothing is ever approved or
+started against a record this server had not got round to expiring. **A list does not re-read the
+fleet's evidence**, because reading it once per row would make a screen somebody opens at three in
+the morning the slowest thing in the product. One declaration does.
+
+### Starting it
+
+`POST /api/v1/protection-groups/{id}/failover` (`runbook-runs:create`) takes
+`{"declarationId": "...", "kind": "failover", "reason": "...", "planFingerprint": "..."}` and
+answers the created run.
+
+**`planFingerprint` is the procedure the person was shown.** If the plan has changed since, because
+a host's actuator declaration arrived, a controller was proven, or a standby became a primary, the
+start is refused with `409 plan_changed` and they read it again. A failover that silently ran a
+different procedure from the one on the screen is the one mistake this route will not make. An empty
+or absent fingerprint skips the comparison, which is the by-hand case; send the one you read.
+
+The declaration is named rather than looked up, so that whoever starts a failover is starting the one
+they read. It is spent on this run afterwards.
+
+| Refusal | When |
+|---|---|
+| `404 not_found` | no declaration of that id authorises a failover of **this** group. A failover is started from a declaration two people have been through, and never from a group on its own |
+| `409 cannot_start` | the declaration is not approved, is withdrawn, is spent, or its window has closed |
+| `409 wrong_kind` | the declaration's event and the `kind` asked for disagree. The message names both |
+| `409 cannot_be_fenced` | as for the declaration |
+| `409 plan_blocked` | a blocking gap is still open. The body carries `gaps` beside the error |
+| `409 run_refused` | the run's own prerequisites refuse it. The body carries `refusals` |
+| `403 access_denied` | the caller lacks `runbook-runs:create` on a node the plan touches, or the grant for a server step in it. **A procedure is not a way round a grant**, the power fence included |
+
+### The record
+
+`GET /api/v1/runbook-runs/{id}/failover-record` (`runbook-runs:read`, and the group's own read) is
+the page. `GET /api/v1/runbook-runs/{id}/failover-record.txt` is the same reading as **plain text,
+not JSON**, with `Content-Disposition` naming the run and its drill marking so a folder of these
+cannot have a drill filed as the real thing. Both come from one reading, so what somebody signs and
+what they send an examiner cannot differ. It is text rather than a PDF because it has to be readable
+on a laptop at a recovery site with nothing installed on it.
+
+A run that is not a group's failover is `400 not_a_failover`, which says to read the run itself.
+
+| Field | What it is |
+|---|---|
+| `twoPeople` | whether two different accounts decided this. The single question an examiner asks first, answered rather than left to be worked out from two name fields |
+| `fences`, `proven`, `attested`, `unsettled` | every server that could have been writing and how each was settled. `how` is `fenced`, `attested`, `held`, or empty where nothing settled it. **The three are kept apart**, so a reader never has to guess whether a server was measured off or vouched for. `unsettled` should be empty, and a record that shows one is the most important thing on the page |
+| `timing` | `declaredAt`, `approvedAt`, `startedAt`, `firstFenceAt`, `promotedAt`, `provenAt`, and `seconds`, which is the measured recovery time. Nil where either end is missing, and the record says which end it has not got rather than reporting a figure from one |
+| `loss`, `measuredLossSeconds`, `rpoMinutes`, `withinRpo` | what the declaration said would be lost, and what the position check read just before the promote. **The second is the figure reported against the recovery point**, because it is the one taken at the moment it mattered |
+| `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about |
+| `obligations` | the yearly obligations this run counts towards, cited from the group's own profile, each with `counts` and the reason. **A drill counts; a real disaster does not**, because a company that reported its disaster as its yearly exercise would be reporting something it did not choose to do |
+| `unknowns` | everything this record cannot say, in one list. **Never empty** |
+
+The recovery time is measured by one clause, carried on the record as `article`, `articleText` and
+`articleEnglish` so an export needs nothing else:
+
+> 재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 재해복구시스템을 가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다.
+
+From the **declaration** to the service being **confirmed normal**. Not from the outage, and not to
+the promote. That is why a declaration carries a timestamp of its own and why the last generated step
+asks the service from outside every host: those are the two ends of the measurement.
+
+**`articleNote` says whether that clause governs this group or is quoted at it.** 행정기관 및
+공공기관 정보시스템 안정성 고시 binds 중앙행정기관등 (제2조제1호), and a commercial bank is not one of
+them. For a group on the finance profile the clause is quoted as the definition of how a recovery
+time is measured, which is the only place either document fixes where the measurement starts and
+stops, and not as the rule that binds the group. A record that cited a public-sector 고시 at a bank
+without saying so is a record an examiner is right to question.
+
+What binds a financial institution is 전자금융감독규정 제23조제9항, which fixes a limit without
+defining the endpoints. It reaches the record as `ceiling`, separately from the operator's own
+objective. `ceiling.met` is whether the measured time came inside it, and **`ceiling.objectiveAllowed`
+is whether the objective the operator wrote down is itself inside it**. False there is a finding
+about the group's own paperwork rather than about this failover, and it is reported either way: an
+operator who wrote down five hours for a core business function has written down a number the
+regulation does not allow, and a record that said "within RTO" against it would be the product
+helping somebody fail an examination.
 
 ## Traffic switch
 

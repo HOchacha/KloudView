@@ -3,6 +3,7 @@ package domain
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -25,11 +26,25 @@ import (
 // answers: those two steps are the two ends of the measurement the regulation
 // defines, and without both of them there is no figure to report.
 //
-// 전자금융감독규정 제23조제9항 sets the figure the measurement is held against
-// for a financial core business function, and 제23조제10항 and 제24조제1항 are
-// the yearly obligations a drill is recorded against. Those articles are cited
-// from the group's own criteria profile rather than repeated here, so there is
-// one place a figure lives.
+// That 고시 binds 중앙행정기관등 -- government bodies, their affiliates, local
+// authorities and public institutions (제2조제1호). A commercial bank is not one
+// of them, so for a group following the finance profile the clause is QUOTED
+// AS A DEFINITION AND NOT AS THE RULE THAT BINDS IT, and the record says so.
+// It is quoted anyway, for both, because it is the only clause in either
+// document that fixes where the measurement starts and stops, and a figure
+// measured between two unstated points is not a figure.
+//
+// What binds a financial institution is 전자금융감독규정 제23조제9항, which fixes
+// a ceiling without defining the endpoints: 핵심업무의 복구목표시간은 3시간 이내,
+// and 24시간 for an insurer under 「보험업법」. That ceiling reaches the record
+// through the group's own criteria profile, as Ceiling, and it is reported
+// separately from the operator's own objective -- because an operator who wrote
+// down five hours for a core business function has written down a number the
+// regulation does not allow, and a record that said "within RTO" against it
+// would be the product helping somebody fail an examination.
+//
+// 제23조제10항 and 제24조제1항 are the yearly obligations a drill is recorded
+// against, cited from the profile rather than repeated here.
 
 // FailoverRecordArticle is the clause that defines how the time is measured,
 // quoted where the record reports it. A figure with no clause beside it is a
@@ -46,6 +61,25 @@ const FailoverRecordArticleText = "재해복구시스템의 복구시간목표(R
 const FailoverRecordArticleEnglish = "The recovery time objective of a recovery system runs from the moment the " +
 	"disaster is declared to the moment the core function is confirmed normal after the recovery system has been " +
 	"started."
+
+// FailoverCeiling is the limit the group's own regulation puts on the recovery
+// time, which is not the same thing as the objective its operator wrote down.
+// The operator's figure is a promise; this is a rule, and where they disagree
+// the record reports both and says which is which.
+type FailoverCeiling struct {
+	Minutes  int    `json:"minutes"`
+	Text     string `json:"text"`
+	Document string `json:"document"`
+	Article  string `json:"article"`
+	// Met is whether the measured time came inside the ceiling, absent where
+	// there is no measured time to hold against it.
+	Met *bool `json:"met"`
+	// ObjectiveAllowed is whether the objective the operator wrote down is
+	// itself inside the ceiling. False is a finding about the group's own
+	// paperwork, not about this failover, and it is reported either way.
+	ObjectiveAllowed *bool  `json:"objectiveAllowed"`
+	Words            string `json:"words"`
+}
 
 // FenceAccount is how one server that could have been writing was settled.
 type FenceAccount struct {
@@ -155,10 +189,17 @@ type FailoverRecord struct {
 
 	// Article, ArticleText and ArticleEnglish are the clause the recovery time
 	// is measured by, carried on the record so an export needs nothing else.
-	Article        string    `json:"article"`
-	ArticleText    string    `json:"articleText"`
-	ArticleEnglish string    `json:"articleEnglish"`
-	GeneratedAt    time.Time `json:"generatedAt"`
+	Article        string `json:"article"`
+	ArticleText    string `json:"articleText"`
+	ArticleEnglish string `json:"articleEnglish"`
+	// ArticleNote says whether that clause governs this group or is quoted at
+	// it as a definition. A record that cited a public-sector 고시 at a bank
+	// without saying so is a record an examiner is right to question.
+	ArticleNote string `json:"articleNote"`
+	// Ceiling is the group's own regulation's limit on the recovery time,
+	// absent where the profile names none.
+	Ceiling     *FailoverCeiling `json:"ceiling"`
+	GeneratedAt time.Time        `json:"generatedAt"`
 }
 
 // FailoverRecordStep is one step as the record reports it.
@@ -237,6 +278,7 @@ func BuildFailoverRecord(input RecordInput) FailoverRecord {
 	}
 	record.Timing.StartedAt = timeOrNil(run.CreatedAt)
 	record.Timing.RTOMinutes = input.Group.RTOMinutes
+	record.ArticleNote = recordArticleNote(input)
 
 	record.Steps = recordSteps(run)
 	record.Fences, record.Proven, record.Attested, record.Unsettled = recordFences(run, input.NodeNames)
@@ -246,6 +288,7 @@ func BuildFailoverRecord(input RecordInput) FailoverRecord {
 		within := *record.MeasuredLoss <= *record.RPOMinutes*60
 		record.WithinRPO = &within
 	}
+	record.Ceiling = recordCeiling(input, record.Timing)
 	record.Obligations = recordObligations(input)
 	record.Unknowns = recordUnknowns(record, run)
 	return record
@@ -399,6 +442,75 @@ func recordMeasuredLoss(run RunbookRun) (*int, string) {
 		return nil, "the position check ran and placed no figure: " + step.Evidence
 	}
 	return nil, "this run has no position check, so nothing read how far behind the copy was before it was promoted"
+}
+
+// recordCeiling is the limit the group's own regulation puts on the recovery
+// time, read from the profile's tier rather than from anything the operator
+// typed. Absent where the profile names no figure, which is most of them:
+// 전자금융감독규정 names one only for a core business function and for an
+// insurer, and the general 고시 names one per tier.
+func recordCeiling(input RecordInput, timing FailoverTiming) *FailoverCeiling {
+	if !input.ProfileKnown {
+		return nil
+	}
+	tier, ok := input.Profile.Tier(input.Group.Tier)
+	if !ok || tier.RTO.MaxMinutes == nil {
+		return nil
+	}
+	ceiling := &FailoverCeiling{
+		Minutes: *tier.RTO.MaxMinutes, Text: tier.RTO.Text,
+		Document: tier.RTO.Source.Document, Article: tier.RTO.Source.Article,
+	}
+	if ceiling.Document == "" {
+		ceiling.Document = input.Profile.Document
+	}
+	if timing.Seconds != nil {
+		met := *timing.Seconds <= ceiling.Minutes*60
+		ceiling.Met = &met
+	}
+	if objective := input.Group.RTOMinutes; objective != nil {
+		allowed := *objective <= ceiling.Minutes
+		ceiling.ObjectiveAllowed = &allowed
+	}
+	switch {
+	case ceiling.Met == nil:
+		ceiling.Words = fmt.Sprintf("%s %s allows %s. There is no measured recovery time to hold against it",
+			ceiling.Document, ceiling.Article, ceiling.Text)
+	case *ceiling.Met:
+		ceiling.Words = fmt.Sprintf("inside the %s that %s %s allows",
+			ceiling.Text, ceiling.Document, ceiling.Article)
+	default:
+		ceiling.Words = fmt.Sprintf("OUTSIDE the %s that %s %s allows",
+			ceiling.Text, ceiling.Document, ceiling.Article)
+	}
+	if ceiling.ObjectiveAllowed != nil && !*ceiling.ObjectiveAllowed {
+		// The group's own paperwork is wrong, and this is the page somebody
+		// reads it on. Saying it here is the difference between a record that
+		// reports a failover and a record that helps somebody fail an
+		// examination.
+		ceiling.Words += fmt.Sprintf(". Separately: this group's own objective of %d minutes is itself longer than "+
+			"%s allows, so meeting that objective would not have met the rule either",
+			*input.Group.RTOMinutes, ceiling.Article)
+	}
+	return ceiling
+}
+
+// recordArticleNote says whether the clause the measurement is quoted from
+// governs this group, or is quoted at it as a definition.
+func recordArticleNote(input RecordInput) string {
+	borrowed := "행정기관 및 공공기관 정보시스템 안정성 고시 binds 중앙행정기관등 (제2조제1호) and this group does not " +
+		"follow it. 제18조제4항 is quoted here as the definition of how a recovery time is measured, which is the " +
+		"only place either document fixes where the measurement starts and stops -- not as the rule that binds " +
+		"this group. What binds it is below, as the ceiling."
+	if !input.ProfileKnown {
+		return borrowed + " Which document governs this group is not known here, because its criteria profile " +
+			"could not be read"
+	}
+	if strings.Contains(input.Profile.Document, "행정기관 및 공공기관 정보시스템 안정성 고시") {
+		return "행정기관 및 공공기관 정보시스템 안정성 고시 제18조제4항 governs this group, and the recovery time " +
+			"above is measured as that clause defines it."
+	}
+	return borrowed + fmt.Sprintf(" This group follows %s.", input.Profile.Document)
 }
 
 // recordObligations is the yearly obligations this run counts towards, cited

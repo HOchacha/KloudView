@@ -160,9 +160,10 @@ type ProtectionGroup struct {
 	// 제23조제9항 it is what pulls the recovery time limit in.
 	CoreBusinessFunction bool      `json:"coreBusinessFunction"`
 	Owner                Principal `json:"owner"`
-	// Declarers are who may declare a disaster for this group. Declaring one
-	// is not implemented in this phase; it is recorded now so the people are
-	// agreed before the day it matters.
+	// Declarers are who may declare a disaster for this group. The list is
+	// checked at the moment somebody declares and again at the moment somebody
+	// approves, not when it was written: an account taken off it, or disabled
+	// since, is refused on the night.
 	Declarers []Principal `json:"declarers"`
 	// DependsOn names the groups this one needs to be in place before it can
 	// come up: the shared base, which in practice is DNS, authentication, or

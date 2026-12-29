@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -457,6 +458,29 @@ func (s *Server) stepRun(ctx context.Context, run *domain.RunbookRun, now time.T
 }
 
 // beginStep starts the step the cursor is on, by its kind.
+// noteFirstAction writes the moment a run first changed a host onto the
+// declaration that authorised it, once. A failure to write it is logged and
+// does not stop the run: the alternative is a failover that stops half way
+// because a record of when it started could not be kept, and the run is the
+// thing somebody is depending on.
+func (s *Server) noteFirstAction(ctx context.Context, run domain.RunbookRun, step domain.RunbookStep,
+	now time.Time) {
+	if s.declarations == nil || run.DeclarationID == "" || !domain.StepChangesAHost(step) {
+		return
+	}
+	declaration, found, err := s.declarations.Declaration(ctx, run.DeclarationID)
+	if err != nil || !found || declaration.FirstActionAt != nil {
+		return
+	}
+	expected := declaration.UpdatedAt
+	declaration.FirstActionAt = &now
+	declaration.UpdatedAt = now
+	if err := s.declarations.SaveDeclaration(ctx, declaration, expected); err != nil {
+		slog.Warn("first action not recorded on the declaration", "run", run.ID,
+			"declaration", run.DeclarationID, "error", err)
+	}
+}
+
 func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) runAdvance {
 	declared := run.Procedure[step.Index]
 	deadline := domain.StepDeadline(declared, now, s.runLimitsOf(), run.DeadlineAt)
@@ -478,6 +502,11 @@ func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *do
 		step.Evidence = refusal
 		return advanced(s.unknownStep(run, step, now, refusal), true)
 	}
+
+	// Once a host has been changed there is nothing to withdraw, and the
+	// declaration has to know. It is recorded before the step runs rather than
+	// after: a step that reached a host and then failed still reached it.
+	s.noteFirstAction(ctx, *run, declared, now)
 
 	switch step.Kind {
 	case domain.RunStepAction:

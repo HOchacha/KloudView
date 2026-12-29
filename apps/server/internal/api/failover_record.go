@@ -135,6 +135,9 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("%s", record.Article)
 	line("  %s", record.ArticleText)
 	line("  %s", record.ArticleEnglish)
+	if record.ArticleNote != "" {
+		line("  NOTE: %s", record.ArticleNote)
+	}
 	line("")
 	line("Declared:     %s", momentWords(record.Timing.DeclaredAt))
 	line("Approved:     %s", momentWords(record.Timing.ApprovedAt))
@@ -143,6 +146,12 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("Promoted:     %s", momentWords(record.Timing.PromotedAt))
 	line("Proven:       %s", momentWords(record.Timing.ProvenAt))
 	line("Measured:     %s", record.Timing.Words)
+	if record.Ceiling != nil {
+		line("Rule:         %s", record.Ceiling.Words)
+	} else {
+		line("Rule:         this group's criteria profile names no limit on the recovery time, so the figure above")
+		line("              is held only against the objective its operator wrote down")
+	}
 	line("")
 	line("WHICH SERVERS COULD HAVE BEEN WRITING, AND HOW EACH WAS STOPPED")
 	line("-------------------------------------------------------------------------")

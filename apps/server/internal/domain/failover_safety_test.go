@@ -295,3 +295,87 @@ func TestAStepNamingANodeTheRunDoesNotCarryActsOnNothing(t *testing.T) {
 		t.Fatalf("a step naming no node acts on every target: %v", targets)
 	}
 }
+
+// The run's own procedure is a second source of which servers must be settled,
+// independent of what the group said.
+//
+// This exists because FenceRequired travels through a store, and a store that
+// did not write it would leave the engine holding a two-host failover to
+// nothing more than "some fence somewhere settled" -- which on a primary side
+// of two hosts is exactly two writers. The procedure cannot go missing: it is
+// the thing the run is made of.
+func TestAFenceThatRanAndDidNotSettleRefusesTheWriteEvenWithNoGroupBehindIt(t *testing.T) {
+	run := RunbookRun{
+		TargetIDs: []string{"node-a", "node-b"},
+		Procedure: []RunbookStep{
+			{Name: "Hold A down", Kind: RunStepAction, Operation: "service.fence", TargetID: "node-a"},
+			{Name: "Hold B down", Kind: RunStepAction, Operation: "service.fence", TargetID: "node-b"},
+			{Name: "Promote", Kind: RunStepAction, Operation: "postgres.promote", TargetID: "node-c"},
+		},
+		Steps: []RunbookRunStep{
+			{Index: 0, Name: "Hold A down", Operation: "service.fence", Status: RunStepSucceeded,
+				Evidence: SettledProven},
+			{Index: 1, Name: "Hold B down", Operation: "service.fence", Status: RunStepUnknown},
+			{Index: 2, Name: "Promote", Operation: "postgres.promote", Status: RunStepPending},
+		},
+	}
+	// FenceRequired is deliberately empty: this is the run as it comes back
+	// from a store that dropped it.
+	refusal := WriteRefusedByRecord(run, 2)
+	if refusal == "" {
+		t.Fatal("A settled and B unsettled let a promote through: that is two writers")
+	}
+	if !strings.Contains(refusal, "node-b") {
+		t.Fatalf("the refusal does not name the server still writing: %s", refusal)
+	}
+	if strings.Contains(refusal, "node-a") {
+		t.Fatalf("the refusal names a server that did settle: %s", refusal)
+	}
+}
+
+func TestEveryServerTheGroupNamedAndEveryOneItsFenceStepsAimedAtMustSettle(t *testing.T) {
+	run := RunbookRun{
+		GroupID: "group-ledger", FenceRequired: []string{"node-a"},
+		TargetIDs: []string{"node-a", "node-b"},
+		Procedure: []RunbookStep{
+			{Name: "Hold A down", Kind: RunStepAction, Operation: "service.fence", TargetID: "node-a"},
+			{Name: "Hold B down", Kind: RunStepAction, Operation: "service.fence", TargetID: "node-b"},
+			{Name: "Promote", Kind: RunStepAction, Operation: "postgres.promote", TargetID: "node-c"},
+		},
+		Steps: []RunbookRunStep{
+			{Index: 0, Name: "Hold A down", Operation: "service.fence", Status: RunStepSucceeded,
+				Evidence: SettledProven},
+			{Index: 1, Name: "Hold B down", Operation: "service.fence", Status: RunStepFailed},
+			{Index: 2, Name: "Promote", Operation: "postgres.promote", Status: RunStepPending},
+		},
+	}
+	// The group named only A. The procedure fenced B as well, and B did not
+	// settle. Satisfying the group's list is not enough.
+	refusal := WriteRefusedByRecord(run, 2)
+	if refusal == "" || !strings.Contains(refusal, "node-b") {
+		t.Fatalf("a server the procedure fenced and never settled did not refuse the write: %q", refusal)
+	}
+}
+
+func TestAFenceStepAfterTheWriteIsNotRequiredBeforeIt(t *testing.T) {
+	// Only the fences BEFORE this step are read. A procedure with a fence
+	// after a write is a procedure the saving check refuses, but the runtime
+	// gate must not deadlock on one that exists.
+	run := RunbookRun{
+		TargetIDs: []string{"node-a", "node-b"},
+		Procedure: []RunbookStep{
+			{Name: "Hold A down", Kind: RunStepAction, Operation: "service.fence", TargetID: "node-a"},
+			{Name: "Promote", Kind: RunStepAction, Operation: "postgres.promote", TargetID: "node-c"},
+			{Name: "Hold B down", Kind: RunStepAction, Operation: "service.fence", TargetID: "node-b"},
+		},
+		Steps: []RunbookRunStep{
+			{Index: 0, Name: "Hold A down", Operation: "service.fence", Status: RunStepSucceeded,
+				Evidence: SettledProven},
+			{Index: 1, Name: "Promote", Operation: "postgres.promote", Status: RunStepPending},
+			{Index: 2, Name: "Hold B down", Operation: "service.fence", Status: RunStepPending},
+		},
+	}
+	if refusal := WriteRefusedByRecord(run, 1); refusal != "" {
+		t.Fatalf("a fence that has not come round yet blocked the write for ever: %s", refusal)
+	}
+}

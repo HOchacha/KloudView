@@ -351,3 +351,131 @@ func TestEveryStepSaysHowLongItTook(t *testing.T) {
 		t.Fatal("an approval is a step a person answered, and the minutes spent on it are what an examiner asks about")
 	}
 }
+
+// recordInputWithProfile is recordOf's input with a criteria profile attached,
+// which is what decides whether the group has a regulated ceiling at all.
+func recordInputWithProfile(run RunbookRun, declaration *DisasterDeclaration, profileID, tier string) RecordInput {
+	profile, ok := LatestProfile(profileID)
+	if !ok {
+		panic("no profile " + profileID)
+	}
+	return RecordInput{
+		Run: run, Declaration: declaration,
+		Group: ProtectionGroup{ID: "group-ledger", Name: "Ledger", ProfileID: profileID, Tier: tier,
+			RTOMinutes: planMinutes(30), RPOMinutes: planMinutes(5)},
+		Kind: PlanFailover, NodeNames: map[string]string{oldPrimary: "r1n10", newPrimary: "r2n10"},
+		Profile: profile, ProfileKnown: true,
+		Now: planTime().Add(time.Hour),
+	}
+}
+
+func recordWithProfile(run RunbookRun, declaration *DisasterDeclaration, profileID, tier string) FailoverRecord {
+	return BuildFailoverRecord(recordInputWithProfile(run, declaration, profileID, tier))
+}
+
+// The 고시 that defines how the time is measured does not bind a bank, and the
+// record says so rather than quoting a public-sector clause at a financial
+// institution as though it governed it.
+func TestAFinanceGroupIsToldTheMeasurementClauseIsBorrowed(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	record := recordWithProfile(run, &declaration, "finance", financeCoreTier())
+	if !strings.Contains(record.ArticleNote, "중앙행정기관등") {
+		t.Fatalf("the note does not say who that 고시 binds: %s", record.ArticleNote)
+	}
+	for _, want := range []string{"not as the rule that binds", "전자금융감독규정"} {
+		if !strings.Contains(record.ArticleNote, want) {
+			t.Fatalf("the note does not say %q: %s", want, record.ArticleNote)
+		}
+	}
+	if record.Article != FailoverRecordArticle {
+		t.Fatalf("the clause is still quoted, because it is the only definition: %q", record.Article)
+	}
+}
+
+func TestAPublicSectorGroupIsToldThatClauseGovernsIt(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	record := recordWithProfile(run, &declaration, "general", generalTier())
+	if strings.Contains(record.ArticleNote, "quoted here as the definition") {
+		t.Fatalf("a group the 고시 does bind was told the clause was borrowed: %s", record.ArticleNote)
+	}
+	if !strings.Contains(record.ArticleNote, "governs this group") {
+		t.Fatalf("the note does not say the clause governs it: %s", record.ArticleNote)
+	}
+}
+
+// A core business function at a bank has three hours, and that is a rule, not
+// an objective somebody typed. A record that reported an operator's own looser
+// figure as met, with nothing beside it, would help somebody fail an exam.
+func TestAnObjectiveLooserThanTheRegulationIsReportedAsSuch(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	input := recordInputWithProfile(run, &declaration, "finance", financeCoreTier())
+	fiveHours := 300
+	input.Group.RTOMinutes = &fiveHours
+	record := BuildFailoverRecord(input)
+	if record.Ceiling == nil {
+		t.Fatal("a core business function at a bank has a ceiling and the record did not find it")
+	}
+	if record.Ceiling.Minutes != 180 {
+		t.Fatalf("the ceiling is 3시간 이내, got %d minutes", record.Ceiling.Minutes)
+	}
+	if record.Ceiling.ObjectiveAllowed == nil || *record.Ceiling.ObjectiveAllowed {
+		t.Fatalf("an objective of 300 minutes was reported as allowed under a 180 minute rule: %+v", record.Ceiling)
+	}
+	if !strings.Contains(record.Ceiling.Words, "longer than") {
+		t.Fatalf("the record does not say the group's own objective breaks the rule: %s", record.Ceiling.Words)
+	}
+	if record.Ceiling.Met == nil || !*record.Ceiling.Met {
+		t.Fatalf("the measured time was inside three hours and was not reported so: %+v", record.Ceiling)
+	}
+}
+
+func TestARecoveryPastTheRegulationsCeilingSaysSo(t *testing.T) {
+	declaredAt := planTime()
+	run, declaration := recordRun(declaredAt)
+	for index := range run.Steps {
+		if run.Steps[index].Operation == ServerStepServiceProve {
+			late := declaredAt.Add(4 * time.Hour)
+			run.Steps[index].FinishedAt = &late
+		}
+	}
+	record := recordWithProfile(run, &declaration, "finance", financeCoreTier())
+	if record.Ceiling == nil || record.Ceiling.Met == nil || *record.Ceiling.Met {
+		t.Fatalf("four hours was reported as inside three: %+v", record.Ceiling)
+	}
+	if !strings.Contains(record.Ceiling.Words, "OUTSIDE") {
+		t.Fatalf("the record does not say it broke the rule: %s", record.Ceiling.Words)
+	}
+}
+
+func TestAGroupWhoseProfileIsNotKnownHasNoCeilingInvented(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	record := recordOf(run, &declaration)
+	if record.Ceiling != nil {
+		t.Fatalf("a ceiling was invented for a group with no profile: %+v", record.Ceiling)
+	}
+	if !strings.Contains(record.ArticleNote, "not known here") {
+		t.Fatalf("the note does not say which document governs it is unknown: %s", record.ArticleNote)
+	}
+}
+
+// financeCoreTier and generalTier find a tier by what it is rather than by a
+// name typed here, so a renamed tier fails loudly instead of quietly skipping.
+func financeCoreTier() string {
+	profile, _ := LatestProfile("finance")
+	for _, tier := range profile.Tiers {
+		if tier.RTO.MaxMinutes != nil && *tier.RTO.MaxMinutes == 180 {
+			return tier.Name
+		}
+	}
+	panic("the finance profile has no three-hour tier any more")
+}
+
+func generalTier() string {
+	profile, _ := LatestProfile("general")
+	for _, tier := range profile.Tiers {
+		if tier.RTO.MaxMinutes != nil {
+			return tier.Name
+		}
+	}
+	panic("the general profile has no tier with a ceiling any more")
+}

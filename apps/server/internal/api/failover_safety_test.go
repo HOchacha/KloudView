@@ -367,3 +367,35 @@ func TestAStepActsOnTheNodeItNames(t *testing.T) {
 		t.Fatalf("the fence went to %v, and only the old primary should have had it", fence.TargetIDs)
 	}
 }
+
+// Moving a group's traffic is the group's own grant, and a procedure is not a
+// way round it. Held at the door, so somebody refused at the traffic switch
+// finds out before the fence and before the promote rather than half way
+// through a failover.
+func TestAProcedureIsNotAWayRoundTheTrafficGrant(t *testing.T) {
+	grant, ok := serverStepGrants[domain.ServerStepTrafficSwitch]
+	if !ok {
+		t.Fatal("a traffic switch in a procedure needs no grant, so a procedure is a way round one")
+	}
+	if grant.Resource != protectionGroupResource || grant.Action != trafficSwitchAction {
+		t.Fatalf("the step is held to %s:%s, and the route is held to %s:%s",
+			grant.Resource, grant.Action, protectionGroupResource, trafficSwitchAction)
+	}
+	if !grant.OfTheGroup {
+		t.Fatal("traffic belongs to the group, so the grant is checked against the group and not against a node")
+	}
+}
+
+// Every grant a server step is held to at the door is a grant the step itself
+// re-checks when it runs, and the other way round. A step held at only one of
+// the two is a step somebody reaches by another road.
+func TestEveryServerStepGrantNamesARealResourceAndAction(t *testing.T) {
+	for operation, grant := range serverStepGrants {
+		if grant.Resource == "" || grant.Action == "" {
+			t.Errorf("%s is held to %q:%q, which authorises nothing", operation, grant.Resource, grant.Action)
+		}
+		if domain.GroupServerStep(operation) && !grant.OfTheGroup {
+			t.Errorf("%s is a group's step and is held against a node's scope", operation)
+		}
+	}
+}

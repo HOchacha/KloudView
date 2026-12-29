@@ -371,23 +371,50 @@ func WriteRefusedByRecord(run RunbookRun, stepIndex int) string {
 		return ""
 	}
 	settled := SettledFences(run)
-	if len(run.FenceRequired) == 0 {
-		// A run with no group behind it names no nodes that must be fenced, so
-		// what is asked of it is that the fence its procedure carries actually
-		// settled. The procedure is held to carrying one on every path into
-		// this step when it is saved and again when the run is asked for.
+	held := map[string]bool{}
+	for _, fence := range settled {
+		held[fence.NodeID] = true
+	}
+	// Two sources, and the run must satisfy both.
+	//
+	// FenceRequired is what the group said: every server that could still be
+	// writing this group's data. It is the authority, and it is also the thing
+	// most likely to be missing -- it travels through a store, and a store that
+	// dropped it would leave this check with nothing to hold the run to.
+	//
+	// So the procedure's own fence steps are read as well. Every node a fence
+	// step before this one aimed at must have settled, whatever the group said
+	// or failed to say. That is not a weaker rule standing in for the first: it
+	// is a second rule, and a run passes only by satisfying both. A fence step
+	// that ran and did not settle refuses the write even on a run that names no
+	// group at all.
+	needed := map[string]bool{}
+	for _, node := range run.FenceRequired {
+		needed[node] = true
+	}
+	for index := 0; index < stepIndex && index < len(run.Procedure); index++ {
+		step := run.Procedure[index]
+		if !FenceProvingStep(step) {
+			continue
+		}
+		for _, node := range StepTargets(step, run.TargetIDs) {
+			needed[node] = true
+		}
+	}
+	if len(needed) == 0 {
+		// Nothing names a server to fence and no fence step ran before this
+		// one. The procedure was held, when it was saved and again when the run
+		// was asked for, to carrying a fence on every path into this step, so
+		// arriving here with nothing settled means a fence was skipped rather
+		// than that none was needed.
 		if len(settled) > 0 {
 			return ""
 		}
 		return fmt.Sprintf("%s would let a side write, and no fence in this run has settled. %s",
 			stepWords(declared), fenceWayOut())
 	}
-	held := map[string]bool{}
-	for _, fence := range settled {
-		held[fence.NodeID] = true
-	}
 	missing := []string{}
-	for _, node := range run.FenceRequired {
+	for node := range needed {
 		if !held[node] {
 			missing = append(missing, node)
 		}
@@ -398,6 +425,34 @@ func WriteRefusedByRecord(run RunbookRun, stepIndex int) string {
 	slices.Sort(missing)
 	return fmt.Sprintf("%s would let the recovery side write while %s could still be writing the same data. %s",
 		stepWords(declared), englishList(missing), fenceWayOut())
+}
+
+// StepChangesAHost reports whether running this step changes the state of a
+// machine, as against reading one or asking a person.
+//
+// It is what decides when a declaration stops being withdrawable. Withdrawing
+// is meant to be one request while nothing has happened, and meaningless once
+// something has: a declaration withdrawn after a server's power was cut would
+// read as though the night had been called off, when a server is off.
+//
+// Reading is not changing. Rechecking the evidence, reading how far behind the
+// copy is, asking the service whether it answers, and two people recording what
+// they saw all leave every machine exactly as it was.
+func StepChangesAHost(step RunbookStep) bool {
+	switch step.Kind {
+	case RunStepAction:
+		// Everything the actuator carries out changes the host it runs on.
+		return step.Operation != ""
+	case RunStepServer:
+		switch step.Operation {
+		case ServerStepPowerFence, ServerStepTrafficSwitch:
+			return true
+		default:
+			return false
+		}
+	default:
+		return false
+	}
 }
 
 // fenceWayOut is the sentence an operator needs after a refusal: what the

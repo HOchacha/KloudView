@@ -33,6 +33,16 @@ type failoverPlanBody struct {
 	// Declaration is the live declaration for this group, if there is one, so
 	// the page that shows the plan also shows what authorises it.
 	Declaration *declarationBody `json:"declaration,omitempty"`
+	// PlanFingerprint is what the start route demands back, to be sure the
+	// procedure it runs is the procedure somebody read.
+	//
+	// It has to come from here. It is a hash of the steps as this server
+	// marshals them, which nothing outside this server can reproduce, so a
+	// console left to work it out would either guess or send nothing -- and
+	// sending nothing is what turns the start's strongest check into a check
+	// that is skipped. A failover that silently ran a different procedure from
+	// the one on somebody's screen is the one mistake this route must not make.
+	PlanFingerprint string `json:"planFingerprint"`
 }
 
 func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
@@ -56,8 +66,24 @@ func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	facts := s.readGroupFacts(r.Context(), group, now)
-	plan := domain.BuildFailoverPlan(s.planInput(r.Context(), facts, kind))
-	body := failoverPlanBody{FailoverPlan: plan, Steps: []runPlanStep{}}
+	// The declaration is read before the plan is built, not after, because a
+	// drill's plan must say DRILL -- and it must say it on the by-hand copy,
+	// which is the one thing somebody reads with no screen beside it to check
+	// against. A plan with no declaration behind it says REAL, which is the
+	// safe way round.
+	var live *domain.DisasterDeclaration
+	if s.declarations != nil {
+		if found, ok, err := s.declarations.LiveDeclaration(r.Context(), group.ID); err == nil && ok {
+			live = &found
+		}
+	}
+	input := s.planInput(r.Context(), facts, kind)
+	if live != nil {
+		input.Drill = live.Drill
+	}
+	plan := domain.BuildFailoverPlan(input)
+	body := failoverPlanBody{FailoverPlan: plan, Steps: []runPlanStep{},
+		PlanFingerprint: domain.StepsFingerprint(plan.Procedure)}
 	if len(plan.Procedure) > 0 {
 		// The same refusals the start would hit, read now rather than on the
 		// night. This is the half of the dry run that is about this server's
@@ -65,11 +91,9 @@ func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
 		body.Steps = s.planSteps(domain.Runbook{Name: planWordsFor(kind, group.Name), Steps: plan.Procedure},
 			plan.TargetIDs)
 	}
-	if s.declarations != nil {
-		if live, found, err := s.declarations.LiveDeclaration(r.Context(), group.ID); err == nil && found {
-			declaration := s.declarationBody(r, live, facts.evidence, now)
-			body.Declaration = &declaration
-		}
+	if live != nil {
+		declaration := s.declarationBody(r, *live, facts.evidence, now)
+		body.Declaration = &declaration
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -166,7 +190,9 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	facts := s.readGroupFacts(r.Context(), group, now)
-	plan := domain.BuildFailoverPlan(s.planInput(r.Context(), facts, kind))
+	startInput := s.planInput(r.Context(), facts, kind)
+	startInput.Drill = declaration.Drill
+	plan := domain.BuildFailoverPlan(startInput)
 	if !plan.Fenceable {
 		writeError(w, http.StatusConflict, "cannot_be_fenced", plan.NotFenceable)
 		return
@@ -195,7 +221,7 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 	}
 	// A procedure is not a way round a grant: whoever starts this has to hold
 	// the grant for every server step in it, the power fence included.
-	if refusal := s.serverStepsRefused(r, runbook, plan.TargetIDs); refusal != "" {
+	if refusal := s.serverStepsRefused(r, runbook, plan.TargetIDs, group); refusal != "" {
 		writeError(w, http.StatusForbidden, "access_denied", refusal)
 		return
 	}

@@ -197,7 +197,12 @@ type PlanInput struct {
 	// has said. A failover of a group whose primary site is this one is a
 	// failover KloudView may not be there for.
 	KloudViewSiteID string
-	Now             time.Time
+	// Drill is whether the declaration this plan is being read against marks a
+	// drill. It changes nothing the plan does and only the word it writes --
+	// which matters most on the by-hand copy, the one artefact somebody reads
+	// when KloudView is gone and cannot check anything else against a screen.
+	Drill bool
+	Now   time.Time
 }
 
 // FailoverPlan is one group's procedure, its gaps, and what each step leaves
@@ -206,6 +211,12 @@ type FailoverPlan struct {
 	GroupID   string `json:"groupId"`
 	GroupName string `json:"groupName"`
 	Kind      string `json:"kind"`
+	// Drill and DrillWords are whether this plan was read against a declaration
+	// marking a drill, and the word for it. A plan read with no declaration
+	// behind it says REAL, which is the safe way round: somebody reading a
+	// paper copy with no marking on it treats it as real.
+	Drill      bool   `json:"drill"`
+	DrillWords string `json:"drillWords"`
 	// Fenceable is whether every server that could still be writing this
 	// group's data can be stopped from writing. False means there is no plan,
 	// and NotFenceable says why in words.
@@ -276,6 +287,7 @@ func BuildFailoverPlan(input PlanInput) FailoverPlan {
 		plan.Procedure = buildProcedure(input, stopping, starting)
 		plan.States = stepStates(input, plan.Procedure)
 	}
+	plan.Drill, plan.DrillWords = input.Drill, DrillWords(input.Drill)
 	plan.ByHand = byHand(input, plan)
 	sort.SliceStable(plan.Gaps, func(i, j int) bool {
 		if plan.Gaps[i].Severity != plan.Gaps[j].Severity {
@@ -1001,7 +1013,7 @@ func stepStates(input PlanInput, steps []RunbookStep) []FailoverStepState {
 func byHand(input PlanInput, plan FailoverPlan) []string {
 	lines := []string{
 		fmt.Sprintf("%s of %s. %s. Generated %s.",
-			planWords(input.Kind), input.Group.Name, DrillWords(false), input.Now.UTC().Format(time.RFC3339)),
+			planWords(input.Kind), input.Group.Name, DrillWords(input.Drill), input.Now.UTC().Format(time.RFC3339)),
 		"This is what KloudView would do. If KloudView is not there, this is the order to do it in by hand. " +
 			"Nothing below may be done out of order: the fence comes before the promote, every time.",
 	}

@@ -34,15 +34,32 @@ import (
 // It is checked where the run is asked for, so the refusal arrives before
 // anything has happened, and again inside the step, because a run reaching the
 // engine by any other road must not be the exception.
-var serverStepGrants = map[string]string{
-	domain.ServerStepPowerFence:    powerFencingFence,
-	domain.ServerStepFenceAttested: powerFencingRead,
+var serverStepGrants = map[string]stepGrant{
+	domain.ServerStepPowerFence:    {powerFencingResource, powerFencingFence, false},
+	domain.ServerStepFenceAttested: {powerFencingResource, powerFencingRead, false},
+	// Moving a group's traffic is the group's own grant, not a node's: traffic
+	// belongs to the group and the scope that admits it is the group's. Without
+	// this row the step held its own grant at the moment it ran and nothing
+	// held it at the door, so somebody refused at the traffic switch could
+	// start a run that reached the same place and only find out half way
+	// through a failover -- after the fence and after the promote.
+	domain.ServerStepTrafficSwitch: {protectionGroupResource, trafficSwitchAction, true},
+}
+
+// stepGrant is what a server step needs of whoever asks for the procedure.
+// OfTheGroup separates the two kinds: a node's grant is checked against every
+// server the step would act on, a group's against the group the run is for.
+type stepGrant struct {
+	Resource   string
+	Action     string
+	OfTheGroup bool
 }
 
 // serverStepsRefused is why a person may not ask for this procedure, empty
 // where they may. Every server step the procedure holds is checked against the
 // grant it needs, over the scope of the targets the run would act on.
-func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, targetIDs []string) string {
+func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, targetIDs []string,
+	group domain.ProtectionGroup) string {
 	for _, step := range runbook.Steps {
 		if step.Kind != domain.RunStepServer {
 			continue
@@ -51,11 +68,27 @@ func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, tar
 		if !ok {
 			continue
 		}
+		if grant.OfTheGroup {
+			// A group step in a procedure with no group behind it is refused
+			// elsewhere, by the engine, as a step with nothing to read. Here it
+			// is refused for a reason an operator can act on.
+			if group.ID == "" {
+				return fmt.Sprintf("%q is about a protection group and this run is not for one. Start it from the "+
+					"group's own failover, which is where a group's steps get a group to act on", step.Name)
+			}
+			if !s.authorizeConfiguredScope(r, grant.Resource, grant.Action, "", group.Tags) {
+				return fmt.Sprintf(
+					"%q in this procedure needs the %s:%s grant on %s. A procedure is not a way round a grant: "+
+						"somebody who may not move this group's traffic directly may not move it by starting a run",
+					step.Name, grant.Resource, grant.Action, group.Name)
+			}
+			continue
+		}
 		acting := domain.StepTargets(step, targetIDs)
-		if !s.authorizeAllTargets(r, powerFencingResource, grant, acting) {
+		if !s.authorizeAllTargets(r, grant.Resource, grant.Action, acting) {
 			return fmt.Sprintf(
 				"%q in this procedure needs the %s:%s grant on every server it would act on. A procedure is not a way round a grant: somebody who may not cut a server's power directly may not cut it by starting a run",
-				step.Name, powerFencingResource, grant)
+				step.Name, grant.Resource, grant.Action)
 		}
 	}
 	return ""
@@ -98,6 +131,17 @@ func (s *Server) runServerStep(ctx context.Context, run *domain.RunbookRun, step
 	case domain.ServerStepFenceAttested:
 		step.Attempts++
 		return s.attestedStep(run, step, declared, node, now)
+	// The steps that are about the run's protection group rather than about one
+	// node. Each reads the group through readGroupFacts and settles in this one
+	// call; none of them rests, so none is reached by pollServerStep.
+	case domain.ServerStepEvidenceRecheck:
+		return s.evidenceRecheckStep(ctx, run, step, now)
+	case domain.ServerStepStandbyPosition:
+		return s.standbyPositionStep(ctx, run, step, declared, now)
+	case domain.ServerStepTrafficSwitch:
+		return s.trafficSwitchStep(ctx, run, step, now)
+	case domain.ServerStepServiceProve:
+		return s.serviceProveStep(ctx, run, step, declared, now)
 	default:
 		// Unreachable from a stored procedure: ValidateServerStep refuses
 		// anything else at the door. It is here because the alternative to a

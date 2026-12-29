@@ -26,7 +26,7 @@ Everything else on this page follows from those two.
 
 ## Before the day
 
-Everything in this section is read by the dry run, and anything missing shows up there as a gap with the one thing to do about it. Open `GET /api/v1/protection-groups/{id}/failover-plan` on a quiet afternoon and close the gaps then.
+Everything in this section is read by the dry run, and anything missing shows up there as a gap with the one thing to do about it. Open `GET /api/v1/protection-groups/{id}/failover-plan` on a quiet afternoon and close the gaps then. `kind` defaults to `failover`, so that call and `?kind=failover` on the night return the same thing.
 
 1. **Two sites, and every member node in one of them.** A node in neither is refused: a failover that guessed which side a node was on could fence the wrong one.
 2. **Members with a start order.** The recovery side starts in that order; the losing side is stopped in the reverse of it, so what needs the database goes down before the database.
@@ -96,13 +96,15 @@ The run is an ordinary procedure run, on the ordinary run screens. What it does,
 | Check the evidence | The facts read again and compared with the approval | Nothing touched |
 | Hold services down | On each losing node, reverse start order | Held, and systemd cannot start them. A person with root still can |
 | Cut the power | Where a controller is recorded | Off and proven, or stopped to ask. Read the word |
-| Two people say it is off | The last way, when neither of the above settled it | Attested, never proven |
+| Two people say it is off | The last way, when neither of the above settled it | Attested. Not proven — two people's word settles the fence, and nothing can turn it into proof |
 | Read how far behind | The final position check | Nothing changed |
 | **Promote** | **The recovery side accepts writes** | **No simple way back from here** |
 | Start services | In the order you wrote down | Running on the recovery side |
 | Add the address | Where exactly one is declared | Answering, though caches may still hold the old one |
 | Move the traffic | DNS and webhook | Sent. Whether customers moved is often not yet known |
 | Prove the service | Asked from outside every host | On the record |
+
+The root caveat and the rule at the top of this page do not contradict each other. The hold is what stops systemd; what stops the *promote* is the run's own record of which fences settled, which the engine checks as each step begins. Somebody with root on the old host can start a service there, and the recovery side still will not be promoted, given the address or given traffic — because nothing on this side asks the old host what state it is in.
 
 **A step whose outcome is unknown stops and asks.** Unknown never means fine and never means down. When the run hands over, read what the step actually said before you choose.
 
@@ -132,13 +134,33 @@ A **planned switch** (`?kind=planned-switch`) is the same procedure with one dif
 
 `GET /api/v1/runbook-runs/{id}/failover-record`, and the same with `.txt` for the download.
 
-The measurement is fixed by 행정기관 및 공공기관 정보시스템 안정성 고시 제18조제4항:
+### How the time is measured
+
+행정기관 및 공공기관 정보시스템 안정성 고시 제18조제4항:
 
 > 재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 재해복구시스템을 가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다.
 
 The recovery time runs **from the declaration to the service being confirmed normal**. Not from the outage, and not to the promote. That is why the declaration carries a timestamp of its own and why the last step asks the service from outside: they are the two ends of the measurement. A record missing either end says which one it has not got, rather than reporting a figure from one.
 
-The record also says who declared and who approved, in their own words, and says plainly when those are one account; which servers could have been writing and how each was stopped, keeping proven and attested apart; the loss read at the promote, against the group's recovery point; every step with how long it took; and what the record cannot say — which is never an empty list.
+**That 고시 binds 중앙행정기관등 — government bodies, their affiliates, local authorities and public institutions (제2조제1호). A commercial bank is not one of them.** For a group on the finance profile the clause is quoted as the *definition* of how a recovery time is measured, not as the rule that binds the group, and the record says exactly that where it quotes it. It is quoted for both kinds of group because it is the only clause in either document that fixes where the measurement starts and stops, and a figure measured between two unstated points is not a figure.
+
+### What the time is held against
+
+Two different things, reported separately.
+
+**The objective the group's operator wrote down.** A promise somebody made. The record says whether it was met.
+
+**The ceiling the group's own regulation puts on it**, read from its criteria profile. For a financial institution that is 전자금융감독규정 제23조제9항:
+
+> ⑨ … 이 경우 핵심업무의 복구목표시간은 3시간 이내로 하되, 「보험업법」에 의한 보험회사의 핵심업무의 경우에는 24시간 이내로 한다.
+
+Three hours for a core business function, 24 hours for an insurer. For a public-sector group it is the per-tier figure in 별표 10. The record reports whether the measured time came inside that ceiling **and**, separately, whether the objective the operator wrote down is itself inside it — because an operator who recorded five hours for a core business function has recorded a number the regulation does not allow, and a record that said "within RTO" against it with nothing beside it would be helping somebody fail an examination.
+
+Where the profile names no figure, the record says so rather than treating the operator's own number as the rule.
+
+### What else is on it
+
+Who declared and who approved, in their own words, and plainly when those are one account; which servers could have been writing and how each was stopped, keeping proven and attested apart; the loss read at the promote, against the group's recovery point; every step with how long it took; and what the record cannot say — which is never an empty list.
 
 A real failover is **not** reported as the year's exercise. 전자금융감독규정 제23조제10항 and 제24조제1항, and 행정안전부고시 제20조, oblige a yearly drill; an exercise is something chosen and planned, and a disaster is neither. A finished drill counts; a real disaster does not, and the record says why.
 
@@ -159,7 +181,7 @@ Running a second KloudView at the recovery site, with the credential directory c
 | `protection-groups:declare` | Declare a disaster, and withdraw a declaration |
 | `protection-groups:approve-declaration` | Be the second person |
 | `protection-groups:declare-authority` | Change who may declare, a node's controller, a group's traffic settings |
-| `runbook-runs:create` | Start the failover, on every node it touches |
+| `runbook-runs:create` | Ask to start the failover, on every node it touches. Not enough on its own: the start also needs a live declaration two people have been through, and the fingerprint of the plan you were shown |
 | `power-fencing:fence` | Carry out the power fence inside it |
 | `power-fencing:attest` | Put your name to a server being off |
 | `power-fencing:power-on` | Switch a fenced server back on |

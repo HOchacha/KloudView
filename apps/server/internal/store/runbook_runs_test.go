@@ -1081,3 +1081,69 @@ func TestARunHoldsEveryNodeItNames(t *testing.T) {
 		}
 	}
 }
+
+// A failover run must come back from the database as a failover.
+//
+// It did not, and the loss was not cosmetic: the engine refuses a write until
+// every server in FenceRequired has settled, and a run that came back without
+// that list was held to a weaker rule. On a group whose primary side is two
+// hosts, that was two writers.
+func TestAFailoverRunKeepsItsGroupItsFenceItsDeclarationAndItsDrillWord(t *testing.T) {
+	ctx, store, _ := openRuns(t)
+	run := aRun("run-failover", "node-r1n10", domain.RunAwaitingApproval, aMoment(0))
+	run.GroupID = "group-ledger"
+	run.FenceRequired = []string{"node-r1n10", "node-r1n11"}
+	run.DeclarationID = "decl-1700000000"
+	run.Drill = true
+	if err := store.CreateRun(ctx, run, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	read, found, err := store.Run(ctx, run.ID)
+	if err != nil || !found {
+		t.Fatalf("Run = %v %v", found, err)
+	}
+	if read.GroupID != run.GroupID {
+		t.Errorf("groupId = %q, want %q: the group server steps have nothing to read", read.GroupID, run.GroupID)
+	}
+	if !slices.Equal(read.FenceRequired, run.FenceRequired) {
+		t.Errorf("fenceRequired = %v, want %v: this is the list that stops a second writer",
+			read.FenceRequired, run.FenceRequired)
+	}
+	if read.DeclarationID != run.DeclarationID {
+		t.Errorf("declarationId = %q, want %q: nothing can trace this run to what authorised it",
+			read.DeclarationID, run.DeclarationID)
+	}
+	if !read.Drill {
+		t.Error("a drill came back as a real failover, which puts the wrong word on the record for ever")
+	}
+	// And it survives an advance, which writes the payload again.
+	read.Status = domain.RunRunning
+	if err := store.SaveRun(ctx, read, read.UpdatedAt, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := store.Run(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(after.FenceRequired, run.FenceRequired) || after.GroupID != run.GroupID ||
+		after.DeclarationID != run.DeclarationID || !after.Drill {
+		t.Fatalf("an advance dropped them: %+v", after)
+	}
+}
+
+// A run that is not a failover carries none of it, rather than carrying empty
+// strings that read as answers.
+func TestAnOrdinaryRunCarriesNoGroupAndNoFence(t *testing.T) {
+	ctx, store, _ := openRuns(t)
+	run := aRun("run-ordinary", "node-r1n10", domain.RunAwaitingApproval, aMoment(0))
+	if err := store.CreateRun(ctx, run, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := store.Run(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.GroupID != "" || len(read.FenceRequired) != 0 || read.DeclarationID != "" || read.Drill {
+		t.Fatalf("an ordinary run came back claiming to be a failover: %+v", read)
+	}
+}

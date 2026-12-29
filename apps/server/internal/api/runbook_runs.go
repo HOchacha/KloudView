@@ -387,7 +387,7 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A procedure is not a way round a grant. See runbook_server_steps.go.
-	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs); refusal != "" {
+	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs, domain.ProtectionGroup{}); refusal != "" {
 		writeError(w, http.StatusForbidden, "access_denied", refusal)
 		return
 	}

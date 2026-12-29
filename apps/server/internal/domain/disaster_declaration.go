@@ -324,12 +324,19 @@ func (d DisasterDeclaration) MayWithdraw() string {
 // person is for, and a product that let one account do both would be recording
 // two signatures from one decision.
 func (d DisasterDeclaration) MayApprove(by string, now time.Time) string {
+	// Expiry is read first, and by status as well as by the clock. A caller
+	// that ages declarations before reading one -- which every route does, so
+	// that an expired declaration is never served as live -- arrives here with
+	// the status already flipped to expired, and a check that only looked at
+	// the clock would fall through to the generic answer below. The person at
+	// three in the morning would be told a word and no next step.
+	if d.Status == DeclarationExpired || (d.Status == DeclarationDeclared && d.ExpiredAt(now)) {
+		return fmt.Sprintf("this declaration is %s: it ran out at %s. Declare it again, so that whoever approves "+
+			"is approving against evidence somebody has just read",
+			DeclarationExpired, d.ExpiresAt.UTC().Format(time.RFC3339))
+	}
 	if d.Status != DeclarationDeclared {
 		return fmt.Sprintf("this declaration is %s, and only one that is %s is waiting to be approved", d.Status, DeclarationDeclared)
-	}
-	if d.ExpiredAt(now) {
-		return fmt.Sprintf("this declaration ran out at %s. Declare it again, so that whoever approves is approving "+
-			"against evidence somebody has just read", d.ExpiresAt.UTC().Format(time.RFC3339))
 	}
 	if strings.EqualFold(strings.TrimSpace(by), strings.TrimSpace(d.DeclaredBy)) {
 		return fmt.Sprintf("%s declared this, and the person who declares a disaster cannot also approve it. "+
@@ -341,6 +348,19 @@ func (d DisasterDeclaration) MayApprove(by string, now time.Time) string {
 // MayStart is why the failover this declaration authorises cannot be started,
 // empty where it can.
 func (d DisasterDeclaration) MayStart(now time.Time) string {
+	// Expired first, for the same reason as MayApprove: the route ages it
+	// before it reads it, so by the time this runs the clock has already been
+	// turned into a status and the words below would never be reached.
+	if d.Status == DeclarationExpired {
+		ranOut := d.ExpiresAt.UTC().Format(time.RFC3339)
+		if d.ApprovedAt != nil {
+			return fmt.Sprintf("this declaration is %s: it was approved at %s and ran out at %s before anybody "+
+				"started it. Declare it again rather than starting on evidence nobody has looked at since",
+				DeclarationExpired, d.ApprovedAt.UTC().Format(time.RFC3339), ranOut)
+		}
+		return fmt.Sprintf("this declaration is %s: it ran out at %s before a second person approved it. Declare "+
+			"it again rather than starting on evidence nobody has looked at since", DeclarationExpired, ranOut)
+	}
 	switch d.Status {
 	case DeclarationApproved:
 	case DeclarationDeclared:
