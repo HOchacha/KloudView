@@ -1,4 +1,4 @@
-.PHONY: env build agent-binaries verify-agent-binaries openapi openapi-check test test-race test-web test-e2e run-server
+.PHONY: env build agent-binaries verify-agent-binaries openapi openapi-check test test-race test-tools test-web test-e2e run-server
 
 VERSION ?= dev
 AGENT_ARCHES ?= amd64 arm64
@@ -29,6 +29,14 @@ verify-agent-binaries: agent-binaries
 	@# it disagrees with KLOUDVIEW_AGENT_TARGET_VERSION, because an agent that
 	@# updates and still does not match the target updates again, every beat.
 	printf '%s\n' '$(VERSION)' > $(AGENT_DIST)/VERSION
+
+# The repository tools, which are standard library only and sit outside both
+# modules. release-sign holds the private half of the release-signing scheme,
+# so its round trip and its agreement with docs/contracts/agent-server.json are
+# the only things standing between a signed release and one no agent accepts.
+test-tools:
+	GO111MODULE=off go test ./tools/release-sign/
+	GO111MODULE=off go vet ./tools/release-sign/
 
 openapi:
 	docker run --rm --user $$(id -u):$$(id -g) -e GOCACHE=/tmp/go-cache -v $(CURDIR):/src -w /src golang:1.24-alpine sh -ec 'GO111MODULE=off go run ./tools/openapi/main.go -output docs/openapi.json'
