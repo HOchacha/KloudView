@@ -120,6 +120,12 @@ const (
 	ProtectionEngineMariaDB    = "mariadb"
 )
 
+// ProtectionEngines are every value a database reading's Engine takes, and
+// empty, which is postgresql. See docs/contracts/agent-server.json.
+var ProtectionEngines = []string{
+	ProtectionEnginePostgreSQL, ProtectionEngineMySQL, ProtectionEngineMariaDB,
+}
+
 // engine is the engine this reading came from, with empty read as PostgreSQL.
 func (d *ProtectionDatabase) engine() string {
 	if d == nil || d.Engine == "" {
@@ -469,6 +475,13 @@ func CheckProtectionReport(report ProtectionReport) error {
 	for _, database := range report.Databases {
 		if err := checkObservation("database", database.ProtectionObservation); err != nil {
 			return err
+		}
+		// Empty is allowed and means postgresql: every report written before
+		// this server read more than one engine carries no engine at all, and
+		// refusing those would throw away every reading from an agent that
+		// has not been updated.
+		if database.Engine != "" && !allowedValue(database.Engine, ProtectionEngines) {
+			return fmt.Errorf("database engine %q is not one this server reads", clip(database.Engine))
 		}
 		if err := checkCluster(database); err != nil {
 			return err
