@@ -186,7 +186,7 @@ A standby has applied everything it received, whether it is a millisecond behind
 | replay behind, 0 bytes | the primary | **places** the point at the primary's observation — unless the standby itself says something is waiting |
 | replay behind, above 0 bytes | the primary | says the standby is behind and places nothing |
 | `pg_current_wal_lsn()` against the standby's received position | both, compared | says the standby is behind and places nothing; counted only where the primary's reading is **no newer** than the standby's |
-| nothing waiting to be replayed, receiver connected | the standby | places the point at `last_msg_receipt_time`, **only where no primary could be read** |
+| nothing waiting to be replayed, receiver connected | the standby | places the point at `last_msg_receipt_time`, **only where nothing from a primary placed it or said it was behind** — which is the usual case when the primary cannot be read at all |
 | `last_msg_receipt_time` | the standby | caps every point: nothing newer than the last message taken can be here |
 | something waiting to be replayed | the standby | says the standby is behind and places nothing |
 | replay paused | the standby | places nothing, whatever else says: nothing received is being applied |
