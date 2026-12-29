@@ -88,6 +88,47 @@
     "future-dated",
     "undated"
   ],
+  "_protectionCopyResultsComment": [
+    "A copy's 'result' is the one protection word this file does NOT close.",
+    "tools/backup-result/kloudview-backup-result.sh tells an operator that",
+    "'--result and --type are your tool's own words', its own example writes 'ok',",
+    "and the example in docs/dr-protection.md writes 'succeeded'. These lists are",
+    "therefore a READING of an open vocabulary, not the vocabulary itself, and",
+    "they live here because the script, the docs and whatever judges the evidence",
+    "have already drifted apart once. Compare case-insensitively, after trimming",
+    "spaces. There are THREE readings and they must be kept apart:",
+    "  - a word in 'succeeded': the tool says this copy worked.",
+    "  - a word in 'failed': the tool says it did not.",
+    "  - any other word: not recognised. Never read as success, because the",
+    "    other direction is a false 'ready'; never reported as a failed copy",
+    "    either, because the tool did not say that. Quote the word back and ask",
+    "    the operator for one of these.",
+    "Absent is not failure: pgbackrest reports a copy's trouble in its own",
+    "'error' field and restic reports no per-copy result at all, so '' means the",
+    "tool states nothing about this copy, which is the normal case for both of",
+    "them. Only a result file ever carries a word, and the script requires one.",
+    "Add to 'succeeded' only a word that can mean nothing but success: 'done' and",
+    "'completed' are excluded on purpose, because a run can complete with errors."
+  ],
+  "protectionCopyResults": {
+    "succeeded": [
+      "",
+      "succeeded",
+      "success",
+      "ok"
+    ],
+    "failed": [
+      "failed",
+      "failure",
+      "fail",
+      "error",
+      "aborted",
+      "cancelled",
+      "canceled",
+      "timeout",
+      "timed-out"
+    ]
+  },
   "_protectionLimitsComment": [
     "Caps on one node's report. The agent holds itself to these and the server",
     "refuses a report past them, so 43 nodes cannot grow the body without",
@@ -113,15 +154,20 @@
     "historyChanges": 100
   },
   "_protectionTimingComment": [
-    "How long one round of protection reads can take. A round reads its sources",
-    "one after another, each with its own deadline, and stamps observedAt when",
-    "it starts. So the oldest a healthy node's report can be is every declared",
-    "source timing out in turn, plus the wait for the next round:",
-    "(databases + backups) * sourceReadTimeoutSeconds + 2 * roundIntervalSeconds.",
-    "That is 16 minutes at the caps above, and it is why the timing is in this",
-    "file rather than in a comment on each side. Whatever judges this evidence",
-    "derives its staleness limit from these numbers, so a node whose sources are",
-    "all timing out is reported as timing out and never as a node nobody read."
+    "How old the newest report a node has published can be. A round reads its",
+    "sources one after another, each with its own deadline, stamps observedAt",
+    "when it STARTS, and the interval is waited AFTER it finishes. So for a node",
+    "whose every declared source times out, with D = (databases + backups) *",
+    "sourceReadTimeoutSeconds: round 1 starts at T and publishes at T+D, round 2",
+    "starts at T+D+interval and publishes at T+2D+interval. From T+D until",
+    "T+2D+interval the newest report anyone holds is the one stamped T.",
+    "The bound is therefore 2D + roundIntervalSeconds, which is 26 minutes at the",
+    "caps above: the round falls twice because the stamp is at the start of the",
+    "first and the replacement does not exist until the end of the second, and",
+    "the interval falls once, between them.",
+    "Whatever judges this evidence derives its staleness limit from these numbers",
+    "and must not be shorter than that bound, so a node whose sources are all",
+    "timing out is reported as timing out and never as a node nobody read."
   ],
   "protectionTiming": {
     "roundIntervalSeconds": 120,
