@@ -195,7 +195,7 @@ func TestInstallScriptTurnsTerminalAndAutoUpdateOnOverHTTPS(t *testing.T) {
 // Over plain http anyone on the path could send the host commands or a build,
 // so the install goes ahead with both off and says why.
 func TestInstallScriptRefusesTerminalAndAutoUpdateOverHTTP(t *testing.T) {
-	for _, url := range []string{"http://10.0.0.10:9080", "http://kv.example.com", "http://127.0.0.1.example.com:9080", "http://localhost.example.com", "http://localhost:9080@evil.example", "http://127.0.0.1:1@evil.example"} {
+	for _, url := range []string{"http://192.0.2.10:9080", "http://kv.example.com", "http://127.0.0.1.example.com:9080", "http://localhost.example.com", "http://localhost:9080@evil.example", "http://127.0.0.1:1@evil.example"} {
 		terminal, autoUpdate, told := remoteControl(t, t.TempDir(), url, "tok", "--terminal", "--auto-update")
 		if terminal || autoUpdate {
 			t.Errorf("%s: terminal=%v auto-update=%v, want both refused", url, terminal, autoUpdate)
@@ -227,8 +227,8 @@ func TestInstallScriptAllowsTerminalOverLoopback(t *testing.T) {
 // A rerun rewrites agent.env with the new defaults, so a host that had both on
 // loses what is not asked for again, and the installer says so.
 func TestInstallScriptRerunSaysWhatItTurnedOff(t *testing.T) {
-	const both = "KLOUDVIEW_SERVER_URL=http://10.0.0.10:9080\nKLOUDVIEW_AUTO_UPDATE=true\nKLOUDVIEW_TERMINAL_ENABLED=true\n"
-	terminal, autoUpdate, told := remoteControl(t, installedHost(t, both), "http://10.0.0.10:9080", "tok")
+	const both = "KLOUDVIEW_SERVER_URL=http://192.0.2.10:9080\nKLOUDVIEW_AUTO_UPDATE=true\nKLOUDVIEW_TERMINAL_ENABLED=true\n"
+	terminal, autoUpdate, told := remoteControl(t, installedHost(t, both), "http://192.0.2.10:9080", "tok")
 	if terminal || autoUpdate {
 		t.Errorf("rerun: terminal=%v auto-update=%v", terminal, autoUpdate)
 	}
@@ -244,7 +244,7 @@ func TestInstallScriptRerunSaysWhatItTurnedOff(t *testing.T) {
 	}
 
 	off := "KLOUDVIEW_AUTO_UPDATE=false\nKLOUDVIEW_TERMINAL_ENABLED=false\n"
-	if _, _, told := remoteControl(t, installedHost(t, off), "http://10.0.0.10:9080", "tok"); told != "" {
+	if _, _, told := remoteControl(t, installedHost(t, off), "http://192.0.2.10:9080", "tok"); told != "" {
 		t.Errorf("rerun on a host that had both off says %q", told)
 	}
 }
