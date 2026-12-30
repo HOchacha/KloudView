@@ -202,3 +202,41 @@ func TestNoLoginReachesTheAttemptsTable(t *testing.T) {
 		}
 	}
 }
+
+// ---- a server that came back ----
+
+// A fence is true of the moment it was read. A run can wait an hour for a
+// person after it, and somebody at the rack can switch the server back on.
+func TestAServerHeardFromAfterItsFenceStopsTheWrite(t *testing.T) {
+	for _, row := range []struct {
+		what    string
+		between func(*serverStepFixture)
+		refused string
+	}{
+		{"it stayed silent", func(*serverStepFixture) {}, ""},
+		{"its agent reported again", func(f *serverStepFixture) { f.silent(0) }, "has reported since"},
+		{"KloudView has only just started", func(f *serverStepFixture) { f.server.startedAt = time.Now().UTC() }, "started again after"},
+	} {
+		t.Run(row.what, func(t *testing.T) {
+			f := newServerStepFixture(t)
+			f.server.startedAt = time.Now().UTC().Add(-time.Hour)
+			f.silent(2 * time.Minute)
+			run := f.start(f.procedure("high", stepApprove, stepPowerFence), "alice")
+			f.approve(run.ID)
+			f.server.advanceRun(t.Context(), run.ID)
+			stored, _, err := f.runs.Run(t.Context(), run.ID)
+			if err != nil || stored.Steps[1].Status != domain.RunStepSucceeded {
+				t.Fatalf("the fence did not settle: %+v, %v", stored.Steps[1], err)
+			}
+			row.between(f)
+			stored.TargetIDs = append(stored.TargetIDs, ownershipStandby)
+			stored.Procedure[1].TargetID = engineNode
+			stored.Procedure = append(stored.Procedure, domain.RunbookStep{Name: "Promote", TargetID: ownershipStandby,
+				Operation: "postgres.promote", Parameters: map[string]string{"cluster": "ledger", "systemIdentifier": ledgerIdentity}})
+			refusal := f.server.writeRefused(t.Context(), stored, 2)
+			if (refusal == "") != (row.refused == "") || !strings.Contains(refusal, row.refused) {
+				t.Fatalf("refusal = %q, want %q", refusal, row.refused)
+			}
+		})
+	}
+}

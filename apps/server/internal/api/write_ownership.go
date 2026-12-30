@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
@@ -115,7 +117,44 @@ func (s *Server) writeRefused(ctx context.Context, run domain.RunbookRun, stepIn
 	if refusal := domain.WriteRefusedByRecord(run, stepIndex); refusal != "" {
 		return refusal
 	}
+	if len(domain.StepWriteClaims(run.Procedure[stepIndex], run.TargetIDs)) > 0 {
+		if refusal := s.fencedServerReturned(run); refusal != "" {
+			return refusal
+		}
+	}
 	return s.writeRefusedByOwnership(ctx, run, stepIndex)
+}
+
+// fencedServerReturned is why a power fence this run proved no longer speaks for
+// its server, empty where every one still does.
+//
+// The fence rested on the server having gone quiet. One that has reported since
+// is running, whatever its controller said. And silence counts only while this
+// server was up to hear it, so after a restart it has to listen for as long as
+// the fence itself did.
+//
+// A server two people attested, or one whose service is held down, may go on
+// reporting, so neither is read here.
+func (s *Server) fencedServerReturned(run domain.RunbookRun) string {
+	for _, fence := range domain.SettledFences(run) {
+		if fence.How != domain.SettledProven {
+			continue
+		}
+		name := s.resourceName(fence.NodeID)
+		resource, _ := s.store.Resource(fence.NodeID)
+		agent, ok := s.store.Agent(resource.AgentID)
+		if ok && agent.LastSeenAt.After(fence.At) {
+			return fmt.Sprintf("%s has reported since its power was fenced, at %s, so it is running and could be writing "+
+				"the same data. Nothing else may start writing. Stop this run, make sure %s is off, and declare again",
+				name, agent.LastSeenAt.UTC().Format(time.RFC3339), name)
+		}
+		if heard := time.Since(s.startedAt); s.startedAt.After(fence.At) && heard < domain.FenceSilenceWanted {
+			return fmt.Sprintf("KloudView started again after %s was fenced and has not listened long enough to say it "+
+				"is still silent. Look at the server, then send this step again after %s", name,
+				s.startedAt.Add(domain.FenceSilenceWanted).UTC().Format(time.RFC3339))
+		}
+	}
+	return ""
 }
 
 // writeRefusedByOwnership is why this run may not carry out the step at

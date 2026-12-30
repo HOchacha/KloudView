@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Never two writers.
@@ -298,6 +299,8 @@ type FenceSettlement struct {
 	NodeID string `json:"nodeId"`
 	How    string `json:"how"`
 	Step   string `json:"step"`
+	// At is when the step finished, which is the last moment it speaks for.
+	At time.Time `json:"at,omitzero"`
 }
 
 // StepTargets are the nodes one step acts on: the one it names, where it names
@@ -349,8 +352,12 @@ func SettledFences(run RunbookRun) []FenceSettlement {
 			continue
 		}
 		how := fenceSettlementKind(declared)
+		at := time.Time{}
+		if step.FinishedAt != nil {
+			at = *step.FinishedAt
+		}
 		for _, node := range StepTargets(declared, run.TargetIDs) {
-			settled = append(settled, FenceSettlement{NodeID: node, How: how, Step: step.Name})
+			settled = append(settled, FenceSettlement{NodeID: node, How: how, Step: step.Name, At: at})
 		}
 	}
 	return settled

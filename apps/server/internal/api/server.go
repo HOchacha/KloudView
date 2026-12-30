@@ -72,6 +72,8 @@ type Server struct {
 	// fenceAttempts is where what was asked of each node's power is kept. Never
 	// nil: a server with no database keeps it in memory and loses it on a stop.
 	fenceAttempts fenceAttemptStore
+	// startedAt is when this process began listening to agents.
+	startedAt time.Time
 	// readiness is where each protection group's recovery verdict is kept.
 	// Never nil, for the same reason as protection: the verdict is read again
 	// from the evidence a minute from now.
@@ -277,7 +279,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), actuatorDeclarations: store.NewMemoryActuatorDeclarations(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills(), fenceAttempts: store.NewMemoryFenceAttempts()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), actuatorDeclarations: store.NewMemoryActuatorDeclarations(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills(), fenceAttempts: store.NewMemoryFenceAttempts(), startedAt: time.Now().UTC()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
