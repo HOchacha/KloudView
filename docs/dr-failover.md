@@ -167,7 +167,8 @@ A failback is **not a rewind**. The side the group is on now is the primary, and
 
 1. **Have a DBA rebuild the old primary as a standby of the new one.** `pg_rewind` or a fresh base backup. Both throw that data away, so keep a copy of its data directory first. **KloudView does not do this**, deliberately: the one command that would make a failback automatic is the command that destroys the evidence of what the failover cost, and a product that ran it would be deciding on its own that nobody needs to look at the old primary again.
 2. **Let it catch up.** The plan refuses a failback onto a cluster that is not a connected standby, and says so.
-3. **Read the failback plan** (`?kind=failback`) and declare it. It is the same road the other way: the side the group is on now is fenced, the original side is promoted.
+3. **Read the failback plan** (`?kind=failback`) and declare the way home: `event` of `come-home`, which is the one event that authorises a failback and the only thing it authorises. It is the same road the other way: the side the group is on now is fenced, the original side is promoted. It needs the same two people as the way out, and it needs them for a better reason -- by now the sides have swapped, the data to be careful of is what was written since the switch, and the host to be stopped is the one serving customers, so the first approval was given against a picture that no longer holds.
+4. **Say where the copy is now.** The group's source names the node its data replicates onto, and after the rebuild that is the old primary. Nothing moves it for you: until somebody says so on the group's screen, the failback plan reports that nothing replicates onto the side the group would come up on, and refuses.
 
 A **planned switch** (`?kind=planned-switch`) is the same procedure with one difference that matters: the position check is held to zero. It loses nothing or it stops.
 

@@ -400,6 +400,15 @@ func (s *Server) advanceRun(ctx context.Context, runID string) {
 			return
 		}
 		if !domain.RunLive(run.Status) {
+			// The run is over, so the declaration that authorised it has been
+			// spent. Nothing else wrote that status, which left a group that
+			// had been failed over once with a started declaration standing
+			// for ever: declaring again was refused as already declared,
+			// withdrawing was refused because a host had been touched, and
+			// starting again was refused because one declaration authorises
+			// one run. The way home was the first thing to hit it and a second
+			// failover years later would have hit it the same way.
+			s.spendDeclaration(ctx, run)
 			return
 		}
 		expected := run.UpdatedAt

@@ -317,6 +317,7 @@ export const DECLARATION_EVENT_TEXT = {
   "server-lost": "The server is gone or unreachable",
   "site-lost": "The whole primary site is gone",
   "planned-switch": "A switch made on purpose, with nothing lost",
+  "come-home": "Going back to the side it came from, now rebuilt",
 };
 
 // Where a declaration has got to.

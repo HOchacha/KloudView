@@ -2638,6 +2638,27 @@ somebody started the run. It stands for **30 minutes**.
 same path so that the approval, the record and the fence are the same for both, and it is carried
 out as a `planned-switch`.
 
+`event` of `come-home` is the way back, after somebody has rebuilt the old primary as a standby of
+the side that took over. It is carried out as a `failback`, it is the only event that authorises
+one, and a failback is the only thing it authorises -- starting any other kind under it is refused
+as `wrong_kind`, and so is starting a failback under any other event. It is a declaration of its
+own, with its own approval by a second person, because the sides have swapped since the first one:
+the host to be stopped is the one now serving customers, and the data to be careful of is what was
+written after the switch. Every event and the kind it is carried out as:
+
+| `event` | carried out as |
+|---|---|
+| `server-lost` | `failover` |
+| `site-lost` | `failover` |
+| `planned-switch` | `planned-switch` |
+| `come-home` | `failback` |
+
+A declaration is **spent** when the run it authorised finishes, whatever that run's outcome, and a
+spent declaration authorises nothing further. Until a declaration is spent it is live, and a group
+holds one live declaration at a time -- so the spending is what lets a group be declared again at
+all. A group that has been recovered once and whose declaration never lapsed would be the one group
+nobody could declare anything for, with the way home refused by the record of the way out.
+
 The answer carries `secondsLeft` beside `expiresAt`, because the one question somebody under
 pressure asks is how long they have, and working it out from two timestamps at three in the morning
 is how mistakes happen. It also carries `mayApprove`, `mayWithdraw` and `mayStart` for the caller

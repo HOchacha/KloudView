@@ -393,3 +393,98 @@ func TestAWithdrawalIsRefusedOnceAHostHasBeenTouchedAndNamesTheFailback(t *testi
 		t.Fatalf("the refused withdrawal was written anyway: %s", f.stored(declaration.ID).Status)
 	}
 }
+
+// ---- the way home ----
+
+// Every kind of plan this product offers has to be reachable from something a
+// person can declare. The start route accepts any kind PlanKinds names, and
+// then refuses the ones no declaration event maps to -- with a message telling
+// the reader to "declare the one you mean", which they cannot do. A kind that
+// can be asked for and never authorised is a route that exists on paper only.
+func TestEveryKindOfPlanIsAuthorisedBySomethingSomebodyCanDeclare(t *testing.T) {
+	for _, kind := range domain.PlanKinds() {
+		authorised := []string{}
+		for _, event := range domain.DeclarationEvents() {
+			if planKindFor(event) == kind {
+				authorised = append(authorised, event)
+			}
+		}
+		if len(authorised) == 0 {
+			t.Errorf("no declaration event authorises a %q, so the start route accepts that kind and then "+
+				"refuses it as wrong_kind for ever. The declarable events are %v",
+				kind, domain.DeclarationEvents())
+		}
+	}
+}
+
+// A declaration is spent when the run it authorised has finished, and a spent
+// declaration stands in nobody's way. Without this a group that has been
+// failed over once can never be declared again for anything: the started
+// declaration stays live for ever, so declaring is refused as already_declared,
+// withdrawing is refused because a host has been touched, and starting again is
+// refused because one declaration authorises one run. The way home is the first
+// thing that hits it, but a second failover years later hits it just the same.
+func TestADeclarationWhoseRunHasFinishedStopsStandingInTheWayOfTheNextOne(t *testing.T) {
+	f := newDRFixture(t)
+	first := f.approved(f.declared())
+	started := f.startAs(drApprover, first.ID, domain.PlanFailover, f.fingerprint())
+	if started.Code != http.StatusCreated {
+		t.Fatalf("starting the first failover: %d %s", started.Code, started.Body.String())
+	}
+	if status := f.stored(first.ID).Status; status != domain.DeclarationStarted {
+		t.Fatalf("after starting, the declaration reads %q", status)
+	}
+
+	// The run finishes, however it finished. This is what the night does: the
+	// last step lands and the engine takes the run out of its live statuses.
+	f.finishRun(f.runID(first.ID), domain.RunSucceeded)
+
+	if status := f.stored(first.ID).Status; status != domain.DeclarationSpent {
+		t.Errorf("the run it authorised has finished and the declaration still reads %q. "+
+			"While it is live nothing else can be declared for this group", status)
+	}
+
+	// And the point of all of it: the next declaration is no longer refused
+	// because of this one. It may well be refused for a reason of its own --
+	// whether the way home is possible is the next test's business -- but
+	// "somebody already declared this" must not be the answer once the run
+	// that declaration authorised is over.
+	second := f.as(drDeclarer, http.MethodPost, f.declarePath(),
+		`{"event":"come-home","observed":"r1n10 is rebuilt and reports streaming from the Busan side",`+
+			`"why":"the ledger belongs at the Seoul site and the way back is clear"}`)
+	if strings.Contains(second.Body.String(), "already_declared") {
+		t.Fatalf("the finished run's declaration still blocks the next one: %d %s",
+			second.Code, second.Body.String())
+	}
+}
+
+// The way home, declared and approved like anything else, authorises a failback
+// and refuses to be spent on anything else. This is the whole of what the
+// product promises an approver when it tells them, in the consequences they
+// agree to, that data written at the recovery site has to be brought back and
+// that the way home is a second run.
+func TestComingHomeIsDeclaredAndAuthorisesAFailbackAndNothingElse(t *testing.T) {
+	f := newDRFixture(t)
+	f.wayHome()
+
+	declared := f.declareAs(drDeclarer, domain.EventComeHome, false)
+	approved := f.approved(declared)
+
+	// The same declaration cannot be spent on a failover: the sides are the
+	// other way round now, and a failover of this group would fence the host
+	// that holds the rebuilt copy.
+	wrong := f.startAs(drApprover, approved.ID, domain.PlanFailover, "")
+	if wrong.Code != http.StatusConflict {
+		t.Fatalf("a come-home declaration started a failover: %d %s", wrong.Code, wrong.Body.String())
+	}
+	saysAll(t, "the refusal", wrong.Body.String(), "wrong_kind", "come-home", "failback")
+
+	started := f.startAs(drApprover, approved.ID, domain.PlanFailback,
+		domain.StepsFingerprint(f.plan(drApprover, domain.PlanFailback).Procedure))
+	if started.Code != http.StatusCreated {
+		t.Fatalf("a declared and approved way home would not start: %d %s", started.Code, started.Body.String())
+	}
+	if status := f.stored(approved.ID).Status; status != domain.DeclarationStarted {
+		t.Fatalf("after starting the failback the declaration reads %q", status)
+	}
+}

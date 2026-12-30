@@ -3677,6 +3677,8 @@ export const ko = {
   // What a declaration names, and where it has got to.
   "The server is gone or unreachable": "서버가 사라졌거나 연결되지 않습니다",
   "The whole primary site is gone": "주 사이트 전체가 사라졌습니다",
+  "Going back to the side it came from, now rebuilt":
+    "원래 있던 쪽으로 되돌아갑니다. 그쪽은 다시 구성되어 있습니다",
   "A switch made on purpose, with nothing lost": "의도적으로 수행하는 계획 전환이며, 잃는 것이 없습니다",
   "Declared, waiting for a second person": "선언됨, 두 번째 사람을 기다리는 중",
   "Approved, the failover may be started": "승인됨, 페일오버를 시작할 수 있습니다",

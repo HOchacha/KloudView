@@ -47,12 +47,24 @@ const (
 	// EventPlannedSwitch is no disaster at all: a switch made on purpose, with
 	// a clean stop first and no loss as a condition of going on.
 	EventPlannedSwitch = "planned-switch"
+	// EventComeHome is going back to the side the group came from, after it
+	// has been rebuilt by hand as a standby of the side that took over. It is
+	// the only event that authorises a failback, and a failback is the only
+	// thing it authorises.
+	//
+	// It is a declaration of its own rather than part of the failover that
+	// went out, because by now the world is not what the first approver read:
+	// the sides have swapped, the data to be careful of is the data written
+	// since the switch, and the host to be stopped is the one currently
+	// serving customers. That is a fresh plan, a fresh loss figure, and two
+	// people who have read them.
+	EventComeHome = "come-home"
 )
 
 // DeclarationEvents are every event a declaration may name, in the order a
 // console offers them.
 func DeclarationEvents() []string {
-	return []string{EventServerLost, EventSiteLost, EventPlannedSwitch}
+	return []string{EventServerLost, EventSiteLost, EventPlannedSwitch, EventComeHome}
 }
 
 // DeclarationEventAllowed reports whether an event is one of them.
