@@ -479,3 +479,173 @@ func generalTier() string {
 	}
 	panic("the general profile has no tier with a ceiling any more")
 }
+
+// A step that failed, handed the run to a person and succeeded when they sent
+// it again is the one event an examiner asks about first, and the record
+// dropped it: it read [succeeded] with one duration and said nothing else.
+// Found by running a real failover whose address move was refused because the
+// old host still answered for the address.
+func TestAStepAPersonHadToSendAgainIsOnTheRecord(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	run.Steps[3].Attempts, run.Steps[3].Reruns = 2, 1
+	record := recordOf(run, &declaration)
+	step := record.Steps[3]
+	if step.Attempts != 2 || step.Reruns != 1 {
+		t.Fatalf("the record says the promote was sent %d times, %d of them again: %+v", step.Attempts, step.Reruns, step)
+	}
+	if !step.Person {
+		t.Error("a step somebody had to look at the host for does not count as one a person answered")
+	}
+	// And a step that took the first time carries neither, so a reader is never
+	// told about a handover that did not happen.
+	if first := record.Steps[1]; first.Reruns != 0 {
+		t.Errorf("a step that took the first time reports %d reruns", first.Reruns)
+	}
+}
+
+// A person's own words about a step they answered are in the record. The
+// record is what an examiner reads, and the thing they ask about first is why
+// a step was overridden -- which until now was kept only on the timeline,
+// behind a route of its own, with a canned sentence in its place.
+func TestWhatAPersonWroteAboutAStepIsOnTheRecord(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	run.Steps[3].Status = RunStepUnknown
+	run.Steps[3].Decision = "a person decided this execution should carry on past this step: sue"
+	run.Steps[3].Observation = "this host's agent is gone, so nothing on it can hold the unit down and this step " +
+		"can never settle. I am letting the procedure carry on to the power fence"
+	run.Steps[3].ObservedBy = "sue"
+	record := recordOf(run, &declaration)
+	step := record.Steps[3]
+	if step.Observation != run.Steps[3].Observation || step.ObservedBy != "sue" {
+		t.Fatalf("the record does not carry what sue wrote: %q by %q", step.Observation, step.ObservedBy)
+	}
+	if !step.Person {
+		t.Error("a step a person answered does not count as one")
+	}
+	// And a step nobody answered carries nothing, so a reader is never shown a
+	// quotation from a conversation that did not happen.
+	if first := record.Steps[1]; first.Observation != "" || first.ObservedBy != "" {
+		t.Errorf("a step nobody answered quotes somebody: %q by %q", first.Observation, first.ObservedBy)
+	}
+}
+
+// The wait for a person is beside the step's own duration, never inside it.
+func TestTheWaitForAPersonIsItsOwnFigureOnTheRecord(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	started := planTime()
+	finished := started.Add(124 * time.Second)
+	answered := finished.Add(9 * time.Minute)
+	run.Steps[3].Status = RunStepUnknown
+	run.Steps[3].StartedAt, run.Steps[3].FinishedAt, run.Steps[3].AnsweredAt = &started, &finished, &answered
+	step := recordOf(run, &declaration).Steps[3]
+	if step.Seconds == nil || *step.Seconds != 124 {
+		t.Fatalf("the step's own duration reads %v, want 124: the wait is not part of it", step.Seconds)
+	}
+	if step.WaitedSeconds == nil || *step.WaitedSeconds != 540 {
+		t.Fatalf("the wait for a person reads %v, want 540", step.WaitedSeconds)
+	}
+	if step.AnsweredAt == nil || !step.AnsweredAt.Equal(answered) {
+		t.Errorf("the record does not say when it was answered: %v", step.AnsweredAt)
+	}
+	// A step nobody answered carries no wait, so a reader is never shown a
+	// person who was not there.
+	if first := recordOf(run, &declaration).Steps[1]; first.WaitedSeconds != nil || first.AnsweredAt != nil {
+		t.Errorf("a step nobody answered reports a wait: %v at %v", first.WaitedSeconds, first.AnsweredAt)
+	}
+}
+
+// The engine writes its own outcome into every finished step's Decision --
+// "the node reported it done", a failure policy, "the branch went another way".
+// Reading that as a person's mark made almost every step in every record a step
+// a person had to answer, which is the opposite of the figure the flag exists
+// to give.
+func TestAnOutcomeTheEngineWroteIsNotAStepAPersonAnswered(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	for index := range run.Steps {
+		run.Steps[index].Status = RunStepSucceeded
+		run.Steps[index].Decision = "the node reported it done"
+		run.Steps[index].Observation, run.Steps[index].ObservedBy = "", ""
+		run.Steps[index].Reruns = 0
+	}
+	record := recordOf(run, &declaration)
+	for _, step := range record.Steps {
+		if step.Kind == RunStepApproval {
+			// An approval is a person by its own nature, whatever it says.
+			continue
+		}
+		if step.Person {
+			t.Errorf("step %d counts as a step a person answered on the strength of %q",
+				step.Index+1, step.Decision)
+		}
+	}
+	// And the person's mark still counts where there is one.
+	run.Steps[3].ObservedBy = "sue"
+	if !recordOf(run, &declaration).Steps[3].Person {
+		t.Error("a step sue answered does not count as one")
+	}
+}
+
+// A moment whose step ended unknown is not a moment that never happened.
+//
+// The timing block is the part of this record a reader checks first, and
+// "(never)" against the promote is a claim. Where the step that would have set
+// it ended unknown, the only true answer is that nobody can say -- and this is
+// exactly the case where the field matters most, because a promote that was
+// dispatched and may have taken effect is the second-writer case, and a reader
+// who concludes no promote happened stops looking.
+func TestAMomentWhoseStepEndedUnknownIsNotAMomentThatNeverHappened(t *testing.T) {
+	at := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	run := RunbookRun{
+		Status: RunFailed,
+		Procedure: []RunbookStep{
+			{Name: "Promote", Operation: "postgres.promote"},
+			{Name: "Prove", Operation: ServerStepServiceProve},
+		},
+		Steps: []RunbookRunStep{
+			{Index: 0, Operation: "postgres.promote", Status: RunStepUnknown,
+				Error: "the record of this step is gone and whether it ran cannot be established"},
+			{Index: 1, Operation: ServerStepServiceProve, Status: RunStepPending},
+		},
+	}
+	timing := recordTiming(FailoverTiming{DeclaredAt: &at}, run)
+
+	if timing.PromotedAt != nil {
+		t.Fatalf("an unknown promote was given a moment: %s", timing.PromotedAt)
+	}
+	if !timing.Unplaceable(TimingPromoted) {
+		t.Error("the promote ended unknown and the record does not mark the moment unplaceable, " +
+			"so it renders as (never) -- a claim that it did not happen, which nobody can make")
+	}
+	// The prove never ran at all, so its absence is an absence and not a gap
+	// in the evidence. The two must not read the same.
+	if timing.Unplaceable(TimingProven) {
+		t.Error("a step that was never dispatched was marked unplaceable, which would say the evidence " +
+			"is missing when what is true is that it never happened")
+	}
+}
+
+// And the sentence that explains why there is no recovery figure must not claim
+// the service was never confirmed when the step that would have confirmed it
+// ended unknown. This is the same fault as the field above, in the prose.
+func TestNoRecoveryFigureSaysWhetherTheEndIsMissingOrUnknown(t *testing.T) {
+	at := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	run := RunbookRun{
+		Status:    RunFailed,
+		Procedure: []RunbookStep{{Name: "Prove", Operation: ServerStepServiceProve}},
+		Steps: []RunbookRunStep{{Index: 0, Operation: ServerStepServiceProve, Status: RunStepUnknown,
+			Error: "the procedure stopped waiting for this step; whether it ran is unknown"}},
+	}
+	timing := recordTiming(FailoverTiming{DeclaredAt: &at}, run)
+
+	if timing.Seconds != nil {
+		t.Fatal("a recovery time was measured to an end nobody established")
+	}
+	if strings.Contains(timing.Words, "has not happened") ||
+		strings.Contains(timing.Words, "never confirmed") {
+		t.Errorf("the words claim the service was not confirmed when the step that would have confirmed "+
+			"it ended unknown: %q", timing.Words)
+	}
+	if !strings.Contains(timing.Words, "cannot") {
+		t.Errorf("the words do not say the end cannot be established: %q", timing.Words)
+	}
+}

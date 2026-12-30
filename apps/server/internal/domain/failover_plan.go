@@ -64,11 +64,13 @@ const (
 	GapClusterIdentity      = "cluster-identity-unknown"
 	GapNoStandby            = "standby-unknown"
 	GapStandbyBehind        = "standby-behind"
+	GapNoLossUnprovable     = "no-loss-unprovable"
 	GapStandbyNotConnected  = "standby-not-connected"
 	GapControllerUnproven   = "controller-unproven"
 	GapNoDeclarers          = "no-declarers"
 	GapAddressNotDeclared   = "address-not-declared"
 	GapAddressAmbiguous     = "address-ambiguous"
+	GapAddressHeldOnOldSide = "address-held-on-the-old-side"
 	GapTrafficUnset         = "traffic-unset"
 	GapNoServiceCheck       = "no-service-check"
 	GapEngineHasNoPromotion = "engine-has-no-promotion"
@@ -76,6 +78,7 @@ const (
 	GapCapacityUnknown      = "capacity-unknown"
 	GapKloudViewOnThisSite  = "kloudview-on-this-site"
 	GapDependencyNotReady   = "dependency-not-ready"
+	GapNobodyTold           = "nobody-told"
 )
 
 // FailoverGap is one thing this plan cannot do, or cannot check, and what
@@ -91,6 +94,17 @@ type FailoverGap struct {
 	// it is "nothing here can close this": a gap with no next step is a screen
 	// that tells somebody off.
 	Close string `json:"close"`
+	// Standing says this gap is on every plan of its kind for ever, because it
+	// states something this product does not read or does not do, rather than
+	// something an operator left undone. It is still shown on the plan, and it
+	// is not what a readiness verdict is made of.
+	//
+	// Without the distinction every group in the fleet read "a switchover
+	// could run, with things its own plan says are still open" and was told to
+	// go and close them, on a plan where two of them cannot be closed by
+	// anybody -- the same shape of bug as a gap whose own check could never
+	// clear it, one layer up.
+	Standing bool `json:"standing,omitempty"`
 }
 
 // FailoverStepState is where the group is if the run stops after one step.
@@ -202,7 +216,15 @@ type PlanInput struct {
 	// which matters most on the by-hand copy, the one artefact somebody reads
 	// when KloudView is gone and cannot check anything else against a screen.
 	Drill bool
-	Now   time.Time
+	// Declared is whether there is a live declaration to read this plan
+	// against at all. A plan can be read before anybody has declared
+	// anything, and with Drill false by default such a plan said REAL --
+	// a claim nobody had made. It is reachable: marking a drill changes
+	// neither the procedure nor its fingerprint, so a by-hand copy printed
+	// before declaring stays valid afterwards, and somebody could carry a
+	// sheet headed REAL through a drill every screen was calling DRILL.
+	Declared bool
+	Now      time.Time
 }
 
 // FailoverPlan is one group's procedure, its gaps, and what each step leaves
@@ -279,7 +301,7 @@ func BuildFailoverPlan(input PlanInput) FailoverPlan {
 	plan.Gaps = append(plan.Gaps, planShapeGaps(input, stopping, starting)...)
 	plan.Gaps = append(plan.Gaps, planFenceGaps(input, stopping)...)
 	plan.Gaps = append(plan.Gaps, planPromoteGaps(input, starting)...)
-	plan.Gaps = append(plan.Gaps, planTrafficGaps(input, starting)...)
+	plan.Gaps = append(plan.Gaps, planTrafficGaps(input, stopping, starting)...)
 	plan.Gaps = append(plan.Gaps, planStandingGaps(input)...)
 
 	plan.Fenceable, plan.NotFenceable = fenceable(input, stopping)
@@ -287,7 +309,7 @@ func BuildFailoverPlan(input PlanInput) FailoverPlan {
 		plan.Procedure = buildProcedure(input, stopping, starting)
 		plan.States = stepStates(input, plan.Procedure)
 	}
-	plan.Drill, plan.DrillWords = input.Drill, DrillWords(input.Drill)
+	plan.Drill, plan.DrillWords = input.Drill, PlanMarkWords(input.Declared, input.Drill)
 	plan.ByHand = byHand(input, plan)
 	sort.SliceStable(plan.Gaps, func(i, j int) bool {
 		if plan.Gaps[i].Severity != plan.Gaps[j].Severity {
@@ -392,10 +414,28 @@ func planShapeGaps(input PlanInput, stopping, starting []string) []FailoverGap {
 		})
 	}
 	gaps = append(gaps, FailoverGap{
-		Code: GapCapacityUnknown, Severity: GapWarning, Subject: input.Group.ID,
+		Code: GapCapacityUnknown, Severity: GapWarning, Subject: input.Group.ID, Standing: true,
 		Problem: "whether the recovery side has the memory, the disk and the connections to carry this group's real " +
 			"load is not something this product reads",
 		Close: "run a drill under load, and read the recovery side's own figures on the fleet screen while it runs",
+	})
+	// Nobody downstream is told. This server does deliver notifications, but
+	// only the readiness alert path reaches that machinery; no step this
+	// planner emits is a notify step, and the one that a hand-written
+	// procedure can carry checks its routes exist and sends to none of them.
+	// So the whole of this plan can run, moving a core banking service
+	// between sites, without one message leaving the building. That is worth
+	// a line on the page somebody approves rather than a surprise on the day.
+	// Standing, because no setting closes it: it is what this product does
+	// not do, and a warning nobody can close would otherwise hold readiness
+	// at needs-work for ever.
+	gaps = append(gaps, FailoverGap{
+		Code: GapNobodyTold, Severity: GapWarning, Subject: input.Group.ID, Standing: true,
+		Problem: "nothing in this plan tells anybody it is happening. The people who answer for the service, the " +
+			"desk that takes the calls and whoever watches the alerts find out only by being told by hand or by " +
+			"noticing",
+		Close: "write down who is told and by whom before the first step, and tell them yourself. Alerting on this " +
+			"server covers readiness, not a switchover",
 	})
 	return gaps
 }
@@ -472,6 +512,37 @@ func planPromoteGaps(input PlanInput, starting []string) []FailoverGap {
 	onStartingSide := map[string]bool{}
 	for _, node := range starting {
 		onStartingSide[node] = true
+	}
+	// A recovery-side host that has an actuator and has not said what it allows
+	// is the one silence this plan reads past everywhere else, and the one
+	// place where reading past it changes the procedure instead of only the
+	// warnings. The promote is still planned, because a host that has said
+	// nothing is not a host that said no -- but the address move is not, and
+	// nothing else here says why. A plan that promotes a standby and leaves
+	// every client pointed at the old host is not a failover, and an operator
+	// reading a procedure with no address move in it has no way to tell that
+	// from a group whose clients were never going to reach it by an address.
+	//
+	// It stays a warning. A group that moves its customers by DNS or by a
+	// traffic switch has no address to declare, and this product cannot tell
+	// the two apart; what it can do is say so in one sentence.
+	for _, node := range sortedCopy(starting) {
+		if !input.Agents[node].HasActuator {
+			continue // planStandingGaps says what a host with no actuator costs.
+		}
+		if _, reported := input.Actuators[node]; reported {
+			continue
+		}
+		gaps = append(gaps, FailoverGap{
+			Code: GapActuatorUnreported, Severity: GapWarning, Subject: node,
+			Problem: fmt.Sprintf("%s has an actuator and has not said what its declaration allows. This plan cannot "+
+				"tell whether the promote it would send is declared there, and it adds no service address on that "+
+				"host: a procedure with no address move promotes the standby and leaves clients reaching the old "+
+				"one", input.name(node)),
+			Close: "run " + ActuatorCheckCommand + " on that host and read what it prints. An agent too old to " +
+				"report its declaration says nothing here, which is not a host that allows nothing. If this group's " +
+				"clients do not reach it by an address, there is nothing to add and this plan is complete",
+		})
 	}
 	promotable := 0
 	for _, source := range sortedSources(input.Group.Sources) {
@@ -580,13 +651,30 @@ func planPromoteGaps(input PlanInput, starting []string) []FailoverGap {
 				"this group's recovery point allows. Whoever answers is deciding to lose that much",
 		})
 	}
+	// A planned switch promises nothing lost, and on this group's evidence it
+	// cannot keep that promise. Said here rather than only at the step,
+	// because the step runs after the fence: without this, a planned switch of
+	// an asynchronous pair takes the service down and then asks a person
+	// whether to accept a loss. Nobody should learn that mid-outage.
+	if input.Kind == PlanPlannedSwitch {
+		if refusal := NoLossUnproven(input.Loss); refusal != "" {
+			gaps = append(gaps, FailoverGap{
+				Code: GapNoLossUnprovable, Severity: GapWarning, Subject: input.Group.ID,
+				Problem: "a planned switch of this group cannot be shown to lose nothing: " + refusal,
+				Close: "make this group's replication synchronous before a switch that must lose nothing, so its " +
+					"primary does not acknowledge a commit until the recovery side has it. Otherwise this plan " +
+					"stops before the promote and whoever answers is accepting whatever the primary had not sent",
+			})
+		}
+	}
 	return gaps
 }
 
 // planTrafficGaps is everything that would stop customers reaching the
 // recovery side, or stop anybody proving they do.
-func planTrafficGaps(input PlanInput, starting []string) []FailoverGap {
+func planTrafficGaps(input PlanInput, stopping, starting []string) []FailoverGap {
 	gaps := []FailoverGap{}
+	gaps = append(gaps, planAddressHeldGaps(input, stopping, starting)...)
 	if input.Traffic == nil {
 		gaps = append(gaps, FailoverGap{
 			Code: GapTrafficUnset, Severity: GapWarning, Subject: input.Group.ID,
@@ -604,16 +692,19 @@ func planTrafficGaps(input PlanInput, starting []string) []FailoverGap {
 		case 0:
 			gaps = append(gaps, FailoverGap{
 				Code: GapAddressNotDeclared, Severity: GapWarning, Subject: node,
-				Problem: fmt.Sprintf("%s declares no service address, so this plan adds none there", input.name(node)),
+				Problem: fmt.Sprintf("%s declares no service address, so this plan adds none there, and %s",
+					input.name(node), noAddressProbeWords),
 				Close: "add the service address, with its interface, to " + declarationPath + " on that host, if this " +
-					"group's clients reach it by one",
+					"group's clients reach it by one. Where this group's clients are moved some other way -- a name, " +
+					"a load balancer, anything an agent cannot see -- nothing this product runs will notice the old " +
+					"host still serving, and only the people who know that can weigh it",
 			})
 		case 1:
 		default:
 			gaps = append(gaps, FailoverGap{
 				Code: GapAddressAmbiguous, Severity: GapWarning, Subject: node,
 				Problem: fmt.Sprintf("%s declares %d service addresses and nothing says which of them is this group's, "+
-					"so this plan adds none", input.name(node), len(declaration.Addresses)),
+					"so this plan adds none, and %s", input.name(node), len(declaration.Addresses), noAddressProbeWords),
 				Close: "leave one address declared on the host that carries this group, or add the address move to " +
 					"the procedure yourself",
 			})
@@ -627,6 +718,87 @@ func planTrafficGaps(input PlanInput, starting []string) []FailoverGap {
 			Close: "write a service check for the recovery side's services, not only for the originals. A listening " +
 				"socket a node reported about itself was never a service answering",
 		})
+	}
+	return gaps
+}
+
+// noAddressProbeWords is what a procedure with no address move gives up, and
+// it is a safety matter rather than a convenience.
+//
+// When an agent is asked to add a service address it first probes for that
+// address and refuses where another host answers for it. That probe is the
+// only step in a generated procedure that asks the network whether a host this
+// run is supposed to have stopped is still serving. The service check at the
+// end does not cover it, and says so itself: its own evidence states that
+// another server may be answering the same way at another address and that
+// this check cannot see it. So the step disclaims exactly the case this gap is
+// about, every time it runs.
+//
+// Measured, with a controller that accepted the request to cut the power,
+// discarded it and reported the power off anyway: all three controller-facing
+// legs of the fence were satisfied, the fourth was satisfied by a stopped
+// agent, the fence read proven, and the promote went ahead while the old
+// primary was alive, answering queries and holding the service address. What
+// stopped two hosts serving at once was the probe refusing the address move,
+// several steps after a second primary already existed. A group whose clients
+// are moved by anything an agent cannot probe has nothing in that position.
+const noAddressProbeWords = "no step of this procedure asks the network whether the old host is still serving: " +
+	"the probe an agent makes before it adds an address is the only one that does, and the fence itself rests on " +
+	"what a controller said and on this server hearing nothing"
+
+// planAddressHeldGaps says that nothing in this procedure takes the service
+// address off the host being stopped.
+//
+// Found by running a failover with the old host alive. The actuator on the
+// recovery side probes for the address before it adds it, found the old host
+// still answering for it, and refused -- correctly, and that refusal is the
+// thing standing between this product and two hosts on one address. But no
+// step anywhere takes it off, so the run stopped and asked a person, and
+// nothing had said beforehand that it would.
+//
+// No generated plan writes a vip.remove. The rule is that this product only
+// ever lifts what the same run put down, so that a procedure cannot take away
+// an address or a hold somebody placed by hand, and a step that removed an
+// address the plan merely assumes is this group's would break it. Saying so is
+// what is left, and for a planned switch, a failback or a drill it is not a
+// maybe: the old host is alive by definition, so this happens every time.
+func planAddressHeldGaps(input PlanInput, stopping, starting []string) []FailoverGap {
+	taking := map[string]bool{}
+	for _, node := range starting {
+		if declaration, ok := input.Actuators[node]; ok && len(declaration.Addresses) == 1 {
+			taking[declaration.Addresses[0]] = true
+		}
+	}
+	if len(taking) == 0 {
+		return nil
+	}
+	certain := input.Kind != PlanFailover || input.Drill
+	gaps := []FailoverGap{}
+	for _, node := range sortedCopy(stopping) {
+		declaration, ok := input.Actuators[node]
+		if !ok {
+			continue
+		}
+		for _, address := range declaration.Addresses {
+			if !taking[address] {
+				continue
+			}
+			will := "if that host is still answering for it, the move is refused on purpose and this run stops and " +
+				"asks a person"
+			if certain {
+				will = "that host is alive through this whole procedure, so the move will be refused and this run " +
+					"will stop and ask a person"
+			}
+			gaps = append(gaps, FailoverGap{
+				Code: GapAddressHeldOnOldSide, Severity: GapWarning, Subject: node, Standing: true,
+				Problem: fmt.Sprintf("%s declares the same service address the recovery side would take, and no step "+
+					"here takes it off that host: %s", input.name(node), will),
+				Close: "take the address off that host yourself before answering, and then choose to send the move " +
+					"again. On a host whose power is off the address went with it and there is nothing to do. This " +
+					"product removes only what the same run added, so no procedure it writes takes an address away",
+			})
+			break
+		}
 	}
 	return gaps
 }
@@ -1013,7 +1185,8 @@ func stepStates(input PlanInput, steps []RunbookStep) []FailoverStepState {
 func byHand(input PlanInput, plan FailoverPlan) []string {
 	lines := []string{
 		fmt.Sprintf("%s of %s. %s. Generated %s.",
-			planWords(input.Kind), input.Group.Name, DrillWords(input.Drill), input.Now.UTC().Format(time.RFC3339)),
+			planWords(input.Kind), input.Group.Name, PlanMarkWords(input.Declared, input.Drill),
+			input.Now.UTC().Format(time.RFC3339)),
 		"This is what KloudView would do. If KloudView is not there, this is the order to do it in by hand. " +
 			"Nothing below may be done out of order: the fence comes before the promote, every time.",
 	}

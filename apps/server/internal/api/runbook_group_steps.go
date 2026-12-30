@@ -122,6 +122,24 @@ func (s *Server) standbyPositionStep(ctx context.Context, run *domain.RunbookRun
 				"whether to is a person's decision",
 			domain.TrafficDuration(*loss.WorstBehindSeconds), domain.TrafficDuration(limit)))
 	}
+	// A limit of nought is the only one that promises something this reading
+	// cannot see. Every figure here is taken on the recovery side, and the
+	// recovery side can only answer for what it received: with asynchronous
+	// replication a commit the primary already told a client about need never
+	// have left that host. Measured on a real pair, with the old primary alive
+	// and reporting throughout, a planned switch passed this step at nought
+	// and lost exactly one acknowledged write.
+	//
+	// So nought is passed on evidence and not on arithmetic: where the host
+	// holding the primary says a commit it acknowledges waits for this
+	// standby, nought outstanding is nothing lost. Where it says otherwise, or
+	// where nothing says, this step stops and a person decides -- which costs
+	// a planned switch nothing, because nobody is waiting on an outage.
+	if limit == 0 {
+		if refusal := domain.NoLossUnproven(loss); refusal != "" {
+			return s.groupStepUnknown(run, step, now, evidence, refusal)
+		}
+	}
 	step.Evidence = auditCut(evidence, runEvidenceLimit)
 	return s.finishStep(run, step, now, domain.ConditionTrue, fmt.Sprintf(
 		"the recovery side is %s behind, inside the %s this step allows",
@@ -178,6 +196,17 @@ func standbyPositionWords(loss domain.ExpectedLoss, limitWords string) string {
 	for _, source := range loss.Sources {
 		if source.PendingBytes != nil {
 			lines = append(lines, fmt.Sprintf("%s has %d bytes received and not replayed", source.Name, *source.PendingBytes))
+		}
+		// How old the reading is, beside every figure read from it. A person
+		// deciding whether to promote on a position is deciding on a position
+		// as it was when an agent took it, and an agent reports on a round of
+		// its own: a failover declared just after one is judged on a reading
+		// two minutes old without this sentence saying so.
+		if source.ObservedAt != nil {
+			lines = append(lines, fmt.Sprintf("%s's own reading was taken %s", source.Name,
+				domain.AgoWords(*source.ObservedAt, loss.ObservedAt)))
+		} else if source.Reason != "" {
+			lines = append(lines, source.Name+": "+source.Reason)
 		}
 	}
 	if len(loss.Unknowns) > 0 {

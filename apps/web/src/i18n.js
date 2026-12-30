@@ -2321,6 +2321,72 @@ export const ko = {
   "Whether the copy is sound": "사본 무결성",
   "Where the copy is": "사본 위치",
   "Restore test": "복구 시험",
+  "What you are approving": "당신이 승인하는 내용",
+  "Next real switchover drill due": "다음 실제 전환훈련 기한",
+  "A real switchover drill is due now": "실제 전환훈련 기한이 지났습니다",
+  "Last one that stood as a proof": "증명으로 선 마지막 훈련",
+  "No switchover drill has ever been recorded, so there is no date to count a year from":
+    "전환훈련 기록이 하나도 없어, 1년을 셀 기준 날짜가 없습니다",
+  "days left": "일 남음",
+  "days overdue": "일 지남",
+  "Whether a switchover could run": "전환이 실행될 수 있는지",
+  "Whether it has been switched over": "실제로 전환해 본 적이 있는지",
+  Switchover: "재해복구전환",
+  "This server has not yet worked out whether a switchover of this group could run":
+    "이 서버가 이 그룹의 전환이 실행될 수 있는지를 아직 확인하지 않았습니다",
+  "Wait for the next round. This server reads every group's switchover plan on its own slower one; to see it now, open this group's failover plan.":
+    "다음 회차를 기다리세요. 이 서버는 각 그룹의 전환 계획을 더 느린 자체 주기로 읽습니다. 지금 보려면 이 그룹의 페일오버 계획을 여세요.",
+  "This group's switchover plan could not be built, so what stands in the way of one is not known":
+    "이 그룹의 전환 계획을 만들 수 없어, 전환을 가로막는 것이 무엇인지 알 수 없습니다",
+  "Open this group's failover plan and read what it says. A plan that cannot be built is a group this product cannot answer for.":
+    "이 그룹의 페일오버 계획을 열어 내용을 읽으세요. 계획을 만들 수 없는 그룹은 이 제품이 답할 수 없는 그룹입니다.",
+  "This group's own switchover plan has something blocking in it, so a switchover of it would refuse to start":
+    "이 그룹 자신의 전환 계획에 차단 사유가 있어, 전환을 시작하려 해도 거부됩니다",
+  "Open this group's failover plan and close what it lists as blocking. Until then the recovery time this group promised rests on a switchover that would refuse to start.":
+    "이 그룹의 페일오버 계획을 열어 차단 사유로 적힌 것을 해소하세요. 그때까지 이 그룹이 약속한 복구시간은 시작조차 거부되는 전환 위에 놓여 있습니다.",
+  "A switchover of this group could run, with things its own plan says are still open":
+    "이 그룹의 전환은 실행될 수 있지만, 계획 자신이 아직 열려 있다고 적은 것들이 있습니다",
+  "Open this group's failover plan and close what it lists. Each one is a step somebody would be doing by hand in the middle of a recovery.":
+    "이 그룹의 페일오버 계획을 열어 적힌 것들을 해소하세요. 하나하나가 복구 도중에 누군가 손으로 해야 할 일입니다.",
+  "This group's switchover records did not read back, so what the last switch came to is not known here":
+    "이 그룹의 전환 기록을 되읽지 못해, 마지막 전환이 어떻게 끝났는지 여기서는 알 수 없습니다",
+  "Check the server's own logs for what failed to read. A record that cannot be read is neither a switch that worked nor one that did not.":
+    "무엇을 읽지 못했는지 서버 자신의 로그에서 확인하세요. 읽히지 않는 기록은 성공한 전환도 실패한 전환도 아닙니다.",
+  "Nothing records this group ever having been switched over to its recovery side":
+    "이 그룹을 복구 쪽으로 전환해 본 기록이 하나도 없습니다",
+  "Declare a drill of this group, have a second person approve it, switch it over for real and bring it back. A recovery site nobody has ever served from is a recovery site nobody knows about.":
+    "이 그룹의 훈련을 선언하고, 다른 한 사람이 승인하게 하고, 실제로 전환했다가 되돌리세요. 한 번도 서비스를 내보낸 적 없는 재해복구센터는 아무도 알지 못하는 재해복구센터입니다.",
+  "This group's last switch was carried out with a server never stopped from writing, so whether two servers wrote to one set of data is not known":
+    "이 그룹의 마지막 전환은 쓰기를 멈추지 않은 서버를 남겨 둔 채 진행되었습니다. 두 서버가 같은 데이터에 동시에 썼는지 알 수 없습니다",
+  "Open that switch's own record and find out what that server was doing. Until somebody says, two servers writing to one set of data cannot be ruled out, and nothing read afterwards would tell it apart from a clean switch.":
+    "그 전환 자신의 기록을 열어 그 서버가 무엇을 하고 있었는지 확인하세요. 누군가 확인해 주기 전까지 두 서버가 같은 데이터에 썼을 가능성을 배제할 수 없고, 나중에 읽는 어떤 것으로도 깨끗한 전환과 구별되지 않습니다.",
+  "This group's last switch did not get to the end": "이 그룹의 마지막 전환은 끝까지 가지 못했습니다",
+  "Open the switch's own record, step by step, and fix what stopped it. This is the only check on this page where somebody actually tried to recover this group.":
+    "그 전환 자신의 기록을 단계별로 열어, 무엇이 멈추게 했는지 고치세요. 이 페이지에서 누군가 실제로 이 그룹을 복구해 본 유일한 항목입니다.",
+  "This group's last switch finished without anything confirming the service answered afterwards, so it measured no recovery time":
+    "이 그룹의 마지막 전환은 끝난 뒤 서비스가 응답하는지 아무것도 확인하지 않고 종료되어, 복구시간을 재지 못했습니다",
+  "Record a service check for this group's members, reachable from outside every host, and switch over again. The recovery time is measured to the moment the service is confirmed normal, and without that moment there is no figure.":
+    "이 그룹 구성원에 대해 모든 호스트 바깥에서 닿는 서비스 점검을 등록하고 다시 전환하세요. 복구시간은 서비스가 정상임을 확인한 시점까지로 재며, 그 시점이 없으면 숫자도 없습니다.",
+  "This group's last switch that stood as a proof is more than a year old":
+    "증명으로 설 수 있는 이 그룹의 마지막 전환이 1년을 넘었습니다",
+  "Declare another drill of this group and switch it over. Both documents that ask for a real switch ask for one every year.":
+    "이 그룹의 훈련을 다시 선언하고 전환하세요. 실제 전환을 요구하는 두 문서 모두 연 1회 이상을 요구합니다.",
+  "Every server in this group's last switch was settled on two people's word and none was read back off, so cutting the power has not been rehearsed":
+    "이 그룹의 마지막 전환에서는 쓸 수 있었던 서버가 모두 두 사람의 확인으로만 정리되었고 전원이 꺼진 것을 되읽은 서버는 없어, 전원 차단은 훈련되지 않았습니다",
+  "Record a power controller for the hosts that would be stopped, and use it in the next drill. Two people's word is the settlement left when a controller is dead, and a drill that only ever used it has rehearsed the paperwork and not the fence.":
+    "멈추게 될 호스트의 전원 컨트롤러를 등록하고 다음 훈련에서 사용하세요. 두 사람의 확인은 컨트롤러가 죽었을 때 남는 수단이고, 그것만 써 본 훈련은 서류만 연습하고 차단은 연습하지 않은 것입니다.",
+  "This group was switched over and nothing records it coming back, so the way home is unproven and what was written on the recovery side is still only there":
+    "이 그룹은 전환되었고 되돌아온 기록이 없습니다. 돌아오는 길은 입증되지 않았고, 복구 쪽에서 쓴 데이터는 아직 그쪽에만 있습니다",
+  "Rebuild the old side as a standby from the side that took over, then run this group's failback and let it finish. Until it does, what was written at the recovery site is only there.":
+    "넘겨받은 쪽을 기준으로 옛 쪽을 대기 서버로 다시 만든 다음, 이 그룹의 페일백을 실행해 끝까지 보내세요. 그전까지 재해복구센터에서 쓴 데이터는 그쪽에만 있습니다.",
+  "This group's last switch read no position off the standby before promoting it, so it says nothing about how much data a real switch would lose":
+    "이 그룹의 마지막 전환은 승격 전에 대기 서버의 위치를 읽지 않아, 실제 전환에서 얼마나 잃을지에 대해 아무것도 말해 주지 않습니다",
+  "Nothing is wrong on the hosts. Read this beside the freshness check: a switch that did not read the standby's position says nothing about what a real one would lose.":
+    "호스트에는 문제가 없습니다. 최신성 항목과 함께 읽으세요. 대기 서버의 위치를 읽지 않은 전환은 실제 전환의 손실에 대해 말해 주지 않습니다.",
+  "Switching this group over took longer than the recovery time it set, measured from the declaration to the service being confirmed normal":
+    "선언 시점부터 서비스가 정상임을 확인한 시점까지로 재었을 때, 이 그룹의 전환은 스스로 정한 복구시간을 넘겼습니다",
+  "Open the switch's own record for where the time went -- the minutes spent waiting for a person are usually most of it -- or raise the target to one this group can meet.":
+    "시간이 어디로 갔는지 그 전환 자신의 기록에서 확인하거나 — 사람을 기다린 시간이 대개 대부분입니다 — 이 그룹이 지킬 수 있는 목표로 올리세요.",
   // The numbers a reason is about.
   "Age of the newest recovery point": "가장 최근 복구 시점의 경과 시간",
   "Recovery point objective": "복구 목표 시점",
@@ -2740,6 +2806,7 @@ export const ko = {
   Deadline: "기한",
   Step: "단계",
   Decision: "판단",
+  "In their own words": "본인이 적은 내용",
   Open: "열기",
   "No runs": "실행이 없습니다",
   "This procedure has no steps": "이 절차에는 단계가 없습니다",
@@ -3610,6 +3677,8 @@ export const ko = {
   // What a declaration names, and where it has got to.
   "The server is gone or unreachable": "서버가 사라졌거나 연결되지 않습니다",
   "The whole primary site is gone": "주 사이트 전체가 사라졌습니다",
+  "Going back to the side it came from, now rebuilt":
+    "원래 있던 쪽으로 되돌아갑니다. 그쪽은 다시 구성되어 있습니다",
   "A switch made on purpose, with nothing lost": "의도적으로 수행하는 계획 전환이며, 잃는 것이 없습니다",
   "Declared, waiting for a second person": "선언됨, 두 번째 사람을 기다리는 중",
   "Approved, the failover may be started": "승인됨, 페일오버를 시작할 수 있습니다",

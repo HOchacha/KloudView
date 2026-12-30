@@ -22,6 +22,8 @@ import {
   failoverPlanView,
   failoverRunView,
   firstNoUndoIndex,
+  lossCard,
+  lossWords,
   nextStep,
   nextStepCard,
   procedureCard,
@@ -550,6 +552,46 @@ test("the approval shows the loss and fills nothing in behind the approver", () 
   assert.match(approvalFields(blind), /cannot be read from this group's evidence/);
 });
 
+// ---- what the second person is agreeing to ----
+
+// The sentences are the server's and this console writes none of them: the one
+// thing that must never differ between two screens is what somebody is agreeing
+// to, and a console with its own list would be a second list.
+test("the approval says what approving it means, in the server's own words", () => {
+  const html = approvalFields(
+    declaration({
+      mayApprove: true,
+      consequences: [
+        "The service is interrupted.",
+        "1 server is stopped from writing, and stays stopped: node-01.",
+      ],
+    }),
+  );
+  assert.match(html, /data-dr-consequences/);
+  assert.ok(html.includes("1 server is stopped from writing, and stays stopped: node-01."));
+  // In the order the server sent them: the drill sentences come first for a
+  // reason, and a console that sorted them would undo it.
+  assert.ok(
+    html.indexOf("The service is interrupted.") < html.indexOf("1 server is stopped"),
+    "the sentences were reordered",
+  );
+});
+
+// A declaration the server sent no list for shows no empty box.
+test("a declaration with no consequences shows no block at all", () => {
+  assert.doesNotMatch(approvalFields(declaration({ mayApprove: true })), /data-dr-consequences/);
+});
+
+// A server sentence carries a group name and a host name, both typed by a
+// person, so both reach the page as text.
+test("the consequences reach the page as text", () => {
+  const html = approvalFields(
+    declaration({ mayApprove: true, consequences: ["<img src=x onerror=alert(1)> of Core<b>"] }),
+  );
+  assert.doesNotMatch(html, /<img src=x/);
+  assert.match(html, /&lt;img src=x/);
+});
+
 // ---- Korean ----
 
 test("every word this screen adds reads in Korean", () => {
@@ -802,4 +844,47 @@ test("the drill word itself is never translated", () => {
     const html = drillMark(declaration({ drillWords: word }));
     assert.match(html, new RegExp(`data-i18n-skip>${word}</b>`));
   }
+});
+
+// ---- the loss sentence is the one a Korean reader must get in Korean ----
+
+// The server builds this sentence twice because a figure cannot go through a
+// dictionary. This console rendered the English one whatever the language was,
+// on both the card and the screen somebody approves a failover from.
+const koreanLoss = {
+  summary:
+    "the recovery side has replayed everything its primary sent it, so nothing that was committed and sent is missing there",
+  summaryKorean:
+    "복구 쪽은 주 서버가 보낸 것을 모두 재생했으므로, 커밋되어 전송된 것 가운데 그쪽에 없는 것은 없습니다",
+};
+
+test("the loss sentence is read in the reader's own language", () => {
+  assert.equal(lossWords(koreanLoss), koreanLoss.summary);
+  assert.equal(
+    inKo(() => lossWords(koreanLoss)),
+    koreanLoss.summaryKorean,
+  );
+});
+
+test("a server too old to send a Korean loss sentence still shows the English one", () => {
+  assert.equal(
+    inKo(() => lossWords({ summary: koreanLoss.summary })),
+    koreanLoss.summary,
+  );
+  assert.equal(
+    inKo(() => lossWords({})),
+    "",
+  );
+});
+
+test("the loss card carries the Korean sentence and not the English one", () => {
+  const html = inKo(() => lossCard(koreanLoss));
+  assert.ok(html.includes(koreanLoss.summaryKorean), "the card does not carry the Korean sentence");
+  assert.ok(!html.includes("the recovery side has replayed"), "the card still carries the English sentence");
+});
+
+test("the approval screen carries the Korean sentence and not the English one", () => {
+  const html = inKo(() => approvalFields({ mayApprove: true, loss: koreanLoss }));
+  assert.ok(html.includes(koreanLoss.summaryKorean), "the approval screen does not carry the Korean sentence");
+  assert.ok(!html.includes("the recovery side has replayed"), "the approval screen still carries the English sentence");
 });

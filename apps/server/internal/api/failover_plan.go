@@ -93,7 +93,7 @@ func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	input := s.planInput(r.Context(), facts, kind)
 	if live != nil {
-		input.Drill = live.Drill
+		input.Drill, input.Declared = live.Drill, true
 	}
 	plan := domain.BuildFailoverPlan(input)
 	body := failoverPlanBody{FailoverPlan: plan, Steps: []runPlanStep{},
@@ -253,7 +253,7 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 	}
 	facts := s.readGroupFacts(r.Context(), group, now)
 	startInput := s.planInput(r.Context(), facts, kind)
-	startInput.Drill = declaration.Drill
+	startInput.Drill, startInput.Declared = declaration.Drill, true
 	plan := domain.BuildFailoverPlan(startInput)
 	if !plan.Fenceable {
 		writeError(w, http.StatusConflict, "cannot_be_fenced", plan.NotFenceable)
@@ -307,6 +307,10 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 	// buildRun, from the same field the prerequisite check read.
 	run.FenceRequired = plan.FenceRequired
 	run.DeclarationID, run.Drill = declaration.ID, declaration.Drill
+	// Which of the three this is, from the plan that was approved rather than
+	// from the procedure's title. A record and a readiness verdict both turn
+	// on telling the way back from the way out.
+	run.Kind = kind
 	events := []domain.RunbookTimelineEvent{{
 		RunID: run.ID, At: now, Event: "requested", StepIndex: -1, Actor: run.RequestedBy,
 		Detail: fmt.Sprintf("%s %s of %s, on %s, under declaration %s", domain.DrillWords(declaration.Drill),

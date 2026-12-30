@@ -124,6 +124,14 @@ type FailoverTiming struct {
 	// measurement is inside it. Both nil where the group committed to nothing.
 	RTOMinutes *int  `json:"rtoMinutes,omitempty"`
 	WithinRTO  *bool `json:"withinRto,omitempty"`
+	// CannotPlace names the moments above that this record cannot place
+	// because the step that would have set one ended unknown. A nil moment
+	// then means two different things -- it never happened, or nobody can say
+	// -- and the difference is the whole of what the reader needs. It matters
+	// most on the promote: a promote that was dispatched and may have taken
+	// effect is the second-writer case, and a reader who takes "(never)" at
+	// its word stops looking at the one host they must go and read.
+	CannotPlace []string `json:"cannotPlace,omitempty"`
 	// Words is the sentence, with the clause it is measured by.
 	Words string `json:"words"`
 }
@@ -218,6 +226,39 @@ type FailoverRecordStep struct {
 	Evidence string `json:"evidence,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Decision string `json:"decision,omitempty"`
+	// Attempts is how many times this step was sent and Reruns how many of
+	// those a person asked for after looking at the host.
+	//
+	// A step that failed, handed the run to a person, and succeeded when they
+	// sent it again reads [succeeded] with one duration, and without these two
+	// the record said nothing at all about the one moment somebody took
+	// responsibility. That is the event an examiner asks about first, and it
+	// was the only thing this account dropped.
+	Attempts int `json:"attempts,omitempty"`
+	Reruns   int `json:"reruns,omitempty"`
+	// Observation is what the person who answered this step wrote, in their
+	// own words, and ObservedBy who wrote it.
+	//
+	// Their words and not this product's summary of them. A choice of three
+	// buttons cannot say why somebody made it, and the sentence this record
+	// wrote in its place was measured to contradict the engine in the same
+	// run: an operator wrote that a host's agent was gone so the hold could
+	// never settle and the run should go on to the power fence, and the
+	// record said they had found that the step took effect. An examiner
+	// reading a switchover asks why a step was overridden, and the answer was
+	// kept only on the timeline, behind another route.
+	Observation string `json:"observation,omitempty"`
+	ObservedBy  string `json:"observedBy,omitempty"`
+	// AnsweredAt is when a person answered the handover on this step, and
+	// WaitedSeconds how long the step sat waiting for them.
+	//
+	// Beside the step's own duration rather than inside it. Answering used to
+	// overwrite the step's finish, so a step that gave up after 124 seconds
+	// read as however long it took somebody to come to the screen -- in the
+	// one account whose purpose is to say where the recovery time went, and
+	// for exactly the figure an examiner asks about first.
+	AnsweredAt    *time.Time `json:"answeredAt,omitempty"`
+	WaitedSeconds *int       `json:"waitedSeconds,omitempty"`
 	// Person is true where a person had to answer this step, because the
 	// minutes a recovery spends waiting for a person are the minutes an
 	// examiner asks about.
@@ -302,7 +343,17 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 			Index: step.Index, Name: step.Name, Kind: step.Kind, Operation: step.Operation,
 			Status: step.Status, StartedAt: step.StartedAt, FinishedAt: step.FinishedAt,
 			Evidence: step.Evidence, Error: step.Error, Decision: step.Decision,
-			Person: step.Kind == RunStepApproval || step.Decision != "" || step.Status == RunStepUnknown,
+			Attempts: step.Attempts, Reruns: step.Reruns,
+			Observation: step.Observation, ObservedBy: step.ObservedBy,
+			// A person answered this step, or the step is one that cannot go
+			// on without one. Decision is not the test: the engine writes its
+			// own outcome there for every step that succeeds or fails, so
+			// reading it as a person's mark made almost every step in every
+			// record a step a person had to answer, and the figure this flag
+			// exists to give -- the minutes a recovery spent waiting for
+			// somebody -- would have been the whole recovery.
+			Person: step.Kind == RunStepApproval || step.ObservedBy != "" ||
+				step.Status == RunStepUnknown || step.Reruns > 0,
 		}
 		if step.Index < len(run.Procedure) {
 			account.TargetID = run.Procedure[step.Index].TargetID
@@ -310,6 +361,11 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 		if step.StartedAt != nil && step.FinishedAt != nil {
 			seconds := int(step.FinishedAt.Sub(*step.StartedAt).Round(time.Second).Seconds())
 			account.Seconds = &seconds
+		}
+		account.AnsweredAt = step.AnsweredAt
+		if step.AnsweredAt != nil && step.FinishedAt != nil && !step.AnsweredAt.Before(*step.FinishedAt) {
+			waited := int(step.AnsweredAt.Sub(*step.FinishedAt).Round(time.Second).Seconds())
+			account.WaitedSeconds = &waited
 		}
 		steps = append(steps, account)
 	}
@@ -376,6 +432,23 @@ func recordFences(run RunbookRun, names map[string]string) ([]FenceAccount, int,
 }
 
 // recordTiming measures the recovery, by the clause at the top of this file.
+// The moments a record can fail to place, as they are named in CannotPlace.
+const (
+	TimingFirstFence = "firstFence"
+	TimingPromoted   = "promoted"
+	TimingProven     = "proven"
+)
+
+// Unplaceable reports whether this record cannot place one of its moments.
+func (t FailoverTiming) Unplaceable(moment string) bool {
+	for _, named := range t.CannotPlace {
+		if named == moment {
+			return true
+		}
+	}
+	return false
+}
+
 func recordTiming(timing FailoverTiming, run RunbookRun) FailoverTiming {
 	for _, step := range run.Steps {
 		if step.Status != RunStepSucceeded || step.FinishedAt == nil {
@@ -397,10 +470,42 @@ func recordTiming(timing FailoverTiming, run RunbookRun) FailoverTiming {
 			timing.ProvenAt = step.FinishedAt
 		}
 	}
+	// Now the moments nothing could place. A step that was dispatched and
+	// never answered leaves no finished time, exactly like a step that never
+	// ran -- and the record used to print the same three words for both. This
+	// pass runs second and only over moments still unset, so a step that
+	// failed and was sent again successfully is placed by the success.
+	for _, step := range run.Steps {
+		if step.Status != RunStepUnknown {
+			continue
+		}
+		declared := RunbookStep{}
+		if step.Index < len(run.Procedure) {
+			declared = run.Procedure[step.Index]
+		}
+		switch {
+		case FenceProvingStep(declared) && timing.FirstFenceAt == nil:
+			timing.CannotPlace = appendOnce(timing.CannotPlace, TimingFirstFence)
+		case step.Operation == "postgres.promote" && timing.PromotedAt == nil:
+			timing.CannotPlace = appendOnce(timing.CannotPlace, TimingPromoted)
+		case step.Operation == ServerStepServiceProve && timing.ProvenAt == nil:
+			timing.CannotPlace = appendOnce(timing.CannotPlace, TimingProven)
+		}
+	}
 	switch {
 	case timing.DeclaredAt == nil:
 		timing.Words = "there is no declaration behind this run, so the recovery time cannot be measured: the " +
 			"clause measures it from the moment a disaster was declared, and nothing here declared one"
+	case timing.ProvenAt == nil && timing.Unplaceable(TimingProven):
+		// Not "never confirmed": the step that would have confirmed it was
+		// sent and never answered, so whether the service was proven is one of
+		// the things this record cannot say. Claiming it was not confirmed is
+		// the same mistake as printing (never) against an unknown promote, in
+		// the sentence instead of the field.
+		timing.Words = "the step that would have confirmed the service from outside its hosts was sent and " +
+			"never answered, so the recovery time cannot be measured: the clause ends the measurement at the " +
+			"moment the core function is confirmed normal, and whether that moment happened cannot be " +
+			"established from this side. Read the host"
 	case timing.ProvenAt == nil:
 		timing.Words = "the service was never confirmed to answer from outside its hosts, so the recovery time " +
 			"has no end to measure to. The clause ends the measurement at the moment the core function is " +
@@ -608,4 +713,15 @@ func timeOrNil(at time.Time) *time.Time {
 	}
 	copied := at
 	return &copied
+}
+
+// appendOnce adds a name to a list that is a set. The lists here are three
+// entries at most, so a map would cost more to read than the loop does to run.
+func appendOnce(list []string, name string) []string {
+	for _, held := range list {
+		if held == name {
+			return list
+		}
+	}
+	return append(list, name)
 }

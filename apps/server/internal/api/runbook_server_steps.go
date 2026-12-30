@@ -198,6 +198,23 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 		defer cancel()
 	}
 	step.Attempts++
+	// Cutting the power and proving it off takes as long as the controller
+	// takes, and the engine's clock stopped before the request went out.
+	//
+	// Measured in the field, before this: every leg whose fence proved
+	// recorded startedAt equal to finishedAt to the nanosecond, while the real
+	// ten seconds showed only as the gap to the following branch. The one step
+	// in a recovery that waits on a device outside this product read as
+	// instant, in the record whose whole purpose is to say where the recovery
+	// time went. A fence that failed to prove already recorded its real
+	// elapsed time -- measured at 20.4s in a leg whose controller never
+	// answered -- because those legs settle on a later engine pass than the one
+	// that dispatched them. So this was the success path alone, which is the
+	// path a recovery takes.
+	//
+	// Both exits below settle at stepSettledAt: the later of the engine's
+	// clock and the clock now, so the one that already read correctly is
+	// unaffected.
 	attempt := s.powerAttempt(ctx, node, controller, domain.PowerActionOff, run.ID, run.RequestedBy, run.Reason)
 	s.store.PutFenceAttempt(attempt)
 	// Audited as the person who asked for the recovery, because they are who
@@ -207,9 +224,9 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 	step.Evidence = fenceWords(attempt)
 	if attempt.Outcome != domain.FenceProven {
 		step.Error = step.Evidence
-		return s.unknownStep(run, step, now, step.Evidence), true
+		return s.unknownStep(run, step, stepSettledAt(now), step.Evidence), true
 	}
-	return s.finishStep(run, step, now, domain.ConditionTrue, "the power is off and proven"), true
+	return s.finishStep(run, step, stepSettledAt(now), domain.ConditionTrue, "the power is off and proven"), true
 }
 
 // attestedStep waits for two people. It is the one step in the product whose
@@ -285,4 +302,19 @@ func fenceWords(attempt domain.FenceAttempt) string {
 		words += "; not proven: " + line
 	}
 	return auditCut(words, runDetailLimit)
+}
+
+// stepSettledAt is when a step that waited on something outside this product
+// actually settled: the later of the engine's own clock and the clock now.
+//
+// The later of the two, and not simply the clock now, because a test advances
+// the engine with a time of its own choosing and a step must not finish before
+// it started. In a real run the clock now is always the later, and it is the
+// only one that has the wait in it.
+func stepSettledAt(now time.Time) time.Time {
+	settled := time.Now().UTC()
+	if settled.After(now) {
+		return settled
+	}
+	return now
 }

@@ -335,10 +335,15 @@ type FenceObservation struct {
 	// OffError what it said when it did not.
 	OffAccepted bool
 	OffError    string
-	// AlreadyOff is a controller that already reported the power off, so
-	// nothing was sent. It is the same rule as a request whose answer was lost:
-	// the state is the answer, and sending the request again would be this
-	// server deciding it knows better than what it has just read.
+	// AlreadyOff is a controller that reported the power off before the cut was
+	// sent. It is recorded and it proves nothing.
+	//
+	// It used to mean "so nothing was sent", and to count as a proof. The claim
+	// being tested was the reason for not testing it: a controller reporting
+	// off about a machine that was running produced a proven fence with no
+	// request sent, measured in a lab. The cut now goes out whatever this says,
+	// so this is the difference between a host that had already gone and one
+	// this run took down -- which is worth recording and is not evidence.
 	AlreadyOff bool
 	// Reads are the power states read after the request, in the order they
 	// were taken. A fence takes two: one at once and one after FenceSettleWait.
@@ -371,15 +376,22 @@ type FenceVerdictResult struct {
 // in, because each later one is meaningless without the one before:
 //
 //  1. the controller is this server's,
-//  2. it answered Off once the request had gone out,
-//  3. it answered Off again after the settle wait,
+//  2. it took the request to cut the power, which is always sent: a controller
+//     saying the power is already off is not a reason to skip the one action
+//     that would settle whether it is telling the truth,
+//  3. it answered Off twice after that request, the second time after the
+//     settle wait,
 //  4. the server itself has said nothing since the request went out, for at
 //     least as long as this product calls a node offline.
 //
 // Anything else is unknown. The cases that look most like success are the ones
-// worth naming: a request the controller accepted and never carried out, and a
-// controller that shares its server's power supply and went quiet with it. Both
-// read exactly like a fence from the outside and neither is one.
+// worth naming: a request the controller accepted and never carried out, a
+// controller that shares its server's power supply and went quiet with it, and
+// a controller that reports the power off about a machine that is running. All
+// three read exactly like a fence from the outside and none of them is one.
+//
+// The third is why the cut is always sent. It used to be the reason for not
+// sending it.
 func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 	verdict := FenceVerdictResult{Proven: []string{}, Unproven: []string{}}
 	if !observation.Identity.Proven {
@@ -392,9 +404,6 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 	verdict.Outcome = FenceUnknown
 
 	switch {
-	case observation.AlreadyOff:
-		verdict.Proven = append(verdict.Proven,
-			"the controller already reported the power off, so nothing was sent. A request whose answer was lost is settled by reading the state, never by sending it again")
 	case observation.OffAccepted:
 		verdict.Proven = append(verdict.Proven, "the controller took the request to switch the server off hard")
 	default:
@@ -417,6 +426,12 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 		return verdict
 	}
 
+	// Every line below says what the controller reported, never what the
+	// machine is doing. Nothing in a fence reads the machine, so a line of this
+	// record that states the server's condition as a fact is a line this
+	// product cannot stand behind: one said "it is still on. It took the
+	// request and the server is running", which in a run where the cut was
+	// carried out and the controller misreported it was simply false.
 	off := 0
 	for index, read := range observation.Reads {
 		switch {
@@ -428,7 +443,7 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 				index+1, plainError(read.Error)))
 		default:
 			verdict.Unproven = append(verdict.Unproven, fmt.Sprintf(
-				"reading %d: the controller reports the server is %s, so it is still on. It took the request and the server is running",
+				"reading %d: the controller reports the server is %s. It took the request and is still not reporting the power off",
 				index+1, read.State))
 		}
 	}
@@ -454,6 +469,29 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 // agentSilence reads the fourth leg: the server itself has to have stopped
 // speaking. It is the one leg that does not come from the controller, which is
 // why a controller that lies cannot produce it on its own.
+//
+// What it is not is evidence about power. A cut uplink, a stopped agent, a full
+// disk and a crashed process all produce exactly this silence, so a partition
+// satisfies this leg for free while the host runs.
+//
+// Measured, against a controller that accepted the request to cut the power,
+// discarded it, and reported the power off anyway: the controller was proven to
+// belong to the server, it took the request, it reported off twice, and a
+// stopped agent supplied this leg. The fence read proven. Over the whole
+// window either side of that verdict, the old primary's link was up, it held
+// the service address, ARP for that address resolved to its own card, and its
+// database was alive and answering queries. The promote then ran and made a
+// second primary. What kept clients off it was the agent on the destination
+// host refusing to add an address another host was still answering for --
+// several steps later, and the only step in the procedure that asks the
+// network anything about the host this run was supposed to have stopped.
+//
+// So all four legs can be true of a machine that is running, three of them on
+// the word of one controller and the fourth on an absence of signal. Nothing
+// here is wrong; what is missing is any reading of the machine itself, and this
+// comment is here so that the next person to reason about the guarantee starts
+// from what it does not cover. docs/dr-failover.md sets out the same case for
+// whoever reads a fence at three in the morning.
 func agentSilence(observation FenceObservation) (bool, string) {
 	wanted := observation.SilenceWanted
 	if wanted <= 0 {

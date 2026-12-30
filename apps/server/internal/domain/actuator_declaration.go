@@ -60,12 +60,19 @@ type ActuatorDeclaration struct {
 	// Digest is the declaration file's SHA-256, as a 16-digit prefix, so a
 	// reader can see that a host's declaration changed without the file
 	// leaving the host.
-	Digest     string            `json:"digest,omitempty"`
-	Services   []ActuatorService `json:"services"`
-	Clusters   []string          `json:"clusters"`
-	Addresses  []string          `json:"addresses"`
-	ObservedAt time.Time         `json:"observedAt"`
-	ReceivedAt time.Time         `json:"receivedAt"`
+	Digest    string            `json:"digest,omitempty"`
+	Services  []ActuatorService `json:"services"`
+	Clusters  []string          `json:"clusters"`
+	Addresses []string          `json:"addresses"`
+	// Drills are the names of the restore drills the file declares. A drill is
+	// started by name -- drill.start carries one -- so this is the same kind of
+	// fact as a cluster or an address, and it is here for the same reason: a
+	// drill procedure that names a drill this host does not declare should say
+	// so on the plan page, not on the host at the one moment nobody can do
+	// anything about it.
+	Drills     []string  `json:"drills"`
+	ObservedAt time.Time `json:"observedAt"`
+	ReceivedAt time.Time `json:"receivedAt"`
 }
 
 // ActuatorDeclarationStates are every value State takes. They are the
@@ -91,6 +98,9 @@ func (d ActuatorDeclaration) HasCluster(name string) bool { return slices.Contai
 
 // HasAddress reports whether an address of this name is declared.
 func (d ActuatorDeclaration) HasAddress(name string) bool { return slices.Contains(d.Addresses, name) }
+
+// HasDrill reports whether a restore drill of this name is declared.
+func (d ActuatorDeclaration) HasDrill(name string) bool { return slices.Contains(d.Drills, name) }
 
 // Allows is why this host would refuse one typed action, empty where it would
 // allow it. The name is the declared entry the action would act on: a unit, a
@@ -135,6 +145,12 @@ func (d ActuatorDeclaration) Allows(action, name string) string {
 				"address and interface, to %s on that host", declarationPath, name, declarationPath)
 		}
 		return ""
+	case "drill.start", "drill.status", "drill.release":
+		if !d.HasDrill(name) {
+			return fmt.Sprintf("%s names no drill called %s, so this host will not run it. Add it, with the cluster "+
+				"it restores into, to %s on that host", declarationPath, name, declarationPath)
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -153,7 +169,7 @@ func CheckActuatorDeclaration(declaration ActuatorDeclaration) error {
 		return fmt.Errorf("state is one of %v", ActuatorDeclarationStates)
 	}
 	if len(declaration.Services) > MaxActuatorEntries || len(declaration.Clusters) > MaxActuatorEntries ||
-		len(declaration.Addresses) > MaxActuatorEntries {
+		len(declaration.Addresses) > MaxActuatorEntries || len(declaration.Drills) > MaxActuatorEntries {
 		return fmt.Errorf("a host declares at most %d of each kind", MaxActuatorEntries)
 	}
 	names := map[string]bool{}
@@ -173,6 +189,7 @@ func CheckActuatorDeclaration(declaration ActuatorDeclaration) error {
 	}
 	sort.Strings(declaration.Clusters)
 	sort.Strings(declaration.Addresses)
+	sort.Strings(declaration.Drills)
 	return nil
 }
 

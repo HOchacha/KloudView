@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -23,6 +24,11 @@ type fakeCluster struct {
 	promoteErr error
 	// staysInRecovery makes a promote that is accepted and never completes.
 	staysInRecovery bool
+	// walTimeline is the timeline in force, which is not the one in the
+	// control file. A promote moves this one at once and the control file's
+	// only at the next checkpoint, which is the real behaviour the promote's
+	// evidence used to read the wrong half of.
+	walTimeline string
 	// writeErr is what pg_current_wal_lsn answers with.
 	writeErr error
 	queries  []string
@@ -42,7 +48,9 @@ func (c *fakeCluster) query(_ context.Context, sql string) ([][]string, error) {
 		}
 		if !c.staysInRecovery {
 			c.inRecovery = false
-			c.timeline = "2"
+			// The control file is deliberately left on the old timeline: it is
+			// rewritten at the next checkpoint and not by the promote.
+			c.walTimeline = "2"
 		}
 		return [][]string{{"t"}}, nil
 	case strings.Contains(sql, "pg_is_in_recovery()::text,"):
@@ -51,7 +59,12 @@ func (c *fakeCluster) query(_ context.Context, sql string) ([][]string, error) {
 		if c.writeErr != nil {
 			return nil, c.writeErr
 		}
-		return [][]string{{"0/4000000"}}, nil
+		// 24 hexadecimal characters, the first eight of them the timeline.
+		timeline, err := strconv.ParseUint(c.walTimeline, 10, 32)
+		if err != nil {
+			return nil, fmt.Errorf("the fake cluster is on no timeline: %v", err)
+		}
+		return [][]string{{"0/4000000", fmt.Sprintf("%08X0000000000000004", timeline)}}, nil
 	case strings.Contains(sql, "pg_lsn >="):
 		// The comparison the server would make, done the same way here.
 		have, want := lsnFromComparison(sql)
@@ -107,7 +120,7 @@ func promoteHost(t *testing.T, cluster *fakeCluster) *hostOps {
 }
 
 func standby() *fakeCluster {
-	return &fakeCluster{inRecovery: true, systemIdentifier: "7312345678901234567", timeline: "1",
+	return &fakeCluster{inRecovery: true, systemIdentifier: "7312345678901234567", timeline: "1", walTimeline: "1",
 		receiveLSN: "0/3000000", replayLSN: "0/3000000"}
 }
 
@@ -292,5 +305,40 @@ func TestThePromoteRunsThatStatement(t *testing.T) {
 	}
 	if !ran {
 		t.Errorf("the promote ran %v, none of which is %q", cluster.queries, promoteStatement)
+	}
+}
+
+// The promote's evidence has to say the timeline the cluster is really on, and
+// it read the control file, which a promote does not rewrite until its next
+// checkpoint. Measured on a real pair: a promote that moved the cluster to
+// timeline 2, with the standby's own next report agreeing, was recorded as
+// having left it on timeline 1 -- on the one step there is no way back from.
+func TestThePromoteRecordsTheTimelineItIsReallyOnAndNotTheControlFiles(t *testing.T) {
+	cluster := standby()
+	host := promoteHost(t, cluster)
+	facts, err := host.PostgresPromote(context.Background(), testCluster,
+		PromoteParameters{Cluster: "pg-main", SystemIdentifier: testCluster.SystemIdentifier})
+	if err != nil {
+		t.Fatalf("promote: %v (%v)", err, facts)
+	}
+	if facts["timelineAfter"] != "2" {
+		t.Fatalf("timelineAfter = %q, and the cluster is writing on timeline 2", facts["timelineAfter"])
+	}
+	// And the control file is still on the old one, which is the whole point:
+	// a reading of it here would have answered 1.
+	if cluster.timeline != "1" {
+		t.Fatalf("the fake rewrote the control file, so this test proves nothing: %q", cluster.timeline)
+	}
+}
+
+func TestAWalFileNameThatIsNotOneIsNotReadAsATimeline(t *testing.T) {
+	for _, name := range []string{"", "000000020000000000000004extra", "00000002000000000000000", "ZZZZZZZZ0000000000000004"} {
+		if timeline, err := walFileTimeline(name); err == nil {
+			t.Errorf("%q was read as timeline %s", name, timeline)
+		}
+	}
+	timeline, err := walFileTimeline("0000000A0000000000000004")
+	if err != nil || timeline != "10" {
+		t.Errorf("timeline 10 in hexadecimal read as %q, %v", timeline, err)
 	}
 }

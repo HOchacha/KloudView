@@ -892,6 +892,22 @@ type RunbookRunStep struct {
 	BehindSeconds *int `json:"behindSeconds,omitempty"`
 	// Decision is what the engine did next and why, in plain words.
 	Decision string `json:"decision,omitempty"`
+	// Observation is what the person who answered a handover on this step
+	// actually wrote, and ObservedBy who wrote it.
+	//
+	// On the step and not only on the timeline, because the failover record is
+	// built from the steps, and the record is what a regulator reads. Without
+	// this it carried a fixed phrase per choice and nothing a person said:
+	// measured in the field, an operator wrote that a host's agent was gone so
+	// the hold could never settle and the run should go on to the power fence,
+	// and the record said "a person found that this step took effect" while
+	// the engine's very next line branched on it not having taken effect.
+	Observation string `json:"observation,omitempty"`
+	ObservedBy  string `json:"observedBy,omitempty"`
+	// AnsweredAt is when a person answered the handover on this step, which is
+	// not when the step finished. Keeping one field for both made a step's own
+	// duration absorb however long somebody took to answer it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	// Reruns is how many times a person has looked at the host and sent this
 	// step again. It is part of the step's key, so a rerun really does reach
 	// the host rather than being answered from the agent's ledger.
@@ -951,7 +967,17 @@ type RunbookRun struct {
 	// Drill marks a run of a practice declaration. Every screen, message and
 	// record says so, and it is on the run itself so that no reader has to
 	// resolve the declaration to find out.
-	Drill              bool             `json:"drill,omitempty"`
+	Drill bool `json:"drill,omitempty"`
+	// Kind is which of the three this is: PlanFailover, PlanPlannedSwitch or
+	// PlanFailback. Empty on a run that is not a group's at all.
+	//
+	// It is stored rather than read back off the procedure's name, which is
+	// what this used to do. A name is a thing a person types and a copy of a
+	// procedure keeps, so "Failback of the ledger, second attempt" read as a
+	// failover and the record said so; and readiness, which has to know
+	// whether the way back was ever taken, cannot be asked to tell a failback
+	// from a failover by its title.
+	Kind               string           `json:"kind,omitempty"`
 	TargetsFingerprint string           `json:"targetsFingerprint"`
 	Status             string           `json:"status"`
 	Cursor             int              `json:"cursor"`

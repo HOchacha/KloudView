@@ -313,6 +313,47 @@ func TestAnAddressIsAddedOnlyWhereExactlyOneIsDeclared(t *testing.T) {
 	}
 }
 
+// A procedure with no address move gives up the only step that asks the network
+// whether the host this run stopped is still serving, and the gap has to say so
+// rather than read as a convenience nobody got round to.
+//
+// Measured: a controller that took the request to cut the power, discarded it
+// and reported the power off defeated all three controller-facing legs of the
+// fence; a stopped agent supplied the fourth; the fence read proven and the
+// promote went ahead while the old primary was alive and answering. The probe
+// refusing the address move is what kept clients off the second primary, and a
+// group whose clients move by anything an agent cannot probe has nothing there.
+func TestAPlanThatMovesNoAddressSaysWhatItGivesUp(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		addresses []string
+		code      string
+	}{
+		{"none declared", nil, GapAddressNotDeclared},
+		{"more than one declared", []string{"ledger-service", "reporting-service"}, GapAddressAmbiguous},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := postgresPair()
+			declaration := input.Actuators[newPrimary]
+			declaration.Addresses = row.addresses
+			input.Actuators[newPrimary] = declaration
+			plan := BuildFailoverPlan(input)
+			gap, ok := gapNamed(plan.Gaps, row.code)
+			if !ok {
+				t.Fatalf("no %s gap: %+v", row.code, plan.Gaps)
+			}
+			for _, want := range []string{
+				"asks the network whether the old host is still serving",
+				"what a controller said",
+			} {
+				if !strings.Contains(gap.Problem, want) {
+					t.Errorf("the gap does not say %q: %q", want, gap.Problem)
+				}
+			}
+		})
+	}
+}
+
 func TestAGroupWithNobodyWhoCouldDeclareIsBlocked(t *testing.T) {
 	input := postgresPair()
 	input.Declarers = 0
@@ -596,5 +637,286 @@ func TestASharedBaseThatIsInPlaceBlocksNothing(t *testing.T) {
 	}
 	if len(plan.DependsOn) != 1 || plan.DependsOn[0].GroupName != "Directory" {
 		t.Fatalf("the plan does not show what it depends on: %+v", plan.DependsOn)
+	}
+}
+
+// The recovery host that has said nothing is the only silence that quietly
+// changes the procedure instead of only the warnings. It was found by running
+// the product: an agent whose declaration report was refused left a plan that
+// read runnable, warned about the other side's services, and had no address
+// move in it at all.
+func TestARecoveryHostThatHasSaidNothingIsSaidToCostTheAddressMove(t *testing.T) {
+	input := postgresPair()
+	delete(input.Actuators, newPrimary)
+	plan := BuildFailoverPlan(input)
+	if _, _, ok := stepNamed(plan.Procedure, "vip.add"); ok {
+		t.Fatal("the plan moves an address onto a host that has not said it would")
+	}
+	gap, ok := gapNamed(plan.Gaps, GapActuatorUnreported)
+	if !ok {
+		t.Fatalf("the plan says nothing about the host that has said nothing: %+v", plan.Gaps)
+	}
+	if gap.Subject != newPrimary {
+		t.Errorf("the gap is about %s, and the host that said nothing is %s", gap.Subject, newPrimary)
+	}
+	if !strings.Contains(gap.Problem, "address") {
+		t.Errorf("the gap does not say the address move is missing: %q", gap.Problem)
+	}
+	// Still a plan. A group whose clients reach it by DNS has no address to
+	// declare, and refusing to plan its failover would be the worse answer.
+	if !plan.Runnable {
+		t.Error("a plan that could still be run was refused")
+	}
+}
+
+// And the host that did report keeps the step, so the gap above is about the
+// silence and not about the address.
+func TestAHostThatDeclaredItsAddressStillGetsTheMove(t *testing.T) {
+	plan := BuildFailoverPlan(postgresPair())
+	if _, _, ok := stepNamed(plan.Procedure, "vip.add"); !ok {
+		t.Fatal("the plan does not move the declared address")
+	}
+	if _, ok := gapNamed(plan.Gaps, GapActuatorUnreported); ok {
+		t.Error("the plan calls a host that reported unreported")
+	}
+}
+
+// Measured on a real pair, with the old host alive: the recovery side's
+// actuator probed for the address, found the old host answering for it, and
+// refused. The refusal is right. Nothing having said so beforehand was not.
+func TestAPlanSaysNothingTakesTheAddressOffTheOldHost(t *testing.T) {
+	input := postgresPair()
+	// Both hosts declare the one address, which is what a real pair looks
+	// like: the address moves between them and each host's file names it.
+	plan := BuildFailoverPlan(input)
+	gap, ok := gapNamed(plan.Gaps, GapAddressHeldOnOldSide)
+	if !ok {
+		t.Fatalf("the plan does not say the old host still holds the address: %+v", plan.Gaps)
+	}
+	if gap.Subject != oldPrimary {
+		t.Errorf("the gap is about %s, and the host that holds it is %s", gap.Subject, oldPrimary)
+	}
+	if !strings.Contains(gap.Problem, "asks a person") {
+		t.Errorf("the gap does not say what happens: %q", gap.Problem)
+	}
+	// An unplanned failover may find the old host off, so it is a maybe.
+	if strings.Contains(gap.Problem, "will be refused") {
+		t.Errorf("an unplanned failover is told the move will certainly be refused: %q", gap.Problem)
+	}
+}
+
+// For a planned switch, a failback or a drill it is not a maybe. The old host
+// is alive through the whole procedure, so this happens every time -- which is
+// what makes a failover drill need a person in the middle of it.
+func TestAPlannedSwitchIsToldTheAddressMoveWillBeRefused(t *testing.T) {
+	for _, kind := range []string{PlanPlannedSwitch, PlanFailover} {
+		input := postgresPair()
+		input.Kind = kind
+		input.Drill = kind == PlanFailover
+		plan := BuildFailoverPlan(input)
+		gap, ok := gapNamed(plan.Gaps, GapAddressHeldOnOldSide)
+		if !ok {
+			t.Fatalf("%s: the plan does not say the old host holds the address: %+v", kind, plan.Gaps)
+		}
+		if !strings.Contains(gap.Problem, "will be refused") {
+			t.Errorf("%s: the plan calls a certainty a maybe: %q", kind, gap.Problem)
+		}
+	}
+}
+
+// And a group whose hosts declare different addresses, or none, is not told
+// about a collision that cannot happen.
+func TestAHostThatDeclaresADifferentAddressIsNotWarnedAboutIt(t *testing.T) {
+	input := postgresPair()
+	declaration := input.Actuators[oldPrimary]
+	declaration.Addresses = []string{"something-else"}
+	input.Actuators[oldPrimary] = declaration
+	plan := BuildFailoverPlan(input)
+	if gap, ok := gapNamed(plan.Gaps, GapAddressHeldOnOldSide); ok {
+		t.Fatalf("a host declaring another address is warned about this one: %q", gap.Problem)
+	}
+}
+
+// A planned switch promises nothing lost. Where the evidence cannot show that,
+// the plan says so before anybody declares -- because the step that enforces it
+// runs after the fence, and nobody should learn mid-outage that the switch they
+// started for a clean cutover is about to ask them to accept a loss.
+func TestAPlannedSwitchThatCannotBeShownLosslessSaysSoBeforeItStarts(t *testing.T) {
+	input := postgresPair()
+	input.Kind = PlanPlannedSwitch
+	input.Loss = ReadExpectedLoss(LossInput{
+		Group: input.Group, Reports: input.Reports, RecoverySideNodes: []string{newPrimary}, Now: planTime(),
+	})
+	plan := BuildFailoverPlan(input)
+	gap, found := gapNamed(plan.Gaps, GapNoLossUnprovable)
+	if !found {
+		t.Fatalf("a planned switch of an asynchronous pair says nothing about it: %+v", plan.Gaps)
+	}
+	if gap.Severity != GapWarning {
+		t.Errorf("the gap is %s: it must not stop a switch somebody has decided to make", gap.Severity)
+	}
+	if gap.Standing {
+		t.Error("the gap is standing: making replication synchronous closes it")
+	}
+	if !strings.Contains(gap.Close, "synchronous") {
+		t.Errorf("the gap does not say what would close it: %q", gap.Close)
+	}
+
+	// The same group's failover carries no such gap. A failover is not a
+	// promise that nothing is lost, and almost every pair in the field is
+	// asynchronous: warning about it on every failover would be noise on the
+	// page people read on the worst night of the year.
+	input.Kind = PlanFailover
+	if _, found := gapNamed(BuildFailoverPlan(input).Gaps, GapNoLossUnprovable); found {
+		t.Error("a failover is warned that it might lose data, which is what a failover is")
+	}
+}
+
+// With the primary saying it waited for this standby, the planned switch is
+// clean and says nothing.
+func TestAPlannedSwitchOfASynchronousPairCarriesNoLossWarning(t *testing.T) {
+	input := postgresPair()
+	input.Kind = PlanPlannedSwitch
+	report := input.Reports[oldPrimary]
+	report.Databases[0].Cluster.Primary = &ProtectionPrimary{
+		CurrentLSN: "0/3000000",
+		Standbys:   []ProtectionReplica{{ApplicationName: "standby-0", State: "streaming", SyncState: "sync"}},
+	}
+	input.Reports[oldPrimary] = report
+	standby := input.Reports[newPrimary].Databases[0].Cluster.Standby
+	pending := int64(0)
+	standby.PendingReplayBytes = &pending
+	input.Loss = ReadExpectedLoss(LossInput{
+		Group: input.Group, Reports: input.Reports, RecoverySideNodes: []string{newPrimary}, Now: planTime(),
+	})
+	if _, found := gapNamed(BuildFailoverPlan(input).Gaps, GapNoLossUnprovable); found {
+		t.Errorf("a synchronous pair is warned it may lose data: %+v", input.Loss.Sources)
+	}
+}
+
+// A plan read before anybody has declared anything says neither DRILL nor
+// REAL, because nobody has said either.
+//
+// It matters on the by-hand copy. Marking a drill changes neither the
+// procedure nor its fingerprint, so a copy printed before declaring is still a
+// valid copy of the procedure afterwards -- and it used to be headed REAL,
+// which is how somebody could carry that sheet through a drill every screen
+// was calling DRILL. The one word decided in one function exists to stop
+// exactly that.
+func TestAPlanWithNoDeclarationBehindItClaimsNeitherWord(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		declared bool
+		drill    bool
+		want     string
+	}{
+		{"nobody has declared", false, false, PlanNotDeclaredWords},
+		{"nobody has declared, drill flag meaningless", false, true, PlanNotDeclaredWords},
+		{"a real declaration", true, false, "REAL"},
+		{"a drill", true, true, "DRILL"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := postgresPair()
+			input.Declared, input.Drill = row.declared, row.drill
+			plan := BuildFailoverPlan(input)
+			if plan.DrillWords != row.want {
+				t.Errorf("the plan says %q, want %q", plan.DrillWords, row.want)
+			}
+			if len(plan.ByHand) == 0 {
+				t.Fatal("the plan has no by-hand copy")
+			}
+			if !strings.Contains(plan.ByHand[0], row.want) {
+				t.Errorf("the by-hand copy's first line is %q, want it to carry %q", plan.ByHand[0], row.want)
+			}
+			// An undeclared plan must not carry either of the two words that
+			// mean somebody decided, anywhere in the sheet somebody follows.
+			if !row.declared {
+				for index, line := range plan.ByHand {
+					if strings.Contains(line, "DRILL.") || strings.Contains(line, "REAL.") {
+						t.Errorf("by-hand line %d claims a word nobody said: %q", index, line)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The reason no-loss-unprovable is a gap on the plan page and not a note on
+// the step is that the step runs after the service is already down. Nothing
+// held that ordering, so a reordering of the procedure would have left the
+// gap's own closing sentence -- "this plan stops before the promote" -- as the
+// only record of why it is there.
+//
+// This is the testable half of that claim. Whether a person reads the page
+// before declaring is not something this layer can hold.
+func TestThePositionCheckComesAfterTheServiceIsAlreadyDown(t *testing.T) {
+	for _, kind := range []string{PlanPlannedSwitch, PlanFailover, PlanFailback} {
+		t.Run(kind, func(t *testing.T) {
+			input := postgresPair()
+			input.Kind = kind
+			plan := BuildFailoverPlan(input)
+			position, _, found := stepNamed(plan.Procedure, ServerStepStandbyPosition)
+			if !found {
+				t.Skip("this kind's procedure reads no standby position")
+			}
+			fenced := -1
+			for index, step := range plan.Procedure {
+				if FenceProvingStep(step) || step.Operation == "service.fence" {
+					fenced = index
+				}
+			}
+			if fenced < 0 {
+				t.Fatal("no step of this procedure stops the old side writing")
+			}
+			if position < fenced {
+				t.Fatalf("the position is read at step %d, before the last fence at step %d: "+
+					"whoever answers it would still have the service, and the gap that warns about "+
+					"answering it mid-outage would no longer be needed", position, fenced)
+			}
+			// And the promote comes after the position, which is what makes an
+			// unanswered position stop the switch rather than delay it.
+			if promote, _, ok := stepNamed(plan.Procedure, "postgres.promote"); ok && promote < position {
+				t.Errorf("the promote is step %d, before the position at step %d", promote, position)
+			}
+		})
+	}
+}
+
+// TestEveryPlanSaysPlainlyThatNobodyIsTold holds the gap that says no message
+// leaves the building. Its second half is the part that matters: it reads the
+// generated procedure for a notify step, so the day somebody teaches the
+// planner to emit one, this fails and the gap has to be revisited rather than
+// left on the page as a lie.
+func TestEveryPlanSaysPlainlyThatNobodyIsTold(t *testing.T) {
+	for _, kind := range []string{PlanPlannedSwitch, PlanFailover, PlanFailback} {
+		t.Run(kind, func(t *testing.T) {
+			input := postgresPair()
+			input.Kind = kind
+			plan := BuildFailoverPlan(input)
+
+			gap, found := gapNamed(plan.Gaps, GapNobodyTold)
+			if !found {
+				t.Fatalf("a plan of kind %s does not say that nobody is told", kind)
+			}
+			if gap.Severity != GapWarning {
+				t.Errorf("severity is %q; telling people is not something to block a failover on", gap.Severity)
+			}
+			if !gap.Standing {
+				t.Error("the gap is not standing, so readiness would sit at needs-work for ever " +
+					"over something no setting closes")
+			}
+			if gap.Close == "" {
+				t.Error("the gap tells nobody what to do instead")
+			}
+
+			for index, step := range plan.Procedure {
+				if step.Operation == "notify" {
+					t.Fatalf("step %d of this plan is a notify step, so the gap claiming nobody is "+
+						"told is now wrong. Either the gap goes, or it is narrowed to say what that "+
+						"step does and does not reach -- as of this test, the notify operation "+
+						"checks its routes exist and sends to none of them", index)
+				}
+			}
+		})
 	}
 }

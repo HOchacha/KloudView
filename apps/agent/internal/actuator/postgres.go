@@ -257,14 +257,30 @@ func (h *hostOps) PostgresPromote(ctx context.Context, cluster DeclaredCluster, 
 		}
 	}
 
-	// And the proof that it takes writes: a position only a primary has.
-	writable, err := queryOne(ctx, session, `SELECT pg_current_wal_lsn()::text`)
+	// And the proof that it takes writes: a position only a primary has, with
+	// the name of the log file that position is in.
+	//
+	// The file's name is where the timeline comes from, because the one in the
+	// control file is not the one in force. A promote writes the control file
+	// at its next checkpoint, so for the first moments after it the control
+	// file still names the old timeline -- which is what this recorded, on the
+	// one step there is no way back from: a promote that really moved the
+	// cluster to timeline 2 was recorded as having left it on 1. Measured
+	// against a real standby. The first eight characters of a log file's name
+	// are the timeline in hexadecimal.
+	writable, err := queryOne(ctx, session, `SELECT pg_current_wal_lsn()::text,
+		pg_walfile_name(pg_current_wal_lsn())`)
 	if err != nil {
 		facts["outcome"] = "promote-not-complete"
 		return facts, fmt.Errorf("%s came out of recovery and would not report a current write position, so nothing proves it accepts writes: %v",
 			cluster.Cluster, pgReason(err))
 	}
 	facts["currentWalLsn"] = writable[0]
+	if len(writable) > 1 {
+		if timeline, err := walFileTimeline(writable[1]); err == nil {
+			facts["timelineAfter"] = timeline
+		}
+	}
 	facts["outcome"] = "promoted"
 	return facts, nil
 }
@@ -314,4 +330,23 @@ func pgReason(err error) string {
 		return pgErr.Message
 	}
 	return err.Error()
+}
+
+// walFileTimeline reads the timeline out of a write-ahead log file's name. The
+// name is 24 hexadecimal characters and the first eight are the timeline, so
+// 000000020000000000000003 is timeline 2.
+//
+// It is the timeline in force at the moment the position was taken, which is
+// what a promote has to record. pg_control_checkpoint()'s timeline_id is the
+// one in the control file, and the control file is only rewritten at a
+// checkpoint.
+func walFileTimeline(name string) (string, error) {
+	if len(name) != 24 {
+		return "", fmt.Errorf("%q is not a write-ahead log file name", clip(name))
+	}
+	timeline, err := strconv.ParseUint(name[:8], 16, 32)
+	if err != nil {
+		return "", fmt.Errorf("%q does not begin with a timeline: %v", clip(name), err)
+	}
+	return strconv.FormatUint(timeline, 10), nil
 }

@@ -47,12 +47,24 @@ const (
 	// EventPlannedSwitch is no disaster at all: a switch made on purpose, with
 	// a clean stop first and no loss as a condition of going on.
 	EventPlannedSwitch = "planned-switch"
+	// EventComeHome is going back to the side the group came from, after it
+	// has been rebuilt by hand as a standby of the side that took over. It is
+	// the only event that authorises a failback, and a failback is the only
+	// thing it authorises.
+	//
+	// It is a declaration of its own rather than part of the failover that
+	// went out, because by now the world is not what the first approver read:
+	// the sides have swapped, the data to be careful of is the data written
+	// since the switch, and the host to be stopped is the one currently
+	// serving customers. That is a fresh plan, a fresh loss figure, and two
+	// people who have read them.
+	EventComeHome = "come-home"
 )
 
 // DeclarationEvents are every event a declaration may name, in the order a
 // console offers them.
 func DeclarationEvents() []string {
-	return []string{EventServerLost, EventSiteLost, EventPlannedSwitch}
+	return []string{EventServerLost, EventSiteLost, EventPlannedSwitch, EventComeHome}
 }
 
 // DeclarationEventAllowed reports whether an event is one of them.
@@ -368,6 +380,16 @@ func (d DisasterDeclaration) MayStart(now time.Time) string {
 			"and they are two people"
 	case DeclarationStarted:
 		return fmt.Sprintf("this declaration already started %s. One declaration authorises one run", d.RunID)
+	case DeclarationSpent:
+		// Reachable only since a finished run began spending its declaration,
+		// so these are the first words anybody reads here. They have to say
+		// what to do, because the thing to do is not obvious: the run is over,
+		// the group may well need another move, and the answer is a new
+		// declaration and a new second person rather than anything done to
+		// this one.
+		return fmt.Sprintf("this declaration was spent on %s, which has finished. One declaration authorises "+
+			"one run, so whatever is needed now is a fresh declaration that two people have been through -- "+
+			"including going back, which is declared as %s", d.RunID, EventComeHome)
 	default:
 		return fmt.Sprintf("this declaration is %s", d.Status)
 	}
@@ -388,6 +410,29 @@ func DrillWords(drill bool) string {
 		return "DRILL"
 	}
 	return "REAL"
+}
+
+// PlanNotDeclaredWords is what a plan read against no declaration says, in
+// place of either answer.
+const PlanNotDeclaredWords = "NOT DECLARED"
+
+// PlanMarkWords is the word a plan carries. It is the same decision DrillWords
+// makes with one more answer, because a plan is the one surface that exists
+// before anybody has declared anything: a declaration, a run and a record all
+// have a declaration behind them by construction, and a plan does not.
+//
+// Saying REAL there asserted something nobody had said yet, and it could end
+// up on the page that matters most. Marking a drill changes neither the
+// procedure nor its fingerprint, so a by-hand copy printed before declaring is
+// still a valid copy of the procedure afterwards -- which is how somebody
+// could carry a sheet headed REAL through a drill that every screen was
+// calling DRILL. That is the one thing a single word decided in a single
+// function exists to prevent.
+func PlanMarkWords(declared, drill bool) string {
+	if !declared {
+		return PlanNotDeclaredWords
+	}
+	return DrillWords(drill)
 }
 
 // DeclarationLimits are the lengths this server stores.
@@ -417,4 +462,114 @@ func CheckDeclaration(declaration DisasterDeclaration) error {
 		return fmt.Errorf("why is longer than %d characters", DeclarationWhyLimit)
 	}
 	return nil
+}
+
+// What the second person is told before they approve.
+//
+// A declaration is one person saying a disaster has happened and a second
+// person agreeing. The second person is agreeing to consequences, and this is
+// the list of them in plain words, decided in one place so that no screen,
+// message or API answer can leave one out or soften one.
+//
+// A DRILL carries two more than a real declaration, and they are the two that
+// make people hesitate -- which is the point of putting them here:
+//
+//  1. The interruption is real. A drill of a failover is a failover. The
+//     service stops, on production hosts, in front of whoever is using it, for
+//     as long as the switch takes. A product that let somebody approve a drill
+//     thinking it was a simulation would be lying by omission.
+//
+//  2. What is written at the recovery site has to come back. A drill is a
+//     switch AND back, and the way back is not a rewind: the old side has to
+//     be rebuilt as a standby from the side that took over -- work a DBA does
+//     by hand -- before any failback can run. Until that is done and the
+//     failback has finished, every write this drill accepts exists only at the
+//     recovery site, and nothing else in this product will bring it home.
+
+// DeclarationConsequences is what approving this declaration means, in order.
+func DeclarationConsequences(d DisasterDeclaration, memberCount int) []string {
+	lines := []string{}
+	if d.Drill {
+		lines = append(lines,
+			"This is a drill, and the interruption is real. A drill of a failover IS a failover: the service of "+
+				d.GroupName+" stops on the side it runs on now, on the hosts it really runs on, in front of whoever "+
+				"is using it, for as long as the switch takes. Nothing here is simulated.")
+	}
+	lines = append(lines, fmt.Sprintf(
+		"The service is interrupted. %s of %s %s stopped on the side running them now before anything starts on the other side.",
+		plural(memberCount, "service"), d.GroupName, isAre(memberCount)))
+	if len(d.FenceRequired) > 0 {
+		lines = append(lines, fmt.Sprintf(
+			"%s %s stopped from writing, and %s stopped: %s. Where the power cannot be cut and read back off, two "+
+				"people have to put their own names to each one being off, and that is a thing they are answerable for.",
+			plural(len(d.FenceRequired), "server"), isAre(len(d.FenceRequired)),
+			stayStays(len(d.FenceRequired)), englishList(d.FenceRequired)))
+	}
+	if d.Loss.Summary != "" {
+		lines = append(lines, "Whatever the side that stops had and the side that takes over has not is lost: "+
+			d.Loss.Summary+".")
+	}
+	if d.Drill {
+		lines = append(lines,
+			"Data written at the recovery site during this drill has to be brought back, and nothing in this product "+
+				"brings it back by itself. The way home is a second run, and nobody can start it until somebody "+
+				"rebuilds the old side as a standby from the side that took over, by hand. Until that is done and the "+
+				"failback has finished, every write this drill accepts exists only at the recovery site.")
+	}
+	return lines
+}
+
+// DeclarationConsequencesKorean is the same list, in Korean, line for line. The
+// two are written side by side and tested to be the same length, because an
+// approver reading Korean must be told the same things in the same order.
+func DeclarationConsequencesKorean(d DisasterDeclaration, memberCount int) []string {
+	lines := []string{}
+	if d.Drill {
+		lines = append(lines,
+			"이것은 훈련이고, 서비스 중단은 실제입니다. 페일오버 훈련은 곧 페일오버입니다. "+d.GroupName+
+				"의 서비스는 지금 돌고 있는 쪽에서, 실제 운영 호스트에서, 쓰고 있는 사람들 앞에서, 전환이 끝날 때까지 멈춥니다. "+
+				"여기에 모의로 하는 것은 하나도 없습니다.")
+	}
+	lines = append(lines, fmt.Sprintf(
+		"서비스가 중단됩니다. %s의 서비스 %d개는 반대쪽에서 무엇이 시작되기 전에 지금 돌고 있는 쪽에서 먼저 멈춥니다.",
+		d.GroupName, memberCount))
+	if len(d.FenceRequired) > 0 {
+		lines = append(lines, fmt.Sprintf(
+			"서버 %d대가 쓰기를 멈추고, 멈춘 채로 있습니다: %s. 전원을 끊고 꺼진 것을 되읽을 수 없는 경우에는 두 사람이 "+
+				"각자 자기 이름을 걸고 그 서버가 꺼졌다고 확인해야 하며, 그것은 그 두 사람이 책임지는 일입니다.",
+			len(d.FenceRequired), strings.Join(d.FenceRequired, ", ")))
+	}
+	if d.Loss.Summary != "" {
+		// Not d.Loss.Summary: that is the English sentence, and putting it
+		// here gave a Korean reader the frame of the most important sentence
+		// in this product in their language and its content -- what will
+		// actually be lost -- in English.
+		lines = append(lines, "멈추는 쪽에 있었고 넘겨받는 쪽에 없는 것은 잃습니다: "+LossSummaryKorean(d.Loss)+".")
+	}
+	if d.Drill {
+		lines = append(lines,
+			"이 훈련 중에 재해복구센터 쪽에서 쓴 데이터는 반드시 되가져와야 하며, 이 제품이 저절로 되가져오지 않습니다. "+
+				"돌아오는 길은 별도의 실행이고, 누군가 넘겨받은 쪽을 기준으로 옛 쪽을 대기 서버로 손수 다시 만들기 전에는 "+
+				"아무도 그것을 시작할 수 없습니다. 그 일이 끝나고 페일백이 완료되기 전까지, 이 훈련이 받아들인 모든 쓰기는 "+
+				"재해복구센터에만 있습니다.")
+	}
+	return lines
+}
+
+// isAre agrees the verb with the count.
+func isAre(count int) string {
+	if count == 1 {
+		return "is"
+	}
+	return "are"
+}
+
+// stayStays agrees the second verb of the same sentence with the count. One
+// server read "1 server is stopped from writing, and stay stopped", in a
+// document a regulator reads.
+func stayStays(count int) string {
+	if count == 1 {
+		return "stays"
+	}
+	return "stay"
 }

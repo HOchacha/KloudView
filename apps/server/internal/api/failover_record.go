@@ -88,10 +88,16 @@ func (s *Server) loadFailoverRecord(w http.ResponseWriter, r *http.Request) (dom
 	return domain.BuildFailoverRecord(input), run, true
 }
 
-// failoverKindOf is which of the three a run was, read from its own procedure
-// name. The kind is not stored on the run: a run carries the procedure it
-// carried out, and the name of that procedure is what a person sees.
+// failoverKindOf is which of the three a run was.
+//
+// The run stores it, set from the plan the approver was shown. The fallback
+// below reads the procedure's name and is only for runs from before the field
+// existed: a name is typed by a person and kept by a copy, so "Failback of the
+// ledger, second attempt" read as a failover and the record said so.
 func failoverKindOf(run domain.RunbookRun) string {
+	if run.Kind != "" {
+		return run.Kind
+	}
 	switch {
 	case strings.HasPrefix(run.RunbookName, "Planned switch"):
 		return domain.PlanPlannedSwitch
@@ -142,9 +148,9 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("Declared:     %s", momentWords(record.Timing.DeclaredAt))
 	line("Approved:     %s", momentWords(record.Timing.ApprovedAt))
 	line("Started:      %s", momentWords(record.Timing.StartedAt))
-	line("First fence:  %s", momentWords(record.Timing.FirstFenceAt))
-	line("Promoted:     %s", momentWords(record.Timing.PromotedAt))
-	line("Proven:       %s", momentWords(record.Timing.ProvenAt))
+	line("First fence:  %s", momentOrUnknown(record.Timing, record.Timing.FirstFenceAt, domain.TimingFirstFence))
+	line("Promoted:     %s", momentOrUnknown(record.Timing, record.Timing.PromotedAt, domain.TimingPromoted))
+	line("Proven:       %s", momentOrUnknown(record.Timing, record.Timing.ProvenAt, domain.TimingProven))
 	line("Measured:     %s", record.Timing.Words)
 	if record.Ceiling != nil {
 		line("Rule:         %s", record.Ceiling.Words)
@@ -195,8 +201,34 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		if step.Error != "" {
 			line("       problem: %s", step.Error)
 		}
+		if step.Reruns > 0 {
+			line("       this step did not take the first time. It was sent %d times, %d of them because a person",
+				step.Attempts, step.Reruns)
+			line("       looked at the host and asked for it again. What it said each time is on this run's timeline")
+		}
+		// Most of what lands in Decision is the engine's own outcome for the
+		// step -- "the node reported it done", a failure policy,
+		// "the branch went another way". Labelling all of it "a person
+		// decided" put a human behind every one of them in the record a bank
+		// is judged on. Where a person really did decide, the decision says
+		// so itself and names them, so a neutral label loses nothing and
+		// stops the record claiming decisions nobody made.
 		if step.Decision != "" {
-			line("       a person decided: %s", step.Decision)
+			line("       decision: %s", step.Decision)
+		}
+		// Their own words, under the decision, wrapped so a printed record
+		// does not run off the page. This is what an examiner asks for when a
+		// step was overridden, and it used to live only on the timeline.
+		if step.WaitedSeconds != nil {
+			line("       this step then waited %s for somebody to answer it, which is not counted in the",
+				domain.TrafficDuration(*step.WaitedSeconds))
+			line("       duration above: that is how long the step itself took")
+		}
+		if step.Observation != "" {
+			line("       %s wrote:", step.ObservedBy)
+			for _, wrapped := range wrapWords(step.Observation, 66) {
+				line("         %s", wrapped)
+			}
 		}
 	}
 	line("")
@@ -234,4 +266,40 @@ func momentWords(at *time.Time) string {
 		return "(never)"
 	}
 	return at.UTC().Format(time.RFC3339)
+}
+
+// momentOrUnknown is momentWords for the three moments a step sets, where a
+// missing time has two meanings. "(never)" is a claim, and it is only this
+// record's to make when the step that would have set the moment did not run.
+// Where that step was sent and never answered, the answer is that nobody can
+// say -- and the words say to go and read the host, because the run body and
+// the closing section of this same record both say the outcome cannot be
+// established, and this is the field a reader checks first.
+func momentOrUnknown(timing domain.FailoverTiming, at *time.Time, moment string) string {
+	if at == nil && timing.Unplaceable(moment) {
+		return "(not known -- the step was sent and never answered; read the host)"
+	}
+	return momentWords(at)
+}
+
+// wrapWords breaks a person's own sentence into lines of at most width
+// characters, on spaces, so a printed record keeps its shape. A single word
+// longer than the width is left whole: breaking an identifier or a unit name in
+// half would make the record wrong rather than tidy.
+func wrapWords(text string, width int) []string {
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+	lines := []string{}
+	current := words[0]
+	for _, word := range words[1:] {
+		if len(current)+1+len(word) > width {
+			lines = append(lines, current)
+			current = word
+			continue
+		}
+		current += " " + word
+	}
+	return append(lines, current)
 }

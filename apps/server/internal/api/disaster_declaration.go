@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -114,6 +115,15 @@ type declarationBody struct {
 	WithdrawRefusal string `json:"withdrawRefusal,omitempty"`
 	MayStart        bool   `json:"mayStart"`
 	StartRefusal    string `json:"startRefusal,omitempty"`
+
+	// Consequences is what approving this declaration means, in plain words,
+	// in both languages line for line. It is answered here rather than written
+	// by a console, because the one thing that must never differ between two
+	// screens is what somebody is agreeing to -- and a drill carries two lines
+	// a real declaration does not: that the interruption is real, and that
+	// what is written at the recovery site has to be brought back by hand.
+	Consequences       []string `json:"consequences"`
+	ConsequencesKorean []string `json:"consequencesKorean"`
 }
 
 // declarationChangeBody is one fact that moved, in both its words.
@@ -150,6 +160,12 @@ func (s *Server) declarationBody(r *http.Request, declaration domain.DisasterDec
 	if body.TargetIDs == nil {
 		body.TargetIDs = []string{}
 	}
+	// What the second person is agreeing to. The member count comes from the
+	// group as it stands now rather than from the declaration, because the
+	// sentence is about what this approval would do.
+	members := len(s.store.ProtectionMembers(declaration.GroupID))
+	body.Consequences = domain.DeclarationConsequences(declaration, members)
+	body.ConsequencesKorean = domain.DeclarationConsequencesKorean(declaration, members)
 	for _, change := range domain.EvidenceChanges(declaration.Evidence, current) {
 		body.EvidenceChanges = append(body.EvidenceChanges, declarationChangeBody{
 			Subject: change.Subject, Name: change.Name, Was: change.Was, Now: change.Now, Words: change.Words(),
@@ -532,8 +548,86 @@ func (s *Server) recordDeclaration(r *http.Request, declaration domain.DisasterD
 // event that is not a disaster, and it is declared through this same path so
 // that the approval, the record and the fence are the same for both.
 func planKindFor(event string) string {
-	if event == domain.EventPlannedSwitch {
+	switch event {
+	case domain.EventPlannedSwitch:
 		return domain.PlanPlannedSwitch
+	case domain.EventComeHome:
+		return domain.PlanFailback
 	}
 	return domain.PlanFailover
+}
+
+// spendDeclaration marks the declaration behind a finished run as spent, so it
+// stops standing in the way of the next one.
+//
+// A declaration is one run's authority and no more. While it reads started it
+// is live, and a live declaration is held to one per group -- which is right
+// while the run is going and wrong the moment it ends. Nothing used to write
+// the spent status at all, so the authority never lapsed: the group that had
+// just been recovered was the one group nobody could declare anything for, and
+// the way home was refused by the record of the way out.
+//
+// It is written where the engine finds the run finished rather than where a
+// step lands, because every way a run can end -- succeeded, failed, stopped --
+// goes through there, and because a declaration must not be spent while a step
+// of its run could still be sent.
+//
+// The actor is this server: no person asks for this, and recording a person
+// would put a name against something nobody did.
+func (s *Server) spendDeclaration(ctx context.Context, run domain.RunbookRun) {
+	if s.declarations == nil || run.ID == "" {
+		return
+	}
+	declaration, found, err := s.declarations.DeclarationForRun(ctx, run.ID)
+	if err != nil || !found {
+		return
+	}
+	// Only a started declaration is spent by its run ending. One already spent
+	// is the ordinary case, because the engine comes past a finished run again
+	// and again; one withdrawn or expired never reached a run of its own.
+	if declaration.Status != domain.DeclarationStarted {
+		return
+	}
+	previous := declaration.UpdatedAt
+	declaration.Status, declaration.UpdatedAt = domain.DeclarationSpent, time.Now().UTC()
+	if err := s.declarations.SaveDeclaration(ctx, declaration, previous); err != nil {
+		// Another writer moved it, or the database refused. The run is over
+		// either way; what is at stake is only whether the next declaration is
+		// refused, and spendFinishedDeclarations will try again.
+		slog.Warn("a finished run's declaration could not be marked spent",
+			"run", run.ID, "declaration", declaration.ID, "error", err)
+		return
+	}
+	s.audit.AddAudit(domain.AuditEvent{
+		ID: fmt.Sprintf("audit-%d", time.Now().UnixNano()), Timestamp: declaration.UpdatedAt,
+		Actor:  "kloudview",
+		Action: domain.AuditDisasterDeclaration,
+		Target: "/api/v1/disaster-declarations/" + declaration.ID,
+		Result: "spent",
+		Metadata: map[string]string{
+			"group": declaration.GroupID, "run": run.ID, "runStatus": run.Status,
+			"why": "the run this declaration authorised has finished, so it authorises nothing further",
+		},
+	})
+}
+
+// spendFinishedDeclarations spends every declaration whose run is over and that
+// still reads started: the save failed, or this server stopped between the run
+// finishing and the save. Nothing advances a finished run again, so without
+// this the group could never be declared for again, the way home included.
+func (s *Server) spendFinishedDeclarations(ctx context.Context) {
+	if s.declarations == nil || s.runs == nil {
+		return
+	}
+	for _, group := range s.store.ListProtectionGroups() {
+		declaration, found, err := s.declarations.LiveDeclaration(ctx, group.ID)
+		if err != nil || !found || declaration.Status != domain.DeclarationStarted {
+			continue
+		}
+		run, found, err := s.runs.Run(ctx, declaration.RunID)
+		if err != nil || !found || !domain.RunFinished(run.Status) {
+			continue
+		}
+		s.spendDeclaration(ctx, run)
+	}
 }

@@ -571,3 +571,91 @@ func saysAll(t *testing.T, what string, body string, wants ...string) {
 		}
 	}
 }
+
+// runID is the run one declaration authorised, read from the database.
+func (f *drFixture) runID(declarationID string) string {
+	f.t.Helper()
+	id := f.stored(declarationID).RunID
+	if id == "" {
+		f.t.Fatalf("declaration %s names no run", declarationID)
+	}
+	return id
+}
+
+// finishRun puts a run into a status that is not live and then lets the server
+// see it, which is what happens when the last step of a procedure lands: the
+// engine saves the move, comes round again, finds the run finished and stops.
+func (f *drFixture) finishRun(runID, status string) {
+	f.t.Helper()
+	ctx := context.Background()
+	run, found, err := f.runs.Run(ctx, runID)
+	if err != nil || !found {
+		f.t.Fatalf("reading run %s: found=%v err=%v", runID, found, err)
+	}
+	expected := run.UpdatedAt
+	run.Status = status
+	run.UpdatedAt = expected.Add(time.Millisecond)
+	if err := f.runs.SaveRun(ctx, run, expected, nil, nil); err != nil {
+		f.t.Fatal(err)
+	}
+	f.server.advanceRun(ctx, runID)
+}
+
+// putReportFor stores a protection report against a chosen node, which is how a
+// test says the way home exists: after a hand rebuild it is the old primary
+// that reports itself a standby, of the side that took over.
+func (f *drFixture) putReportFor(node, agentID string, report domain.ProtectionReport) {
+	f.t.Helper()
+	now := time.Now().UTC()
+	if _, err := f.protection.SaveProtectionReport(context.Background(), domain.StoredProtectionReport{
+		NodeID: node, AgentID: agentID, ObservedAt: now, ReceivedAt: now,
+		Signature: domain.ProtectionSignature(report), Since: now, Report: report,
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// wayHome is the world after a failover and a hand rebuild: the recovery side
+// is serving and can be held down, and the old primary is back as a standby of
+// it and would promote. Everything a failback needs and nothing it does not.
+func (f *drFixture) wayHome() {
+	f.t.Helper()
+	// The side now serving has to be stoppable, or there is no failback for
+	// the same reason there is no failover without a fence.
+	f.saveDeclaration(domain.ActuatorDeclaration{
+		NodeID: drRecoveryNode, State: domain.ActuatorDeclarationRead, Digest: "cccccccccccccccc",
+		Services: []domain.ActuatorService{{
+			Unit: drService,
+			Verbs: []string{domain.ActuatorVerbRestart, domain.ActuatorVerbStart,
+				domain.ActuatorVerbFence},
+			Hold: "mask",
+		}},
+		Clusters:  []string{drCluster},
+		Addresses: []string{drAddress},
+	})
+	// And the old primary has to be able to take the cluster back.
+	f.saveDeclaration(domain.ActuatorDeclaration{
+		NodeID: drPrimaryNode, State: domain.ActuatorDeclarationRead, Digest: "dddddddddddddddd",
+		Services: []domain.ActuatorService{{
+			Unit: drService,
+			Verbs: []string{domain.ActuatorVerbRestart, domain.ActuatorVerbStart,
+				domain.ActuatorVerbFence},
+			Hold: "mask",
+		}},
+		Clusters:  []string{drCluster},
+		Addresses: []string{drAddress},
+	})
+	// The group's source says where the copy of its data is, and after the
+	// rebuild the copy is on the old primary. Nothing moves this by itself:
+	// somebody has to say that the thing being replicated is now over there,
+	// the same hand that did the rebuild.
+	group, ok := f.memory.ProtectionGroup(f.group.ID)
+	if !ok {
+		f.t.Fatal("the fixture's group is gone")
+	}
+	group.Sources[0].NodeID = drPrimaryNode
+	f.group = f.memory.PutProtectionGroup(group)
+
+	behind := int64(0)
+	f.putReportFor(drPrimaryNode, "agent-pri", f.standbyReport(&behind, true))
+}

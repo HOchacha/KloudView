@@ -15,6 +15,7 @@ import {
   translateFragment,
   translateLive,
 } from "../src/i18n.js";
+import { DECLARATION_EVENT_TEXT } from "../src/dr-failover.js";
 
 // Times are read in the browser's zone; pin one so the expected text is fixed.
 process.env.TZ = "Asia/Seoul";
@@ -309,4 +310,25 @@ test("every sortable column header and its cell notes read in Korean", () => {
     "시작 이후 읽기 1.2 GiB · 쓰기 300 MiB",
   );
   assert.equal(inLang("ko", () => translateLive("RX 1.0 KiB/s · TX 2.0 MiB/s")), "수신 1.0 KiB/s · 송신 2.0 MiB/s");
+});
+
+// Every event somebody can declare reads in Korean, including the way home.
+// Read from the map the console actually offers rather than a list written
+// here, so an event added to the product with no Korean fails this test
+// instead of appearing in English on the one screen where the words decide
+// whether a bank's core system moves.
+test("every declarable event, and the way home among them, reads in Korean", () => {
+  const events = Object.entries(DECLARATION_EVENT_TEXT);
+  assert.ok(events.length >= 4, "the console offers fewer events than the product declares");
+  const missing = inLang("ko", () =>
+    events.filter(([, english]) => {
+      const korean = translateLive(english);
+      return !korean || korean === english || /[A-Za-z]{4,}/.test(korean);
+    }),
+  );
+  assert.deepEqual(missing, [], `these events have no Korean: ${missing.map(([code]) => code).join(", ")}`);
+  assert.equal(
+    inLang("ko", () => translateLive(DECLARATION_EVENT_TEXT["come-home"])),
+    "원래 있던 쪽으로 되돌아갑니다. 그쪽은 다시 구성되어 있습니다",
+  );
 });

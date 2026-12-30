@@ -308,3 +308,131 @@ func factNamed(t *testing.T, evidence DeclarationEvidence, subject, name string)
 	t.Fatalf("no %s fact about %s in %+v", name, subject, evidence.Facts)
 	return DeclarationFact{}
 }
+
+// ---- what the second person is told before they approve ----
+
+// A drill is a real switch. The two sentences a drill carries and a real
+// declaration does not are the two that should make somebody stop: the
+// interruption is real, and what is written at the recovery site has to be
+// brought back by hand.
+func TestADrillSaysPlainlyWhatApprovingItMeans(t *testing.T) {
+	drill := DisasterDeclaration{
+		GroupName: "Core banking", Drill: true,
+		FenceRequired: []string{"node-01"},
+		Loss:          ExpectedLoss{Known: true, Summary: "the recovery side last replayed a transaction written 4 seconds ago"},
+	}
+	lines := DeclarationConsequences(drill, 2)
+	whole := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"the interruption is real",
+		"in front of whoever",
+		"The service is interrupted",
+		"node-01",
+		"has to be brought back",
+		"only at the recovery site",
+	} {
+		if !strings.Contains(whole, want) {
+			t.Errorf("a drill's approver is never told %q:\n%s", want, whole)
+		}
+	}
+	// And the two drill sentences bracket the rest: the first thing read is
+	// that this is real, and the last is that the data has to come home.
+	if !strings.Contains(lines[0], "This is a drill") {
+		t.Errorf("the first thing an approver reads is %q", lines[0])
+	}
+	if !strings.Contains(lines[len(lines)-1], "brought back") {
+		t.Errorf("the last thing an approver reads is %q", lines[len(lines)-1])
+	}
+}
+
+// A real declaration says none of that, because none of it is true of one: the
+// disaster interrupted the service, and nothing has to be brought back from
+// anywhere.
+func TestARealDeclarationIsNotToldItIsADrill(t *testing.T) {
+	real := DisasterDeclaration{GroupName: "Core banking", FenceRequired: []string{"node-01"}}
+	whole := strings.Join(DeclarationConsequences(real, 2), "\n")
+	for _, never := range []string{"drill", "brought back", "recovery site"} {
+		if strings.Contains(strings.ToLower(whole), never) {
+			t.Errorf("a real declaration's approver is told %q:\n%s", never, whole)
+		}
+	}
+	if !strings.Contains(whole, "The service is interrupted") {
+		t.Errorf("a real declaration's approver is not told the service is interrupted:\n%s", whole)
+	}
+}
+
+// Both languages, line for line. A reader in Korean is told the same things in
+// the same order, or they are approving something else.
+func TestTheConsequencesAreTheSameListInBothLanguages(t *testing.T) {
+	for _, drill := range []bool{true, false} {
+		declaration := DisasterDeclaration{
+			GroupName: "Core banking", Drill: drill, FenceRequired: []string{"node-01", "node-02"},
+			// The real sentence, as a live server built it, because a short
+			// stand-in is short enough to slip through a check for English
+			// prose and would have let this test keep passing.
+			Loss: ExpectedLoss{Known: true, Summary: "the recovery side has replayed everything its primary " +
+				"sent it, so nothing that was committed and sent is missing there. What the primary had " +
+				"written and not yet sent is not readable from here"},
+		}
+		english := DeclarationConsequences(declaration, 3)
+		korean := DeclarationConsequencesKorean(declaration, 3)
+		if len(english) != len(korean) {
+			t.Fatalf("drill=%v: %d sentences in English and %d in Korean", drill, len(english), len(korean))
+		}
+		for index, line := range korean {
+			if strings.TrimSpace(line) == "" {
+				t.Errorf("drill=%v: Korean sentence %d is empty, beside %q", drill, index, english[index])
+			}
+			// Same length and not empty was the whole of this test, and a
+			// Korean sentence more than half English passed both: the loss
+			// line put the English summary inside a Korean frame, so the one
+			// clause that says what will actually be lost arrived in the
+			// wrong language on the screen somebody approves a failover from.
+			if latin := latinRun(line); latin != "" {
+				t.Errorf("drill=%v: Korean sentence %d carries English: %q in %q", drill, index, latin, line)
+			}
+		}
+	}
+}
+
+// latinRun is the longest run of Latin letters and spaces in a line, where it
+// is long enough to be a sentence rather than a host name or a product name.
+func latinRun(line string) string {
+	longest, current := "", ""
+	for _, r := range line + "\n" {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == ' ' || r == ',' {
+			current += string(r)
+			continue
+		}
+		if len(strings.TrimSpace(current)) > len(strings.TrimSpace(longest)) {
+			longest = current
+		}
+		current = ""
+	}
+	// A node name, "KloudView", "PostgreSQL" and the like are shorter than
+	// this; a clause of English prose is not.
+	if len(strings.TrimSpace(longest)) < 25 {
+		return ""
+	}
+	return strings.TrimSpace(longest)
+}
+
+// A spent declaration refuses a start in words that say what to do. Every other
+// refusal on this path does; this one answered "this declaration is spent" from
+// the default arm, because until a finished run began spending its declaration
+// nobody could ever read it.
+func TestASpentDeclarationSaysWhatToDoInsteadOfNamingItsStatus(t *testing.T) {
+	spent := DisasterDeclaration{Status: DeclarationSpent, RunID: "run-7"}
+	refusal := spent.MayStart(time.Now().UTC())
+	if refusal == "" {
+		t.Fatal("a spent declaration started a run")
+	}
+	for _, want := range []string{"run-7", "has finished", "fresh declaration", "two people", EventComeHome} {
+		if !strings.Contains(refusal, want) {
+			t.Errorf("the refusal does not carry %q: %q", want, refusal)
+		}
+	}
+	if refusal == "this declaration is "+DeclarationSpent {
+		t.Error("the refusal is the bare status from the default arm")
+	}
+}

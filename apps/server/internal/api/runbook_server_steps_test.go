@@ -118,11 +118,19 @@ func TestAFenceThatProvesNothingAsksAPersonAndIsNotRepeated(t *testing.T) {
 
 // The restart case. A server that dies between cutting the power and recording
 // it leaves the step pending, and the run is in Postgres, so the step runs
-// again -- against a controller that now reports the power off. What must not
-// happen then is a second power cut on a server somebody may by then have
-// brought back up on purpose. This is that state: the fence finds the power
-// already off, sends nothing, and proves it from the readings.
-func TestAFenceThatFindsThePowerAlreadyOffSendsNothing(t *testing.T) {
+// again -- against a controller that now reports the power off. The cut goes
+// out again, and the fence rests on it.
+//
+// This test asserted that nothing was sent, to protect "a server somebody may
+// by then have brought back up on purpose". That protection was never there and
+// is not needed here. A host somebody has brought back up reads On, not Off,
+// and the On path has always sent the cut: the branch this guarded is the one
+// where the controller says Off, where a ForceOff changes nothing on a machine
+// that is really off. What it did instead was let a controller reporting Off
+// about a running machine produce a proven fence with no request sent, measured
+// live. A second ForceOff is the cost of not taking a controller's word for the
+// thing being verified, and on an off machine the cost is nothing.
+func TestAFenceThatFindsThePowerAlreadyOffStillSendsTheCut(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)
 	f.fake.set(func(fake *redfishFake) { fake.state = "Off" })
@@ -134,11 +142,11 @@ func TestAFenceThatFindsThePowerAlreadyOffSendsNothing(t *testing.T) {
 	if after.Steps[1].Status != domain.RunStepSucceeded {
 		t.Fatalf("step = %s, evidence %q, error %q", after.Steps[1].Status, after.Steps[1].Evidence, after.Steps[1].Error)
 	}
-	if resets := f.fake.sawResets(); len(resets) != 0 {
-		t.Fatalf("a server already off was asked for %v; the state is read, not cut again", resets)
+	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
+		t.Fatalf("the controller was asked for %v, want one ForceOff", resets)
 	}
-	if !strings.Contains(after.Steps[1].Evidence, "already") {
-		t.Fatalf("evidence = %q; the record does not say nothing was sent", after.Steps[1].Evidence)
+	if strings.Contains(after.Steps[1].Evidence, "nothing was sent") {
+		t.Fatalf("evidence = %q; it counts a request nobody sent", after.Steps[1].Evidence)
 	}
 }
 

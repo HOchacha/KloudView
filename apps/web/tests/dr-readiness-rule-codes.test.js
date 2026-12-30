@@ -30,8 +30,16 @@ function repoFile(...parts) {
   assert.fail(`${relative} not found: this check cannot run and must not pass`);
 }
 
+// Every file of the engine that defines rules. A rule family kept beside the
+// code that fires it is a file this sweep has to be told about, and a new one
+// left out here is a family nobody is checking -- so the count below is held
+// to a floor per file as well as over the whole.
+const ENGINE_FILES = ["dr_readiness.go", "failover_readiness.go"];
+
 const engineSource = () =>
-  readFileSync(repoFile("apps", "server", "internal", "domain", "dr_readiness.go"), "utf8");
+  ENGINE_FILES.map((name) =>
+    readFileSync(repoFile("apps", "server", "internal", "domain", name), "utf8"),
+  ).join("\n");
 
 const contractFile = () => repoFile("docs", "contracts", "agent-server.json");
 
@@ -42,7 +50,16 @@ function engineCodes() {
   const codes = [...engineSource().matchAll(/\bCode:\s*"([^"]+)"/g)].map((m) => m[1]);
   // A regex that stops matching is the quiet failure here: it would report a
   // console that knows every one of nothing.
-  assert.ok(codes.length >= 40, `only ${codes.length} codes read from the engine; the pattern has drifted`);
+  assert.ok(codes.length >= 60, `only ${codes.length} codes read from the engine; the pattern has drifted`);
+  // Each file has to contribute, or a family moved out of one of them stopped
+  // being swept and every assertion below still passed.
+  for (const name of ENGINE_FILES) {
+    const own = readFileSync(repoFile("apps", "server", "internal", "domain", name), "utf8");
+    assert.ok(
+      [...own.matchAll(/\bCode:\s*"([^"]+)"/g)].length > 0,
+      `${name} defines no rule codes; either it no longer holds rules or the pattern has drifted`,
+    );
+  }
   return [...new Set(codes)].sort();
 }
 

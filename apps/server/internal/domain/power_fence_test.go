@@ -120,8 +120,15 @@ func TestAControllerThatSaysOnAfterTheOffIsUnknown(t *testing.T) {
 		}
 	}
 	verdict := FenceVerdict(fenceObservation(offReads(PowerOn, PowerOn)))
-	if !mentions(verdict.Unproven, "still on") {
-		t.Fatalf("unproven = %v; it does not say the controller reports the server still on", verdict.Unproven)
+	if !mentions(verdict.Unproven, "reports the server is On") {
+		t.Fatalf("unproven = %v; it does not say what the controller reported", verdict.Unproven)
+	}
+	// And it says it as the controller's report, not as the server's condition.
+	// Nothing in a fence reads the machine: this line used to end "it is still
+	// on. It took the request and the server is running", which in a run where
+	// the cut was carried out and the controller misreported it was false.
+	if mentions(verdict.Unproven, "the server is running") {
+		t.Fatalf("unproven = %v; it states the machine's condition, which no fence can read", verdict.Unproven)
 	}
 }
 
@@ -342,17 +349,68 @@ func TestALostAcknowledgementWithAServerStillReportingIsUnknown(t *testing.T) {
 	}
 }
 
-// A controller that already reports the power off is not sent a request at all,
-// and the record says so, so nobody reading it later thinks this server cut a
-// power that was already down.
-func TestAServerAlreadyOffIsNotSentARequest(t *testing.T) {
+// A server the controller reports off is sent the cut anyway, and what it said
+// beforehand is recorded beside the fence without counting towards it.
+//
+// This test asserted the opposite, and the behaviour it asserted was a hole:
+// a controller reporting off was not sent a request, the observation recorded
+// the request as accepted regardless, and the reading taken before the request
+// stood in for one after it. See
+// TestAControllerSayingThePowerWasAlreadyOffProvesNothingByItself for what that
+// cost in a live run. A record saying "nothing was sent" was honest about the
+// action and wrong about what it proved.
+func TestAServerTheControllerSaysIsOffIsStillSentTheCut(t *testing.T) {
 	observation := fenceObservation(offReads(PowerOff, PowerOff))
 	observation.AlreadyOff = true
 	verdict := FenceVerdict(observation)
 	if verdict.Outcome != FenceProven {
 		t.Fatalf("outcome = %s, want %s; unproven %v", verdict.Outcome, FenceProven, verdict.Unproven)
 	}
-	if !mentions(verdict.Proven, "already") || !mentions(verdict.Proven, "nothing was sent") {
-		t.Fatalf("proven = %v", verdict.Proven)
+	if mentions(verdict.Proven, "nothing was sent") {
+		t.Fatalf("the verdict counts a request nobody sent: %v", verdict.Proven)
+	}
+	if !mentions(verdict.Proven, "took the request") {
+		t.Fatalf("the verdict does not rest on a request that was sent: %v", verdict.Proven)
+	}
+}
+
+// A controller that reported the power off before anything was sent proves
+// nothing by having said so. It used to prove everything: that reading was the
+// reason not to send the cut, and then counted as the first of the two taken
+// after the cut that was never sent.
+//
+// Measured in a lab, against a controller reporting off about a machine that
+// was powered on for the whole run: the fence read proven, the standby was
+// promoted, and nothing was sent to the old primary at any point. The only
+// reason there was no second writer is that the lab had killed that host's
+// database itself, for unrelated reasons.
+func TestAControllerSayingThePowerWasAlreadyOffProvesNothingByItself(t *testing.T) {
+	// What the old path recorded: nothing sent, and a reading from before the
+	// request standing in for one after it.
+	observation := fenceObservation([]PowerRead{{At: fenceNow.Add(-30 * time.Second), State: PowerOff}})
+	observation.AlreadyOff = true
+	observation.OffAccepted = false
+	observation.OffError = "the controller refused the request: the system is already off"
+	verdict := FenceVerdict(observation)
+	if verdict.Outcome == FenceProven {
+		t.Fatalf("a controller's word that the power was already off proved a fence: %v", verdict.Proven)
+	}
+	for _, line := range verdict.Proven {
+		if strings.Contains(line, "nothing was sent") {
+			t.Errorf("the verdict still counts a request nobody sent as proof: %q", line)
+		}
+	}
+	if len(verdict.Unproven) == 0 {
+		t.Fatal("nothing says why this is not a fence")
+	}
+
+	// And a cut that really was sent, to a machine the controller had said was
+	// already off, is an ordinary fence: AlreadyOff is recorded beside it and
+	// changes nothing. A host that had genuinely gone before the run started is
+	// the common disaster, and it must still be fenceable without two people.
+	sent := fenceObservation(offReads(PowerOff, PowerOff))
+	sent.AlreadyOff = true
+	if proven := FenceVerdict(sent); proven.Outcome != FenceProven {
+		t.Fatalf("a cut that was sent and read back off is not a fence: %v %v", proven.Proven, proven.Unproven)
 	}
 }

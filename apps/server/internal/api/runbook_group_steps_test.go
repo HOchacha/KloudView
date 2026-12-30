@@ -110,9 +110,17 @@ func (f *groupStepFixture) standbyCutOff() {
 func (f *groupStepFixture) reportStandby(nodeID string, connected bool, behindSeconds *int) {
 	f.t.Helper()
 	now := time.Now().UTC()
-	pending := int64(0)
+	// A standby that is behind has bytes it has received and has not replayed.
+	// Nothing pending means it has replayed everything it was sent, whatever
+	// the age of the last transaction in it -- on an idle primary that age is
+	// how long since anybody wrote, and reading it as a lag said a current
+	// standby was minutes behind.
+	pending, replayLSN := int64(0), "0/3000000"
+	if behindSeconds != nil && *behindSeconds > 0 {
+		pending, replayLSN = int64(*behindSeconds)*1_000_000, "0/2000000"
+	}
 	standby := &domain.ProtectionStandby{
-		ReceiveLSN: "0/3000000", ReplayLSN: "0/3000000", PendingReplayBytes: &pending,
+		ReceiveLSN: "0/3000000", ReplayLSN: replayLSN, PendingReplayBytes: &pending,
 		Upstream: domain.ProtectionUpstream{Configured: true, Connected: connected},
 	}
 	if behindSeconds != nil && *behindSeconds >= 0 {
@@ -136,6 +144,40 @@ func (f *groupStepFixture) reportStandby(nodeID string, connected bool, behindSe
 	if _, err := f.server.protection.SaveProtectionReport(context.Background(), domain.StoredProtectionReport{
 		NodeID: nodeID, AgentID: "agent-02", ObservedAt: now, ReceivedAt: now, Since: now,
 		Signature: fmt.Sprintf("sig-%d", time.Now().UnixNano()), Report: report,
+	}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// reportPrimaryWithStandby reports the side being left behind as this
+// cluster's primary, saying whether a commit it acknowledges waits for its
+// standby. It is the only reading that answers whether nought behind on the
+// recovery side means nothing was lost, so a test about a limit of nought has
+// to set it.
+func (f *groupStepFixture) reportPrimaryWithStandby(syncState string) {
+	f.t.Helper()
+	now := time.Now().UTC()
+	report := domain.ProtectionReport{
+		Schema: 1, ObservedAt: now,
+		Databases: []domain.ProtectionDatabase{{
+			ProtectionObservation: domain.ProtectionObservation{
+				Name: "ledger", Source: "/var/run/postgresql:5432", ObservedAt: now, State: domain.ProtectionRead,
+			},
+			Engine: domain.ProtectionEnginePostgreSQL,
+			Cluster: &domain.ProtectionCluster{
+				Role: domain.ProtectionRolePrimary, SystemIdentifier: "7300000000000000001", DatabaseName: "ledger",
+				Primary: &domain.ProtectionPrimary{
+					CurrentLSN: "0/3000000",
+					Standbys: []domain.ProtectionReplica{{
+						ApplicationName: "standby-02", State: "streaming", SyncState: syncState,
+					}},
+				},
+			},
+		}},
+	}
+	if _, err := f.server.protection.SaveProtectionReport(context.Background(), domain.StoredProtectionReport{
+		NodeID: engineNode, AgentID: "agent-01", ObservedAt: now, ReceivedAt: now, Since: now,
+		Signature: fmt.Sprintf("sig-primary-%d", time.Now().UnixNano()), Report: report,
 	}); err != nil {
 		f.t.Fatal(err)
 	}
@@ -166,6 +208,11 @@ func (f *groupStepFixture) startGroupRun(steps ...string) domain.RunbookRun {
 	run := f.server.buildRun(runbook, runRequest{TargetIDs: []string{engineNode, recoveryNode},
 		GroupID: f.groupID, Reason: "the ledger primary does not answer"}, "alice", now)
 	run.FenceRequired = []string{engineNode}
+	// A run that names a group carries the declaration that authorised it:
+	// there is no route that makes one without. It is set here because a group
+	// run with none is refused at its first write, and what these tests are
+	// about is the step after that.
+	run.DeclarationID = "declaration-" + f.groupID
 	for index := 0; index < firstGroupStep; index++ {
 		run.Steps[index].Status = domain.RunStepSucceeded
 		run.Steps[index].FinishedAt = &now
@@ -371,21 +418,72 @@ func TestAStandbyThatSentNoEvidenceStopsTheRun(t *testing.T) {
 // not "no limit".
 func TestAPlannedSwitchAcceptsNothingLostAndStopsOnAnything(t *testing.T) {
 	for _, row := range []struct {
+		name   string
 		behind int
+		sync   string
 		want   string
 	}{
-		{0, domain.RunStepSucceeded},
-		{1, domain.RunStepUnknown},
+		// Nought behind, and the primary says it waited for this standby: the
+		// one case in which nothing was lost is a fact and not arithmetic.
+		{"nothing behind, and the primary waits for it", 0, "sync", domain.RunStepSucceeded},
+		{"nothing behind, and the primary is in a quorum set", 0, "quorum", domain.RunStepSucceeded},
+		// Nought behind and asynchronous. Every figure here reads nought and a
+		// commit the primary acknowledged may never have left it: measured on
+		// a real pair, this lost an acknowledged write.
+		{"nothing behind, and the primary waits for nobody", 0, "async", domain.RunStepUnknown},
+		{"nothing behind, and this standby is only a candidate", 0, "potential", domain.RunStepUnknown},
+		{"behind at all", 1, "sync", domain.RunStepUnknown},
 	} {
-		t.Run(fmt.Sprintf("%d seconds behind", row.behind), func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			f := newGroupStepFixture(t)
 			f.standbyBehind(row.behind)
+			f.reportPrimaryWithStandby(row.sync)
 			run := f.startGroupRun(`{"name":"Read the standby's position","kind":"server","operation":"standby.position","parameters":{"maxBehindSeconds":"0"}}`)
 			after := f.advance(run.ID)
 			if position := after.Steps[firstGroupStep]; position.Status != row.want {
 				t.Fatalf("step = %s, want %s; evidence %q", position.Status, row.want, position.Evidence)
 			}
 		})
+	}
+}
+
+// With nobody reporting the primary at all, a limit of nought cannot be met.
+// This is the state a real failover is in -- the old primary is gone -- and it
+// is why a procedure that must not lose anything is a planned switch and not a
+// failover.
+func TestNothingMayBeLostIsNotMetWithNobodyReportingThePrimary(t *testing.T) {
+	f := newGroupStepFixture(t)
+	f.standbyBehind(0)
+	run := f.startGroupRun(`{"name":"Read the standby's position","kind":"server","operation":"standby.position","parameters":{"maxBehindSeconds":"0"}}`)
+	after := f.advance(run.ID)
+	position := after.Steps[firstGroupStep]
+	if position.Status != domain.RunStepUnknown {
+		t.Fatalf("step = %s, want unknown; evidence %q", position.Status, position.Evidence)
+	}
+	if !strings.Contains(position.Error, "allows nothing to be lost") {
+		t.Errorf("the step does not say why nought could not be met: %q", position.Error)
+	}
+	// And the figure is still on the record. A step that stopped still read a
+	// position, and the record has to say what it was.
+	if position.BehindSeconds == nil || *position.BehindSeconds != 0 {
+		t.Errorf("the position it read is not on the step: %+v", position.BehindSeconds)
+	}
+}
+
+// A limit above nought is not a promise that nothing was lost, so it is not
+// held to this evidence. A failover of a group with a five minute recovery
+// point objective must not stop because replication is asynchronous: almost
+// every pair in the field is, and that group accepted the loss when it set the
+// objective.
+func TestAnOrdinaryRecoveryPointObjectiveIsNotHeldToSynchronousReplication(t *testing.T) {
+	f := newGroupStepFixture(t)
+	f.standbyBehind(0)
+	f.reportPrimaryWithStandby("async")
+	run := f.startGroupRun(`{"name":"Read the standby's position","kind":"server","operation":"standby.position","parameters":{"maxBehindSeconds":"300"}}`)
+	after := f.advance(run.ID)
+	if position := after.Steps[firstGroupStep]; position.Status != domain.RunStepSucceeded {
+		t.Fatalf("step = %s, want succeeded: an asynchronous pair inside its objective is inside it; evidence %q",
+			position.Status, position.Evidence)
 	}
 }
 

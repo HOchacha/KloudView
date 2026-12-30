@@ -109,7 +109,7 @@ Scope and Role binding management APIs also evaluate the actual scope paths spec
 | Service checks | `/api/v1/service-checks` | How a service can be proved to answer, from outside its node, by the KloudView server itself, and one reading of it now |
 | Services | `/api/v1/services`, `/resources/{id}/services` | What runs on a node, which of it holds data to protect, and an operator's confirmation |
 | Protection | `/api/v1/agents/{id}/protection`, `/api/v1/protection` | A node's recovery evidence: what the agent read of PostgreSQL replication and of the backups taken, and since when it has read the same |
-| Actuator declarations | `/api/v1/agents/{id}/actuator-declaration`, `/api/v1/actuator-declarations` | What each host's privileged helper says it allows: which units with which verbs, which clusters it would promote, which addresses it would move |
+| Actuator declarations | `/api/v1/agents/{id}/actuator-declaration`, `/api/v1/actuator-declarations` | What each host's privileged helper says it allows: which units with which verbs, which clusters it would promote, which addresses it would move, which drills it would run |
 | Access | `/api/v1/users`, `/teams`, `/roles`, `/scopes`, `/role-bindings`, `/access/evaluate` | Accounts, RBAC, hierarchical scopes, and decision lookup |
 | Audit | `GET /api/v1/audit-events` | Mutation and approval audit records |
 
@@ -329,6 +329,20 @@ On the node's watch list (`GET /api/v1/resources/{id}/watches`), a key the inven
 What a node is asked to collect is a function of the rules and of the node's scope, so the rule-change history records who changed it, and when. A node can also enter a rule's scope through a change to its labels or group, which that history does not record. Which version an agent has applied is state on the node (`probes.configVersion`), not an event.
 
 `POST /api/v1/operation-batches` runs one operation on up to 500 agent-managed nodes: `{"type", "parameters", "reason", "targetIds", "batchSize", "maxFailures"}`. Each target becomes a child operation in the `queued` state, which agents do not claim; the server releases at most `batchSize` (1-100) at a time as earlier ones finish, and once more than `maxFailures` have failed it cancels the rest (`canceled`) and the batch is `halted`. A type that needs approval leaves the batch `awaiting_approval` until `POST /operation-batches/{id}/approve`, which approves every child under the same separation-of-duties rule as a single operation. `POST /operation-batches/{id}/abort` cancels what has not started; hosts already working finish. A batch ends `succeeded`, `partial` (failures within tolerance), `halted`, or `aborted`, and records each target's `status` and `error` itself, so its progress outlives operation history pruning. Creating needs `operations:create` on every target and approving needs `operations:approve` on every target. A batch is listed to anyone who can read one of its targets, but `targetIds` and `targets` hold only the targets the caller can read; `progress` (`total`, `queued`, `inFlight`, `succeeded`, `failed`, `canceled`) counts the whole batch without naming hosts. The newest 100 finished batches are kept; batches still running or awaiting approval are never dropped.
+
+`POST /api/v1/operations` and `POST /api/v1/operation-batches` are refused with `409 write_refused` for an
+promote, address move or traffic switch that would let a host write data this server's own records place in a
+protection group, or for any action over data another host could still be writing. Neither route carries a fence, a declaration or a record of what settled, so there
+is nothing to hold such an action to: a promote, an address move, or a start of a group's own unit on a host
+that is not where the group's primary is reported, is refused here and the message names the group and the
+failover path instead. A start or a restart is held to the second rule only, not to the first: restarting a
+group's database on the host that holds its primary is service recovery and goes straight through, which is
+the commonest thing this route is used for. What is left through is the case the records can answer safely -- data in no protection
+group that nothing else could be writing. See [failing a protection group over](dr-failover.md#whose-data-is-this).
+
+The two approve routes answer the same `409 write_refused`: the records are read again when an action is
+approved, because approving is what sends it. A cluster in no protection group is refused until some host
+reports holding its primary, and every such action is refused while those records cannot be read.
 
 `GET /api/v1/agents/rollout` reports whether the fleet is released and why, how many
 agents are on the target, and names any whose turn has passed and are still not running
@@ -1024,7 +1038,14 @@ file from it.
 
 `POST /api/v1/agents/{id}/actuator-declaration` is the agent's report, with
 `{"nodeId": "...", "declaration": {...}}` and agent authentication, shaped like the
-protection report. An agent may report only for the node it manages: `403
+protection report. The declaration carries `state`, `reason`, `digest`, `services`,
+`clusters`, `addresses`, `drills` and `observedAt`, and nothing else: the reader refuses an
+unknown field, so one extra key makes every report of every agent a `400` and leaves the
+host's declaration permanently unreported. `docs/contracts/agent-server.json` holds that
+field list as `actuatorDeclarationFields` and both sides test themselves against it -- the
+agent that it sends exactly these, the server that a body of exactly these decodes. `nodeId`
+and `receivedAt` are the server's: it takes the node from the request and the arrival from
+its own clock, whatever the body said. An agent may report only for the node it manages: `403
 resource_ownership_mismatch` otherwise, because an agent that could write another node's
 row could tell the fleet that host allows a fence of anything. A declaration that fails any
 check is refused whole with `400 invalid_request`, because a half-accepted one would say a
@@ -1051,7 +1072,7 @@ carries `declarationPath` once, because every remedy read off it ends in editing
                   {"unit": "api.service", "verbs": ["fence"], "cannotHold": true,
                    "reason": "systemd does not know this unit",
                    "remedy": "install the unit on this host, or take it out of the declaration"}],
-     "clusters": ["pg-main"], "addresses": ["pg-vip"]}},
+     "clusters": ["pg-main"], "addresses": ["pg-vip"], "drills": ["nightly-ledger"]}},
   {"nodeId": "node-r1n11", "agentId": "agent-r1n11", "status": "awaiting-report"},
   {"nodeId": "node-r1n12", "agentId": "agent-r1n12", "status": "not-reported"}]}
 ```
@@ -1143,13 +1164,23 @@ A finding is hidden on the node ids in its `evidence` and never on its prose. Ev
 
 The three events are always all three, in the order `server-failure`, `data-damage`, `site-disaster`, and each carries its own items in the order the console shows them. `data-damage` has no `location` item: a copy on the same server still undoes a deletion. An item with no findings is `ready`, because the questions are asked of the evidence and nothing to report is the evidence answering; an item whose question could not be asked at all is `unknown`.
 
-`figures` on a finding are the numbers its sentence names, by name (`rpoMinutes`, `ageMinutes`, `sizeBytes`, `earlierSizeBytes`, `limitMinutes`), because a sentence with a number in it cannot be translated whole: `reason` is the API's own sentence and a console builds its own from `code` and `figures`. `evidence[].kind` is one of `protection-report`, `backup-copy`, `replica`, `archive`, `declaration`, `service`, `group`, `agent`, `drill` and `none`; `none` is a finding read from the absence of something, so a reader is never shown an empty evidence list and left wondering whether it was dropped.
+`figures` on a finding are the numbers its sentence names, by name (`rpoMinutes`, `ageMinutes`, `sizeBytes`, `earlierSizeBytes`, `limitMinutes`), because a sentence with a number in it cannot be translated whole: `reason` is the API's own sentence and a console builds its own from `code` and `figures`. `evidence[].kind` is one of `protection-report`, `backup-copy`, `replica`, `archive`, `declaration`, `service`, `group`, `agent`, `drill`, `failover` and `none`; `none` is a finding read from the absence of something, so a reader is never shown an empty evidence list and left wondering whether it was dropped.
 
 `since` on the group is when its current signature was first seen, as a node's `since` is on the protection routes: the signature is a digest of the group verdict, each event's verdict and each finding's code and subject, and leaves out every timestamp, figure and piece of evidence. A group that has been `needs-work` for a week reads `since` a week ago rather than `since` the last pass. Each finding carries its own `since` on the same basis. At most 100 verdict changes are kept per group.
 
 **A basis with no document is this product's own rule and says so: `{"productRule": true}`.** It is not an empty object and it is not a document named `product-rule`. A client reading `{}` cannot tell a product rule from a field that failed to encode, and `document` is left out rather than filled with a word of this product's own because every client that shows a document shows it verbatim as the standard's own name. A product rule is `{"productRule": true}` with no other field; a cited one is `{"document": "...", "article": "..."}` with no `productRule`. The Korean articles are filtered by profile: 전자금융감독규정 is cited only to a group on the `finance` profile and 행정안전부고시 only to one on `general`, because each binds its own readers and nobody else. NIST citations and product rules are shown to every group.
 
-`notChecked` is the five questions this product cannot answer yet. Every group carries all of them and **none is ever counted as passed**: a check nobody runs that reads as a pass is the one thing this product must never do.
+`notChecked` is the four questions this product cannot answer yet. Every group carries all of them and **none is ever counted as passed**: a check nobody runs that reads as a pass is the one thing this product must never do. There were five; `unchecked.failover-path` is now two items that are read, below.
+
+`due` is every obligation that falls due again and when, which on this page is the yearly switchover drill: `{"code", "every", "text", "lastAt", "dueAt", "daysLeft", "overdue", "basis"}`. It is on the verdict rather than inside a finding because a group that is `ready` still has to know when its next drill is, and it is present only for a group a document asks this of -- every group on the `finance` profile (전자금융감독규정 제23조제10항) and an A1 or A2 group on `general` (행정안전부고시 제20조제1항제1호). A group that has never been switched over carries `overdue: true` with no `lastAt` and no `dueAt`: there is nothing to count a year from, and an invented date is a date nobody agreed to.
+
+### Whether a group can be switched over, and whether it ever has been
+
+Two items beside `restore-test`, on the `server-failure` and `site-disaster` events only: `failover-path` is whether a switchover of this group could run at all, read from its own failover plan's gaps, and `failover-test` is what its recorded switches came to. `data-damage` is judged on neither, for the same reason it has no `location` item: a deleted row replicates to the standby within the second, so switching over reaches the same deletion at the other site.
+
+`failover-path` is read on a slower round than the rest of the page -- an hour -- because building a group's plan reads the hosts' actuator declarations, their controllers, the group's traffic settings and every service check in the fleet. A group added since the last round reads `failover-path.not-read`, which is `unknown`. To see a gap close now, read the group's own failover plan, which builds it on request.
+
+`failover-test` reads real failovers as well as drills: 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has done the thing a drill rehearses. Every rule and its verdict is in [the readiness page](dr-readiness.md#whether-a-switchover-could-run).
 
 ### Restore drills
 
@@ -1611,8 +1642,12 @@ because a node left half undone is the one case somebody has to look at.
 `action` sends a typed operation to the node's agent. `wait` holds until a condition is
 true or its time runs out. `verify` checks a condition once. `approval` stops for a
 person. `branch` chooses the next step from a condition or the step before it, and may
-only point forwards, so a procedure always ends. `notify` sends to a route and never
-fails the run. `server` is work this server does itself: see [Server steps](#server-steps).
+only point forwards, so a procedure always ends. `notify` checks that the routes it
+names still exist and never fails the run. **It does not send to them.** Nothing in a
+notify step reaches a channel: the delivery path that alerts use is not called from a
+procedure, and `notifyMessage` is stored, length-checked and read by nothing. The step
+says so in its own evidence, because it previously recorded "told N of N routes" and a
+record of a real failover therefore said people had been told when nobody had. `server` is work this server does itself: see [Server steps](#server-steps).
 
 A step's parameters are validated against a per-action allow list. There is no shell, no
 command string and no script text anywhere in a procedure, and none can be stored:
@@ -1687,6 +1722,30 @@ group with neither stops the run on any distance. **A planned switch passes `0`*
 nothing lost or stop. A position nobody could place is not a position inside the limit: a standby cut
 off from its primary reports nothing waiting to be replayed, which reads exactly like one that is
 byte-for-byte current, so the step rests `unknown` and the record carries no figure rather than nought.
+
+**A limit of `0` is held to evidence and not to arithmetic.** It is the only limit that promises
+something a reading taken on the recovery side cannot see: with asynchronous replication a commit the
+primary already told a client about need never have left that host, and the standby then reads nought
+behind because it has replayed everything it received. Measured on a real pair, a planned switch of a
+healthy group passed this step at nought and lost one acknowledged write. So `0` passes only where the
+host holding the primary says a commit it acknowledges waits for this standby; otherwise the step
+rests `unknown` and a person decides. A limit above `0`, including a group's own recovery point
+objective, is not held to this: that group accepted the loss when it set the figure.
+
+Each source in an expected loss carries `synchronous`, which is `true` only where **every** standby
+the primary reports is `sync` or `quorum`, `false` where none is, and absent where some are and some
+are not or where nobody is reporting a primary of that cluster -- with `syncReason` saying which.
+Nothing in either reading matches one replica row to one host, so this product does not guess which
+row is the standby in question. A source whose standby has replayed further than it has received is
+not placed at all: that is a standby whose receiver has not started, its two positions cannot be
+compared, and the figure used to reach a person as a negative byte count.
+
+An expected loss carries its sentence twice: `summary` in English and `summaryKorean` in Korean,
+built from the same fields rather than translated from each other. A sentence with a figure in it
+cannot go through a dictionary, so a console that shows this sentence must pick by language rather
+than look it up -- and every surface that showed it to a Korean reader was showing the English one,
+including the server's own Korean consequence list, which put the English summary inside a Korean
+frame. A client reading an older server gets no `summaryKorean` and should fall back to `summary`.
 
 `traffic.switch` needs the group's [traffic switch](#traffic-switch) written down, and refuses with
 `unknown` where the group has none; it is left out of a generated plan for such a group. It needs
@@ -1870,16 +1929,39 @@ person found on the host and what they decided:
 
 | Choice | What it says | What happens |
 |---|---|---|
-| `continue` | The step did take effect | Nothing more is sent for that step; the run carries on from the next one |
-| `again` | It did not | The action goes to the host a second time, under a new key, so it really does run. For a `verify`, `wait` or `branch` step it is read again instead, and only from a reading the node took after the person looked |
+| `continue` | Carry on past this step | Nothing more is sent for that step; the run carries on from the next one |
+| `again` | Send it again | The action goes to the host a second time, under a new key, so it really does run. For a `verify`, `wait` or `branch` step it is read again instead, and only from a reading the node took after the person looked |
 | `stop` | Neither; this needs something else | The run stops where it is, with the reading as its reason |
 
 `observation` is required and a blank one is refused: the record of why a half-finished
 recovery was let through is the whole point of asking a person.
 
 Carrying on does **not** record the step as done. It keeps its `unknown` status and gains
-a decision naming who said the host carries the change. A run that reads "succeeded" on
+a decision naming who let the run go past it. A run that reads "succeeded" on
 the strength of somebody's word is the thing the engine is built against.
+
+**And it does not say what they found, because this product does not know.** `continue` is
+one answer to two different situations — somebody checked the host by hand and the step had
+taken effect, or it had not and they want the run to go on anyway — and nothing here tells
+them apart. It used to record the first: measured in the field, an operator wrote that a
+host's agent was gone so the hold could never settle and the run should carry on to the
+power fence, and the record said "a person found that this step took effect" while the
+engine's very next line branched on the step being unknown. One run asserting both.
+
+So the words are the record. Every step a person answered carries `observation`, what they
+wrote, and `observedBy`, who wrote it, on the step itself and in the
+[failover record](dr-failover.md) — not only on the timeline behind a route of its own. The
+question anybody reading a switchover asks first is why a step was overridden, and only the
+person who overrode it can answer that.
+
+`answeredAt` is when they answered, and it is **not** the step's `finishedAt`. Answering used
+to overwrite the finish, so a step's own duration absorbed however long somebody took to come
+to the screen: measured on a real run, a fence step that gave up after 123.97 seconds read
+124.96 once the answer landed, and the step's own figure could only be had by reading the run
+before anybody answered. The failover record reports the two apart, the wait as
+`waitedSeconds` beside the step's own `seconds`. A step sent `again` has not finished at all,
+so its `finishedAt` is cleared and set afresh by the second attempt, and no wait is reported
+against a finish that came after the answer.
 
 Sending it again is the only place an idempotency key is ever replaced. The agent answers
 a key it has already seen from its ledger without touching the host, so a real second
@@ -2304,10 +2386,22 @@ that is not answering. It is `fenced` only when all four of these hold:
 A request the controller accepted is not on the list. It is recorded in `proven` as what it
 is, and proves nothing about the power.
 
-**A lost answer is settled by asking again.** A controller that already reports the power off
-is sent nothing: the fence is proven from the readings. So a fence that came out `unknown`
-only because the server had been heard a few seconds before is repeated safely once 30 seconds
-have passed. If the controller reports the server **on** again, a second fence does cut it again.
+**The cut is always sent, including when the controller says the power is already off.** It
+used to be skipped in that case, on the reasoning that a power-off whose answer was lost is
+settled by reading the state rather than by sending it again -- which is true for a lost
+answer, where something was done and only the answer is missing, and false here, where nothing
+was done and the only reason for not doing it was the claim being tested. In that branch the
+observation also recorded the request as accepted when none was made, and reused the reading
+taken *before* the non-request as the first of the two taken after it. A controller reporting
+`Off` about a machine that was running therefore produced a `fenced` verdict with no request
+sent at all: measured live, with the standby promoted on it. A `ForceOff` to a machine that is
+genuinely off changes nothing, so sending it costs nothing, and on a machine the controller is
+wrong about it does the one thing a fence is for. A controller that refuses the cut leaves
+`offAccepted` false and no proof follows, which is what a refused request has always meant.
+`alreadyOff` is still recorded -- it is the difference between a host that had already gone and
+one this run took down -- and it is not evidence. So a fence that came out `unknown` only
+because the server had been heard a few seconds before is repeated safely once 30 seconds have
+passed, and a server the controller reports **on** is cut, as it always was.
 
 **A controller that shares its server's power supply cannot prove a fence.** It goes quiet when
 the server does, and a controller that stopped answering reads exactly like a server that is off.
@@ -2496,6 +2590,16 @@ The same code arrives at either severity depending on what is missing. A control
 proven is a `warning`; a controller whose login cannot be read is `blocking`, because that fence
 will be refused on the night.
 
+`standing: true` says this gap is on every plan of its kind for ever, because it states something
+this product does not read or does not do rather than something an operator left undone. It is shown
+like any other gap and it is not what a readiness verdict is made of: counted, every group in the
+fleet would read `needs-work` on `failover-path` for good and be told to close something nobody can
+close. Three gaps carry it -- `capacity-unknown`, which no reading here answers;
+`address-held-on-the-old-side`, which this product will not close by removing an address it did not
+add; and `nobody-told`, because no step of a generated plan sends a message. Whether the recovery
+side can carry the load is answered instead by whether the group has actually been switched over,
+which is the item beside it.
+
 | `code` | What it means |
 |---|---|
 | `no-recovery-site` | the group has no recovery site, so there is nowhere for it to come back |
@@ -2508,11 +2612,13 @@ will be refused on the night.
 | `cluster-identity-unknown` | the cluster's own system identifier has not reached this server, and a promote names it |
 | `standby-unknown` | the cluster does not say it is a standby, or the group declares nothing that replicates onto the side it would come up on |
 | `standby-behind` | how far behind the copy is, in the loss summary's own words |
+| `no-loss-unprovable` | a planned switch of this group cannot be shown to lose nothing, because nothing says its primary waited for the standby. Warning, and only on `planned-switch`: a failover is not a promise that nothing is lost. It is said here and not only at the step because the step runs after the fence |
 | `standby-not-connected` | the standby is not connected to its primary, so how much was written after it was cut off cannot be known |
 | `controller-unproven` | no controller is recorded, or it has not been proven to answer and to belong to this server, or its login cannot be read |
 | `no-declarers` | nobody on the group's list could declare today |
 | `address-not-declared` | the host declares no service address, so the plan adds none |
 | `address-ambiguous` | the host declares more than one and nothing says which is this group's. **An address this product guessed at is an address two hosts could end up holding** |
+| `address-held-on-the-old-side` | the host being stopped declares the same service address the recovery side would take, and no step takes it off that host |
 | `traffic-unset` | the group has no traffic settings, so nothing here moves customers |
 | `no-service-check` | no check asks the recovery side whether it answers, so nothing proves the service |
 | `engine-has-no-promotion` | the data is protected by MySQL or MariaDB replication, which this product does not promote |
@@ -2520,6 +2626,7 @@ will be refused on the night.
 | `capacity-unknown` | whether the recovery side can carry the real load is not known. Always a warning, and never absent |
 | `kloudview-on-this-site` | KloudView itself runs at this group's primary site |
 | `dependency-not-ready` | a group this one depends on is not where it needs to be. **Blocking** |
+| `nobody-told` | **nothing in the plan tells anybody the switchover is happening.** Notification on this server is wired to readiness alerts only; no step a plan generates is a notify step, and the `notify` operation a hand-written procedure can carry checks that its routes exist and sends to none of them. Always a warning, and never absent |
 
 ### Declaring
 
@@ -2534,6 +2641,30 @@ somebody started the run. It stands for **30 minutes**.
 `event` of `planned-switch` is the one event that is not a disaster. It is declared through this
 same path so that the approval, the record and the fence are the same for both, and it is carried
 out as a `planned-switch`.
+
+`event` of `come-home` is the way back, after somebody has rebuilt the old primary as a standby of
+the side that took over. It is carried out as a `failback`, it is the only event that authorises
+one, and a failback is the only thing it authorises -- starting any other kind under it is refused
+as `wrong_kind`, and so is starting a failback under any other event. It is a declaration of its
+own, with its own approval by a second person, because the sides have swapped since the first one:
+the host to be stopped is the one now serving customers, and the data to be careful of is what was
+written after the switch. Every event and the kind it is carried out as:
+
+| `event` | carried out as |
+|---|---|
+| `server-lost` | `failover` |
+| `site-lost` | `failover` |
+| `planned-switch` | `planned-switch` |
+| `come-home` | `failback` |
+
+A declaration is **spent** when the run it authorised finishes, whatever that run's outcome, and a
+spent declaration authorises nothing further. Until a declaration is spent it is live, and a group
+holds one live declaration at a time -- so the spending is what lets a group be declared again at
+all. A group that has been recovered once and whose declaration never lapsed would be the one group
+nobody could declare anything for, with the way home refused by the record of the way out.
+
+A run in `needs_person` has not finished, so its declaration stays `started` until a person has the run
+go on or stops it.
 
 The answer carries `secondsLeft` beside `expiresAt`, because the one question somebody under
 pressure asks is how long they have, and working it out from two timestamps at three in the morning
@@ -2632,8 +2763,9 @@ A run that is not a group's failover is `400 not_a_failover`, which says to read
 | `twoPeople` | whether two different accounts decided this. The single question an examiner asks first, answered rather than left to be worked out from two name fields |
 | `fences`, `proven`, `attested`, `unsettled` | every server that could have been writing and how each was settled. `how` is `fenced`, `attested`, `held`, or empty where nothing settled it. **The three are kept apart**, so a reader never has to guess whether a server was measured off or vouched for. `unsettled` should be empty, and a record that shows one is the most important thing on the page |
 | `timing` | `declaredAt`, `approvedAt`, `startedAt`, `firstFenceAt`, `promotedAt`, `provenAt`, and `seconds`, which is the measured recovery time. Nil where either end is missing, and the record says which end it has not got rather than reporting a figure from one |
+| `timing.cannotPlace` | which of `firstFence`, `promoted` and `proven` this record **cannot place**, because the step that would have set the moment was sent and never answered. A missing moment otherwise means it never happened; these are the ones where nobody can say. The printed record reads `(not known -- the step was sent and never answered; read the host)` against them rather than `(never)`, because `(never)` is a claim, and on the promote it is the claim that invites a reader to stop looking at the one host they have to go and read |
 | `loss`, `measuredLossSeconds`, `rpoMinutes`, `withinRpo` | what the declaration said would be lost, and what the position check read just before the promote. **The second is the figure reported against the recovery point**, because it is the one taken at the moment it mattered |
-| `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about |
+| `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about. `person` is true for an approval, for a step somebody answered (`observedBy`), for one left `unknown`, and for one a person asked to be sent again — not for the outcome the engine writes into `decision` for every step that finishes |
 | `obligations` | the yearly obligations this run counts towards, cited from the group's own profile, each with `counts` and the reason. **A drill counts; a real disaster does not**, because a company that reported its disaster as its yearly exercise would be reporting something it did not choose to do |
 | `unknowns` | everything this record cannot say, in one list. **Never empty** |
 

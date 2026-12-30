@@ -784,14 +784,42 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 		current.StoppedBy = observer
 		current.StopReason = observation
 		step.Decision = "stopped by " + observer
+		step.Observation, step.ObservedBy = observation, observer
+		step.AnsweredAt = &now
 		events = append(events, s.moveRun(&current, domain.RunEventStopped, now, step.Index, observer, observation)...)
 	case observeContinue:
 		// The step keeps the status the engine gave it. Nothing was verified:
 		// a person says the host carries the change, and the record says that
 		// is who says so. A run that reads "succeeded" on the strength of
 		// somebody's word is the thing this whole item is against.
-		step.Decision = "a person found that this step took effect: " + observer
-		step.FinishedAt = &now
+		//
+		// And the record does not say what they found, because this product
+		// does not know. Carrying on past a step whose outcome is unknown is
+		// one answer to two different situations -- the person checked the
+		// host by hand and it had taken effect, or it had not and they want
+		// the run to go on anyway -- and nothing here can tell them apart.
+		// Measured in the field: an operator wrote that side A's agent was
+		// gone so the hold could never settle and the run should carry on to
+		// the power fence, and this line said they had found that the step
+		// took effect, while the branch immediately after it branched on the
+		// step being unknown. One run asserting both.
+		step.Decision = "a person decided this execution should carry on past this step: " + observer
+		step.Observation, step.ObservedBy = observation, observer
+		// The step finished when it finished. Answering it is a separate
+		// moment and gets a field of its own.
+		//
+		// This overwrote finishedAt, so a step's own duration absorbed
+		// however long the person took to answer. Measured on a real run: a
+		// fence step that gave up after 123.97s read 124.96s once the answer
+		// landed, and the only way to get the step's own figure was to read
+		// the run before anybody answered. The record exists to say where the
+		// recovery time went, and the wait for a person is the part of it an
+		// examiner asks about -- which means it has to be a figure beside the
+		// step's, not added into it.
+		step.AnsweredAt = &now
+		if step.FinishedAt == nil {
+			step.FinishedAt = &now
+		}
 		step.WaitingForNewReading = false
 		events = append(events, s.moveRun(&current, domain.RunEventObservedDone, now, step.Index, observer, observation)...)
 		next, done := domain.NextStep(current.Procedure, step.Index, domain.ConditionTrue)
@@ -810,6 +838,8 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		step.Reruns++
+		step.Observation, step.ObservedBy = observation, observer
+		step.AnsweredAt = &now
 		if step.Kind == domain.RunStepAction {
 			// A new key, because the agent answers a key it has already seen
 			// from its ledger without touching the host. This is the only
@@ -832,7 +862,11 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 		step.Evidence = ""
 		step.FinishedAt = nil
 		step.WaitingForNewReading = false
-		step.Decision = fmt.Sprintf("a person found that this step did not take effect and sent it again: %s", observer)
+		// Not "found that this step did not take effect": the detail beside it
+		// stopped claiming that and this did not, so the two surfaces of one
+		// answer said different things about what the person had established.
+		// Asking for a step again is a request, and their own words say why.
+		step.Decision = fmt.Sprintf("a person asked for this step to be sent again: %s", observer)
 		current.Cursor = step.Index
 		events = append(events, s.moveRun(&current, domain.RunEventObservedRedo, now, step.Index, observer, observation)...)
 	}
@@ -856,9 +890,10 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 func observationDetail(choice, node string) string {
 	switch choice {
 	case observeContinue:
-		return "a person looked at " + node + " and found that the step took effect"
+		return "a person looked at " + node + " and decided this execution should carry on past this step. " +
+			"What the step itself said is unchanged, and their own words are beside this"
 	case observeAgain:
-		return "a person looked at " + node + " and found that the step did not take effect, so it goes again"
+		return "a person looked at " + node + " and asked for the step to be sent again"
 	default:
 		return "a person looked at " + node + " and stopped the execution"
 	}

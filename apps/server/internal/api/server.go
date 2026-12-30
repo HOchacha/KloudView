@@ -79,6 +79,12 @@ type Server struct {
 	// database: a sheet is the signed record of a day and must outlive a
 	// restart.
 	drSheets drSheetStore
+	// failoverReadings is the last slower round of the readiness job: whether
+	// each group's switchover could run, and what its recorded switches came
+	// to. failoverReadAt is when it was taken. Only the readiness job writes
+	// them, and only from its own goroutine, so they need no lock.
+	failoverReadings failoverReadings
+	failoverReadAt   time.Time
 	// runs is where executions of a written procedure are kept. Nil on a
 	// server with no database: a run is the record of what was done to a
 	// fleet, and the engine refuses to begin one it could not account for.
@@ -2297,6 +2303,14 @@ func (s *Server) createOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameters", err.Error())
 		return
 	}
+	// Never two writers. One operation on one host carries no fence, no
+	// declaration and no record, so an action that would let a host write is
+	// held to what this server's own records say about whose data it is. See
+	// write_ownership.go.
+	if refusal := s.operationRefusedByOwnership(r.Context(), operation.Type, operation.Parameters, operation.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
+		return
+	}
 	operation.ID = fmt.Sprintf("operation-%d", time.Now().UnixNano())
 	operation.RequestedBy = s.subjectFromRequest(r)
 	operation.ApprovedBy = ""
@@ -2373,6 +2387,12 @@ func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.authorizeAllTargets(r, "operations", "approve", current.TargetIDs) {
 		writeError(w, http.StatusForbidden, "access_denied", "operation target scope is not assigned")
+		return
+	}
+	// Read again here: the primary may have come back since this was asked for,
+	// and approving is what sends it.
+	if refusal := s.operationRefusedByOwnership(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
 		return
 	}
 	approver := s.subjectFromRequest(r)
