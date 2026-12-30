@@ -840,3 +840,44 @@ func TestAPlanWithNoDeclarationBehindItClaimsNeitherWord(t *testing.T) {
 		})
 	}
 }
+
+// The reason no-loss-unprovable is a gap on the plan page and not a note on
+// the step is that the step runs after the service is already down. Nothing
+// held that ordering, so a reordering of the procedure would have left the
+// gap's own closing sentence -- "this plan stops before the promote" -- as the
+// only record of why it is there.
+//
+// This is the testable half of that claim. Whether a person reads the page
+// before declaring is not something this layer can hold.
+func TestThePositionCheckComesAfterTheServiceIsAlreadyDown(t *testing.T) {
+	for _, kind := range []string{PlanPlannedSwitch, PlanFailover, PlanFailback} {
+		t.Run(kind, func(t *testing.T) {
+			input := postgresPair()
+			input.Kind = kind
+			plan := BuildFailoverPlan(input)
+			position, _, found := stepNamed(plan.Procedure, ServerStepStandbyPosition)
+			if !found {
+				t.Skip("this kind's procedure reads no standby position")
+			}
+			fenced := -1
+			for index, step := range plan.Procedure {
+				if FenceProvingStep(step) || step.Operation == "service.fence" {
+					fenced = index
+				}
+			}
+			if fenced < 0 {
+				t.Fatal("no step of this procedure stops the old side writing")
+			}
+			if position < fenced {
+				t.Fatalf("the position is read at step %d, before the last fence at step %d: "+
+					"whoever answers it would still have the service, and the gap that warns about "+
+					"answering it mid-outage would no longer be needed", position, fenced)
+			}
+			// And the promote comes after the position, which is what makes an
+			// unanswered position stop the switch rather than delay it.
+			if promote, _, ok := stepNamed(plan.Procedure, "postgres.promote"); ok && promote < position {
+				t.Errorf("the promote is step %d, before the position at step %d", promote, position)
+			}
+		})
+	}
+}
