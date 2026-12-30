@@ -39,15 +39,8 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 		}
 	}
 	for _, group := range records.Groups {
-		nodes := map[string]bool{}
-		for _, source := range group.Sources {
-			nodes[source.NodeID] = true
-		}
-		for _, member := range s.store.ProtectionMembers(group.ID) {
-			nodes[member.NodeID] = true
-		}
-		for node := range nodes {
-			records.GroupNodes[group.ID] = append(records.GroupNodes[group.ID], node)
+		records.GroupNodes[group.ID] = s.groupNodes(group)
+		for _, node := range records.GroupNodes[group.ID] {
 			wanted[node] = true
 		}
 		if switchRecord, ok := s.store.TrafficSwitch(group.ID); ok {

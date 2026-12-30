@@ -224,6 +224,9 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 			Reason: fmt.Sprintf("%q: %s", violation.Name, violation.Reason),
 		})
 	}
+	if groupID == "" {
+		refusals = append(refusals, s.procedureStopsRefused(ctx, runbook.Steps, targetIDs)...)
+	}
 	// A step may name which of the run's nodes it acts on, which is what makes
 	// a group's failover one procedure: the old primary is fenced and the
 	// standby is promoted. A step naming a node this run does not carry would
@@ -550,6 +553,16 @@ func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *do
 		step.Error = refusal
 		step.Evidence = refusal
 		return advanced(s.unknownStep(run, step, now, refusal), true)
+	}
+
+	// And never a group's live primary stopped by a run that is not that
+	// group's own. A power cut is held to the same rule inside its own step,
+	// after reading whether it already went out before a restart.
+	if step.Kind == domain.RunStepAction {
+		if refusal := s.stepStopRefused(ctx, *run, step.Index); refusal != "" {
+			step.Error, step.Evidence = refusal, refusal
+			return advanced(s.unknownStep(run, step, now, refusal), true)
+		}
 	}
 
 	// Once a host has been changed there is nothing to withdraw, and the
@@ -1008,6 +1021,14 @@ func (s *Server) failStep(ctx context.Context, run *domain.RunbookRun, step *dom
 	events := []domain.RunbookTimelineEvent{s.event(run, now, "step-failed", step.Index, "", policy, reason)}
 
 	if policy == domain.OnFailureUndo && declared.UndoOperation != "" && ctx != nil {
+		// The nodes the step itself acted on, and no other node of the run.
+		targets := domain.StepTargets(declared, run.TargetIDs)
+		// Read again, because the undo is sent some time after the step was let
+		// through and may itself hold a service down.
+		if refusal := s.undoStopRefused(ctx, *run, declared, targets); refusal != "" {
+			return append(events, s.moveRun(run, domain.RunEventFailedHandover, now, step.Index, "",
+				"the undo was not sent: "+refusal)...)
+		}
 		step.Undo = &domain.RunbookStepUndo{
 			Operation:      declared.UndoOperation,
 			IdempotencyKey: domain.UndoIdempotencyKey(run.ID, step.Index, run.RunbookVersion),
@@ -1017,7 +1038,7 @@ func (s *Server) failStep(ctx context.Context, run *domain.RunbookRun, step *dom
 			ID:             fmt.Sprintf("operation-%s-%d-undo", run.ID, step.Index),
 			Type:           declared.UndoOperation,
 			Status:         "pending",
-			TargetIDs:      run.TargetIDs,
+			TargetIDs:      targets,
 			Parameters:     declared.UndoParameters,
 			RequestedBy:    run.RequestedBy,
 			Reason:         "undoing " + step.Name,
@@ -1028,7 +1049,9 @@ func (s *Server) failStep(ctx context.Context, run *domain.RunbookRun, step *dom
 			StepIndex:      step.Index,
 		}
 		s.store.PutOperation(operation)
-		_ = s.runs.RecordAction(ctx, run.TargetIDs[0], declared.UndoOperation, now)
+		for _, target := range targets {
+			_ = s.runs.RecordAction(ctx, target, declared.UndoOperation, now)
+		}
 		step.Undo.OperationID = operation.ID
 		return append(events, s.moveRun(run, domain.RunEventFailedUndo, now, step.Index, "", "undoing "+step.Name)...)
 	}

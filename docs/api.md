@@ -288,7 +288,14 @@ a server that keeps advertising one costs neither a log line nor a transfer ever
 The binary on disk is untouched after every refusal.
 
 With a target version configured, a build published without a `.sig` beside it is
-withheld from every agent: `GET /api/v1/agents/rollout` reports `withheld` with
+withheld from every agent: **`409 stop_refused` is the same idea the other way round.** Both routes and both approve routes refuse a
+`service.fence` that could stop a protection group's live primary, because nobody has declared anything for that
+group. An approved one is read once more as the host comes to take it, so a stop that waited for a host or for its
+turn in a batch ends `failed` with the reason rather than landing on a primary that has moved there since. See
+[whose live primary would this stop](dr-failover.md#whose-live-primary-would-this-stop). `POST
+/api/v1/runbooks/{id}/execute` and the approval of what it started answer both codes too.
+
+`GET /api/v1/agents/rollout` reports `withheld` with
 `unsigned` set, and no agent is offered a build. The same binaries are still served to
 the installer, which fetches the script and the binary from this server anyway and
 cannot be helped by a signature. `GET /api/v1/agent-releases` lists what is on disk,
@@ -1676,6 +1683,12 @@ about [the protection group](#the-steps-that-are-about-a-group) the run is a fai
 procedure that holds one can cut the power, at any `risk`, and the run does not wait for anybody
 unless the procedure says so. **Put an `approval` step before every `power.fence`.**
 
+**A run that is not a protection group's own declared failover may not stop that group's live
+primary.** A `power.fence` or `service.fence` step that could is refused when the run is asked for,
+with the limit `live_primary_stop`, which the dry run shows too. It is read again when somebody
+approves the run (`409 stop_refused`) and as the step begins, where it leaves the step `unknown`
+and nothing is sent. An undo is read again before it is sent.
+
 A fence that proved nothing leaves the step `unknown` and the run in `needs_person`. A server step is
 never sent again: `again` is refused with `409 run_refused`, so the choice is `continue` or `stop`.
 **`continue` carries the run past a fence nobody proved.** The step stays `unknown` and its decision
@@ -2286,14 +2299,19 @@ that proved.
 | `POST /api/v1/power-controllers/{nodeId}/check` | `power-fencing:read` | Reads the power state once. Changes nothing |
 | `POST /api/v1/power-controllers/{nodeId}/fence` | `power-fencing:fence` | Cuts the power and says what that proved |
 | `POST /api/v1/power-controllers/{nodeId}/power-on` | `power-fencing:power-on` | Switches the server on |
-| `GET /api/v1/power-controllers/{nodeId}/attempts` | `power-fencing:read` | The last 20 fences and power-ons, newest first |
+| `GET /api/v1/power-controllers/{nodeId}/attempts` | `power-fencing:read` | What was asked of this node's power, newest first: see [what is kept](#what-is-kept-about-a-cut) |
 
 Every route also needs the grant for the node itself. Recording a controller carries the same
 grant as changing who may declare a disaster, because somebody who can repoint a controller
 can decide which server gets switched off.
 
 **`fence` acts at once, on a server that is running as readily as on one that is dead.** It
-asks for no second person and does not look for a declaration. Give the grant accordingly.
+asks for no second person. Give the grant accordingly.
+
+**It is refused on a host that may hold a protection group's live primary**, with `409` and the
+attempt. That host is stopped by the group's own declared failover, which cuts the same power
+itself. The refusal names the group, and says how to switch the server off by hand where that
+cannot wait. See [whose live primary would this stop](dr-failover.md#whose-live-primary-would-this-stop).
 
 ### Management controllers
 
@@ -2367,8 +2385,28 @@ carries an `error`: the controller did not answer.
 
 **A `409` from these three routes carries the attempt, not the usual `error` object.** The
 reason is in `unproven`. It happens for an IPMI record, a credential that cannot be used, an
-address the rules refuse, and a controller that was not proven to belong to this server. A
+address the rules refuse, a controller that was not proven to belong to this server, a host that
+may hold a protection group's live primary, and a request that could not be recorded first. A
 controller that is down, slow or refuses the login is `200` with `unknown`.
+
+### What is kept about a cut
+
+Every attempt is a row in PostgreSQL, so a restart loses neither what a cut proved nor whether a
+controller was ever proven.
+
+**The request is recorded before it is sent.** `sentAt` is when. An attempt with a `sentAt` and no
+`finishedAt` went out and has no recorded outcome: it is still under way, or KloudView stopped or
+lost its database before the answer was written. It reads `unknown`, and `unproven` says the
+controller may have carried it out. Nothing sends it again by itself. A `power.fence` step that was
+interrupted this way comes to rest `unknown` after the restart and asks a person.
+
+- **A request that cannot be recorded is not sent.** The answer is `409` and `refused`.
+- **An outcome that cannot be stored proves nothing.** The answer is `unknown`, whatever the
+  controller said.
+- **What is dropped.** Each node keeps its newest reading, its newest attempt of each action and the
+  newest 20 fences and power-ons. An attempt that belongs to a stored run is never dropped.
+- `stepKey` ties an attempt to the procedure step that made it. One step makes one attempt.
+- A server with no database keeps all of this in memory and loses it when it stops.
 
 ### What a fence proves
 
@@ -2411,7 +2449,7 @@ What `fenced` does not say: anything about a second server holding the same data
 power will stay off. Somebody can switch the server on again a minute later.
 
 `check` reads once and never answers `fenced`. **A check that finds the power off is
-`unknown`**, because one reading is not a fence. It is audited, and not kept among the attempts.
+`unknown`**, because one reading is not a fence. It is audited, and only the newest is kept.
 
 `power-on` is `powered_on` when the controller reads `On` ten seconds after the request. The
 request and that reading share one 20-second limit, so a slow controller can leave a server that
@@ -2485,6 +2523,7 @@ a run whose requester has since lost the grant. Somebody refused at
 | `404 no_power_controller` | the node has no controller recorded |
 | `409`, with an attempt | the action was refused and nothing was sent |
 | `409 run_finished` | a word about a run that has ended |
+| `502 attempts_unreadable` | what was asked of this node's power could not be read |
 | `502 runs_unreadable`, `503 runs_unavailable` | the runs could not be read, or this server keeps no database |
 
 ### Audit

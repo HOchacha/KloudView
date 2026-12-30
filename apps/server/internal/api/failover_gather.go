@@ -178,7 +178,7 @@ func (s *Server) planInput(ctx context.Context, facts groupFacts, kind string) d
 		}
 	}
 	for _, node := range facts.sides.everyNode {
-		input.Controllers[node] = s.controllerStanding(node)
+		input.Controllers[node] = s.controllerStanding(ctx, node)
 	}
 	for _, check := range s.store.ServiceChecks() {
 		for _, node := range facts.sides.everyNode {
@@ -244,7 +244,7 @@ func (s *Server) groupDependencies(ctx context.Context, group domain.ProtectionG
 //
 // A controller nobody has checked is not a fence anybody can rely on at night,
 // which is why "recorded" and "proven" are two fields and not one.
-func (s *Server) controllerStanding(nodeID string) domain.ControllerStanding {
+func (s *Server) controllerStanding(ctx context.Context, nodeID string) domain.ControllerStanding {
 	controller, ok := s.store.PowerController(nodeID)
 	if !ok {
 		return domain.ControllerStanding{Reason: "no management controller is recorded for this node"}
@@ -255,7 +255,12 @@ func (s *Server) controllerStanding(nodeID string) domain.ControllerStanding {
 	// A check is a read and leaves an attempt behind like every other thing
 	// this server asks a controller, so the most recent read is what says where
 	// the controller stands.
-	for _, attempt := range s.store.FenceAttempts(nodeID) {
+	attempts, err := s.fenceAttempts.FenceAttempts(ctx, nodeID)
+	if err != nil {
+		standing.Reason = "the record of checks on this controller could not be read just now, so nothing here can say " +
+			"whether it was ever proven"
+	}
+	for _, attempt := range attempts {
 		if attempt.Action != domain.PowerActionRead {
 			continue
 		}

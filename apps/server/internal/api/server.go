@@ -69,6 +69,9 @@ type Server struct {
 	// is kept. Never nil, for the same reason as protection: a host reports it
 	// on a cycle rather than signing it once.
 	actuatorDeclarations actuatorDeclarationStore
+	// fenceAttempts is where what was asked of each node's power is kept. Never
+	// nil: a server with no database keeps it in memory and loses it on a stop.
+	fenceAttempts fenceAttemptStore
 	// readiness is where each protection group's recovery verdict is kept.
 	// Never nil, for the same reason as protection: the verdict is read again
 	// from the evidence a minute from now.
@@ -274,7 +277,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), actuatorDeclarations: store.NewMemoryActuatorDeclarations(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), actuatorDeclarations: store.NewMemoryActuatorDeclarations(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills(), fenceAttempts: store.NewMemoryFenceAttempts()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
@@ -2307,8 +2310,8 @@ func (s *Server) createOperation(w http.ResponseWriter, r *http.Request) {
 	// declaration and no record, so an action that would let a host write is
 	// held to what this server's own records say about whose data it is. See
 	// write_ownership.go.
-	if refusal := s.operationRefusedByOwnership(r.Context(), operation.Type, operation.Parameters, operation.TargetIDs); refusal != "" {
-		writeError(w, http.StatusConflict, "write_refused", refusal)
+	if code, refusal := s.operationRefused(r.Context(), operation.Type, operation.Parameters, operation.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, code, refusal)
 		return
 	}
 	operation.ID = fmt.Sprintf("operation-%d", time.Now().UnixNano())
@@ -2391,8 +2394,8 @@ func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	// Read again here: the primary may have come back since this was asked for,
 	// and approving is what sends it.
-	if refusal := s.operationRefusedByOwnership(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
-		writeError(w, http.StatusConflict, "write_refused", refusal)
+	if code, refusal := s.operationRefused(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, code, refusal)
 		return
 	}
 	approver := s.subjectFromRequest(r)
@@ -2836,6 +2839,15 @@ func (s *Server) executeRunbook(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "target resource scope is not assigned")
 		return
 	}
+	// This route has no run to hold a step to, so each one is held to what the
+	// same action is as a one-off operation. A procedure saved today cannot
+	// reach here with such a step; one an older build stored can.
+	for _, step := range runbook.Steps {
+		if code, refusal := s.operationRefused(r.Context(), step.Operation, step.Parameters, input.TargetIDs); refusal != "" {
+			writeError(w, http.StatusConflict, code, refusal)
+			return
+		}
+	}
 	now := time.Now().UTC()
 	execution := domain.RunbookExecution{ID: fmt.Sprintf("execution-%d", time.Now().UnixNano()), RunbookID: runbook.ID, RunbookName: runbook.Name, Status: "running", TargetIDs: input.TargetIDs, RequestedBy: s.subjectFromRequest(r), Reason: input.Reason, CreatedAt: now, UpdatedAt: now}
 	if runbook.Risk == "high" {
@@ -2900,6 +2912,16 @@ func (s *Server) approveRunbookExecution(w http.ResponseWriter, r *http.Request)
 	if !s.authorizeAllTargets(r, "runbooks", "approve", current.TargetIDs) {
 		writeError(w, http.StatusForbidden, "access_denied", "runbook target scope is not assigned")
 		return
+	}
+	for _, id := range current.OperationIDs {
+		operation, held := s.store.Operation(id)
+		if !held {
+			continue
+		}
+		if code, refusal := s.operationRefused(r.Context(), operation.Type, operation.Parameters, operation.TargetIDs); refusal != "" {
+			writeError(w, http.StatusConflict, code, refusal)
+			return
+		}
 	}
 	// Approving an execution approves its first operation, so a gated step
 	// needs that operation's grant too.
@@ -3155,6 +3177,21 @@ func (s *Server) claimOperation(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		w.WriteHeader(http.StatusNoContent)
 		return
+	}
+	// The last moment before a host acts. An approved stop can wait here for
+	// hours, for a host that was away or for its turn in a batch, and the
+	// group's primary may have moved onto that host since. A run's own step was
+	// read as it was sent, and has its own time limit.
+	if operation.RunID == "" {
+		claims := stopClaims(operation.Type, operation.Parameters, []string{agent.NodeID})
+		if refusal := s.stopRefused(r.Context(), claims, ""); refusal != "" {
+			s.store.CompleteOperation(operation.ID, agent.NodeID, "failed", "", "not sent to the host: "+refusal)
+			if operation.BatchID != "" {
+				s.store.AdvanceBatch(operation.BatchID)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, operation)
 }

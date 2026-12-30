@@ -138,6 +138,11 @@ func fenceOn(node string) string {
 		`"parameters":{"service":"ledger-db.service"}}`, node, node)
 }
 
+// attestedOn is two people's word about one named node.
+func attestedOn(node string) string {
+	return fmt.Sprintf(`{"name":"Two people look at %s","targetId":%q,"kind":"server","operation":"fence.attested"}`, node, node)
+}
+
 // addressOn is an address move on one named node.
 func addressOn(node, address string) string {
 	return fmt.Sprintf(`{"name":"Add the address on %s","targetId":%q,"operation":"vip.add",`+
@@ -218,10 +223,16 @@ func TestAPromoteOfAnotherGroupsClusterBehindAnUnrelatedFenceIsRefused(t *testin
 // with nobody's name on it.
 func TestAPromoteOfAGroupsClusterOutsideItsFailoverIsRefused(t *testing.T) {
 	f := newOwnershipFixture(t)
-	run := f.runSteps(t, []string{stepApprove, fenceOn(engineNode), promoteOn(ownershipStandby)},
+	run := f.runSteps(t, []string{stepApprove, attestedOn(engineNode), promoteOn(ownershipStandby)},
 		engineNode, ownershipStandby)
 	f.approve(run.ID)
-	f.answerOn(engineNode, run, 1, "succeeded", "the service is held down and proven", "")
+	for _, who := range []string{"alice", "bob"} {
+		body := fmt.Sprintf(`{"nodeId":%q,"state":"off","method":"pdu","checked":"outlet 14 reads 0 W"}`, engineNode)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	f.server.advanceRun(context.Background(), run.ID)
 
 	promote := f.read(run.ID).Steps[2]
 	if promote.OperationID != "" {

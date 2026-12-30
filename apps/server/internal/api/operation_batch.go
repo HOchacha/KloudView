@@ -62,8 +62,8 @@ func (s *Server) createOperationBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never two writers. A batch is many one-off operations and is held to the
 	// same answer, on every host in it. See write_ownership.go.
-	if refusal := s.operationRefusedByOwnership(r.Context(), batch.Type, batch.Parameters, batch.TargetIDs); refusal != "" {
-		writeError(w, http.StatusConflict, "write_refused", refusal)
+	if code, refusal := s.operationRefused(r.Context(), batch.Type, batch.Parameters, batch.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, code, refusal)
 		return
 	}
 	batch.ID = fmt.Sprintf("batch-%d", time.Now().UnixNano())
@@ -163,8 +163,8 @@ func (s *Server) approveOperationBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Read again here, as approveOperation does: approving is what sends it.
-	if refusal := s.operationRefusedByOwnership(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
-		writeError(w, http.StatusConflict, "write_refused", refusal)
+	if code, refusal := s.operationRefused(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, code, refusal)
 		return
 	}
 	approver := s.subjectFromRequest(r)

@@ -133,6 +133,8 @@ Sessions are held in memory and are gone, so **everybody who was signed in is si
 
 And a step that was dispatched but whose outcome had not been written reads, afterwards, `the record of this step is gone and whether it ran cannot be established`. That is not a failure to find out -- it is the honest answer, and it is the one case where a step that may have taken effect and a step that never ran look identical from here. Measured, with the server killed during a promote and restarted: the step read exactly that, and the host had in fact not been promoted -- still in recovery, still on its old timeline, both sides byte-identical. The product declined to claim either way, and the state it declined to describe was the safe one. Read the host before you answer such a step; nothing on this side can answer it for you.
 
+**A power cut in progress is the same.** The request is written to PostgreSQL before it goes to the controller, and its outcome after. If KloudView stops in between, the step comes back `unknown`, the attempt says the request went out and the controller may have carried it out, and **nothing sends it again**: by then somebody may have switched the server back on. Read the power state, then answer the step or have two people settle it. If the database is what failed, a cut that cannot be written down first is not sent at all, and a proof that cannot be written down is not a proof.
+
 The record of that run says the same thing where a reader looks first. Its timing block reads `(not known -- the step was sent and never answered; read the host)` against the moment, not `(never)`: a record that has not established whether the promote happened must not print the one word that tells an examiner it did not.
 
 **Write down why, because the record keeps your words and not its own.** Carrying on past a step is one answer to two different situations -- you checked the host and the step had taken effect, or it had not and you want the run to go on anyway -- and this product cannot tell which you meant. So it records neither. It records that you let the run go past that step, and then it quotes you: on the step, on the screen, and in the downloaded record. The question anybody reading a switchover afterwards asks first is why a step was overridden, and you are the only one who can answer it.
@@ -271,6 +273,33 @@ What that means in practice: **a group's unit is started only where no other hos
 **A host that has gone quiet is not a host that has stopped writing.** Where no other host in the group is *reported* holding the primary and one of the group's hosts has sent no recovery evidence at all, the records cannot place this data, so rule 4 applies and the start is refused until that host has been stopped in this run. Its agent being down is not evidence that its database is. The one case this does not catch is the one it must not: a restart on the host whose own evidence says it holds the primary goes straight through, whatever any sibling is or is not saying, because that is service recovery and a quiet agent elsewhere in the group must not refuse it.
 
 A unit no protection group names is one host's own service. Nothing here is about it.
+
+### Whose live primary would this stop
+
+The rules above keep a second server from writing. This one keeps the first from being stopped. A hand-written procedure, a run of another group, a one-off operation, a batch or a power cut asked for directly could each hold down or switch off the host a group is being served from, and that is an outage of the group with nobody's name on it.
+
+So before a `service.fence` or a power cut, the server works out from its own records which groups name the host, and where each group's live primary is.
+
+1. **A host no group names is left alone**, whatever state the records are in.
+2. **The group's own declared run is left alone.** Its failover, failback or planned switch stops its own hosts.
+3. **Anything else is refused on the host that holds the live primary**, for every service on that host and not only the ones the group names. Nothing in the records ties a unit to a cluster, so a database unit nobody put in the group looks like any other.
+4. **Records that cannot place the primary refuse it on every host of the group.** That is: the records cannot be read, no host has reported holding the primary since the group last moved, two hosts both report it, or the group's own run is under way. The host nobody has heard from may be the one serving. A host that reports being a standby may be stopped, and so may any host while another one reports holding the primary.
+5. **An old primary may be stopped.** A promote starts a new timeline. Where two hosts report one cluster as a primary, the one on the earlier timeline is the old one.
+
+Restarting and starting a service are not stops. Service recovery is not held to any of this.
+
+**Two groups on one host.** Each group's own run may hold its own services down there. Cutting the power would take the other group with it, so that step is refused and the run asks a person: hold the services down, switch the other group over first, or have two people settle it.
+
+**When it cannot wait.** Switch the server off at the rack, at the power strip or on its controller's own screen. That needs nothing from KloudView. Then declare, and have two people record what they saw in the group's run.
+
+| Where it is read | What a refusal looks like |
+| --- | --- |
+| A run being asked for, and its dry run | `409 run_refused`, limit `live_primary_stop` |
+| Somebody approving a run | `409 stop_refused` |
+| Each step as it begins, and an undo before it is sent | The step rests `unknown` or the run asks a person. Nothing is sent |
+| A one-off operation or a batch, asked for and approved | `409 stop_refused` |
+| A host taking an operation that was approved earlier | The operation ends `failed`, with the reason |
+| `POST /power-controllers/{nodeId}/fence` | `409` with a `refused` attempt, which is kept and audited |
 
 ### One-off operations and batches
 

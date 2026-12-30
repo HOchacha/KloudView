@@ -36,6 +36,8 @@ Look at another server in the same rack and the same network. If they are silent
 - **`unknown`.** Read `unproven`, then [When a fence proves nothing](#when-a-fence-proves-nothing).
 - **`refused`, which arrives as a `409`.** Nothing was sent. `unproven` says why.
 
+**A server in a protection group is not switched off from here while it may hold the group's live primary.** Declare it on the group instead: [the group's failover](dr-failover.md) cuts this power itself. If that cannot wait, switch it off at the rack, at the power strip or on the controller's own screen, and go to step 4.
+
 ### 4. If the fence was not proven, send two people
 
 Two different people look at the server and each record what they saw, under their own account. This needs a run of a procedure with a [`fence.attested` step](api.md#server-steps), because a word belongs to one recovery.
@@ -109,11 +111,14 @@ Find the line in `unproven`.
 
 | What it says | What to do |
 |---|---|
-| this server was last heard a few seconds ago, and has to be quiet for 30s | Wait 30 seconds and fence again. The power is already off, so nothing is sent a second time |
+| this server was last heard a few seconds ago, and has to be quiet for 30s | Wait 30 seconds and fence again. The cut is sent again, which changes nothing on a server that is off |
+| the request was recorded as going out and no outcome has been recorded since | KloudView stopped or lost its database during the cut. Read the power state, as in step 2. If nobody has switched the server back on, fence again. Otherwise stop and find out who did |
+| … holds the live primary of the protection group …, or nothing here can say it is not this one | Nothing was sent. Declare it on that group. If it cannot wait, switch the server off by hand |
+| this could not be written down first | Nothing was sent. KloudView's own database is not answering. Try again, or switch the server off by hand |
 | this server is still reporting | Stop. The controller says off and the server is talking. The controller may be the wrong one. Send somebody to the rack |
 | the controller reports the server is On | It took the request and the server is running. Fence once more, then send two people |
 | the controller stopped answering | Read [the next section](#a-controller-that-shares-its-servers-power-supply), then send two people |
-| the controller did not acknowledge the request | Fence again. It reads the state first and sends nothing if the power is already off |
+| the controller did not acknowledge the request | Fence again. The cut is sent again, which changes nothing on a server that is off |
 | the controller was not proven to belong to this server | Nothing was sent. The record may point at another server's controller. **Do not repoint it in a hurry.** Send two people |
 | the node has reported no network interface | Its agent has never sent an inventory, so nothing can match it to a controller. Send two people |
 | this server does not cut power over IPMI | Cut it by hand and have two people say so |

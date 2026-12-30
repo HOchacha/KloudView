@@ -12,19 +12,14 @@ import (
 
 // Carrying out a server step.
 //
-// Two rules, both the engine's own and neither relaxed here. An outcome that is
-// not known is never turned into a guess and never retried: the step rests as
-// unknown and a person is asked. And a step that changes something outside this
-// server is settled by reading the state, not by sending the request again --
-// for a fence that is literally the arithmetic, since a controller already
-// reporting the power off is not sent anything at all.
+// An outcome that is not known is never turned into a guess and never retried:
+// the step rests as unknown and a person is asked.
 //
-// That second rule is also what makes a restart in the middle of a fence safe.
-// A run is written to Postgres, so a server that dies between starting a fence
-// and recording it leaves the step pending; the step then runs again, reads the
-// power state, finds it off, sends nothing, and proves the fence from the
-// readings. There is no second power cut, which matters because by then
-// somebody may have brought the server back up on purpose.
+// That holds across a restart. A power cut is recorded before it goes out,
+// under the key of the step that asked, so a server that died before the run
+// was saved finds that record when the step runs again and settles the step
+// from it. The cut is not sent a second time, because by then somebody may have
+// brought the server back up on purpose. See power_fence_record.go.
 
 // serverStepGrants is the grant each server step needs of the person who asks
 // for the procedure. Without this a procedure is a way round every one of
@@ -176,6 +171,22 @@ func (s *Server) pollServerStep(run *domain.RunbookRun, step *domain.RunbookRunS
 // It is not retried, because the next thing to happen is a person reading what
 // was proven and what was not and deciding whether the replacement may start.
 func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, node domain.Resource, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
+	step.Attempts++
+	// This step's own attempt from before a restart, if there is one.
+	held, found, err := s.fenceAttempts.FenceAttemptForStep(ctx, step.IdempotencyKey)
+	if err != nil {
+		step.Error = "whether this step had already cut the power could not be read, so nothing was sent. " +
+			"Two people's word is the way to settle this that needs no controller"
+		return s.unknownStep(run, step, now, step.Error), true
+	}
+	if found {
+		s.recordFenceAttempt(run.RequestedBy, "", "the procedure "+run.RunbookName, node, held)
+		return s.settleFenceStep(run, step, held, now), true
+	}
+	if refusal := s.stepStopRefused(ctx, *run, step.Index); refusal != "" {
+		step.Error = refusal
+		return s.unknownStep(run, step, now, refusal), true
+	}
 	// The person who asked for this recovery, checked again here. The run was
 	// refused at the door without this grant; a run that reached the engine by
 	// any other road is refused here, because the power going is not something
@@ -197,7 +208,6 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 		ctx, cancel = context.WithDeadline(ctx, *step.DeadlineAt)
 		defer cancel()
 	}
-	step.Attempts++
 	// Cutting the power and proving it off takes as long as the controller
 	// takes, and the engine's clock stopped before the request went out.
 	//
@@ -212,21 +222,28 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 	// that dispatched them. So this was the success path alone, which is the
 	// path a recovery takes.
 	//
-	// Both exits below settle at stepSettledAt: the later of the engine's
-	// clock and the clock now, so the one that already read correctly is
-	// unaffected.
-	attempt := s.powerAttempt(ctx, node, controller, domain.PowerActionOff, run.ID, run.RequestedBy, run.Reason)
-	s.store.PutFenceAttempt(attempt)
+	// settleFenceStep settles at stepSettledAt: the later of the engine's clock
+	// and the clock now, so the path that already read correctly is unaffected.
+	attempt := s.powerAttempt(ctx, node, controller, domain.FenceAttempt{
+		Action: domain.PowerActionOff, RunID: run.ID, StepKey: step.IdempotencyKey,
+		RequestedBy: run.RequestedBy, Reason: run.Reason,
+	})
 	// Audited as the person who asked for the recovery, because they are who
 	// asked for this. A fence in the middle of a procedure is the one an
 	// examiner asks about first, and the one nobody is watching a screen for.
 	s.recordFenceAttempt(run.RequestedBy, "", "the procedure "+run.RunbookName, node, attempt)
+	return s.settleFenceStep(run, step, attempt, now), true
+}
+
+// settleFenceStep finishes a fence step on a proven attempt, and on anything
+// else rests it as unknown with the attempt's own words.
+func (s *Server) settleFenceStep(run *domain.RunbookRun, step *domain.RunbookRunStep, attempt domain.FenceAttempt, now time.Time) []domain.RunbookTimelineEvent {
 	step.Evidence = fenceWords(attempt)
 	if attempt.Outcome != domain.FenceProven {
 		step.Error = step.Evidence
-		return s.unknownStep(run, step, stepSettledAt(now), step.Evidence), true
+		return s.unknownStep(run, step, stepSettledAt(now), step.Evidence)
 	}
-	return s.finishStep(run, step, stepSettledAt(now), domain.ConditionTrue, "the power is off and proven"), true
+	return s.finishStep(run, step, stepSettledAt(now), domain.ConditionTrue, "the power is off and proven")
 }
 
 // attestedStep waits for two people. It is the one step in the product whose
