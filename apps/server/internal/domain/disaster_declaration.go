@@ -380,6 +380,16 @@ func (d DisasterDeclaration) MayStart(now time.Time) string {
 			"and they are two people"
 	case DeclarationStarted:
 		return fmt.Sprintf("this declaration already started %s. One declaration authorises one run", d.RunID)
+	case DeclarationSpent:
+		// Reachable only since a finished run began spending its declaration,
+		// so these are the first words anybody reads here. They have to say
+		// what to do, because the thing to do is not obvious: the run is over,
+		// the group may well need another move, and the answer is a new
+		// declaration and a new second person rather than anything done to
+		// this one.
+		return fmt.Sprintf("this declaration was spent on %s, which has finished. One declaration authorises "+
+			"one run, so whatever is needed now is a fresh declaration that two people have been through -- "+
+			"including going back, which is declared as %s", d.RunID, EventComeHome)
 	default:
 		return fmt.Sprintf("this declaration is %s", d.Status)
 	}

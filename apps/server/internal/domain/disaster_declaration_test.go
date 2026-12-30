@@ -416,3 +416,23 @@ func latinRun(line string) string {
 	}
 	return strings.TrimSpace(longest)
 }
+
+// A spent declaration refuses a start in words that say what to do. Every other
+// refusal on this path does; this one answered "this declaration is spent" from
+// the default arm, because until a finished run began spending its declaration
+// nobody could ever read it.
+func TestASpentDeclarationSaysWhatToDoInsteadOfNamingItsStatus(t *testing.T) {
+	spent := DisasterDeclaration{Status: DeclarationSpent, RunID: "run-7"}
+	refusal := spent.MayStart(time.Now().UTC())
+	if refusal == "" {
+		t.Fatal("a spent declaration started a run")
+	}
+	for _, want := range []string{"run-7", "has finished", "fresh declaration", "two people", EventComeHome} {
+		if !strings.Contains(refusal, want) {
+			t.Errorf("the refusal does not carry %q: %q", want, refusal)
+		}
+	}
+	if refusal == "this declaration is "+DeclarationSpent {
+		t.Error("the refusal is the bare status from the default arm")
+	}
+}
