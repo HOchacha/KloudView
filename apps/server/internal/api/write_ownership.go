@@ -23,8 +23,9 @@ import (
 
 // ownershipRecords reads everything the derivation needs for these claims.
 //
-// Only the nodes a claim is about and the nodes the groups holding them name are
-// read. A failover reads two hosts; nothing here walks the fleet.
+// Reports are read for the nodes a claim is about and the nodes the groups name.
+// Who holds a primary, and who declares an address, are asked of the whole
+// fleet, because the host that matters may be in no group.
 func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClaim) domain.OwnershipRecords {
 	records := domain.OwnershipRecords{
 		Groups: s.store.ListProtectionGroups(), Members: s.store.ServiceProtectionGroups(),
@@ -52,10 +53,11 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 		nodes = append(nodes, node)
 		records.Names[node] = s.resourceName(node)
 	}
-	identities, names := []string{}, []string{}
-	addressClaimed := false
+	identities, names, addresses := []string{}, []string{}, []string{}
 	for _, claim := range claims {
-		addressClaimed = addressClaimed || claim.Kind == domain.ClaimAddress
+		if claim.Kind == domain.ClaimAddress {
+			addresses = append(addresses, claim.Name)
+		}
 		if claim.Kind != domain.ClaimCluster {
 			continue
 		}
@@ -88,16 +90,15 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 			slog.Warn("the records that say who could still be writing could not be read", "error", err)
 		}
 	}
-	if s.actuatorDeclarations != nil {
-		if found, err := s.actuatorDeclarations.ActuatorDeclarations(ctx, nodes); err == nil {
-			for _, declaration := range found {
-				records.Actuators[declaration.NodeID] = declaration
-			}
-		} else {
-			if addressClaimed {
-				records.Unread = "which hosts declare it"
-			}
-			slog.Warn("the hosts' declarations could not be read", "error", err)
+	if s.actuatorDeclarations != nil && len(addresses) > 0 {
+		found, err := s.actuatorDeclarations.AddressDeclarations(ctx, addresses)
+		if err != nil {
+			records.Unread = "which hosts declare it"
+			slog.Warn("which hosts declare an address could not be read", "error", err)
+		}
+		for _, declaration := range found {
+			records.Actuators[declaration.NodeID] = declaration
+			records.Names[declaration.NodeID] = s.resourceName(declaration.NodeID)
 		}
 	}
 	return records

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -143,6 +144,27 @@ func (p *PostgresActuatorDeclarations) ActuatorDeclarations(ctx context.Context,
 	return declarations, err
 }
 
+// AddressDeclarations is every host in the fleet whose declaration was read and
+// names one of these addresses. It is asked of the fleet and not of a list of
+// hosts: the host already answering for an address may be in no group at all.
+func (p *PostgresActuatorDeclarations) AddressDeclarations(ctx context.Context, names []string) ([]domain.ActuatorDeclaration, error) {
+	ctx, cancel := context.WithTimeout(ctx, actuatorDeclarationTimeout)
+	defer cancel()
+	declarations := []domain.ActuatorDeclaration{}
+	err := p.run(ctx, true, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT `+actuatorDeclarationColumns+` FROM actuator_declarations
+             WHERE declaration->>'state' = $1 AND declaration->'addresses' ?| $2`, domain.ActuatorDeclarationRead, names)
+		if err != nil {
+			return err
+		}
+		declarations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.ActuatorDeclaration, error) {
+			return scanActuatorDeclarationRow(row)
+		})
+		return err
+	})
+	return declarations, err
+}
+
 // run holds one statement set to a transaction whose statements are cut off
 // after actuatorDeclarationTimeout, as a protection statement is.
 func (p *PostgresActuatorDeclarations) run(ctx context.Context, readOnly bool, work func(pgx.Tx) error) error {
@@ -221,6 +243,20 @@ func (m *MemoryActuatorDeclarations) ActuatorDeclarations(_ context.Context, nod
 	declarations := []domain.ActuatorDeclaration{}
 	for _, nodeID := range nodeIDs {
 		if stored, ok := m.latest[nodeID]; ok {
+			declarations = append(declarations, stored)
+		}
+	}
+	return declarations, nil
+}
+
+// AddressDeclarations over the declarations this server holds in memory.
+func (m *MemoryActuatorDeclarations) AddressDeclarations(_ context.Context, names []string) ([]domain.ActuatorDeclaration, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	declarations := []domain.ActuatorDeclaration{}
+	for _, stored := range m.latest {
+		if stored.State == domain.ActuatorDeclarationRead &&
+			slices.ContainsFunc(stored.Addresses, func(address string) bool { return slices.Contains(names, address) }) {
 			declarations = append(declarations, stored)
 		}
 	}
