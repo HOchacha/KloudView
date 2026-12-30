@@ -2590,10 +2590,11 @@ will be refused on the night.
 this product does not read or does not do rather than something an operator left undone. It is shown
 like any other gap and it is not what a readiness verdict is made of: counted, every group in the
 fleet would read `needs-work` on `failover-path` for good and be told to close something nobody can
-close. Two gaps carry it -- `capacity-unknown`, which no reading here answers, and
+close. Three gaps carry it -- `capacity-unknown`, which no reading here answers;
 `address-held-on-the-old-side`, which this product will not close by removing an address it did not
-add. Whether the recovery side can carry the load is answered instead by whether the group has
-actually been switched over, which is the item beside it.
+add; and `nobody-told`, because no step of a generated plan sends a message. Whether the recovery
+side can carry the load is answered instead by whether the group has actually been switched over,
+which is the item beside it.
 
 | `code` | What it means |
 |---|---|
@@ -2621,6 +2622,7 @@ actually been switched over, which is the item beside it.
 | `capacity-unknown` | whether the recovery side can carry the real load is not known. Always a warning, and never absent |
 | `kloudview-on-this-site` | KloudView itself runs at this group's primary site |
 | `dependency-not-ready` | a group this one depends on is not where it needs to be. **Blocking** |
+| `nobody-told` | **nothing in the plan tells anybody the switchover is happening.** Notification on this server is wired to readiness alerts only; no step a plan generates is a notify step, and the `notify` operation a hand-written procedure can carry checks that its routes exist and sends to none of them. Always a warning, and never absent |
 
 ### Declaring
 

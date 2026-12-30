@@ -78,6 +78,7 @@ const (
 	GapCapacityUnknown      = "capacity-unknown"
 	GapKloudViewOnThisSite  = "kloudview-on-this-site"
 	GapDependencyNotReady   = "dependency-not-ready"
+	GapNobodyTold           = "nobody-told"
 )
 
 // FailoverGap is one thing this plan cannot do, or cannot check, and what
@@ -417,6 +418,24 @@ func planShapeGaps(input PlanInput, stopping, starting []string) []FailoverGap {
 		Problem: "whether the recovery side has the memory, the disk and the connections to carry this group's real " +
 			"load is not something this product reads",
 		Close: "run a drill under load, and read the recovery side's own figures on the fleet screen while it runs",
+	})
+	// Nobody downstream is told. This server does deliver notifications, but
+	// only the readiness alert path reaches that machinery; no step this
+	// planner emits is a notify step, and the one that a hand-written
+	// procedure can carry checks its routes exist and sends to none of them.
+	// So the whole of this plan can run, moving a core banking service
+	// between sites, without one message leaving the building. That is worth
+	// a line on the page somebody approves rather than a surprise on the day.
+	// Standing, because no setting closes it: it is what this product does
+	// not do, and a warning nobody can close would otherwise hold readiness
+	// at needs-work for ever.
+	gaps = append(gaps, FailoverGap{
+		Code: GapNobodyTold, Severity: GapWarning, Subject: input.Group.ID, Standing: true,
+		Problem: "nothing in this plan tells anybody it is happening. The people who answer for the service, the " +
+			"desk that takes the calls and whoever watches the alerts find out only by being told by hand or by " +
+			"noticing",
+		Close: "write down who is told and by whom before the first step, and tell them yourself. Alerting on this " +
+			"server covers readiness, not a switchover",
 	})
 	return gaps
 }

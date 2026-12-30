@@ -25,6 +25,7 @@ Everything else on this page follows from those two.
 | Fence, promote, start in order, move the address and the traffic | Say whether every customer reached the recovery side |
 | Ask the service from outside whether it answers | Switch a fenced server back on |
 | Measure the recovery against the group's objectives | Know whether the recovery side can carry the real load |
+| Put on the plan, before you approve it, that nobody is told | Tell anybody it is happening. **No step sends a message** |
 
 ## Before the day
 

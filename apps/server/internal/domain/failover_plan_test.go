@@ -881,3 +881,42 @@ func TestThePositionCheckComesAfterTheServiceIsAlreadyDown(t *testing.T) {
 		})
 	}
 }
+
+// TestEveryPlanSaysPlainlyThatNobodyIsTold holds the gap that says no message
+// leaves the building. Its second half is the part that matters: it reads the
+// generated procedure for a notify step, so the day somebody teaches the
+// planner to emit one, this fails and the gap has to be revisited rather than
+// left on the page as a lie.
+func TestEveryPlanSaysPlainlyThatNobodyIsTold(t *testing.T) {
+	for _, kind := range []string{PlanPlannedSwitch, PlanFailover, PlanFailback} {
+		t.Run(kind, func(t *testing.T) {
+			input := postgresPair()
+			input.Kind = kind
+			plan := BuildFailoverPlan(input)
+
+			gap, found := gapNamed(plan.Gaps, GapNobodyTold)
+			if !found {
+				t.Fatalf("a plan of kind %s does not say that nobody is told", kind)
+			}
+			if gap.Severity != GapWarning {
+				t.Errorf("severity is %q; telling people is not something to block a failover on", gap.Severity)
+			}
+			if !gap.Standing {
+				t.Error("the gap is not standing, so readiness would sit at needs-work for ever " +
+					"over something no setting closes")
+			}
+			if gap.Close == "" {
+				t.Error("the gap tells nobody what to do instead")
+			}
+
+			for index, step := range plan.Procedure {
+				if step.Operation == "notify" {
+					t.Fatalf("step %d of this plan is a notify step, so the gap claiming nobody is "+
+						"told is now wrong. Either the gap goes, or it is narrowed to say what that "+
+						"step does and does not reach -- as of this test, the notify operation "+
+						"checks its routes exist and sends to none of them", index)
+				}
+			}
+		})
+	}
+}
