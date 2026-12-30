@@ -79,7 +79,7 @@ func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	facts := s.readGroupFacts(r.Context(), group, now)
+	facts := s.readGroupFacts(r.Context(), group, kind, now)
 	// The declaration is read before the plan is built, not after, because a
 	// drill's plan must say DRILL -- and it must say it on the by-hand copy,
 	// which is the one thing somebody reads with no screen beside it to check
@@ -251,7 +251,7 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 				"Declare the one you mean", declaration.Event, planKindFor(declaration.Event), kind))
 		return
 	}
-	facts := s.readGroupFacts(r.Context(), group, now)
+	facts := s.readGroupFacts(r.Context(), group, kind, now)
 	startInput := s.planInput(r.Context(), facts, kind)
 	startInput.Drill, startInput.Declared = declaration.Drill, true
 	plan := domain.BuildFailoverPlan(startInput)

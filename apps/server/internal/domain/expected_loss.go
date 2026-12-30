@@ -36,6 +36,9 @@ type SourceLoss struct {
 	// cluster's own two positions. Zero means everything it received has been
 	// applied, which is not the same as everything the primary wrote.
 	PendingBytes *int64 `json:"pendingBytes,omitempty"`
+	// UnstoredBytes is what the primary has written and this standby has not
+	// stored, in the primary's own reading. Only the way home reads it.
+	UnstoredBytes *int64 `json:"unstoredBytes,omitempty"`
 	// BehindSeconds is how long ago the last transaction this standby replayed
 	// was written on its primary, by the primary's own clock.
 	BehindSeconds *int `json:"behindSeconds,omitempty"`
@@ -67,6 +70,10 @@ type SourceLoss struct {
 // ExpectedLoss is the answer to "how much have we lost", for one group, at one
 // moment.
 type ExpectedLoss struct {
+	// Side is the side the group would come up on: LossSideOriginal on a
+	// failback. Empty on a record kept before the field was, which is the
+	// recovery side.
+	Side string `json:"side,omitempty"`
 	// Known is whether any source here could be placed. False means the whole
 	// answer is "it cannot be known", which is an answer and is said as one.
 	Known   bool         `json:"known"`
@@ -101,40 +108,63 @@ type ExpectedLoss struct {
 	ObservedAt    time.Time `json:"observedAt"`
 }
 
+// The two sides a group can come up on.
+const (
+	LossSideRecovery = "recovery"
+	LossSideOriginal = "original"
+)
+
+// SideWords is that side, the way a sentence names it.
+func (l ExpectedLoss) SideWords() string {
+	if l.Side == LossSideOriginal {
+		return "the original side"
+	}
+	return "the recovery side"
+}
+
+func (l ExpectedLoss) sideWordsKorean() string {
+	if l.Side == LossSideOriginal {
+		return "원래 쪽"
+	}
+	return "복구 쪽"
+}
+
 // LossInput is what an expected loss is read from. Everything in it comes from
 // records this server already holds; nothing here reads a store or a network.
 type LossInput struct {
 	Group ProtectionGroup
 	// Reports is the latest protection report for each node, by node id.
 	Reports map[string]ProtectionReport
-	// RecoverySideNodes is the nodes the group would come up on. A source on
-	// any other node is the side being left behind, and it is the standby's
-	// own position that places a recovery point.
+	// Kind is the procedure this figure is for, which says which of the two
+	// sides the group would come up on. A source on the other side is the side
+	// being left behind, and it is the standby's own position that places a
+	// recovery point.
+	Kind              string
+	PrimarySideNodes  []string
 	RecoverySideNodes []string
 	Now               time.Time
 }
 
-// ReadExpectedLoss is how much recent data may be lost if this group comes up
-// on its recovery side now.
+// ReadExpectedLoss is how much recent data may be lost if this group moves now.
 func ReadExpectedLoss(input LossInput) ExpectedLoss {
 	loss := ExpectedLoss{
-		Sources: []SourceLoss{}, Unknowns: []string{},
+		Side: LossSideRecovery, Sources: []SourceLoss{}, Unknowns: []string{},
 		RPOMinutes: input.Group.RPOMinutes, ObservedAt: input.Now,
 	}
-	onRecoverySide := map[string]bool{}
-	for _, node := range input.RecoverySideNodes {
-		onRecoverySide[node] = true
+	if input.Kind == PlanFailback {
+		loss.Side = LossSideOriginal
 	}
+	_, starting := PlanSides(input.Kind, input.PrimarySideNodes, input.RecoverySideNodes)
 	replicating := 0
 	for _, source := range input.Group.Sources {
 		if !source.Kind.IsReplication() {
 			continue
 		}
 		replicating++
-		if !onRecoverySide[source.NodeID] {
+		if !contains(starting, source.NodeID) {
 			// A source on the side being left behind says what that side had,
-			// not what the recovery side has. It is not where a recovery point
-			// is read from.
+			// not what the other side has. It is not where a recovery point is
+			// read from.
 			continue
 		}
 		loss.Sources = append(loss.Sources, readSourceLoss(source, input))
@@ -231,10 +261,27 @@ func readSourceLoss(source ProtectionSource, input LossInput) SourceLoss {
 			"reading was taken %s", AgoWords(observed, input.Now))
 		return placed
 	}
+	if input.Kind == PlanFailback {
+		if placed.UnstoredBytes, placed.Reason = unstoredOnTheWayHome(source, cluster, observed, input); placed.Reason != "" {
+			return placed
+		}
+	}
 	placed.Known = true
 	placed.Synchronous, placed.SyncReason = readSyncState(source, cluster.SystemIdentifier, input)
 	placed.PendingBytes = standby.PendingReplayBytes
 	switch {
+	case placed.UnstoredBytes != nil && *placed.UnstoredBytes > 0:
+		// Everything received is replayed, and more is still on the other
+		// side. Rounded up, because nought here would say nothing is missing.
+		if standby.LastTransactionReplayAgeMS == nil {
+			placed.Known = false
+			placed.Reason = fmt.Sprintf("the side being left has %d bytes this standby has not stored, and this standby "+
+				"has replayed no transaction since it started, so there is no time to measure that against. Wait for it "+
+				"to catch up, then read this again", *placed.UnstoredBytes)
+			return placed
+		}
+		seconds := max(1, int((*standby.LastTransactionReplayAgeMS+999)/1000))
+		placed.BehindSeconds = &seconds
 	case standby.PendingReplayBytes != nil && *standby.PendingReplayBytes == 0:
 		// Nothing received is waiting to be replayed, so nothing committed and
 		// sent is missing here: the distance is nought.
@@ -262,6 +309,87 @@ func readSourceLoss(source ProtectionSource, input LossInput) SourceLoss {
 	return placed
 }
 
+// unstoredOnTheWayHome is what the side being left has written and this
+// standby has not stored, or why nobody can say.
+//
+// The way home starts from a standby somebody rebuilt by hand. One still
+// catching up has replayed all it received and reads as nought behind on its
+// own, while the rows written since the failover are only on the other side.
+// That side is up and can be asked, so nought is said only where it says so.
+func unstoredOnTheWayHome(source ProtectionSource, standby *ProtectionCluster, observed time.Time, input LossInput) (*int64, string) {
+	leaving, _ := PlanSides(input.Kind, input.PrimarySideNodes, input.RecoverySideNodes)
+	primaries := primariesOf(standby.SystemIdentifier, source.NodeID, input.Reports)
+	if standby.SystemIdentifier == "" || len(primaries) != 1 || !contains(leaving, primaries[0].node) {
+		return nil, "the side being left does not report itself as the one primary of this cluster, so nothing here " +
+			"can say what it holds that this standby does not"
+	}
+	primary := primaries[0]
+	// Both hosts are up on the way home, so one that missed a whole round of
+	// reports is read as saying nothing rather than as still saying nought.
+	for _, at := range []time.Time{observed, primary.observedAt} {
+		if input.Now.Sub(at) > 2*ProtectionRoundInterval {
+			return nil, fmt.Sprintf("one of the two sides was last read %s, and the side being left has been taking "+
+				"writes since", AgoWords(at, input.Now))
+		}
+	}
+	if primary.view == nil {
+		return nil, "the side being left has not reported what its standbys are"
+	}
+	following := []ProtectionReplica{}
+	for _, replica := range primary.view.Standbys {
+		// A base backup being taken has a row here too and is not a standby.
+		if replica.State != "backup" {
+			following = append(following, replica)
+		}
+	}
+	if len(following) == 0 {
+		return nil, "the side being left reports no connected standby, so either this one follows something else or " +
+			"that side was read before it connected. Wait for its next report. " + primary.view.StandbysReason
+	}
+	worst := int64(0)
+	for _, replica := range following {
+		if replica.FlushBehindBytes == nil {
+			return nil, "the side being left does not say how much its standby has stored. Its monitoring account " +
+				"needs pg_monitor to read that"
+		}
+		worst = max(worst, *replica.FlushBehindBytes)
+	}
+	if worst > 0 && len(following) > 1 {
+		return nil, fmt.Sprintf("the side being left has %d standbys, at least one of them is %d bytes short, and "+
+			"nothing says which of them this is", len(following), worst)
+	}
+	return &worst, ""
+}
+
+// reportedPrimary is one host saying it holds a cluster's primary.
+type reportedPrimary struct {
+	node       string
+	observedAt time.Time
+	view       *ProtectionPrimary
+}
+
+// primariesOf is every host but one that reports a primary of this cluster, in
+// a fixed order: reports arrive in a map, and an answer that depended on its
+// order would change from one reading to the next.
+func primariesOf(identity, except string, reports map[string]ProtectionReport) []reportedPrimary {
+	found := []reportedPrimary{}
+	for node, report := range reports {
+		if node == except {
+			continue
+		}
+		for _, database := range report.Databases {
+			cluster := database.Cluster
+			if cluster == nil || cluster.Role != ProtectionRolePrimary || cluster.SystemIdentifier != identity {
+				continue
+			}
+			found = append(found, reportedPrimary{node: node, observedAt: database.ObservedAt, view: cluster.Primary})
+			break
+		}
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].node < found[j].node })
+	return found
+}
+
 // readSyncState is whether the host that holds this cluster's primary says a
 // commit it acknowledges waits for this standby, read from that host's own
 // report of its connected standbys.
@@ -281,45 +409,26 @@ func readSyncState(source ProtectionSource, identity string, input LossInput) (*
 	if identity == "" {
 		return nil, "this standby does not report its cluster's own identity, so the host holding the primary cannot be found to ask"
 	}
-	// Every host reporting a primary of this cluster, in a fixed order.
-	//
-	// Not the first one the reports happen to yield. Reports arrive in a map,
-	// so taking the first would make this answer depend on map iteration: the
-	// same evidence would say synchronous on one evaluation and something else
-	// on the next. Where there is more than one, that is two hosts claiming
-	// the same cluster's primary, and the answer is that nothing here can say
-	// which one this standby follows -- never a figure read from whichever
-	// came first.
-	found := []string{}
-	primaries := map[string]*ProtectionPrimary{}
-	for node, report := range input.Reports {
-		if node == source.NodeID {
-			continue
-		}
-		for _, database := range report.Databases {
-			cluster := database.Cluster
-			if cluster == nil || cluster.Role != ProtectionRolePrimary || cluster.SystemIdentifier != identity {
-				continue
-			}
-			found = append(found, node)
-			primaries[node] = cluster.Primary
-			break
-		}
-	}
-	sort.Strings(found)
+	// Two hosts claiming one cluster's primary is an answer of its own: nothing
+	// here can say which of them this standby follows.
+	found := primariesOf(identity, source.NodeID, input.Reports)
 	switch len(found) {
 	case 0:
 		return nil, "no host is reporting a primary of this cluster, so nothing says whether the commits it " +
 			"acknowledged waited for this standby. Whatever it wrote and had not sent is not readable from the " +
 			"recovery side"
 	case 1:
-		if primaries[found[0]] == nil {
+		if found[0].view == nil {
 			return nil, "the host holding this cluster's primary has not reported what its standbys are"
 		}
-		return syncStateOfStandbys(primaries[found[0]])
+		return syncStateOfStandbys(found[0].view)
 	default:
+		names := []string{}
+		for _, primary := range found {
+			names = append(names, primary.node)
+		}
 		return nil, fmt.Sprintf("%s each report themselves as this cluster's primary, so nothing here can say which "+
-			"of them this standby was following, let alone whether its commits waited", englishList(found))
+			"of them this standby was following, let alone whether its commits waited", englishList(names))
 	}
 }
 
@@ -381,8 +490,8 @@ func lossUnknowns(input LossInput, loss ExpectedLoss, replicating int) []string 
 		unknowns = append(unknowns, "this group declares nothing that replicates, so there is no running copy of its "+
 			"data to read a recovery point from. What a restore from a backup would lose is the backup's own age")
 	} else if len(loss.Sources) == 0 {
-		unknowns = append(unknowns, "this group's replication is declared on nodes that are not on its recovery side, "+
-			"so nothing here reads the copy that would be promoted")
+		unknowns = append(unknowns, "this group's replication is declared on nodes that are not on "+loss.SideWords()+
+			", so nothing here reads the copy that would be promoted")
 	}
 	for _, source := range loss.Sources {
 		if !source.Known {
@@ -398,7 +507,10 @@ func lossUnknowns(input LossInput, loss ExpectedLoss, replicating int) []string 
 				"since it was taken", source.Name, ageWords(time.Duration(source.AgeSeconds)*time.Second)))
 		}
 	}
-	if loss.Known {
+	if loss.Known && loss.Side == LossSideOriginal {
+		unknowns = append(unknowns, "this figure is what the two sides held when each was last read. What the side being "+
+			"left accepts between that reading and being stopped is not in it")
+	} else if loss.Known {
 		unknowns = append(unknowns,
 			"what a standby has received is what its primary managed to send. A primary that was writing when it "+
 				"stopped had transactions in flight, and nothing on the recovery side can say how many")
@@ -431,10 +543,14 @@ func lossSummary(group ProtectionGroup, loss ExpectedLoss) string {
 		return "how much recent data may be lost cannot be known from the evidence this group has. " +
 			"Whoever approves this is deciding without that figure, and the record will say so"
 	}
-	words := "the recovery side"
+	words := loss.SideWords()
 	if loss.WorstBehindSeconds == nil {
 		return words + " is connected to its primary and has replayed everything it received, and there is no " +
 			"transaction time to measure the distance against"
+	}
+	if *loss.WorstBehindSeconds == 0 && loss.Side == LossSideOriginal {
+		return words + " has replayed everything it received, and the side being left had nothing it had not already " +
+			"stored there when it was last read. What is written after that reading is not in this figure"
 	}
 	if *loss.WorstBehindSeconds == 0 {
 		return words + " has replayed everything its primary sent it, so nothing that was committed and sent is " +
@@ -465,9 +581,14 @@ func LossSummaryKorean(loss ExpectedLoss) string {
 		return "이 그룹이 가진 증거로는 최근 데이터가 얼마나 손실될 수 있는지 알 수 없습니다. " +
 			"이것을 승인하는 사람은 그 수치 없이 결정하는 것이고, 기록에도 그렇게 남습니다"
 	}
+	side := loss.sideWordsKorean()
 	if loss.WorstBehindSeconds == nil {
-		return "복구 쪽은 주 서버에 연결되어 있고 받은 것을 모두 재생했으며, " +
+		return side + "은 주 서버에 연결되어 있고 받은 것을 모두 재생했으며, " +
 			"그 거리를 견줄 트랜잭션 시각이 없습니다"
+	}
+	if *loss.WorstBehindSeconds == 0 && loss.Side == LossSideOriginal {
+		return side + "은 받은 것을 모두 재생했고, 떠나는 쪽을 마지막으로 읽었을 때 원래 쪽에 저장되지 않은 것은 없었습니다. " +
+			"그 뒤에 쓰인 것은 이 수치에 들어 있지 않습니다"
 	}
 	if *loss.WorstBehindSeconds == 0 {
 		return "복구 쪽은 주 서버가 보낸 것을 모두 재생했으므로, 커밋되어 전송된 것 가운데 그쪽에 없는 것은 없습니다. " +
@@ -475,16 +596,16 @@ func LossSummaryKorean(loss ExpectedLoss) string {
 	}
 	behind := ageWordsKorean(time.Duration(*loss.WorstBehindSeconds) * time.Second)
 	if loss.RPOMinutes == nil {
-		return fmt.Sprintf("복구 쪽이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것이고, "+
-			"이 그룹에는 그것을 견줄 복구시점목표가 없습니다", behind)
+		return fmt.Sprintf("%s이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것이고, "+
+			"이 그룹에는 그것을 견줄 복구시점목표가 없습니다", side, behind)
 	}
 	if loss.OverRPO {
-		return fmt.Sprintf("복구 쪽이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것으로, "+
+		return fmt.Sprintf("%s이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것으로, "+
 			"이 그룹의 복구시점목표 %s보다 더 뒤처져 있습니다. 지금 승격하면 이 그룹이 약속한 것보다 더 많이 잃습니다",
-			behind, DurationKorean(*loss.RPOMinutes))
+			side, behind, DurationKorean(*loss.RPOMinutes))
 	}
-	return fmt.Sprintf("복구 쪽이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것으로, "+
-		"이 그룹의 복구시점목표 %s 안에 있습니다", behind, DurationKorean(*loss.RPOMinutes))
+	return fmt.Sprintf("%s이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것으로, "+
+		"이 그룹의 복구시점목표 %s 안에 있습니다", side, behind, DurationKorean(*loss.RPOMinutes))
 }
 
 // ageWordsKorean is ageWords in Korean. Korean agrees no verb with a count, so

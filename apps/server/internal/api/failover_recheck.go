@@ -42,7 +42,7 @@ func (s *Server) evidenceRecheckStep(ctx context.Context, run *domain.RunbookRun
 			"again", run.GroupID)
 		return s.unknownStep(run, step, now, step.Error), true
 	}
-	facts := s.readGroupFacts(ctx, group, now)
+	facts := s.readGroupFacts(ctx, group, run.Kind, now)
 	// The declaration is what the comparison is against. A run with none -- a
 	// hand-written procedure carrying this step -- has nothing to compare, and
 	// saying so is the honest answer rather than passing on an empty set.

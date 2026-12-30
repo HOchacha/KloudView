@@ -658,4 +658,18 @@ func (f *drFixture) wayHome() {
 
 	behind := int64(0)
 	f.putReportFor(drPrimaryNode, "agent-pri", f.standbyReport(&behind, true))
+	f.servingFromBusan(0)
+}
+
+// servingFromBusan is the side being left saying it is the primary, and how
+// much of what it has written its one standby has not stored.
+func (f *drFixture) servingFromBusan(unstored int64) {
+	f.t.Helper()
+	report := f.standbyReport(nil, true)
+	cluster := report.Databases[0].Cluster
+	cluster.Role, cluster.Standby = domain.ProtectionRolePrimary, nil
+	cluster.Primary = &domain.ProtectionPrimary{Standbys: []domain.ProtectionReplica{{
+		ApplicationName: "r1n10", State: "streaming", SyncState: "async", FlushBehindBytes: &unstored,
+	}}}
+	f.putReport(report)
 }

@@ -611,13 +611,13 @@ func recordMeasuredLoss(run RunbookRun) (*int, string) {
 		if step.Operation != ServerStepStandbyPosition {
 			continue
 		}
-		if step.Status != RunStepSucceeded {
-			return nil, fmt.Sprintf("the position check did not settle (%s), so how far behind the copy was at "+
-				"the moment of the promote was never read. %s", step.Status, step.Error)
-		}
 		if step.BehindSeconds != nil {
 			return step.BehindSeconds, fmt.Sprintf("the copy was %s behind at the moment it was promoted",
 				durationWords(*step.BehindSeconds))
+		}
+		if step.Status != RunStepSucceeded {
+			return nil, fmt.Sprintf("the position check did not settle (%s), so how far behind the copy was at "+
+				"the moment of the promote was never read. %s", step.Status, step.Error)
 		}
 		return nil, "the position check ran and placed no figure: " + step.Evidence
 	}

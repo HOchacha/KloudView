@@ -279,6 +279,15 @@ func (p FailoverPlan) Blocking() []FailoverGap {
 	return blocking
 }
 
+// PlanSides is the side a procedure stops and the side it starts. A failback
+// runs the other way: the recovery side is where the group is now.
+func PlanSides(kind string, primarySide, recoverySide []string) (stopping, starting []string) {
+	if kind == PlanFailback {
+		return recoverySide, primarySide
+	}
+	return primarySide, recoverySide
+}
+
 // BuildFailoverPlan is the whole of it.
 func BuildFailoverPlan(input PlanInput) FailoverPlan {
 	plan := FailoverPlan{
@@ -289,12 +298,7 @@ func BuildFailoverPlan(input PlanInput) FailoverPlan {
 		Loss: input.Loss, DependsOn: input.DependsOn, RTOMinutes: input.Group.RTOMinutes,
 		RPOMinutes: input.Group.RPOMinutes, ByHand: []string{}, GeneratedAt: input.Now,
 	}
-	// A failback runs the other way: what was the recovery side is where the
-	// group is now, and the old primary is what has to be rebuilt and fenced.
-	stopping, starting := input.PrimarySideNodes, input.RecoverySideNodes
-	if input.Kind == PlanFailback {
-		stopping, starting = input.RecoverySideNodes, input.PrimarySideNodes
-	}
+	stopping, starting := PlanSides(input.Kind, input.PrimarySideNodes, input.RecoverySideNodes)
 	plan.FenceRequired = sortedCopy(stopping)
 	plan.TargetIDs = sortedCopy(append(append([]string{}, stopping...), starting...))
 
