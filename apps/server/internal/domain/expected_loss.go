@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 )
@@ -77,8 +78,9 @@ type ExpectedLoss struct {
 	// failback. Empty on a record kept before the field was, which is the
 	// recovery side.
 	Side string `json:"side,omitempty"`
-	// Known is whether any source here could be placed. False means the whole
-	// answer is "it cannot be known", which is an answer and is said as one.
+	// Known is whether every source here could be placed. One database nobody
+	// could place makes the whole answer "it cannot be known": the figure of
+	// the others beside it would read as the figure for the group.
 	Known   bool         `json:"known"`
 	Sources []SourceLoss `json:"sources"`
 	// WorstBehindSeconds is the furthest behind any source that could be
@@ -173,11 +175,12 @@ func ReadExpectedLoss(input LossInput) ExpectedLoss {
 		loss.Sources = append(loss.Sources, readSourceLoss(source, input))
 	}
 	sort.Slice(loss.Sources, func(i, j int) bool { return loss.Sources[i].Name < loss.Sources[j].Name })
+	loss.Known = len(loss.Sources) > 0
 	for _, source := range loss.Sources {
 		if !source.Known {
+			loss.Known = false
 			continue
 		}
-		loss.Known = true
 		if source.BehindSeconds != nil && (loss.WorstBehindSeconds == nil || *source.BehindSeconds > *loss.WorstBehindSeconds) {
 			behind := *source.BehindSeconds
 			loss.WorstBehindSeconds = &behind
@@ -185,6 +188,10 @@ func ReadExpectedLoss(input LossInput) ExpectedLoss {
 	}
 	if loss.RPOMinutes != nil && loss.WorstBehindSeconds != nil {
 		loss.OverRPO = *loss.WorstBehindSeconds > *loss.RPOMinutes*60
+	}
+	// The worst of some of them is not the worst of all of them.
+	if slices.ContainsFunc(loss.Sources, func(source SourceLoss) bool { return source.BehindSeconds == nil }) {
+		loss.WorstBehindSeconds = nil
 	}
 	loss.Unknowns = lossUnknowns(input, loss, replicating)
 	loss.Summary = lossSummary(input.Group, loss)
