@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -132,6 +133,16 @@ func (f *fenceFixture) silent(ago time.Duration) {
 	}
 	agent.LastSeenAt = time.Now().UTC().Add(-ago)
 	f.memory.UpsertAgent(agent)
+}
+
+// attempts is what this server has on record about the node's power.
+func (f *fenceFixture) attempts() []domain.FenceAttempt {
+	f.t.Helper()
+	attempts, err := f.server.fenceAttempts.FenceAttempts(context.Background(), f.nodeID)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return attempts
 }
 
 // fence asks for the power to be cut and returns what the API answered.
@@ -583,7 +594,7 @@ func TestNothingAFenceProducesCarriesTheControllerPassword(t *testing.T) {
 		f.call(http.MethodGet, "/api/v1/power-controllers/"+f.nodeID+"/attempts", "").Body.String(),
 		f.call(http.MethodGet, "/api/v1/audit-events?limit=200", "").Body.String(),
 		plainJSON(f.memory.ListPowerControllers()),
-		plainJSON(f.memory.FenceAttempts(f.nodeID)),
+		plainJSON(f.attempts()),
 	}
 	for index, body := range rendered {
 		if strings.Contains(body, controllerPassword) {
@@ -701,13 +712,13 @@ func TestTheSecondReadingOfAFailbackHasATimeLimitOfItsOwn(t *testing.T) {
 // warning stay exactly where it was.
 func TestAControllerAnswersForItselfOnceAndIsThenProven(t *testing.T) {
 	f := newFenceFixture(t)
-	if standing := f.server.controllerStanding(f.nodeID); standing.Proven {
+	if standing := f.server.controllerStanding(context.Background(), f.nodeID); standing.Proven {
 		t.Fatal("a controller nobody has checked reads as proven")
 	}
 	if got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/check", ""); got.Code != http.StatusOK {
 		t.Fatalf("check = %d %s", got.Code, got.Body.String())
 	}
-	standing := f.server.controllerStanding(f.nodeID)
+	standing := f.server.controllerStanding(context.Background(), f.nodeID)
 	if !standing.Proven {
 		t.Fatalf("the controller answered and proved it belongs to this node, and it still reads unproven: %+v", standing)
 	}
@@ -726,7 +737,7 @@ func TestReadingThePowerManyTimesKeepsOneReadingAndEveryRealAttempt(t *testing.T
 		}
 	}
 	reads, others := 0, 0
-	for _, attempt := range f.memory.FenceAttempts(f.nodeID) {
+	for _, attempt := range f.attempts() {
 		if attempt.Action == domain.PowerActionRead {
 			reads++
 		} else {

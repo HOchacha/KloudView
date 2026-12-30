@@ -145,3 +145,26 @@ func TestATimingTheRecordCannotPlaceDoesNotReadAsNeverHappened(t *testing.T) {
 		t.Errorf("a step that never ran no longer reads as never:\n%s", text)
 	}
 }
+
+// The download keeps the three ways a server was stopped apart, and says a
+// moment nobody asked about was not asked about.
+func TestTheDownloadedRecordClaimsNoMoreThanWasRead(t *testing.T) {
+	text := failoverRecordText(domain.FailoverRecord{
+		Proven: 2, Attested: 1, Timing: domain.FailoverTiming{ProofNotAsked: true},
+		Fences: []domain.FenceAccount{
+			{Name: "r1n10", How: domain.SettledProven}, {Name: "r1n11", How: domain.SettledHeld},
+			{Name: "r1n12", How: domain.SettledAttested},
+		},
+	})
+	for _, want := range []string{
+		"REPORTED OFF BY ITS CONTROLLER", "proven on the host: 1.", "nothing reading the server: 1.",
+		"not a measurement): 1.", "Proven:       (not asked",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the download does not say %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "FENCED") {
+		t.Errorf("a controller's report reads as a fact about the server:\n%s", text)
+	}
+}

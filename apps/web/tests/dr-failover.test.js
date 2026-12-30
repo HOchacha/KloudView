@@ -495,14 +495,14 @@ test("the next step follows the recovery in order", () => {
   );
 });
 
-// ---- proven, attested and not known stay three ----
+// ---- proven, reported, attested and not known stay four ----
 
-test("the three answers never collapse into two", () => {
+test("no answer collapses into another", () => {
   const words = Object.values(CERTAINTY_TEXT);
   const marks = Object.values(CERTAINTY_MARKS);
   const shapes = Object.values(CERTAINTY_SHAPES);
   const tones = Object.values(CERTAINTY_TONES);
-  for (const list of [words, marks, shapes, tones]) assert.equal(new Set(list).size, 3, list.join(" / "));
+  for (const list of [words, marks, shapes, tones]) assert.equal(new Set(list).size, 4, list.join(" / "));
   // And each is drawn with its own word and its own marker, not only a colour.
   for (const key of Object.keys(CERTAINTY_TEXT)) {
     const html = certaintyMark(key);
@@ -529,7 +529,8 @@ test("not known never reads as fine and never reads as down", () => {
   assert.equal(stepCertainty({ status: "unknown" }), "unknown");
   assert.equal(stepCertainty({ status: "failed", operation: "power.fence" }), "unknown");
   assert.equal(stepCertainty({ status: "succeeded", operation: "fence.attested" }), "attested");
-  assert.equal(stepCertainty({ status: "succeeded", operation: "power.fence" }), "proven");
+  assert.equal(stepCertainty({ status: "succeeded", operation: "power.fence" }), "reported");
+  assert.equal(stepCertainty({ status: "succeeded", operation: "service.fence" }), "proven");
 });
 
 // ---- the approval names the loss ----

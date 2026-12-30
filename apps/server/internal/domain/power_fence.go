@@ -359,6 +359,13 @@ type FenceObservation struct {
 	SilenceWanted time.Duration
 }
 
+// NothingReadTheServer is what every fence rests on and none of them covers. It
+// is said beside every fence that counts, because a controller has been measured
+// to ignore a cut and report the power off about a server that went on writing.
+// It changes nothing about what a fence allows.
+const NothingReadTheServer = "nothing read the server itself: that its power is off is its management controller's word, " +
+	"and a server that is running and cut off from the network is just as silent"
+
 // FenceVerdict is what a fence attempt proved, and what it did not.
 type FenceVerdictResult struct {
 	Outcome string `json:"outcome"`
@@ -460,8 +467,11 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 		verdict.Unproven = append(verdict.Unproven, silence)
 	}
 
-	if off == len(observation.Reads) && silent {
-		verdict.Outcome = FenceProven
+	if off == len(observation.Reads) {
+		verdict.Unproven = append(verdict.Unproven, NothingReadTheServer)
+		if silent {
+			verdict.Outcome = FenceProven
+		}
 	}
 	return verdict
 }
@@ -557,6 +567,9 @@ type FenceAttempt struct {
 	// RunID is the procedure this belonged to, empty for an attempt an operator
 	// made on its own.
 	RunID string `json:"runId,omitempty"`
+	// StepKey is the idempotency key of the procedure step that asked, empty
+	// for an attempt a person made directly. One step makes one attempt.
+	StepKey string `json:"stepKey,omitempty"`
 	// Action is one of PowerActions.
 	Action string `json:"action"`
 	// Outcome is FenceProven, FenceUnknown, FenceRefused or FencePoweredOn.
@@ -570,7 +583,24 @@ type FenceAttempt struct {
 	RequestedBy string    `json:"requestedBy"`
 	Reason      string    `json:"reason,omitempty"`
 	StartedAt   time.Time `json:"startedAt"`
-	FinishedAt  time.Time `json:"finishedAt"`
+	// SentAt is when this server recorded that it was about to send the request
+	// that changes the power. Zero on an attempt that never got that far, which
+	// is a reading or a refusal.
+	SentAt time.Time `json:"sentAt,omitzero"`
+	// FinishedAt is zero until the outcome is recorded.
+	FinishedAt time.Time `json:"finishedAt,omitzero"`
+}
+
+// Sending is this attempt as it is recorded before the request goes out. What
+// it says is what a reader finds if nothing is ever recorded after it, so it
+// says the request may have been carried out and never that nothing happened.
+func (a FenceAttempt) Sending(at time.Time) FenceAttempt {
+	a.Outcome, a.SentAt = FenceUnknown, at
+	a.Unproven = append(slices.Clone(a.Unproven),
+		"the request was recorded as going out and no outcome has been recorded since. It is still under way, or "+
+			"KloudView stopped or lost its database before the answer was written down. The controller may have carried it "+
+			"out. It is not sent again by itself: read the power state, or go and look at the server")
+	return a
 }
 
 // ---- names the rest of the product uses ----

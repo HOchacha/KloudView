@@ -4,7 +4,7 @@ import test from "node:test";
 import { detailSections } from "../src/navigation.js";
 import { loadApp } from "./app-harness.js";
 import { dayStretches, reportArticle, reportFile, reportFilename, reportPath } from "../src/dr-report.js";
-import { getLang, withLang } from "../src/i18n.js";
+import { getLang, ko, withLang } from "../src/i18n.js";
 
 const { reportWords, drReportPage, closeOpenRecord, state } = await loadApp(["reportWords", "drReportPage", "closeOpenRecord", "state"]);
 const words = reportWords();
@@ -233,9 +233,25 @@ test("a step nobody answered never reads as one that did not happen", () => {
   assert.doesNotMatch(read(html), /\bnever happened\b|\(never\)/);
 });
 
+// A controller's report is not a reading of the server, and a run that never
+// asked the service is not one whose service stayed down.
+test("the report claims no more than the run read, in both languages", () => {
+  const html = read(reportArticle("switch", switchReport({
+    timing: { declaredAt: "2026-11-02T01:00:00Z", proofNotAsked: true },
+  }), words));
+  for (const want of [
+    "Reported off by its controller. Nothing read the server itself",
+    "Whether a server whose controller reported it off was really off: nothing read the server itself",
+    "Not measured: this run had no step that asks the service, because no service check was written for the side it came up on",
+  ]) {
+    assert.ok(html.includes(want), want);
+    assert.ok(ko[want], `no Korean for ${want}`);
+  }
+});
+
 test("an attested server is told apart from a proven one", () => {
   const html = reportArticle("switch", switchReport({}, { "old-side-stopped": "attested" }), words);
-  assert.match(row(html, "db-1"), /Proven: the power was read back off/);
+  assert.match(row(html, "db-1"), /Reported off by its controller\. Nothing read the server itself/);
   assert.match(row(html, "db-2"), /On two people's word\. Nothing measured it/);
   assert.match(row(html, "Stopping the old side"), /On people's word, not measured/);
 });

@@ -32,6 +32,12 @@ type serverStepFixture struct {
 func newServerStepFixture(t *testing.T) *serverStepFixture {
 	t.Helper()
 	f := newEngineFixture(t)
+	return &serverStepFixture{engineFixture: f, fake: f.attachController(t)}
+}
+
+// attachController gives the engine's node a management controller that works.
+func (f *engineFixture) attachController(t *testing.T) *redfishFake {
+	t.Helper()
 	f.server.outbound = loopbackGuard()
 	f.server.fenceSettle = 5 * time.Millisecond
 	fake := startRedfishFake(t, nodeMAC)
@@ -47,7 +53,7 @@ func newServerStepFixture(t *testing.T) *serverStepFixture {
 		NodeID: engineNode, Kind: domain.ControllerRedfish, Address: strings.TrimPrefix(fake.URL, "https://"),
 		Verify: domain.PowerVerifyCA, CARef: "bmc-seoul-ca", ServerName: "bmc.example.invalid", CredentialRef: "bmc-seoul",
 	})
-	return &serverStepFixture{engineFixture: f, fake: fake}
+	return fake
 }
 
 // silent makes the run's node look as though it has stopped reporting, which
@@ -80,6 +86,11 @@ func TestAProcedureCutsThePowerAndFinishesOnlyOnAProvenFence(t *testing.T) {
 	}
 	if !strings.Contains(after.Steps[1].Evidence, domain.FenceProven) {
 		t.Fatalf("evidence = %q", after.Steps[1].Evidence)
+	}
+	// The run says whose word it is, in the evidence and in the decision.
+	if !strings.Contains(after.Steps[1].Evidence, domain.NothingReadTheServer) ||
+		!strings.Contains(after.Steps[1].Decision, "the controller reported") {
+		t.Fatalf("the run claims more than the controller said: %q, %q", after.Steps[1].Evidence, after.Steps[1].Decision)
 	}
 	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
 		t.Fatalf("the controller was asked for %v", resets)
@@ -116,20 +127,11 @@ func TestAFenceThatProvesNothingAsksAPersonAndIsNotRepeated(t *testing.T) {
 	}
 }
 
-// The restart case. A server that dies between cutting the power and recording
-// it leaves the step pending, and the run is in Postgres, so the step runs
-// again -- against a controller that now reports the power off. The cut goes
-// out again, and the fence rests on it.
-//
-// This test asserted that nothing was sent, to protect "a server somebody may
-// by then have brought back up on purpose". That protection was never there and
-// is not needed here. A host somebody has brought back up reads On, not Off,
-// and the On path has always sent the cut: the branch this guarded is the one
-// where the controller says Off, where a ForceOff changes nothing on a machine
-// that is really off. What it did instead was let a controller reporting Off
-// about a running machine produce a proven fence with no request sent, measured
-// live. A second ForceOff is the cost of not taking a controller's word for the
-// thing being verified, and on an off machine the cost is nothing.
+// A controller reporting Off before anything was sent is the claim a fence is
+// there to test, so the cut goes out all the same. Taking its word once produced
+// a proven fence over a running machine with no request sent, measured live. A
+// step that already sent its cut before a restart is a different case and sends
+// nothing: see power_fence_record_test.go.
 func TestAFenceThatFindsThePowerAlreadyOffStillSendsTheCut(t *testing.T) {
 	f := newServerStepFixture(t)
 	f.silent(2 * time.Minute)

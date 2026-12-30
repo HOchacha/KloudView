@@ -14,6 +14,7 @@ KloudView Server uses the PostgreSQL adapter when `KLOUDVIEW_DATABASE_URL` is se
 | `agent_inventories` | Each agent's latest host report |
 | `protection_reports` | Each node's latest recovery evidence, with the signature it is in and since when |
 | `protection_changes` | One row per time a node's protection signature moved, newest 100 per node |
+| `power_fence_attempts` | What was asked of each node's power, committed before the request goes out and again with its outcome |
 
 A node's recovery evidence is kept twice on purpose. `protection_reports` answers what
 a node holds now, one row per node replaced by every report; `protection_changes`

@@ -138,6 +138,11 @@ func fenceOn(node string) string {
 		`"parameters":{"service":"ledger-db.service"}}`, node, node)
 }
 
+// attestedOn is two people's word about one named node.
+func attestedOn(node string) string {
+	return fmt.Sprintf(`{"name":"Two people look at %s","targetId":%q,"kind":"server","operation":"fence.attested"}`, node, node)
+}
+
 // addressOn is an address move on one named node.
 func addressOn(node, address string) string {
 	return fmt.Sprintf(`{"name":"Add the address on %s","targetId":%q,"operation":"vip.add",`+
@@ -218,10 +223,16 @@ func TestAPromoteOfAnotherGroupsClusterBehindAnUnrelatedFenceIsRefused(t *testin
 // with nobody's name on it.
 func TestAPromoteOfAGroupsClusterOutsideItsFailoverIsRefused(t *testing.T) {
 	f := newOwnershipFixture(t)
-	run := f.runSteps(t, []string{stepApprove, fenceOn(engineNode), promoteOn(ownershipStandby)},
+	run := f.runSteps(t, []string{stepApprove, attestedOn(engineNode), promoteOn(ownershipStandby)},
 		engineNode, ownershipStandby)
 	f.approve(run.ID)
-	f.answerOn(engineNode, run, 1, "succeeded", "the service is held down and proven", "")
+	for _, who := range []string{"alice", "bob"} {
+		body := fmt.Sprintf(`{"nodeId":%q,"state":"off","method":"pdu","checked":"outlet 14 reads 0 W"}`, engineNode)
+		if code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/"+run.ID+"/fence-attestations", who, "", body)); code != http.StatusCreated {
+			t.Fatalf("%s = %d %s", who, code, raw)
+		}
+	}
+	f.server.advanceRun(context.Background(), run.ID)
 
 	promote := f.read(run.ID).Steps[2]
 	if promote.OperationID != "" {
@@ -450,6 +461,50 @@ func TestAOneOffPromoteOfAnUngroupedStandbyWhosePrimaryNobodyReportsIsRefused(t 
 	}
 	if !strings.Contains(raw, "primary") {
 		t.Fatalf("the refusal does not say the primary is what is missing: %s", raw)
+	}
+}
+
+// Neither host is in a group. The one already answering for the address is still
+// a second holder, when the move is asked for and when it is approved.
+func TestAnAddressDeclaredByAHostInNoGroupIsSeen(t *testing.T) {
+	f := newEngineFixture(t, fullCapabilities()...)
+	f.secondNode(ownershipStandby, "agent-02")
+	f.secondNode(ownershipBystander, "agent-03")
+	fixture := &ownershipFixture{engineFixture: f}
+	f.server.actuatorDeclarations = f.database.ActuatorDeclarations()
+	fixture.declareAddress(ownershipStandby, "lonely-vip")
+	fixture.declareAddress(ownershipBystander, "another-vip")
+	move := map[string]string{"vip": "lonely-vip"}
+	code, raw := fixture.oneOff("vip.add", move, ownershipStandby)
+	if code != http.StatusCreated {
+		t.Fatalf("an address nobody else declares -> %d: %s", code, raw)
+	}
+	id := idOf(t, raw)
+	fixture.declareAddress(engineNode, "lonely-vip")
+	code, raw = fixture.oneOff("vip.add", move, ownershipStandby)
+	if code != http.StatusConflict || !strings.Contains(raw, engineNode) {
+		t.Fatalf("asking while %s declares it -> %d: %s", engineNode, code, raw)
+	}
+	code, raw = send(f.handler, asSubject(http.MethodPost, "/api/v1/operations/"+id+"/approve", "bob", "", `{}`))
+	if code != http.StatusConflict || !strings.Contains(raw, engineNode) {
+		t.Fatalf("approving while %s declares it -> %d: %s", engineNode, code, raw)
+	}
+}
+
+type addressesUnreadable struct{ actuatorDeclarationStore }
+
+func (addressesUnreadable) AddressDeclarations(context.Context, []string) ([]domain.ActuatorDeclaration, error) {
+	return nil, errors.New("the connection was closed")
+}
+
+// Hosts that could not be asked are not hosts that declare nothing.
+func TestAnAddressMoveIsRefusedWhileTheDeclarationsCannotBeRead(t *testing.T) {
+	f := newOwnershipFixture(t)
+	f.declareAddress(ownershipBystander, "lonely-vip")
+	f.server.actuatorDeclarations = addressesUnreadable{f.server.actuatorDeclarations}
+	code, raw := f.oneOff("vip.add", map[string]string{"vip": "lonely-vip"}, ownershipBystander)
+	if code != http.StatusConflict || !strings.Contains(raw, "could not be read") {
+		t.Fatalf("moving an address while nobody could be asked -> %d: %s", code, raw)
 	}
 }
 

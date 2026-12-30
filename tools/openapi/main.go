@@ -202,16 +202,17 @@ var documentedResponses = map[string]map[string]any{
 		"400": map[string]any{"description": "fields_required or invalid_request: no reason for cutting the power, one over 1000 characters, or an unknown field"},
 		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"},
-		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"},
+		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, a controller not proven to belong to this server, a host that may hold a protection group's live primary, or a request that could not be recorded first; nothing was sent"},
 	},
 	"post /api/v1/power-controllers/{nodeId}/power-on": {
 		"400": map[string]any{"description": "fields_required or invalid_request: no reason for switching the server on, one over 1000 characters, or an unknown field"},
 		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found or no_power_controller: no such node, one that runs no services, or a node with no controller recorded"},
-		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, or a controller not proven to belong to this server; nothing was sent"},
+		"409": map[string]any{"description": "the attempt itself, with outcome refused and the reason in unproven, not the usual error object: an IPMI controller, a credential that cannot be used, an address the rules refuse, a controller not proven to belong to this server, or a request that could not be recorded first; nothing was sent"},
 	},
 	"get /api/v1/power-controllers/{nodeId}/attempts": {
 		"403": map[string]any{"description": "access_denied: the grant is missing, or the node is outside the caller's scope"},
+		"502": map[string]any{"description": "attempts_unreadable: the record of attempts could not be read"},
 	},
 	"post /api/v1/runbook-runs/{id}/fence-attestations": {
 		"400": map[string]any{"description": "fields_required, invalid_attestation or invalid_request: nothing said about what was checked, a state or a method that is not on the list, or an unknown field"},
@@ -315,7 +316,7 @@ var documentedResponses = map[string]map[string]any{
 	"post /api/v1/runbook-runs/{id}/approve": {
 		"403": map[string]any{"description": "access_denied: a node this execution touches is outside the caller's scope"},
 		"404": map[string]any{"description": "not_found: no such execution, or none the caller may read"},
-		"409": map[string]any{"description": "run_not_awaiting_approval, self_approval_refused, approval_expired or approval_stale: nothing to decide, the requester approving alone without runbook-runs:approve-self, an approval past its validity, or a procedure or target set changed since it was shown"},
+		"409": map[string]any{"description": "run_not_awaiting_approval, self_approval_refused, approval_expired, approval_stale or stop_refused: nothing to decide, a step that could stop a protection group's live primary, the requester approving alone without runbook-runs:approve-self, an approval past its validity, or a procedure or target set changed since it was shown"},
 		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
 	},
 	"post /api/v1/runbook-runs/{id}/observe": {
@@ -338,7 +339,7 @@ var documentedResponses = map[string]map[string]any{
 		"503": map[string]any{"description": "runs_unavailable: the server keeps no database"},
 	},
 	"post /api/v1/runbooks/{id}/execute": {
-		"409": map[string]any{"description": "engine_runbook: the procedure has a typed step and is carried out by POST /api/v1/runbook-runs instead"},
+		"409": map[string]any{"description": "engine_runbook, write_refused or stop_refused: the procedure has a typed step and is carried out by POST /api/v1/runbook-runs instead, or a step would write a protection group's data or could stop its live primary"},
 	},
 	"put /api/v1/resources/{id}/services/{service}": {
 		"400": map[string]any{"description": "invalid_service, invalid_stateful, invalid_path, too_many_paths, invalid_note or invalid_health_check: a service name a host would not report, a verdict that is not yes/no/unknown, a path that is not absolute and clean, or a health check whose type and port disagree"},

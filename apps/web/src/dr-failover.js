@@ -42,34 +42,38 @@ import { card } from "./components.js";
 import { formatDateTime, formatSpan, formatWhen, getLang } from "./i18n.js";
 import { escapeHTML } from "./ui.js";
 
-// ---- the three words ----
+// ---- the four words ----
 
-// What a step established about the thing it acted on. Three answers, and they
-// never become two: a fence a controller measured and a fence two people looked
+// What a step established about the thing it acted on. Four answers, and none
+// of them stands for another: a fence a controller measured and a fence two people looked
 // at are not the same fence, and neither is the same as nothing being known.
 // Only the classes styles.css gives a glyph may be used as a tone.
-export const CERTAINTY_TONES = { proven: "ok", attested: "warn", unknown: "unknown" };
+export const CERTAINTY_TONES = { proven: "ok", reported: "info", attested: "warn", unknown: "unknown" };
 export const CERTAINTY_TEXT = {
   proven: "Proven",
+  reported: "Reported off by its controller",
   attested: "Attested, not proven",
   unknown: "Not known",
 };
 // The text marker. Each answer has its own brackets as well as its own word, so
-// the three are told apart by shape in a black-and-white printout and by
+// the four are told apart by shape in a black-and-white printout and by
 // anybody who reads the marker aloud.
 export const CERTAINTY_MARKS = {
   proven: "[PROVEN]",
+  reported: "{CONTROLLER SAYS OFF}",
   attested: "(ATTESTED, NOT PROVEN)",
   unknown: "<NOT KNOWN>",
 };
 // The class that gives each marker its own border shape, for the same reason.
-export const CERTAINTY_SHAPES = { proven: "proven", attested: "attested", unknown: "not-known" };
-// What each answer means for the decision in front of the reader. The third is
+export const CERTAINTY_SHAPES = { proven: "proven", reported: "reported", attested: "attested", unknown: "not-known" };
+// What each answer means for the decision in front of the reader. The last is
 // the one this vocabulary exists for: not known is its own answer, and it is
-// neither of the other two.
+// none of the others.
 export const CERTAINTY_MEANING = {
   proven:
-    "Something measured this and it holds. This is the only answer a promote may be started behind.",
+    "Something measured this and it holds.",
+  reported:
+    "The management controller reported the power off twice and the server went quiet. Nothing read the server itself. It settles a fence, and a controller can be wrong.",
   attested:
     "People looked and said so, under their own accounts. Nothing measured it, so it is not proof, and it runs out.",
   unknown:
@@ -78,12 +82,13 @@ export const CERTAINTY_MEANING = {
 
 // What a step established, from the operation it ran and the answer it got.
 // A step nobody has run yet, and a step that answered nothing, are both not
-// known; a fence two people attested is attested however well it went; and
+// known; a fence two people attested is attested however well it went; a power
+// cut is as good as the controller that reported it; and
 // nothing else is proven unless it succeeded. A failed step establishes
 // nothing, which is not the same as it being known to have done nothing.
 export function stepCertainty(step = {}) {
   if (step.status !== "succeeded") return "unknown";
-  return step.operation === "fence.attested" ? "attested" : "proven";
+  return { "fence.attested": "attested", "power.fence": "reported" }[step.operation] || "proven";
 }
 
 // The answer, as four signals at once: a glyph, a bracketed marker, a word,
@@ -115,7 +120,7 @@ export function certaintyLegendCard() {
       CERTAINTY_TEXT,
     )
       .map(row)
-      .join("")}</tbody></table></div><div class="card-body"><div class="field-hint">Three answers and they stay three. Each carries a word and a marker of its own, so none of them depends on its colour.</div></div>`,
+      .join("")}</tbody></table></div><div class="card-body"><div class="field-hint">Four answers and they stay four. Each carries a word and a marker of its own, so none of them depends on its colour.</div></div>`,
   );
 }
 

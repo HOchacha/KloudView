@@ -32,9 +32,11 @@
 
 `POST /api/v1/power-controllers/{nodeId}/fence`에 `reason`을 적어 보냅니다. 전원 상태를 두 번 읽기 때문에 10초 남짓 걸립니다.
 
-- **`fenced`.** 서버가 꺼졌고, 그 사실이 입증됐습니다. 5단계로 가세요.
+- **`fenced`.** 컨트롤러가 전원이 꺼졌다고 두 번 보고했고 서버도 조용해졌습니다. 서버 자체를 확인한 것은 아니므로, 가능하면 콘솔이 꺼졌는지 직접 보세요. 5단계로 가세요.
 - **`unknown`.** `unproven`을 읽고 [전원 차단이 아무것도 입증하지 못했을 때](#전원-차단이-아무것도-입증하지-못했을-때)를 보세요.
 - **`refused`. `409`로 옵니다.** 아무 요청도 보내지 않았습니다. 이유는 `unproven`에 있습니다.
+
+**보호 그룹에 속한 서버가 그 그룹의 운영 중인 기본 서버를 가지고 있을 수 있으면 여기서 끄지 않습니다.** 그 그룹에서 선언하세요. [그룹의 페일오버](dr-failover.ko.md)가 이 전원을 직접 끊습니다. 기다릴 수 없으면 랙이나 전원 분배 장치에서, 또는 컨트롤러 자체 화면에서 끄고 4단계로 가세요.
 
 ### 4. 입증되지 않았으면 두 사람을 보냅니다
 
@@ -109,11 +111,14 @@
 
 | 문장 | 할 일 |
 |---|---|
-| this server was last heard … ago, and it has to be quiet for 30s | 30초 기다렸다가 다시 차단하세요. 전원은 이미 꺼져 있으므로 요청을 또 보내지 않습니다 |
+| this server was last heard … ago, and it has to be quiet for 30s | 30초 기다렸다가 다시 차단하세요. 요청은 다시 나가지만, 이미 꺼진 서버에서는 아무것도 바뀌지 않습니다 |
+| the request was recorded as going out and no outcome has been recorded since | 차단 도중에 KloudView가 멈췄거나 데이터베이스를 잃었습니다. 2단계처럼 전원 상태를 읽으세요. 아무도 서버를 다시 켜지 않았으면 다시 차단하세요. 누가 켰다면 멈추고 누구인지 확인하세요 |
+| … holds the live primary of the protection group …, 또는 nothing here can say it is not this one | 아무것도 보내지 않았습니다. 그 그룹에서 선언하세요. 기다릴 수 없으면 손으로 끄세요 |
+| this could not be written down first | 아무것도 보내지 않았습니다. KloudView 자신의 데이터베이스가 응답하지 않습니다. 다시 시도하거나 손으로 끄세요 |
 | this server is still reporting | 멈추세요. 컨트롤러는 꺼졌다고 하는데 서버는 보고하고 있습니다. 다른 서버의 컨트롤러일 수 있습니다. 랙으로 사람을 보내세요 |
 | the controller reports the server is On | 요청은 받았지만 서버가 돌고 있습니다. 한 번 더 차단하고, 그래도 같으면 두 사람을 보내세요 |
 | the controller stopped answering | [다음 절](#서버와-전원을-함께-쓰는-컨트롤러)을 읽고 두 사람을 보내세요 |
-| the controller did not acknowledge the request | 다시 차단하세요. 상태를 먼저 읽고, 이미 꺼져 있으면 아무것도 보내지 않습니다 |
+| the controller did not acknowledge the request | 다시 차단하세요. 요청은 다시 나가지만, 이미 꺼진 서버에서는 아무것도 바뀌지 않습니다 |
 | the controller was not proven to belong to this server | 아무것도 보내지 않았습니다. 등록된 컨트롤러가 다른 서버의 것일 수 있습니다. **급하게 주소를 바꾸지 마세요.** 두 사람을 보내세요 |
 | … has reported no network interface | 에이전트가 인벤토리를 보낸 적이 없어서 컨트롤러와 맞춰 볼 수 없습니다. 두 사람을 보내세요 |
 | this server does not cut power over IPMI | 손으로 전원을 끊고 두 사람이 확인하세요 |

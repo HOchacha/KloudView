@@ -514,7 +514,7 @@ func (e *readinessEval) judgeFailoverDrill() {
 	// time anybody tries to cut the power.
 	if stood.Attested > 0 && stood.Proven == 0 {
 		e.add("failover-drill.only-attested", e.groupSubject(),
-			fmt.Sprintf("in the last %s of %s every server that could have been writing was settled on two people's word and none was read back off, so cutting the power has not been rehearsed",
+			fmt.Sprintf("in the last %s of %s every server that could have been writing was settled on two people's word and none had its power reported off by its controller, so cutting the power has not been rehearsed",
 				stood.Words(), e.groupSubject()),
 			map[string]int64{"attested": int64(stood.Attested), "proven": int64(stood.Proven)},
 			e.failoverEvidence(stood, "every server in this switch was settled by attestation"))
@@ -670,7 +670,7 @@ var failoverReadinessRules = []ReadinessRule{
 	{
 		Code: "failover-drill.only-attested", Item: ItemFailoverTest, Verdict: ReadinessNeedsWork,
 		Events:  []RecoveryEvent{EventServerFailure, EventSiteDisaster},
-		Summary: "every server in this group's last switch was settled on two people's word and none was read back off",
+		Summary: "every server in this group's last switch was settled on two people's word and none had its power reported off by its controller",
 		NextStep: "Record a power controller for the hosts that would be stopped, and use it in the next drill. Two people's word is a settlement this product accepts and the only one left when a controller is dead; " +
 			"a drill that only ever used it has rehearsed the paperwork and not the fence.",
 		Basis: []ReadinessBasis{productRule()},

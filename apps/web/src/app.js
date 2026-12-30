@@ -4520,7 +4520,7 @@ const READINESS_REASONS = {
   "failover-drill.stale":
     "This group's last switch that stood as a proof is more than a year old",
   "failover-drill.only-attested":
-    "Every server in this group's last switch was settled on two people's word and none was read back off, so cutting the power has not been rehearsed",
+    "Every server in this group's last switch was settled on two people's word and none had its power reported off by its controller, so cutting the power has not been rehearsed",
   "failover-drill.no-way-back":
     "This group was switched over and nothing records it coming back, so the way home is unproven and what was written on the recovery side is still only there",
   "failover-drill.loss-not-measured":

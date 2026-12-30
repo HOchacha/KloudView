@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -132,6 +133,10 @@ type FailoverTiming struct {
 	// effect is the second-writer case, and a reader who takes "(never)" at
 	// its word stops looking at the one host they must go and read.
 	CannotPlace []string `json:"cannotPlace,omitempty"`
+	// ProofNotAsked is a run whose procedure holds no step that asks the
+	// service. ProvenAt is then absent because nobody asked, which is neither a
+	// service that did not answer nor an answer that was lost.
+	ProofNotAsked bool `json:"proofNotAsked,omitempty"`
 	// Words is the sentence, with the clause it is measured by.
 	Words string `json:"words"`
 }
@@ -383,6 +388,18 @@ func BuildFailoverRecord(input RecordInput) FailoverRecord {
 	return record
 }
 
+// ReportedOff is how many servers rest on their controller's report that the
+// power is off, as against a hold their own host proved.
+func (r FailoverRecord) ReportedOff() int {
+	count := 0
+	for _, fence := range r.Fences {
+		if fence.How == SettledProven {
+			count++
+		}
+	}
+	return count
+}
+
 // recordSteps is every step with its outcome, in order.
 func recordSteps(run RunbookRun) []FailoverRecordStep {
 	steps := make([]FailoverRecordStep, 0, len(run.Steps))
@@ -461,7 +478,8 @@ func recordFences(run RunbookRun, names map[string]string) ([]FenceAccount, int,
 		switch settlement.How {
 		case SettledProven:
 			proven++
-			account.Words = fmt.Sprintf("%s's power was cut and read back off. This was measured, not reported", name)
+			account.Words = fmt.Sprintf("%s's management controller was asked to cut its power and then "+
+				"reported it off twice. That is the controller's report: %s", name, NothingReadTheServer)
 		case SettledAttested:
 			attested++
 			account.Words = fmt.Sprintf("two people each put their name to %s being off or cut off. This is "+
@@ -541,6 +559,9 @@ func recordTiming(timing FailoverTiming, run RunbookRun) FailoverTiming {
 			timing.CannotPlace = appendOnce(timing.CannotPlace, TimingProven)
 		}
 	}
+	timing.ProofNotAsked = !slices.ContainsFunc(run.Procedure, func(step RunbookStep) bool {
+		return step.Operation == ServerStepServiceProve
+	})
 	switch {
 	case timing.DeclaredAt == nil:
 		timing.Words = "there is no declaration behind this run, so the recovery time cannot be measured: the " +
@@ -555,6 +576,11 @@ func recordTiming(timing FailoverTiming, run RunbookRun) FailoverTiming {
 			"never answered, so the recovery time cannot be measured: the clause ends the measurement at the " +
 			"moment the core function is confirmed normal, and whether that moment happened cannot be " +
 			"established from this side. Read the host"
+	case timing.ProofNotAsked:
+		timing.Words = "this run had no step that asks the service whether it answers, because no service check was " +
+			"written for the side the group came up on. So the recovery time has no end to measure to: the clause " +
+			"ends the measurement at the moment the core function is confirmed normal, and nobody asked. Write a " +
+			"service check for that side before the next run"
 	case timing.ProvenAt == nil:
 		timing.Words = "the service was never confirmed to answer from outside its hosts, so the recovery time " +
 			"has no end to measure to. The clause ends the measurement at the moment the core function is " +
@@ -693,6 +719,10 @@ func recordObligations(input RecordInput, stands bool) []FailoverObligation {
 			obligation.ReasonCode = ObligationNotADrill
 			obligation.Reason = "this was a real failover and not a drill. It is not reported as the year's " +
 				"exercise: an exercise is something chosen and planned, and this was neither"
+		case input.Kind == PlanFailback:
+			obligation.ReasonCode = ObligationWayHome
+			obligation.Reason = "this was the way home and not a switch to the recovery side, which is what the " +
+				"yearly exercise asks for"
 		case input.Run.Status != RunSucceeded:
 			obligation.ReasonCode = ObligationNotFinished
 			obligation.Reason = fmt.Sprintf("this drill ended %s rather than finishing, so it does not show the "+
@@ -701,10 +731,6 @@ func recordObligations(input RecordInput, stands bool) []FailoverObligation {
 			obligation.ReasonCode = ObligationNotProven
 			obligation.Reason = "this drill got to its last step without everything it needed to prove: either a " +
 				"server that could have been writing was never settled, or nothing confirmed the service answered"
-		case input.Kind == PlanFailback:
-			obligation.ReasonCode = ObligationWayHome
-			obligation.Reason = "this was the way home and not a switch to the recovery side, which is what the " +
-				"yearly exercise asks for"
 		case asks && requirement.Code == asked.Code:
 			obligation.Counts, obligation.ReasonCode = true, ObligationCounts
 			obligation.Reason = "this drill was declared, approved, carried out and the " +
@@ -736,6 +762,9 @@ func recordUnknowns(record FailoverRecord, run RunbookRun) []string {
 	if record.Attested > 0 {
 		unknowns = append(unknowns, fmt.Sprintf("%d of the servers were attested rather than proven: a person's "+
 			"word that a server was off, which nothing measured", record.Attested))
+	}
+	if reported := record.ReportedOff(); reported > 0 {
+		unknowns = append(unknowns, fmt.Sprintf("whether %d of the servers were really off: %s", reported, NothingReadTheServer))
 	}
 	for _, step := range record.Steps {
 		if step.Unanswered {

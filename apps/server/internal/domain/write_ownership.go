@@ -349,7 +349,8 @@ type OwnershipRecords struct {
 	// all can be holding the primary of a cluster a group's standby is about to
 	// be promoted into.
 	Primaries []ClusterPrimary
-	// Actuators is what each host's privileged helper says it would act on.
+	// Actuators is what the privileged helper says on every host in the fleet
+	// that declares an address being claimed.
 	Actuators map[string]ActuatorDeclaration
 	// Names is each node as a person reads it.
 	Names map[string]string
