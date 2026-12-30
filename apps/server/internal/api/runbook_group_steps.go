@@ -48,7 +48,7 @@ func (s *Server) groupStepFacts(ctx context.Context, run *domain.RunbookRun, now
 	if !ok {
 		return groupFacts{}, fmt.Sprintf("the protection group %s this run is about is no longer in KloudView, so nothing here can say what its recovery side holds", run.GroupID)
 	}
-	return s.readGroupFacts(ctx, group, now), ""
+	return s.readGroupFacts(ctx, group, run.Kind, now), ""
 }
 
 // groupStepUnknown is how each of the three ends when it cannot say what
@@ -72,7 +72,7 @@ func (s *Server) subjectHoldsGroupGrant(subject, action string, group domain.Pro
 
 // ---- standby.position ----
 
-// standbyPositionStep is the last look at how far behind the recovery side is,
+// standbyPositionStep is the last look at how far behind the side coming up is,
 // after the fences and before the promote. It is where the recovery point stops
 // being a forecast and becomes a figure.
 //
@@ -111,16 +111,16 @@ func (s *Server) standbyPositionStep(ctx context.Context, run *domain.RunbookRun
 	case !held:
 		return s.groupStepUnknown(run, step, now, evidence,
 			"this procedure names no maxBehindSeconds and this group has no recovery point objective, so there is no "+
-				"figure to hold the recovery side to and any distance is one nobody agreed to")
+				"figure to hold the copy to and any distance is one nobody agreed to")
 	case !loss.Known || loss.WorstBehindSeconds == nil:
 		return s.groupStepUnknown(run, step, now, evidence,
-			"how far behind the recovery side is cannot be read from this group's evidence. A position nobody could "+
+			"how far behind "+loss.SideWords()+" is cannot be read from this group's evidence. A position nobody could "+
 				"place is not a position inside the limit, and promoting on it would lose an amount of data this "+
 				"record could never say")
 	case *loss.WorstBehindSeconds > limit:
 		return s.groupStepUnknown(run, step, now, evidence, fmt.Sprintf(
-			"the recovery side is %s behind, and this step allows %s. Promoting it now loses more than that, and "+
-				"whether to is a person's decision",
+			"%s is %s behind, and this step allows %s. Promoting it now loses more than that, and "+
+				"whether to is a person's decision", loss.SideWords(),
 			domain.TrafficDuration(*loss.WorstBehindSeconds), domain.TrafficDuration(limit)))
 	}
 	// A limit of nought is the only one that promises something this reading
@@ -143,7 +143,7 @@ func (s *Server) standbyPositionStep(ctx context.Context, run *domain.RunbookRun
 	}
 	step.Evidence = auditCut(evidence, runEvidenceLimit)
 	return s.finishStep(run, step, now, domain.ConditionTrue, fmt.Sprintf(
-		"the recovery side is %s behind, inside the %s this step allows",
+		"%s is %s behind, inside the %s this step allows", loss.SideWords(),
 		domain.TrafficDuration(*loss.WorstBehindSeconds), domain.TrafficDuration(limit))), true
 }
 
@@ -162,7 +162,7 @@ func standbyPositionLimit(declared domain.RunbookStep, group domain.ProtectionGr
 		// and it leaves this step with no figure rather than a guessed one.
 		seconds, err := strconv.Atoi(raw)
 		if err != nil || seconds < 0 {
-			return 0, false, "this procedure's maxBehindSeconds could not be read, so this step has no figure to hold the recovery side to"
+			return 0, false, "this procedure's maxBehindSeconds could not be read, so this step has no figure to hold the copy to"
 		}
 		return seconds, true, fmt.Sprintf("this procedure allows %s behind", domain.TrafficDuration(seconds))
 	}
@@ -180,12 +180,12 @@ func standbyPositionWords(loss domain.ExpectedLoss, limitWords string) string {
 	lines := []string{}
 	switch {
 	case !loss.Known:
-		lines = append(lines, "how far behind the recovery side is cannot be placed from this group's evidence")
+		lines = append(lines, "how far behind "+loss.SideWords()+" is cannot be placed from this group's evidence")
 	case loss.WorstBehindSeconds == nil:
-		lines = append(lines, "the recovery side is connected to its primary and has replayed everything it received, "+
+		lines = append(lines, loss.SideWords()+" is connected to its primary and has replayed everything it received, "+
 			"and no transaction time places how far behind it is")
 	default:
-		lines = append(lines, fmt.Sprintf("the recovery side last replayed a transaction written %s ago",
+		lines = append(lines, fmt.Sprintf("%s last replayed a transaction written %s ago", loss.SideWords(),
 			domain.TrafficDuration(*loss.WorstBehindSeconds)))
 	}
 	lines = append(lines, limitWords)
@@ -197,6 +197,10 @@ func standbyPositionWords(loss domain.ExpectedLoss, limitWords string) string {
 	for _, source := range loss.Sources {
 		if source.PendingBytes != nil {
 			lines = append(lines, fmt.Sprintf("%s has %d bytes received and not replayed", source.Name, *source.PendingBytes))
+		}
+		if source.UnstoredBytes != nil {
+			lines = append(lines, fmt.Sprintf("the side being left had %d bytes of %s that this side had not stored, read %s",
+				*source.UnstoredBytes, source.Name, domain.AgoWords(*source.UpstreamObservedAt, loss.ObservedAt)))
 		}
 		// How old the reading is, beside every figure read from it. A person
 		// deciding whether to promote on a position is deciding on a position

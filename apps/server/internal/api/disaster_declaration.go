@@ -220,10 +220,11 @@ func (s *Server) declareDisaster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	facts := s.readGroupFacts(r.Context(), group, now)
+	event := strings.TrimSpace(request.Event)
+	facts := s.readGroupFacts(r.Context(), group, planKindFor(event), now)
 	declaration := domain.DisasterDeclaration{
 		ID: fmt.Sprintf("decl-%d", now.UnixNano()), GroupID: group.ID, GroupName: group.Name,
-		Drill: request.Drill, Event: strings.TrimSpace(request.Event),
+		Drill: request.Drill, Event: event,
 		Observed: strings.TrimSpace(request.Observed), Why: strings.TrimSpace(request.Why),
 		Evidence: facts.evidence, Loss: facts.loss,
 		Status: domain.DeclarationDeclared, DeclaredBy: subject, DeclaredAt: now,
@@ -338,7 +339,7 @@ func (s *Server) approveDeclaration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.recordDeclaration(r, declaration, "approved", declaration.ApprovalWhy)
-	facts := s.readGroupFacts(r.Context(), group, now)
+	facts := s.readGroupFacts(r.Context(), group, planKindFor(declaration.Event), now)
 	writeJSON(w, http.StatusOK, s.declarationBody(r, declaration, facts.evidence, now))
 }
 
@@ -429,7 +430,7 @@ func (s *Server) getDeclaration(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	facts := s.readGroupFacts(r.Context(), group, now)
+	facts := s.readGroupFacts(r.Context(), group, planKindFor(declaration.Event), now)
 	writeJSON(w, http.StatusOK, s.declarationBody(r, declaration, facts.evidence, now))
 }
 

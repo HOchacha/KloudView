@@ -129,7 +129,7 @@ func (s *Server) failoverDrillRecords(ctx context.Context, group domain.Protecti
 // group needs everything the failover needs and more.
 func (s *Server) readFailoverPath(ctx context.Context, group domain.ProtectionGroup,
 	now time.Time) domain.FailoverPathReading {
-	facts := s.readGroupFacts(ctx, group, now)
+	facts := s.readGroupFacts(ctx, group, domain.PlanFailover, now)
 	plan := domain.BuildFailoverPlan(s.planInput(ctx, facts, domain.PlanFailover))
 	if ctx.Err() != nil {
 		return domain.FailoverPathReading{TakenAt: now,

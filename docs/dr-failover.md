@@ -176,6 +176,14 @@ A failback is **not a rewind**. The side the group is on now is the primary, and
 3. **Read the failback plan** (`?kind=failback`) and declare the way home: `event` of `come-home`, which is the one event that authorises a failback and the only thing it authorises. It is the same road the other way: the side the group is on now is fenced, the original side is promoted. It needs the same two people as the way out, and it needs them for a better reason -- by now the sides have swapped, the data to be careful of is what was written since the switch, and the host to be stopped is the one serving customers, so the first approval was given against a picture that no longer holds.
 4. **Say where the copy is now.** The group's source names the node its data replicates onto, and after the rebuild that is the old primary. Nothing moves it for you: until somebody says so on the group's screen, the failback plan reports that nothing replicates onto the side the group would come up on, and refuses.
 
+**What the loss figure says on the way home.** It is read from the copy on the original side, against the side being left. A standby somebody has just rebuilt has replayed everything it received long before it has received everything, and on its own it reads as nought behind. So the side being left is asked how much its standby has not stored yet:
+
+- Nothing missing on either side reads as `0`. What is written after that reading and before the fence is not in it.
+- Something missing reads as how long the copy has been without it, counted to the later of the two readings, and never less than one second.
+- Anything else reads as **not known**, with the reason: the side being left does not report itself as the one primary, it shows no connected standby yet, either side has not been read for four minutes, or its monitoring account may not read the position. Most of these clear within one reporting round of two minutes.
+
+Wait for the figure before you declare. The same reading is on the plan, the declaration, the position step and the record.
+
 A **planned switch** (`?kind=planned-switch`) is the same procedure with one difference that matters: the position check is held to zero. It loses nothing or it stops.
 
 ## The drill
@@ -268,6 +276,15 @@ Then:
 3. **Every server the records say could still be writing has to have settled in this run**, however it was settled, whatever the run itself says about which servers those are.
 4. **Records that cannot say are a refusal, not a pass.** A cluster no group declares and no host reports cannot be placed, so promoting it is refused; the refusal says to put the cluster in a protection group on both hosts. An address no host declares cannot be placed either; the refusal says the hosts have to declare it first. Unknown is not "nobody": a product that cannot see who writes a bank's ledger must not be the one to say nothing does.
 
+### A host that is gone and still declares the address
+
+The last thing a host said about its addresses is kept after the host is gone, so a server scrapped last year can still stand in the way of an address move. Its silence does not free the address, however long it lasts: a host with a dead agent may still be answering for it. Two things do:
+
+- **Somebody removes the host from KloudView** (*Agent Fleet*, which needs `agents:delete`). Its declaration stops counting at once. A host a protection group names cannot be removed until it is taken out of the group. If the host enrols again, it counts again.
+- **Two people record in the run that the server is off or cut off** (`POST /runbook-runs/{id}/fence-attestations`, with that host as `nodeId`), and the address step is sent again. This is for the night itself. Their word stands for 30 minutes in that run only, and stops counting if the host reports after either of them gave it.
+
+This settles an address and nothing else. A host that reports holding the primary still has to be stopped by the run. The host taking the address also probes the network for it first, and refuses where anything answers.
+
 ### Starting and restarting a service
 
 A start is not one of the three. Holding every start of a group's unit behind a declaration would refuse the ordinary service recovery that most of this product is for, so a start is held to rule 3 alone and not to rule 2.
@@ -280,9 +297,9 @@ A unit no protection group names is one host's own service. Nothing here is abou
 
 ### Whose live primary would this stop
 
-The rules above keep a second server from writing. This one keeps the first from being stopped. A hand-written procedure, a run of another group, a one-off operation, a batch or a power cut asked for directly could each hold down or switch off the host a group is being served from, and that is an outage of the group with nobody's name on it.
+The rules above keep a second server from writing. This one keeps the first from being stopped. A hand-written procedure, a run of another group, a one-off operation, a batch or a power cut asked for directly could each hold down or switch off the host a group is being served from, or take its service address away, and that is an outage of the group with nobody's name on it.
 
-So before a `service.fence` or a power cut, the server works out from its own records which groups name the host, and where each group's live primary is.
+So before a `service.fence`, a `vip.remove` or a power cut, the server works out from its own records which groups name the host, and where each group's live primary is.
 
 1. **A host no group names is left alone**, whatever state the records are in.
 2. **The group's own declared run is left alone.** Its failover, failback or planned switch stops its own hosts.
@@ -293,6 +310,8 @@ So before a `service.fence` or a power cut, the server works out from its own re
 Restarting and starting a service are not stops. Service recovery is not held to any of this.
 
 **Two groups on one host.** Each group's own run may hold its own services down there. Cutting the power would take the other group with it, so that step is refused and the run asks a person: hold the services down, switch the other group over first, or have two people settle it.
+
+**The service address.** Taking an address off is held to the same rules as holding a service down. No generated procedure takes one off, so while the group's own run is waiting for the old host to let go of the address, take it off on that host.
 
 **When it cannot wait.** Switch the server off at the rack, at the power strip or on its controller's own screen. That needs nothing from KloudView. Then declare, and have two people record what they saw in the group's run.
 

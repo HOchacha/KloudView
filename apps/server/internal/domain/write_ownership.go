@@ -157,6 +157,11 @@ type WriteOwnership struct {
 	// WriterWords names each writer the way a person reads it, in the same
 	// order as Writers.
 	WriterWords []string `json:"writerWords"`
+	// Gone are the writers whose word is in: two people have said in this run
+	// that the host is off or cut off, and it has not been heard from since.
+	// Only an address is settled this way, because the hosts that declare one
+	// are asked of the whole fleet and a run fences only its own.
+	Gone []string `json:"gone,omitempty"`
 	// Unknown is why the records cannot say who else could write, empty where
 	// they can. It is a refusal and never a pass.
 	Unknown string `json:"unknown,omitempty"`
@@ -213,7 +218,7 @@ func WriteRefusedByOwnership(run RunbookRun, ownership WriteOwnership, settled [
 	}
 	missing := []string{}
 	for index, writer := range ownership.Writers {
-		if held[writer] {
+		if held[writer] || slices.Contains(ownership.Gone, writer) {
 			continue
 		}
 		name := writer
@@ -226,7 +231,7 @@ func WriteRefusedByOwnership(run RunbookRun, ownership WriteOwnership, settled [
 		sort.Strings(missing)
 		return fmt.Sprintf("%s would be written on %s while %s could still be writing the same data, and nothing in "+
 			"this run has stopped %s. %s", claim.Words(), claim.NodeID, englishList(missing),
-			pluralThem(len(missing)), fenceWayOut())
+			pluralThem(len(missing)), writerWayOut(claim.Kind))
 	}
 	if ownership.Unknown != "" {
 		// Nothing here can place this data at all. Stopping every server this
@@ -255,6 +260,17 @@ func WriteRefusedByOwnership(run RunbookRun, ownership WriteOwnership, settled [
 		}
 	}
 	return ""
+}
+
+// writerWayOut is what a refusal over an unsettled writer ends on. A host that
+// only declares an address may be gone for good, and no fence reaches it.
+func writerWayOut(kind WriteClaimKind) string {
+	if kind != ClaimAddress {
+		return fenceWayOut()
+	}
+	return fenceWayOut() + " A host that is gone for good stops counting once somebody removes it from KloudView. For one " +
+		"that is only off, two people can record that in this run, and this step can then be sent again. A host nobody " +
+		"has heard from is not one of these: it may still hold the address"
 }
 
 func wasOrWere(count int) string {
@@ -306,7 +322,8 @@ func WriteRefusedWithNoRun(ownership WriteOwnership) string {
 			words = ownership.Writers
 		}
 		return fmt.Sprintf("%s would be written on %s while %s could still be writing the same data. One operation "+
-			"on one host fences nothing, so there is no way to stop %s first",
+			"on one host fences nothing, so there is no way to stop %s first. A host that is gone for good stops "+
+			"counting once somebody removes it from KloudView",
 			claim.Words(), claim.NodeID, englishList(words), pluralThem(len(words)))
 	}
 	return ""

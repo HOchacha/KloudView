@@ -80,8 +80,9 @@ type groupFacts struct {
 	now      time.Time
 }
 
-// readGroupFacts reads a group once.
-func (s *Server) readGroupFacts(ctx context.Context, group domain.ProtectionGroup, now time.Time) groupFacts {
+// readGroupFacts reads a group once, for one kind of procedure: which side the
+// expected loss is read on depends on which side the group would come up on.
+func (s *Server) readGroupFacts(ctx context.Context, group domain.ProtectionGroup, kind string, now time.Time) groupFacts {
 	members := s.store.ProtectionMembers(group.ID)
 	facts := groupFacts{
 		group: group, members: members, sides: s.sidesOf(group, members),
@@ -140,7 +141,8 @@ func (s *Server) readGroupFacts(ctx context.Context, group domain.ProtectionGrou
 		}
 	}
 	facts.loss = domain.ReadExpectedLoss(domain.LossInput{
-		Group: group, Reports: facts.reports, RecoverySideNodes: facts.sides.recovery, Now: now,
+		Group: group, Reports: facts.reports, Kind: kind,
+		PrimarySideNodes: facts.sides.primary, RecoverySideNodes: facts.sides.recovery, Now: now,
 	})
 	facts.evidence = domain.ReadDeclarationEvidence(domain.EvidenceInput{
 		Group: group, Members: facts.members,

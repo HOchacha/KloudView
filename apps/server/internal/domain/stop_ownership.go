@@ -18,8 +18,8 @@ import (
 //
 //  1. A host no protection group names is nothing to do with this.
 //  2. A group's own declared run may stop that group's hosts. Nothing else may
-//     hold a service down on, or cut the power of, a host the records say
-//     holds the group's live primary.
+//     hold a service down on, take a service address off, or cut the power of,
+//     a host the records say holds the group's live primary.
 //  3. Records that cannot place a group's primary refuse the stop on every host
 //     of that group. The host that has said nothing may be the one serving.
 //  4. A group's own run may always hold that group's own services down, even on
@@ -31,16 +31,21 @@ import (
 // StopClaim is one thing that would stop work on one host.
 type StopClaim struct {
 	NodeID string
-	// Unit is the service that would be held down, empty for a power cut.
-	Unit string
+	// Unit is the service that would be held down and Address the service
+	// address that would be taken off. Both empty for a power cut.
+	Unit    string
+	Address string
 }
 
 // ActionStopClaim is what one agent action would stop on the host it runs on.
 func ActionStopClaim(operation string, parameters map[string]string, nodeID string) (StopClaim, bool) {
-	if operation != "service.fence" {
-		return StopClaim{}, false
+	switch operation {
+	case "service.fence":
+		return StopClaim{NodeID: nodeID, Unit: ServiceUnitName(parameters["service"])}, true
+	case "vip.remove":
+		return StopClaim{NodeID: nodeID, Address: parameters["vip"]}, true
 	}
-	return StopClaim{NodeID: nodeID, Unit: ServiceUnitName(parameters["service"])}, true
+	return StopClaim{}, false
 }
 
 // StepStopClaims is everything one step of a procedure would stop, over every
@@ -94,8 +99,11 @@ func (records StopRecords) StopRefused(claim StopClaim, ownGroupID string) strin
 		return ""
 	}
 	action := "cutting its power"
-	if claim.Unit != "" {
+	switch {
+	case claim.Unit != "":
 		action = "holding " + claim.Unit + " down on it"
+	case claim.Address != "":
+		action = "taking the service address " + claim.Address + " off it"
 	}
 	for _, group := range records.Groups {
 		if group.ID == ownGroupID || !slices.Contains(records.GroupNodes[group.ID], claim.NodeID) {
@@ -103,7 +111,7 @@ func (records StopRecords) StopRefused(claim StopClaim, ownGroupID string) strin
 		}
 		if why := records.mayHoldLivePrimary(group, claim.NodeID); why != "" {
 			return fmt.Sprintf("%s, and %s could stop %s with nobody having declared it. %s",
-				why, action, group.Name, stopWayOut(group.Name, ownGroupID != ""))
+				why, action, group.Name, stopWayOut(claim, group.Name, ownGroupID != ""))
 		}
 	}
 	return ""
@@ -111,7 +119,12 @@ func (records StopRecords) StopRefused(claim StopClaim, ownGroupID string) strin
 
 // stopWayOut is what a refusal ends on: the road that works, and the one that
 // works when there is no time for it.
-func stopWayOut(groupName string, ownRun bool) string {
+func stopWayOut(claim StopClaim, groupName string, ownRun bool) string {
+	if claim.Address != "" {
+		return fmt.Sprintf("Move it through the protection group %s: declare there and start that group's own failover, "+
+			"failback or planned switch. If it cannot wait, take the address off on the host itself. That needs nothing "+
+			"from KloudView", groupName)
+	}
 	road := fmt.Sprintf("Declare it on the protection group %s and start that group's own failover, failback or "+
 		"planned switch: that run stops this host itself. ", groupName)
 	if ownRun {
