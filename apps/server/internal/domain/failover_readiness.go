@@ -428,8 +428,8 @@ func gapSentence(gaps []FailoverGap) string {
 func (e *readinessEval) judgeFailoverDrill() {
 	if e.in.FailoverDrillsUnreadable {
 		e.add("failover-drill.unreadable", e.groupSubject(),
-			fmt.Sprintf("this product holds switchover records for %s that it could not read, so what the last switch came to is not known here",
-				e.groupSubject()),
+			fmt.Sprintf("this product holds switchover records for %s that it could not read, so what the last switch came to is not known here%s",
+				e.groupSubject(), e.failoverDrillsReadAge()),
 			nil, []ReadinessEvidence{{Kind: EvidenceFailover, Name: e.groupSubject(),
 				Detail: "the switchover records of this group did not read back"}})
 		return
@@ -840,6 +840,24 @@ func (e *readinessEval) failoverReadingAge() (*int64, string) {
 }
 
 // agoWordsReadiness says how long ago in the words this page uses elsewhere.
+// failoverDrillsReadAge says when the switchover records were last read, for
+// the one finding whose meaning depends on it. "Could not be read" is carried
+// forward between reads, so without this a reader cannot tell a fault that is
+// happening now from one somebody fixed an hour ago, and has no way to know
+// that looking again costs nothing until the next read comes round.
+func (e *readinessEval) failoverDrillsReadAge() string {
+	taken := e.in.FailoverDrillsReadAt
+	if taken.IsZero() {
+		return ""
+	}
+	if taken.After(e.in.Now) {
+		return ". This read is dated later than now by this server's own clock, so one of the two is wrong"
+	}
+	minutes := int64(e.in.Now.Sub(taken).Minutes())
+	return fmt.Sprintf(". The records were last read %s, and they are not read on every round, so this stands "+
+		"here until the next read whether or not it would succeed now", agoWordsReadiness(minutes))
+}
+
 func agoWordsReadiness(minutes int64) string {
 	switch {
 	case minutes <= 0:

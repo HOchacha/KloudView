@@ -89,6 +89,7 @@ func (s *Server) evaluateGroupReadiness(ctx context.Context, group domain.Protec
 	}
 	input.FailoverDrills = s.failoverReadings.drills[group.ID]
 	input.FailoverDrillsUnreadable = s.failoverReadings.unreadable
+	input.FailoverDrillsReadAt = s.failoverReadings.takenAt
 	judged := domain.EvaluateReadiness(input)
 	saved, err := s.readiness.SaveGroupReadiness(ctx, judged)
 	if err != nil {

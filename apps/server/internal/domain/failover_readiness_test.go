@@ -478,6 +478,36 @@ func TestSwitchoverRecordsThatCouldNotBeReadAreUnknown(t *testing.T) {
 	}
 }
 
+// "Could not be read" is carried forward between reads, so it must say when it
+// was read. A real reader lost time tonight to a finding that named no time:
+// the records had become readable minutes after the read that failed, and
+// nothing on the page could have told them so.
+func TestRecordsThatCouldNotBeReadSayWhenTheyWereLastRead(t *testing.T) {
+	in := healthyReadiness()
+	in.FailoverDrillsUnreadable = true
+	in.FailoverDrillsReadAt = in.Now.Add(-47 * time.Minute)
+	in.FailoverPath = &FailoverPathReading{TakenAt: in.Now, Runnable: true, Gaps: []FailoverGap{}}
+	finding, found := codesOf(EvaluateReadiness(in))["failover-drill.unreadable"]
+	if !found {
+		t.Fatal("records that could not be read say nothing")
+	}
+	if !strings.Contains(finding.Reason, "47 minutes ago") {
+		t.Errorf("the finding does not say how old the read is: %q", finding.Reason)
+	}
+	// With no time on the read, it claims no age rather than inventing one.
+	in.FailoverDrillsReadAt = time.Time{}
+	finding = codesOf(EvaluateReadiness(in))["failover-drill.unreadable"]
+	if strings.Contains(finding.Reason, "last read") {
+		t.Errorf("a read with no time on it claims an age: %q", finding.Reason)
+	}
+	// A read from the future is one of the two clocks being wrong, not an age.
+	in.FailoverDrillsReadAt = in.Now.Add(3 * time.Minute)
+	finding = codesOf(EvaluateReadiness(in))["failover-drill.unreadable"]
+	if !strings.Contains(finding.Reason, "one of the two is wrong") {
+		t.Errorf("a read dated later than now reads as an age: %q", finding.Reason)
+	}
+}
+
 // The newest switch decides, and an older one that worked does not cover for
 // it: the older one is evidence about an older setup, and the switch somebody
 // would be relying on today is the one that went wrong.

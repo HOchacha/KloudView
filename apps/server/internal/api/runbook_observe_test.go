@@ -581,6 +581,12 @@ func TestEveryChoiceKeepsThePersonsOwnWordsOnTheStep(t *testing.T) {
 			if step.Observation != wrote || step.ObservedBy != "bob" {
 				t.Fatalf("the step does not carry what bob wrote: %q by %q", step.Observation, step.ObservedBy)
 			}
+			// And no choice records a finding on bob's behalf. Answering says
+			// what bob asked for; what bob established is in bob's own words,
+			// and this product cannot tell the two apart for him.
+			if strings.Contains(step.Decision, "found that") {
+				t.Errorf("answering %q records a finding bob did not make: %q", choice, step.Decision)
+			}
 		})
 	}
 }

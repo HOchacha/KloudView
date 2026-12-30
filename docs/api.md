@@ -1638,8 +1638,12 @@ because a node left half undone is the one case somebody has to look at.
 `action` sends a typed operation to the node's agent. `wait` holds until a condition is
 true or its time runs out. `verify` checks a condition once. `approval` stops for a
 person. `branch` chooses the next step from a condition or the step before it, and may
-only point forwards, so a procedure always ends. `notify` sends to a route and never
-fails the run. `server` is work this server does itself: see [Server steps](#server-steps).
+only point forwards, so a procedure always ends. `notify` checks that the routes it
+names still exist and never fails the run. **It does not send to them.** Nothing in a
+notify step reaches a channel: the delivery path that alerts use is not called from a
+procedure, and `notifyMessage` is stored, length-checked and read by nothing. The step
+says so in its own evidence, because it previously recorded "told N of N routes" and a
+record of a real failover therefore said people had been told when nobody had. `server` is work this server does itself: see [Server steps](#server-steps).
 
 A step's parameters are validated against a per-action allow list. There is no shell, no
 command string and no script text anywhere in a procedure, and none can be stored:
@@ -2723,7 +2727,7 @@ A run that is not a group's failover is `400 not_a_failover`, which says to read
 | `fences`, `proven`, `attested`, `unsettled` | every server that could have been writing and how each was settled. `how` is `fenced`, `attested`, `held`, or empty where nothing settled it. **The three are kept apart**, so a reader never has to guess whether a server was measured off or vouched for. `unsettled` should be empty, and a record that shows one is the most important thing on the page |
 | `timing` | `declaredAt`, `approvedAt`, `startedAt`, `firstFenceAt`, `promotedAt`, `provenAt`, and `seconds`, which is the measured recovery time. Nil where either end is missing, and the record says which end it has not got rather than reporting a figure from one |
 | `loss`, `measuredLossSeconds`, `rpoMinutes`, `withinRpo` | what the declaration said would be lost, and what the position check read just before the promote. **The second is the figure reported against the recovery point**, because it is the one taken at the moment it mattered |
-| `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about |
+| `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about. `person` is true for an approval, for a step somebody answered (`observedBy`), for one left `unknown`, and for one a person asked to be sent again — not for the outcome the engine writes into `decision` for every step that finishes |
 | `obligations` | the yearly obligations this run counts towards, cited from the group's own profile, each with `counts` and the reason. **A drill counts; a real disaster does not**, because a company that reported its disaster as its yearly exercise would be reporting something it did not choose to do |
 | `unknowns` | everything this record cannot say, in one list. **Never empty** |
 

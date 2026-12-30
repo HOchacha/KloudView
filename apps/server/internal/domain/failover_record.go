@@ -337,7 +337,14 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 			Evidence: step.Evidence, Error: step.Error, Decision: step.Decision,
 			Attempts: step.Attempts, Reruns: step.Reruns,
 			Observation: step.Observation, ObservedBy: step.ObservedBy,
-			Person: step.Kind == RunStepApproval || step.Decision != "" ||
+			// A person answered this step, or the step is one that cannot go
+			// on without one. Decision is not the test: the engine writes its
+			// own outcome there for every step that succeeds or fails, so
+			// reading it as a person's mark made almost every step in every
+			// record a step a person had to answer, and the figure this flag
+			// exists to give -- the minutes a recovery spent waiting for
+			// somebody -- would have been the whole recovery.
+			Person: step.Kind == RunStepApproval || step.ObservedBy != "" ||
 				step.Status == RunStepUnknown || step.Reruns > 0,
 		}
 		if step.Index < len(run.Procedure) {

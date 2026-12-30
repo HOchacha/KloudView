@@ -862,7 +862,11 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 		step.Evidence = ""
 		step.FinishedAt = nil
 		step.WaitingForNewReading = false
-		step.Decision = fmt.Sprintf("a person found that this step did not take effect and sent it again: %s", observer)
+		// Not "found that this step did not take effect": the detail beside it
+		// stopped claiming that and this did not, so the two surfaces of one
+		// answer said different things about what the person had established.
+		// Asking for a step again is a request, and their own words say why.
+		step.Decision = fmt.Sprintf("a person asked for this step to be sent again: %s", observer)
 		current.Cursor = step.Index
 		events = append(events, s.moveRun(&current, domain.RunEventObservedRedo, now, step.Index, observer, observation)...)
 	}

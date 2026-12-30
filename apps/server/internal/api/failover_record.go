@@ -206,8 +206,15 @@ func failoverRecordText(record domain.FailoverRecord) string {
 				step.Attempts, step.Reruns)
 			line("       looked at the host and asked for it again. What it said each time is on this run's timeline")
 		}
+		// Most of what lands in Decision is the engine's own outcome for the
+		// step -- "the node reported it done", a failure policy,
+		// "the branch went another way". Labelling all of it "a person
+		// decided" put a human behind every one of them in the record a bank
+		// is judged on. Where a person really did decide, the decision says
+		// so itself and names them, so a neutral label loses nothing and
+		// stops the record claiming decisions nobody made.
 		if step.Decision != "" {
-			line("       a person decided: %s", step.Decision)
+			line("       decision: %s", step.Decision)
 		}
 		// Their own words, under the decision, wrapped so a printed record
 		// does not run off the page. This is what an examiner asks for when a

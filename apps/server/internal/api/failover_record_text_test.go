@@ -65,3 +65,40 @@ func TestWrappingAPersonsWordsNeverBreaksOneOfThem(t *testing.T) {
 		t.Error("blank words wrap to a line of nothing")
 	}
 }
+
+// The record printed "a person decided: <whatever was in Decision>", and the
+// engine writes its own outcome there for every step that finishes. Every
+// ordinary step in every record therefore named a decision a person never made.
+func TestTheRecordDoesNotPutAPersonBehindTheEnginesOwnOutcome(t *testing.T) {
+	record := domain.FailoverRecord{
+		GroupName: "Ledger", RunID: "run-1", Status: domain.RunSucceeded,
+		Steps: []domain.FailoverRecordStep{
+			{Index: 0, Name: "Hold the unit down", Kind: domain.RunStepAction,
+				Status: domain.RunStepSucceeded, Decision: "the node reported it done"},
+			{Index: 1, Name: "Promote", Kind: domain.RunStepAction,
+				Status: domain.RunStepSucceeded, Decision: "notified"},
+			{Index: 2, Name: "Carry on", Kind: domain.RunStepAction, Status: domain.RunStepUnknown,
+				Decision:    "a person decided this execution should carry on past this step: sue",
+				Observation: "the agent is gone", ObservedBy: "sue", Person: true},
+		},
+	}
+	text := failoverRecordText(record)
+	if strings.Contains(text, "a person decided: the node reported it done") ||
+		strings.Contains(text, "a person decided: notified") {
+		t.Errorf("the record puts a person behind an outcome the engine wrote:\n%s", text)
+	}
+	// What a person really decided still reads as theirs, and says it once.
+	if !strings.Contains(text, "decision: a person decided this execution should carry on past this step: sue") {
+		t.Errorf("the record lost the decision sue made:\n%s", text)
+	}
+	if strings.Contains(text, "a person decided: a person decided") {
+		t.Errorf("the record says a person decided twice over:\n%s", text)
+	}
+	// Every outcome is still on the record: dropping the claim must not drop
+	// the fact, because an examiner reads what each step came to.
+	for _, want := range []string{"the node reported it done", "notified"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the record no longer says %q at all:\n%s", want, text)
+		}
+	}
+}

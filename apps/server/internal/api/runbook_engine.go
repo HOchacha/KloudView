@@ -924,23 +924,43 @@ func (s *Server) pollUndo(run *domain.RunbookRun, step *domain.RunbookRunStep, n
 	return nil, false
 }
 
-// sendNotify tells the declared routes. A notify step never fails the run: a
-// webhook that is down must not stop a recovery. What happened to it is in the
-// record, so it is not silent either.
+// sendNotify checks the declared routes. It does not send to them: nothing in
+// this function reaches a channel, and the alert path -- which does deliver --
+// is not called from here. The step said "told %d of %d routes" and recorded
+// the decision as "notified", so a procedure that named three routes read, in
+// the record of a real failover, as three sets of people having been told that
+// a bank's core system had moved sites. Nobody had been told anything.
+//
+// It still does not fail the run and still finishes true, because a procedure
+// that stopped here would stop a recovery over a message. What changed is only
+// that it now says what it did, which is to check that the routes a person
+// named are still there. Whether this step should deliver, and what a drill's
+// message must say if it does, is a decision for whoever owns the product.
+//
+// A notify step never fails the run: a webhook that is down must not stop a
+// recovery. What happened to it is in the record, so it is not silent either.
 func (s *Server) sendNotify(run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
-	sent, missing := 0, []string{}
+	found, missing := 0, []string{}
 	for _, id := range declared.NotifyRouteIDs {
 		if _, ok := s.store.NotificationRoute(id); ok {
-			sent++
+			found++
 			continue
 		}
 		missing = append(missing, id)
 	}
-	step.Evidence = fmt.Sprintf("told %d of %d routes", sent, len(declared.NotifyRouteIDs))
+	step.Evidence = fmt.Sprintf("%d of %d routes exist; this step sends nothing to them",
+		found, len(declared.NotifyRouteIDs))
 	if len(missing) > 0 {
 		step.Evidence += fmt.Sprintf("; %d no longer exist", len(missing))
 	}
-	return s.finishStep(run, step, now, domain.ConditionTrue, "notified"), true
+	// The message the procedure's author wrote is stored on the step and read
+	// by nothing. Saying its length rather than its text keeps a record line
+	// printable while telling whoever wrote it that it went nowhere.
+	if len(declared.NotifyMessage) > 0 {
+		step.Evidence += fmt.Sprintf("; the %d character message on this step is not sent anywhere",
+			len(declared.NotifyMessage))
+	}
+	return s.finishStep(run, step, now, domain.ConditionTrue, "the named routes were checked, not told"), true
 }
 
 // finishStep records a step as done and moves the run to whatever comes next.

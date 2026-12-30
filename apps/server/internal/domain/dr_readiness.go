@@ -340,6 +340,12 @@ type ReadinessInput struct {
 	// restore drills make between "none" and "could not be read".
 	FailoverDrills           []FailoverDrillRecord
 	FailoverDrillsUnreadable bool
+	// FailoverDrillsReadAt is when the records were last read. The read is
+	// not on every round, and both the records and the verdict that they
+	// could not be read are carried forward between reads, so a reader shown
+	// "could not be read" needs to know whether that was a minute ago or an
+	// hour ago before deciding whether somebody has already fixed it.
+	FailoverDrillsReadAt time.Time
 	// FailoverPath is the last reading of whether a switchover of this group
 	// could run, or nil where none has been taken. See FailoverPathReading for
 	// why it is a reading with a time on it rather than a fact.

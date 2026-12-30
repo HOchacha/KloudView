@@ -635,7 +635,11 @@ type RunbookStep struct {
 	UndoParameters map[string]string `json:"undoParameters,omitempty"`
 	// Branch says where a branch step goes.
 	Branch *RunbookBranch `json:"branch,omitempty"`
-	// NotifyRouteIDs and NotifyMessage are what a notify step sends.
+	// NotifyRouteIDs are the routes a notify step checks exist. Nothing is
+	// sent to them: this comment said they were "what a notify step sends",
+	// which is what a procedure author reads before putting a notify step in a
+	// failover, and it was not true. NotifyMessage is stored, length-checked
+	// and read by nothing at all. See sendNotify.
 	NotifyRouteIDs []string `json:"notifyRouteIds,omitempty"`
 	NotifyMessage  string   `json:"notifyMessage,omitempty"`
 }

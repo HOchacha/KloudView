@@ -553,3 +553,34 @@ func TestTheWaitForAPersonIsItsOwnFigureOnTheRecord(t *testing.T) {
 		t.Errorf("a step nobody answered reports a wait: %v at %v", first.WaitedSeconds, first.AnsweredAt)
 	}
 }
+
+// The engine writes its own outcome into every finished step's Decision --
+// "the node reported it done", a failure policy, "the branch went another way".
+// Reading that as a person's mark made almost every step in every record a step
+// a person had to answer, which is the opposite of the figure the flag exists
+// to give.
+func TestAnOutcomeTheEngineWroteIsNotAStepAPersonAnswered(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	for index := range run.Steps {
+		run.Steps[index].Status = RunStepSucceeded
+		run.Steps[index].Decision = "the node reported it done"
+		run.Steps[index].Observation, run.Steps[index].ObservedBy = "", ""
+		run.Steps[index].Reruns = 0
+	}
+	record := recordOf(run, &declaration)
+	for _, step := range record.Steps {
+		if step.Kind == RunStepApproval {
+			// An approval is a person by its own nature, whatever it says.
+			continue
+		}
+		if step.Person {
+			t.Errorf("step %d counts as a step a person answered on the strength of %q",
+				step.Index+1, step.Decision)
+		}
+	}
+	// And the person's mark still counts where there is one.
+	run.Steps[3].ObservedBy = "sue"
+	if !recordOf(run, &declaration).Steps[3].Person {
+		t.Error("a step sue answered does not count as one")
+	}
+}
