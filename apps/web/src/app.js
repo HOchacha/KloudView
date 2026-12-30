@@ -3,6 +3,7 @@ import { auditEventsQuery, auditFilterBar, card, checkPicker, pickerRowShown, ic
 import { nav } from "./navigation.js";
 import { METRIC_HELP, bucketLabel } from "./metric-help.js";
 import { actionPermissions, hasPermission, permissionChecks } from "./policy.js";
+import { reportArticle, reportFile, reportFilename, reportPath } from "./dr-report.js";
 import { OBSERVE_CHOICE_TEXT, RUNBOOK_OPERATION_TEXT, RUNBOOK_STEP_PARAMETERS, approveRunConfirm, changesTheHost, observeRunConfirm, procedureStartsADrill, requestRunFields, runIsLive, runPastDeadline, runbookRunPage, runbookRunPlanView, runbookRunsPage, serviceProcedureCopy, serviceRecoveryDialog, stopRunConfirm } from "./runbook-runs.js";
 import { attestFields, controllerFields, declarersView, deleteControllerConfirm, fenceAttemptsView, fencePowerConfirm, powerFencingPage, powerOnConfirm, powerReadView, fenceAttemptView } from "./power-fencing.js";
 import { deleteTrafficSwitchConfirm, switchTrafficConfirm, trafficAttemptView, trafficInFlightView, trafficSwitchFields, trafficSwitchView } from "./traffic-switch.js";
@@ -4922,7 +4923,9 @@ function readinessDetail(group) {
         )}</div>`,
     )
     .join("");
-  return `<div class="card-body">${readinessDueBlock(group)}<div class="field-hint"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>${hidden}${readinessDrillTable(group.groupId)}${READINESS_EVENTS.map(
+  return `<div class="card-body"><div><button class="btn btn-sm" data-dr-report="group" data-report-id="${escapeHTML(
+    group.groupId,
+  )}">Readiness report</button></div>${readinessDueBlock(group)}<div class="field-hint"><span>A restore drill reads one backup back on a host and measures it</span> <span>It is not a recovery switchover drill: it does not fail anything over, move an address or rehearse anybody, so it does not satisfy 전자금융감독규정 제23조제10항, 제24조제1항 or 행정안전부고시 제20조.</span></div>${hidden}${readinessDrillTable(group.groupId)}${READINESS_EVENTS.map(
     (name) => readinessEventBlock(group, name),
   ).join("")}<div class="section-label" data-dr-unchecked><span>Not checked yet</span></div><div class="field-hint"><span>Ready means every check this product makes passes. It does not mean this group will recover: these are not checked at all and are never counted as passing.</span></div>${notChecked}</div>`;
 }
@@ -5046,7 +5049,9 @@ function readinessDrillTable(groupID) {
         drill.drill || "",
       )}</span><div class="muted"><span class="mono" data-i18n-skip>${escapeHTML(drill.tool || "")}</span> <span class="mono" data-i18n-skip>${escapeHTML(
         drill.copy || "",
-      )}</span></div>${basis}</td><td>${
+      )}</span></div>${basis}<button class="btn btn-sm" data-dr-report="restore" data-report-id="${escapeHTML(
+        drill.id,
+      )}">Report</button></td><td>${
         passed ? `<span class="status-pill ok">Passed</span>` : `<span class="status-pill bad">Failed</span>`
       }${
         drill.reason ? `<div class="muted wrap-any" data-i18n-skip>${escapeHTML(drill.reason)}</div>` : ""
@@ -5263,6 +5268,47 @@ function failoverPlanPage() {
     (run
       ? failoverRunView(body, run, declaration)
       : failoverPlanView(body, body.steps || [], failoverStepButton(body)))
+  );
+}
+
+// The console's own readiness vocabulary, handed to the report so that a
+// finding reads the same on the page, on the sheet and in the document.
+const reportWords = () => ({
+  verdicts: READINESS_VERDICT_LABELS,
+  order: READINESS_VERDICTS,
+  events: READINESS_EVENT_LABELS,
+  eventOrder: READINESS_EVENTS,
+  items: READINESS_ITEM_LABELS,
+  reasons: READINESS_REASONS,
+  nextSteps: READINESS_NEXT_STEPS,
+  unchecked: READINESS_UNCHECKED,
+  evidence: READINESS_EVIDENCE_KINDS,
+});
+
+// One drill's report, or one group's over a period. The page is the document
+// itself with the two downloads above it; what is in the file is what is here.
+function drReportPage() {
+  const { kind, id } = state.drReport;
+  const report = state.drReportBody;
+  const name = report?.groupName || report?.target?.groupName || id;
+  const crumb = `<div class="breadcrumb"><button class="link" data-page="dr-readiness">DR readiness</button> / <span data-i18n-skip>${escapeHTML(name)}</span></div>`;
+  if (!report) return crumb + card("Report", `<div class="card-body"><div class="empty">Reading this report…</div></div>`);
+  const save = (lang, label) =>
+    `<button class="btn" data-action="export-dr-report" data-lang="${lang}">${icon("download")}${label}</button>`;
+  const period =
+    kind === "group"
+      ? `<div class="filterbar"><label>From <input type="date" id="dr-report-from" value="${escapeHTML(report.from)}"></label><label>To <input type="date" id="dr-report-to" value="${escapeHTML(report.to)}"></label><button class="btn btn-primary" data-action="read-dr-report">Read this period</button></div>`
+      : "";
+  return (
+    crumb +
+    pageHead(
+      escapeHTML(name),
+      "One file that opens and prints with no network",
+      save("ko", "Download in Korean") + save("en", "Download in English"),
+      true,
+    ) +
+    period +
+    reportArticle(kind, report, reportWords())
   );
 }
 
@@ -5609,6 +5655,8 @@ const ROUTE_FIELDS = [
   "judgementVerdict",
   "drSheetDate",
   "drSheet",
+  "drReport",
+  "drReportBody",
   "selectedRunbookRunId",
   "selectedRunbookRun",
   "selectedRunbookRecord",
@@ -5670,6 +5718,11 @@ function routeURL() {
     return `/judgement-sheets/${encodeURIComponent(state.judgementSheetDate)}${narrowed}`;
   }
   if (state.drSheetDate) return `/dr-sheets/${encodeURIComponent(state.drSheetDate)}`;
+  if (state.drReport) {
+    const { kind, id, from, to } = state.drReport;
+    const period = kind === "group" && from && to ? `?${new URLSearchParams({ from, to })}` : "";
+    return `/dr-reports/${encodeURIComponent(kind)}/${encodeURIComponent(id)}${period}`;
+  }
   // A failover plan is a page and never a dialog: it is read in full, it is
   // printed, and a dialog a stray Escape closes is the wrong place for the one
   // procedure nobody may half-read.
@@ -5719,6 +5772,7 @@ function pageSortTable() {
     state.selectedIncidentId ||
     state.judgementSheetDate ||
     state.drSheetDate ||
+    state.drReport ||
     state.failoverGroupId
   )
     return "";
@@ -5770,6 +5824,8 @@ async function applyRouteLocation() {
   state.judgementSheet = null;
   state.drSheetDate = null;
   state.drSheet = null;
+  state.drReport = null;
+  state.drReportBody = null;
   state.selectedRunbookRunId = null;
   state.selectedRunbookRun = null;
   state.selectedRunbookRecord = null;
@@ -5845,6 +5901,21 @@ async function applyRouteLocation() {
   if (section === "dr-sheets") {
     state.page = "dr-sheets";
     loadDrSheets().then(render);
+    return;
+  }
+  if (section === "dr-reports" && ["switch", "restore", "group"].includes(id)) {
+    state.page = "dr-readiness";
+    const wanted = {
+      kind: id,
+      id: decodeURIComponent(location.pathname.split("/")[3] || ""),
+      from: params.get("from") || "",
+      to: params.get("to") || "",
+    };
+    try {
+      await loadDrReport(wanted);
+    } catch (error) {
+      missingRecord("report", error);
+    }
     return;
   }
   // A plan reached by its address. Fetched rather than looked up among the
@@ -5959,6 +6030,8 @@ function pageContent() {
           ? judgementSheetPage()
         : state.drSheetDate
           ? drSheetPage()
+        : state.drReport
+          ? drReportPage()
         : state.failoverGroupId
           ? failoverPlanPage()
         : state.selectedRunbookRunId
@@ -7493,6 +7566,19 @@ async function downloadExport(path) {
   const link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
   link.download = filename;
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+// The report as a file. It is read again rather than saved off the screen, so
+// that the file is of the moment it says and the server's audit log holds an
+// entry for the file itself and the language it was taken in.
+async function downloadDrReport(wanted, lang) {
+  const report = await api(reportPath(wanted, lang));
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(
+    new Blob([reportFile(wanted.kind, report, reportWords(), lang)], { type: "text/html;charset=utf-8" }),
+  );
+  link.download = reportFilename(wanted.kind, wanted.id, report, lang);
   link.click();
   URL.revokeObjectURL(link.href);
 }
@@ -10385,6 +10471,14 @@ async function action(a, el) {
         return step.changed === true;
       },
     );
+  } else if (a === "read-dr-report") {
+    openDrReport({ ...state.drReport, from: $("#dr-report-from").value, to: $("#dr-report-to").value });
+  } else if (a === "export-dr-report") {
+    try {
+      await downloadDrReport(state.drReport, el.dataset.lang);
+    } catch (error) {
+      toast("Download failed", error.message);
+    }
   } else if (a === "export-dr-sheet") {
     try {
       await downloadExport(`/api/v1/dr-sheets/${encodeURIComponent(state.drSheetDate)}?format=csv`);
@@ -10579,6 +10673,7 @@ function bind() {
           state.judgementSheet = null;
           state.drSheetDate = null;
           state.drSheet = null;
+          state.drReport = null;
           state.mobileSidebarOpen = false;
         });
         if (state.page === "logs" && LOG_SCOPES[state.logSource])
@@ -11025,6 +11120,13 @@ function bind() {
   );
   document.querySelectorAll("[data-dr-sheet-date]").forEach(
     (b) => (b.onclick = () => openDrSheet(b.dataset.drSheetDate)),
+  );
+  document.querySelectorAll("[data-dr-report]").forEach(
+    (b) =>
+      (b.onclick = (event) => {
+        event.stopPropagation();
+        openDrReport({ kind: b.dataset.drReport, id: b.dataset.reportId });
+      }),
   );
   document.querySelectorAll("[data-dr-readiness-row]").forEach(
     (b) =>
@@ -12233,6 +12335,7 @@ function openRunbookRun(id) {
     state.selectedRunbookRun = runbookRunOf(id);
     state.selectedRunbookRecord = null;
     state.selectedRunFenceWords = [];
+    state.drReport = null;
     state.selectedResourceId = null;
     state.selectedResource = null;
     state.selectedAgentId = null;
@@ -12422,6 +12525,7 @@ function openFailoverPlan(groupId, kind) {
     state.judgementSheet = null;
     state.drSheetDate = null;
     state.drSheet = null;
+    state.drReport = null;
   });
   loadFailoverPlan(groupId, kind || "failover")
     .catch((error) => {
@@ -12431,10 +12535,54 @@ function openFailoverPlan(groupId, kind) {
     .finally(render);
 }
 
+// One report. Only the one asked for last may land.
+let drReportAsked = 0;
+async function loadDrReport(wanted) {
+  const ticket = ++drReportAsked;
+  state.drReport = wanted;
+  state.drReportBody = null;
+  try {
+    const body = await api(reportPath(wanted));
+    if (ticket !== drReportAsked) return;
+    state.drReportBody = body;
+    // The period the server chose where none was asked for, so that the
+    // address of the page names the days it shows.
+    if (wanted.kind === "group") state.drReport = { ...wanted, from: body.from, to: body.to };
+  } catch (error) {
+    if (ticket === drReportAsked) state.drReport = null;
+    throw error;
+  }
+}
+
+function openDrReport(wanted) {
+  navTo(() => {
+    for (const key of [
+      "drSheetDate",
+      "drSheet",
+      "failoverGroupId",
+      "selectedRunbookRunId",
+      "selectedResourceId",
+      "selectedResource",
+      "selectedAgentId",
+      "selectedIncidentId",
+      "judgementSheetDate",
+      "judgementSheet",
+    ])
+      state[key] = null;
+    state.drReport = wanted;
+    state.drReportBody = null;
+  });
+  loadDrReport(wanted)
+    .then(syncURL)
+    .catch((error) => missingRecord("report", error))
+    .finally(render);
+}
+
 // Opening a day from the list. Each day opens with nothing unfolded, so a group
 // left open on one day does not hide the rest of the next.
 function openDrSheet(date) {
   navTo(() => {
+    state.drReport = null;
     state.drSheetDate = date;
     state.drSheet = null;
     state.drReadinessExpanded = new Set();

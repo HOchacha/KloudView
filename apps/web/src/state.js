@@ -217,6 +217,11 @@ export const state = {
   liveDrSheets: [],
   drSheetDate: null,
   drSheet: null,
+  // The report on screen, as its address names it ({ kind, id, from, to }), and
+  // what the server answered. It is read when it is opened and never on the
+  // periodic refresh: a report is a document, and each reading is audited.
+  drReport: null,
+  drReportBody: null,
   // One group's failover: the group whose plan is open, the plan the server
   // answered, and which of the three procedures was asked for. The plan is read
   // when the page opens and again after anything that could have changed it,
