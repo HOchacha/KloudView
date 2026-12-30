@@ -391,3 +391,77 @@ func TestAGroupsOwnRunDoesNotSwitchOffAnotherGroupsPrimary(t *testing.T) {
 		t.Fatalf("switching the shared host off: %q", refusal)
 	}
 }
+
+// ---- the service address ----
+
+// Taking the address off the live primary cuts every client off it, so it is
+// held to what holding the database down is, at each door that could do it.
+func TestTheAddressOfALivePrimaryIsNotTakenAway(t *testing.T) {
+	off := func(node string) string {
+		return fmt.Sprintf(`{"name":"Take the address off","targetId":%q,"operation":"vip.remove","parameters":{"vip":"ledger-vip"}}`, node)
+	}
+	refused := func(t *testing.T, code int, raw string) {
+		t.Helper()
+		if code != http.StatusConflict {
+			t.Fatalf("the ledger's address could be taken off the host serving it -> %d: %s", code, raw)
+		}
+		saysAll(t, "the refusal", raw, "live primary", "ledger-vip", "Ledger", "on the host itself")
+	}
+	param := map[string]string{"vip": "ledger-vip"}
+	t.Run("asking for a run", func(t *testing.T) {
+		f := newOwnershipFixture(t)
+		code, refusals := f.startRefusals(f.procedure("high", stepApprove, off(engineNode)), engineNode)
+		refusal, _ := refusalNamed(refusals, domain.LimitLivePrimaryStop)
+		refused(t, code, refusal.Reason)
+	})
+	t.Run("approving a run, and a step that begins", func(t *testing.T) {
+		f := newOwnershipFixture(t)
+		check := fmt.Sprintf(checkOn, ownershipStandby, ownershipStandby)
+		waiting := f.runSteps(t, []string{stepApprove, off(ownershipStandby)}, ownershipStandby)
+		f.moved(2)
+		code, raw := f.post("bob", "/api/v1/runbook-runs/"+waiting.ID+"/approve", `{"reason":"go"}`)
+		refused(t, code, raw)
+
+		f = newOwnershipFixture(t)
+		run := f.runSteps(t, []string{stepApprove, check, off(ownershipStandby)}, ownershipStandby)
+		f.approve(run.ID)
+		f.moved(2)
+		f.answerOn(ownershipStandby, run, 1, "succeeded", "active", "")
+		step := f.read(run.ID).Steps[2]
+		if step.OperationID != "" {
+			t.Fatalf("the step went ahead: %+v", step)
+		}
+		refused(t, http.StatusConflict, step.Error)
+	})
+	t.Run("a one-off, asked for and approved", func(t *testing.T) {
+		f := newOwnershipFixture(t)
+		code, raw := f.oneOff("vip.remove", param, engineNode)
+		refused(t, code, raw)
+		code, raw = f.oneOff("vip.remove", param, ownershipStandby)
+		if code != http.StatusCreated {
+			t.Fatalf("taking it off a standby -> %d: %s", code, raw)
+		}
+		f.moved(2)
+		code, raw = f.post("bob", "/api/v1/operations/"+idOf(t, raw)+"/approve", `{}`)
+		refused(t, code, raw)
+	})
+	t.Run("a batch", func(t *testing.T) {
+		f := newOwnershipFixture(t)
+		code, raw := f.post("alice", "/api/v1/operation-batches", fmt.Sprintf(`{"type":"vip.remove","targetIds":[%q],`+
+			`"reason":"move it","batchSize":1,"maxFailures":0,"parameters":{"vip":"ledger-vip"}}`, engineNode))
+		refused(t, code, raw)
+	})
+	t.Run("the old primary, once another host is on a later timeline", func(t *testing.T) {
+		f := newOwnershipFixture(t)
+		f.moved(2)
+		if code, raw := f.oneOff("vip.remove", param, engineNode); code != http.StatusCreated {
+			t.Fatalf("-> %d: %s", code, raw)
+		}
+	})
+	t.Run("a host in no group", func(t *testing.T) {
+		f := newOwnershipFixture(t)
+		if code, raw := f.oneOff("vip.remove", param, ownershipBystander); code != http.StatusCreated {
+			t.Fatalf("-> %d: %s", code, raw)
+		}
+	})
+}

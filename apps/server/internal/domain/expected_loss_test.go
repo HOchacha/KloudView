@@ -182,6 +182,23 @@ func TestTheWorstSourceIsTheOneReported(t *testing.T) {
 	}
 }
 
+// Two databases, one of them read as nothing behind and the other not read at
+// all. The figure of the first must not stand for the group: the step before a
+// promote holds this figure to the limit, and nought is inside every limit.
+func TestOneDatabaseNobodyCouldPlaceLeavesTheGroupWithoutAFigure(t *testing.T) {
+	input := withReplayAge(lossInput(), 10_000, 0)
+	input.Group.Sources = append(input.Group.Sources, ProtectionSource{
+		ID: "source-c", Kind: SourcePostgreSQLReplication, NodeID: newPrimary, Name: "reporting",
+	})
+	loss := ReadExpectedLoss(input)
+	if loss.Known || loss.WorstBehindSeconds != nil {
+		t.Fatalf("the group reads known=%v, %v behind, and nothing placed one of its databases", loss.Known, loss.WorstBehindSeconds)
+	}
+	if !strings.Contains(strings.Join(loss.Unknowns, " "), "reporting") {
+		t.Fatalf("nothing says which database: %v", loss.Unknowns)
+	}
+}
+
 func TestEvidenceThatIsOldIsReportedWithItsAge(t *testing.T) {
 	input := lossInput()
 	stale := planTime().Add(-9 * time.Minute)

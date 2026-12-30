@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
@@ -99,6 +100,12 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 			slog.Warn("which hosts declare an address could not be read", "error", err)
 		}
 		for _, declaration := range found {
+			// Somebody with the grant removed this host, and what it last said
+			// outlives it. Silence alone never gets a host here, and one that
+			// enrols again counts again.
+			if _, held := s.store.Resource(declaration.NodeID); !held {
+				continue
+			}
 			records.Actuators[declaration.NodeID] = declaration
 			records.Names[declaration.NodeID] = s.resourceName(declaration.NodeID)
 		}
@@ -176,11 +183,33 @@ func (s *Server) writeRefusedByOwnership(ctx context.Context, run domain.Runbook
 	settled := domain.SettledFences(run)
 	for _, claim := range claims {
 		ownership := records.OwnershipOf(claim, run.GroupID)
+		if claim.Kind == domain.ClaimAddress {
+			ownership.Gone = s.attestedGone(run.ID, ownership.Writers)
+		}
 		if refusal := domain.WriteRefusedByOwnership(run, ownership, settled); refusal != "" {
 			return refusal
 		}
 	}
 	return ""
+}
+
+// attestedGone is which of these hosts two people have said, in this run, are
+// off or cut off. A host that has reported since the first of those words is
+// running, so they no longer speak for it.
+func (s *Server) attestedGone(runID string, nodes []string) []string {
+	gone := []string{}
+	for _, node := range nodes {
+		verdict := domain.ReadFenceAttestations(s.store.FenceAttestations(runID, node), runID, node, time.Now().UTC())
+		if !verdict.Attested {
+			continue
+		}
+		resource, _ := s.store.Resource(node)
+		agent, _ := s.store.Agent(resource.AgentID)
+		if !slices.ContainsFunc(verdict.Counted, func(word domain.FenceAttestation) bool { return agent.LastSeenAt.After(word.At) }) {
+			gone = append(gone, node)
+		}
+	}
+	return gone
 }
 
 // operationRefusedByOwnership is why one action asked for outside a procedure
