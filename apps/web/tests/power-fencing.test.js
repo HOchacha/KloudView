@@ -786,3 +786,13 @@ test("the four answers read differently in Korean, brackets and all", () => {
     setLang("en");
   }
 });
+
+// A cut this server sent and never heard the end of, which is what a restart in
+// the middle of one leaves behind. It has no finish time, and a blank or a dash
+// there would read as a detail nobody filled in.
+test("a cut with no recorded outcome says so, in both languages", () => {
+  const view = fenceAttemptView(attemptOf({ outcome: "unknown", finishedAt: undefined, proven: [] }));
+  assert.match(view, /No outcome is recorded/);
+  assert.doesNotMatch(fenceAttemptView(attemptOf()), /No outcome is recorded/);
+  assert.ok(ko["No outcome is recorded"]);
+});

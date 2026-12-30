@@ -3151,8 +3151,9 @@ export const ko = {
     "사람이 직접 보고 이 서버가 꺼졌거나 끊겼다고 말한 것입니다. 측정한 것이 아니므로 증명이 아니며, 유효 기간이 지나면 사라집니다.",
   "Nothing was proved either way. A controller that took the request and did nothing looks exactly like this, so a person decides what happens next.":
     "어느 쪽도 증명되지 않았습니다. 요청만 받아들이고 아무것도 하지 않은 제어기도 똑같이 보이므로, 다음 조치는 사람이 결정합니다.",
-  "Nothing was sent to the controller, because it was not proven to belong to this server.":
-    "제어기가 이 서버의 것임이 확인되지 않아, 제어기에 아무것도 보내지 않았습니다.",
+  "Nothing was sent to the controller. The lines under what this did not prove say why, and what to do instead.":
+    "제어기에 아무것도 보내지 않았습니다. 이유와 대신 할 일은 증명되지 않은 것 아래의 문장에 있습니다.",
+  "No outcome is recorded": "기록된 결과가 없습니다",
   "The controller reports this server is on. That is what a failback wants, and what a fence must never end on.":
     "제어기가 이 서버는 켜져 있다고 보고합니다. 복귀에는 이것이 목표이지만, 차단이 이 상태로 끝나서는 안 됩니다.",
   "How to read these answers": "이 답을 읽는 방법",
@@ -3204,8 +3205,8 @@ export const ko = {
     "이 서버를 켜도록 제어기에 요청합니다. 이것은 복귀이며 차단의 일부가 아닙니다. 대체 서버가 돌아가는 동안 원래 서버가 살아나면 두 서버가 동시에 쓰게 됩니다.",
   "A check reads the power state and changes nothing. One reading is never a fence: nothing asked for the power to be cut, nothing read the state a second time, and nothing checked that the server has stopped reporting.":
     "확인은 전원 상태를 읽을 뿐 아무것도 바꾸지 않습니다. 한 번의 판독은 결코 차단이 아닙니다. 전원 차단을 요청하지도, 상태를 두 번째로 읽지도, 서버가 보고를 멈췄는지 확인하지도 않았습니다.",
-  "Every time this server's power was changed, or a change was refused, newest first. Reading the power state is not kept here, because it changes nothing.":
-    "이 서버의 전원이 바뀌었거나 변경이 거부된 모든 기록이며, 최신 순입니다. 전원 상태 읽기는 아무것도 바꾸지 않으므로 여기에 남기지 않습니다.",
+  "Every time this server's power was changed, or a change was refused, newest first, with the latest reading of the power state. A restart of KloudView does not lose them.":
+    "이 서버의 전원이 바뀌었거나 변경이 거부된 기록이며, 최신 순입니다. 전원 상태는 가장 최근에 읽은 것 하나만 함께 남습니다. KloudView를 다시 시작해도 사라지지 않습니다.",
   // Two people's word.
   "Two people's word that this server is off": "이 서버가 꺼졌다는 두 사람의 확인",
   "Where this stands": "현재 상태",

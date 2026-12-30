@@ -1,15 +1,15 @@
 package store
 
 import (
-	"slices"
 	"sort"
 	"time"
 
 	"github.com/kloudview/kloudview/apps/server/internal/domain"
 )
 
-// A node's management controller, the attempts to cut its power, and the words
-// people have given for a server they looked at themselves.
+// A node's management controller, and the words people have given for a server
+// they looked at themselves. The attempts to cut its power have a table of
+// their own, in power_fence_attempts.go.
 //
 // The controller record is an operator's low-churn writing-down, so it rides
 // the state document the way sites and protection groups do. It holds no secret:
@@ -62,43 +62,6 @@ func (s *Memory) DeletePowerController(nodeID string) error {
 	}
 	delete(s.powerControllers, nodeID)
 	return nil
-}
-
-// fenceAttemptsKept is how many attempts one node keeps. A fence is a rare and
-// deliberate act, so a handful is the whole history anybody reads on the day;
-// the audit log keeps the rest for as long as audit is kept.
-const fenceAttemptsKept = 20
-
-// PutFenceAttempt records one attempt to read or cut a node's power, newest
-// first.
-//
-// One reading is held per node, and a new one replaces it. A reading changed
-// nothing, so a history of them would bury the three or four attempts that did
-// -- but the latest one is the whole of what says where a controller stands,
-// and dropping it was why a plan's controller-unproven gap could never be
-// closed by the check the gap itself tells an operator to run.
-func (s *Memory) PutFenceAttempt(attempt domain.FenceAttempt) domain.FenceAttempt {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	kept := s.fenceAttempts[attempt.NodeID]
-	if attempt.Action == domain.PowerActionRead {
-		kept = slices.DeleteFunc(slices.Clone(kept), func(held domain.FenceAttempt) bool {
-			return held.Action == domain.PowerActionRead
-		})
-	}
-	held := append([]domain.FenceAttempt{attempt}, kept...)
-	if len(held) > fenceAttemptsKept {
-		held = held[:fenceAttemptsKept]
-	}
-	s.fenceAttempts[attempt.NodeID] = held
-	return attempt
-}
-
-// FenceAttempts is what has been tried on one node, newest first.
-func (s *Memory) FenceAttempts(nodeID string) []domain.FenceAttempt {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return slices.Clone(s.fenceAttempts[nodeID])
 }
 
 // PutFenceAttestation records one person's word about one server in one run.

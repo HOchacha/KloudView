@@ -69,7 +69,7 @@ export const FENCE_OUTCOME_MEANING = {
   unknown:
     "Nothing was proved either way. A controller that took the request and did nothing looks exactly like this, so a person decides what happens next.",
   refused:
-    "Nothing was sent to the controller, because it was not proven to belong to this server.",
+    "Nothing was sent to the controller. The lines under what this did not prove say why, and what to do instead.",
   powered_on:
     "The controller reports this server is on. That is what a failback wants, and what a fence must never end on.",
 };
@@ -513,7 +513,10 @@ export function fenceAttemptView(attempt = {}) {
     )}${spec("Server", attempt.nodeId || "—")}${spec("Asked by", attempt.requestedBy || "—")}${specAt(
       "Started",
       formatDateTime(attempt.startedAt),
-    )}${specAt("Finished", formatDateTime(attempt.finishedAt))}${
+    )}${attempt.finishedAt
+      ? specAt("Finished", formatDateTime(attempt.finishedAt))
+      : specMark("Finished", toneMark("unknown", "No outcome is recorded"))
+    }${
       attempt.runId ? spec("Part of the run", attempt.runId) : ""
     }</div>` +
     `<div class="card-body">${attempt.reason ? fact("Why this was done", attempt.reason) : ""}${factWord(
@@ -549,7 +552,7 @@ export function fenceAttemptsView(attempts = [], nodeName = "") {
   );
   return (
     `<p class="confirm-target"><strong data-i18n-skip>${escapeHTML(nodeName)}</strong></p>` +
-    `<div class="field-hint">Every time this server's power was changed, or a change was refused, newest first. Reading the power state is not kept here, because it changes nothing.</div>` +
+    `<div class="field-hint">Every time this server's power was changed, or a change was refused, newest first, with the latest reading of the power state. A restart of KloudView does not lose them.</div>` +
     (newestFirst.length
       ? newestFirst
           .map(
