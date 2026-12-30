@@ -392,3 +392,87 @@ func TestTwoHostsClaimingThePrimaryPlaceNoSyncAnswerAtAll(t *testing.T) {
 		t.Error("no loss is called proven while two hosts claim the primary")
 	}
 }
+
+// Every branch of the loss sentence has a Korean twin, because an approver
+// reading Korean is deciding from this sentence and nothing else on the page
+// carries the figure.
+func TestTheLossSentenceIsBuiltInKoreanForEveryAnswerItCanGive(t *testing.T) {
+	behind := func(seconds int) *int { return &seconds }
+	rpo := func(minutes int) *int { return &minutes }
+	for _, row := range []struct {
+		name string
+		loss ExpectedLoss
+		want string
+	}{
+		{"nothing can be known", ExpectedLoss{Known: false}, "알 수 없습니다"},
+		{"no transaction time to measure against",
+			ExpectedLoss{Known: true}, "견줄 트랜잭션 시각이 없습니다"},
+		{"nought behind", ExpectedLoss{Known: true, WorstBehindSeconds: behind(0)}, "모두 재생했으므로"},
+		{"behind with no objective",
+			ExpectedLoss{Known: true, WorstBehindSeconds: behind(95)}, "복구시점목표가 없습니다"},
+		{"behind and inside the objective",
+			ExpectedLoss{Known: true, WorstBehindSeconds: behind(95), RPOMinutes: rpo(5)}, "5분 안에 있습니다"},
+		{"behind and past the objective",
+			ExpectedLoss{Known: true, WorstBehindSeconds: behind(600), RPOMinutes: rpo(5), OverRPO: true},
+			"더 뒤처져 있습니다"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			korean := LossSummaryKorean(row.loss)
+			if !strings.Contains(korean, row.want) {
+				t.Errorf("the Korean sentence does not say %q: %q", row.want, korean)
+			}
+			if latin := longestLatinRun(korean); latin != "" {
+				t.Errorf("the Korean sentence carries English: %q in %q", latin, korean)
+			}
+			// The figure has to reach the reader, not only the frame.
+			if row.loss.WorstBehindSeconds != nil && *row.loss.WorstBehindSeconds > 0 &&
+				!strings.Contains(korean, "분") && !strings.Contains(korean, "초") {
+				t.Errorf("the Korean sentence carries no figure: %q", korean)
+			}
+		})
+	}
+}
+
+// longestLatinRun is the same check the consequence list uses, kept here so
+// this test does not depend on another file's helper.
+func longestLatinRun(line string) string {
+	longest, current := "", ""
+	for _, r := range line + "\n" {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == ' ' || r == ',' {
+			current += string(r)
+			continue
+		}
+		if len(strings.TrimSpace(current)) > len(strings.TrimSpace(longest)) {
+			longest = current
+		}
+		current = ""
+	}
+	if len(strings.TrimSpace(longest)) < 25 {
+		return ""
+	}
+	return strings.TrimSpace(longest)
+}
+
+// One server read "1 server is stopped from writing, and stay stopped", in a
+// document a regulator reads.
+func TestOneServerAgreesBothVerbsOfTheSentenceItIsIn(t *testing.T) {
+	for _, row := range []struct{ nodes []string }{{[]string{"node-01"}}, {[]string{"node-01", "node-02"}}} {
+		declaration := DisasterDeclaration{GroupName: "Core banking", FenceRequired: row.nodes}
+		found := ""
+		for _, line := range DeclarationConsequences(declaration, 1) {
+			if strings.Contains(line, "stopped from writing") {
+				found = line
+			}
+		}
+		if found == "" {
+			t.Fatalf("%d servers: no sentence about servers stopped from writing", len(row.nodes))
+		}
+		want := "1 server is stopped from writing, and stays stopped"
+		if len(row.nodes) > 1 {
+			want = "2 servers are stopped from writing, and stay stopped"
+		}
+		if !strings.Contains(found, want) {
+			t.Errorf("%d servers: %q, want it to begin %q", len(row.nodes), found, want)
+		}
+	}
+}

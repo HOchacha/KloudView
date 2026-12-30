@@ -93,7 +93,7 @@ func (s *Server) getFailoverPlan(w http.ResponseWriter, r *http.Request) {
 	}
 	input := s.planInput(r.Context(), facts, kind)
 	if live != nil {
-		input.Drill = live.Drill
+		input.Drill, input.Declared = live.Drill, true
 	}
 	plan := domain.BuildFailoverPlan(input)
 	body := failoverPlanBody{FailoverPlan: plan, Steps: []runPlanStep{},
@@ -253,7 +253,7 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 	}
 	facts := s.readGroupFacts(r.Context(), group, now)
 	startInput := s.planInput(r.Context(), facts, kind)
-	startInput.Drill = declaration.Drill
+	startInput.Drill, startInput.Declared = declaration.Drill, true
 	plan := domain.BuildFailoverPlan(startInput)
 	if !plan.Fenceable {
 		writeError(w, http.StatusConflict, "cannot_be_fenced", plan.NotFenceable)

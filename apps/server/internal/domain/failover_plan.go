@@ -215,7 +215,15 @@ type PlanInput struct {
 	// which matters most on the by-hand copy, the one artefact somebody reads
 	// when KloudView is gone and cannot check anything else against a screen.
 	Drill bool
-	Now   time.Time
+	// Declared is whether there is a live declaration to read this plan
+	// against at all. A plan can be read before anybody has declared
+	// anything, and with Drill false by default such a plan said REAL --
+	// a claim nobody had made. It is reachable: marking a drill changes
+	// neither the procedure nor its fingerprint, so a by-hand copy printed
+	// before declaring stays valid afterwards, and somebody could carry a
+	// sheet headed REAL through a drill every screen was calling DRILL.
+	Declared bool
+	Now      time.Time
 }
 
 // FailoverPlan is one group's procedure, its gaps, and what each step leaves
@@ -300,7 +308,7 @@ func BuildFailoverPlan(input PlanInput) FailoverPlan {
 		plan.Procedure = buildProcedure(input, stopping, starting)
 		plan.States = stepStates(input, plan.Procedure)
 	}
-	plan.Drill, plan.DrillWords = input.Drill, DrillWords(input.Drill)
+	plan.Drill, plan.DrillWords = input.Drill, PlanMarkWords(input.Declared, input.Drill)
 	plan.ByHand = byHand(input, plan)
 	sort.SliceStable(plan.Gaps, func(i, j int) bool {
 		if plan.Gaps[i].Severity != plan.Gaps[j].Severity {
@@ -665,16 +673,19 @@ func planTrafficGaps(input PlanInput, stopping, starting []string) []FailoverGap
 		case 0:
 			gaps = append(gaps, FailoverGap{
 				Code: GapAddressNotDeclared, Severity: GapWarning, Subject: node,
-				Problem: fmt.Sprintf("%s declares no service address, so this plan adds none there", input.name(node)),
+				Problem: fmt.Sprintf("%s declares no service address, so this plan adds none there, and %s",
+					input.name(node), noAddressProbeWords),
 				Close: "add the service address, with its interface, to " + declarationPath + " on that host, if this " +
-					"group's clients reach it by one",
+					"group's clients reach it by one. Where this group's clients are moved some other way -- a name, " +
+					"a load balancer, anything an agent cannot see -- nothing this product runs will notice the old " +
+					"host still serving, and only the people who know that can weigh it",
 			})
 		case 1:
 		default:
 			gaps = append(gaps, FailoverGap{
 				Code: GapAddressAmbiguous, Severity: GapWarning, Subject: node,
 				Problem: fmt.Sprintf("%s declares %d service addresses and nothing says which of them is this group's, "+
-					"so this plan adds none", input.name(node), len(declaration.Addresses)),
+					"so this plan adds none, and %s", input.name(node), len(declaration.Addresses), noAddressProbeWords),
 				Close: "leave one address declared on the host that carries this group, or add the address move to " +
 					"the procedure yourself",
 			})
@@ -691,6 +702,30 @@ func planTrafficGaps(input PlanInput, stopping, starting []string) []FailoverGap
 	}
 	return gaps
 }
+
+// noAddressProbeWords is what a procedure with no address move gives up, and
+// it is a safety matter rather than a convenience.
+//
+// When an agent is asked to add a service address it first probes for that
+// address and refuses where another host answers for it. That probe is the
+// only step in a generated procedure that asks the network whether a host this
+// run is supposed to have stopped is still serving. The service check at the
+// end does not cover it, and says so itself: its own evidence states that
+// another server may be answering the same way at another address and that
+// this check cannot see it. So the step disclaims exactly the case this gap is
+// about, every time it runs.
+//
+// Measured, with a controller that accepted the request to cut the power,
+// discarded it and reported the power off anyway: all three controller-facing
+// legs of the fence were satisfied, the fourth was satisfied by a stopped
+// agent, the fence read proven, and the promote went ahead while the old
+// primary was alive, answering queries and holding the service address. What
+// stopped two hosts serving at once was the probe refusing the address move,
+// several steps after a second primary already existed. A group whose clients
+// are moved by anything an agent cannot probe has nothing in that position.
+const noAddressProbeWords = "no step of this procedure asks the network whether the old host is still serving: " +
+	"the probe an agent makes before it adds an address is the only one that does, and the fence itself rests on " +
+	"what a controller said and on this server hearing nothing"
 
 // planAddressHeldGaps says that nothing in this procedure takes the service
 // address off the host being stopped.
@@ -1131,7 +1166,8 @@ func stepStates(input PlanInput, steps []RunbookStep) []FailoverStepState {
 func byHand(input PlanInput, plan FailoverPlan) []string {
 	lines := []string{
 		fmt.Sprintf("%s of %s. %s. Generated %s.",
-			planWords(input.Kind), input.Group.Name, DrillWords(input.Drill), input.Now.UTC().Format(time.RFC3339)),
+			planWords(input.Kind), input.Group.Name, PlanMarkWords(input.Declared, input.Drill),
+			input.Now.UTC().Format(time.RFC3339)),
 		"This is what KloudView would do. If KloudView is not there, this is the order to do it in by hand. " +
 			"Nothing below may be done out of order: the fence comes before the promote, every time.",
 	}

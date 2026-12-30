@@ -87,8 +87,18 @@ type ExpectedLoss struct {
 	// Summary is the sentence a console puts in front of an approver, in the
 	// API's own words. A console writes its own, because a sentence with a
 	// number in it cannot be translated whole.
-	Summary    string    `json:"summary"`
-	ObservedAt time.Time `json:"observedAt"`
+	Summary string `json:"summary"`
+	// SummaryKorean is that same sentence built again in Korean from the same
+	// fields, because "a console writes its own" was not enough on its own:
+	// every surface that showed this sentence to a Korean reader showed it in
+	// English. The server's own Korean consequence list embedded the English
+	// summary inside a Korean frame, so the most important sentence before a
+	// real failover arrived half translated, and the console rendered the
+	// English summary whatever language it was set to. A dictionary cannot
+	// hold a sentence with a figure in it, which is what the comment above
+	// means; building it twice from the fields is what it asks for.
+	SummaryKorean string    `json:"summaryKorean"`
+	ObservedAt    time.Time `json:"observedAt"`
 }
 
 // LossInput is what an expected loss is read from. Everything in it comes from
@@ -145,6 +155,7 @@ func ReadExpectedLoss(input LossInput) ExpectedLoss {
 	}
 	loss.Unknowns = lossUnknowns(input, loss, replicating)
 	loss.Summary = lossSummary(input.Group, loss)
+	loss.SummaryKorean = LossSummaryKorean(loss)
 	return loss
 }
 
@@ -441,6 +452,65 @@ func lossSummary(group ProtectionGroup, loss ExpectedLoss) string {
 	}
 	return fmt.Sprintf("%s last replayed a transaction written %s ago, inside this group's recovery point objective of %s",
 		words, behind, Duration(*group.RPOMinutes))
+}
+
+// LossSummaryKorean is lossSummary again in Korean, built from the same fields
+// rather than translated from the finished English sentence.
+//
+// It takes the loss alone and not the group, because every figure it needs is
+// already on the loss: the group's recovery point objective is copied onto it
+// when it is worked out, for exactly this reason.
+func LossSummaryKorean(loss ExpectedLoss) string {
+	if !loss.Known {
+		return "이 그룹이 가진 증거로는 최근 데이터가 얼마나 손실될 수 있는지 알 수 없습니다. " +
+			"이것을 승인하는 사람은 그 수치 없이 결정하는 것이고, 기록에도 그렇게 남습니다"
+	}
+	if loss.WorstBehindSeconds == nil {
+		return "복구 쪽은 주 서버에 연결되어 있고 받은 것을 모두 재생했으며, " +
+			"그 거리를 견줄 트랜잭션 시각이 없습니다"
+	}
+	if *loss.WorstBehindSeconds == 0 {
+		return "복구 쪽은 주 서버가 보낸 것을 모두 재생했으므로, 커밋되어 전송된 것 가운데 그쪽에 없는 것은 없습니다. " +
+			"주 서버가 쓰고 아직 보내지 않은 것은 여기서 읽을 수 없습니다"
+	}
+	behind := ageWordsKorean(time.Duration(*loss.WorstBehindSeconds) * time.Second)
+	if loss.RPOMinutes == nil {
+		return fmt.Sprintf("복구 쪽이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것이고, "+
+			"이 그룹에는 그것을 견줄 복구시점목표가 없습니다", behind)
+	}
+	if loss.OverRPO {
+		return fmt.Sprintf("복구 쪽이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것으로, "+
+			"이 그룹의 복구시점목표 %s보다 더 뒤처져 있습니다. 지금 승격하면 이 그룹이 약속한 것보다 더 많이 잃습니다",
+			behind, DurationKorean(*loss.RPOMinutes))
+	}
+	return fmt.Sprintf("복구 쪽이 마지막으로 재생한 트랜잭션은 %s 전에 쓰인 것으로, "+
+		"이 그룹의 복구시점목표 %s 안에 있습니다", behind, DurationKorean(*loss.RPOMinutes))
+}
+
+// ageWordsKorean is ageWords in Korean. Korean agrees no verb with a count, so
+// there is no plural to get wrong here.
+func ageWordsKorean(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	if d < time.Minute {
+		return fmt.Sprintf("%d초", int(d.Seconds()))
+	}
+	return fmt.Sprintf("%d분 %d초", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+// DurationKorean is Duration in Korean, to the same breaks.
+func DurationKorean(minutes int) string {
+	switch {
+	case minutes == 0:
+		return "0분"
+	case minutes%(24*60) == 0:
+		return fmt.Sprintf("%d일", minutes/(24*60))
+	case minutes%60 == 0:
+		return fmt.Sprintf("%d시간", minutes/60)
+	default:
+		return fmt.Sprintf("%d분", minutes)
+	}
 }
 
 // NoLossUnproven is why this reading does not prove that nothing was lost,

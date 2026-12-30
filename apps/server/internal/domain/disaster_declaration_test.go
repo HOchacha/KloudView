@@ -367,7 +367,12 @@ func TestTheConsequencesAreTheSameListInBothLanguages(t *testing.T) {
 	for _, drill := range []bool{true, false} {
 		declaration := DisasterDeclaration{
 			GroupName: "Core banking", Drill: drill, FenceRequired: []string{"node-01", "node-02"},
-			Loss: ExpectedLoss{Known: true, Summary: "4 seconds behind"},
+			// The real sentence, as a live server built it, because a short
+			// stand-in is short enough to slip through a check for English
+			// prose and would have let this test keep passing.
+			Loss: ExpectedLoss{Known: true, Summary: "the recovery side has replayed everything its primary " +
+				"sent it, so nothing that was committed and sent is missing there. What the primary had " +
+				"written and not yet sent is not readable from here"},
 		}
 		english := DeclarationConsequences(declaration, 3)
 		korean := DeclarationConsequencesKorean(declaration, 3)
@@ -378,6 +383,36 @@ func TestTheConsequencesAreTheSameListInBothLanguages(t *testing.T) {
 			if strings.TrimSpace(line) == "" {
 				t.Errorf("drill=%v: Korean sentence %d is empty, beside %q", drill, index, english[index])
 			}
+			// Same length and not empty was the whole of this test, and a
+			// Korean sentence more than half English passed both: the loss
+			// line put the English summary inside a Korean frame, so the one
+			// clause that says what will actually be lost arrived in the
+			// wrong language on the screen somebody approves a failover from.
+			if latin := latinRun(line); latin != "" {
+				t.Errorf("drill=%v: Korean sentence %d carries English: %q in %q", drill, index, latin, line)
+			}
 		}
 	}
+}
+
+// latinRun is the longest run of Latin letters and spaces in a line, where it
+// is long enough to be a sentence rather than a host name or a product name.
+func latinRun(line string) string {
+	longest, current := "", ""
+	for _, r := range line + "\n" {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == ' ' || r == ',' {
+			current += string(r)
+			continue
+		}
+		if len(strings.TrimSpace(current)) > len(strings.TrimSpace(longest)) {
+			longest = current
+		}
+		current = ""
+	}
+	// A node name, "KloudView", "PostgreSQL" and the like are shorter than
+	// this; a clause of English prose is not.
+	if len(strings.TrimSpace(longest)) < 25 {
+		return ""
+	}
+	return strings.TrimSpace(longest)
 }

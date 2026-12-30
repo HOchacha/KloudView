@@ -372,7 +372,7 @@ export function lossCard(loss = {}) {
   return card(
     "What would be lost",
     `<div class="card-body">${figure}${
-      loss.summary ? said(loss.summary) : ""
+      lossWords(loss) ? said(lossWords(loss)) : ""
     }<div class="dr-facts">${target}${over}${
       loss.observedAt ? factAt("Read at", formatDateTime(loss.observedAt)) : ""
     }</div>${
@@ -686,7 +686,7 @@ export function approvalFields(declaration = {}) {
     : `<label class="dr-ack-choice"><input type="radio" name="loss-ack" id="loss-ack-unknown" value="unknown"> <span>I have read that how much would be lost cannot be known, and I am approving that</span></label>`;
   return (
     `<p class="confirm-target">${drillMark(declaration)}</p>` +
-    `<div class="card-body">${figure}${loss.summary ? said(loss.summary) : ""}${
+    `<div class="card-body">${figure}${lossWords(loss) ? said(lossWords(loss)) : ""}${
       (loss.unknowns || []).length
         ? `<div class="section-label"><span>What this figure does not cover</span></div><ul class="fence-sentences">${(
             loss.unknowns || []
@@ -717,6 +717,14 @@ export function approvalFields(declaration = {}) {
 // the interruption is real, and that what is written at the recovery site has
 // to be brought back by hand. They are above the loss figure deliberately,
 // because they are the two that should make somebody stop.
+// lossWords is the loss sentence in the reader's language. The server builds it
+// twice, because a sentence with a figure in it cannot go through a dictionary,
+// and this console showed the English one whatever the language was set to.
+export function lossWords(loss = {}) {
+  const korean = loss.summaryKorean || "";
+  return getLang() === "ko" && korean ? korean : loss.summary || "";
+}
+
 export function consequences(declaration = {}) {
   // The server sends both languages, line for line, because these sentences
   // carry names and counts and cannot be translated by a dictionary of whole

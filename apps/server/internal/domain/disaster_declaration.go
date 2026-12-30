@@ -390,6 +390,29 @@ func DrillWords(drill bool) string {
 	return "REAL"
 }
 
+// PlanNotDeclaredWords is what a plan read against no declaration says, in
+// place of either answer.
+const PlanNotDeclaredWords = "NOT DECLARED"
+
+// PlanMarkWords is the word a plan carries. It is the same decision DrillWords
+// makes with one more answer, because a plan is the one surface that exists
+// before anybody has declared anything: a declaration, a run and a record all
+// have a declaration behind them by construction, and a plan does not.
+//
+// Saying REAL there asserted something nobody had said yet, and it could end
+// up on the page that matters most. Marking a drill changes neither the
+// procedure nor its fingerprint, so a by-hand copy printed before declaring is
+// still a valid copy of the procedure afterwards -- which is how somebody
+// could carry a sheet headed REAL through a drill that every screen was
+// calling DRILL. That is the one thing a single word decided in a single
+// function exists to prevent.
+func PlanMarkWords(declared, drill bool) string {
+	if !declared {
+		return PlanNotDeclaredWords
+	}
+	return DrillWords(drill)
+}
+
 // DeclarationLimits are the lengths this server stores.
 const (
 	DeclarationObservedLimit = 2000
@@ -455,9 +478,10 @@ func DeclarationConsequences(d DisasterDeclaration, memberCount int) []string {
 		plural(memberCount, "service"), d.GroupName, isAre(memberCount)))
 	if len(d.FenceRequired) > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"%s %s stopped from writing, and stay stopped: %s. Where the power cannot be cut and read back off, two "+
+			"%s %s stopped from writing, and %s stopped: %s. Where the power cannot be cut and read back off, two "+
 				"people have to put their own names to each one being off, and that is a thing they are answerable for.",
-			plural(len(d.FenceRequired), "server"), isAre(len(d.FenceRequired)), englishList(d.FenceRequired)))
+			plural(len(d.FenceRequired), "server"), isAre(len(d.FenceRequired)),
+			stayStays(len(d.FenceRequired)), englishList(d.FenceRequired)))
 	}
 	if d.Loss.Summary != "" {
 		lines = append(lines, "Whatever the side that stops had and the side that takes over has not is lost: "+
@@ -494,7 +518,11 @@ func DeclarationConsequencesKorean(d DisasterDeclaration, memberCount int) []str
 			len(d.FenceRequired), strings.Join(d.FenceRequired, ", ")))
 	}
 	if d.Loss.Summary != "" {
-		lines = append(lines, "멈추는 쪽에 있었고 넘겨받는 쪽에 없는 것은 잃습니다: "+d.Loss.Summary+".")
+		// Not d.Loss.Summary: that is the English sentence, and putting it
+		// here gave a Korean reader the frame of the most important sentence
+		// in this product in their language and its content -- what will
+		// actually be lost -- in English.
+		lines = append(lines, "멈추는 쪽에 있었고 넘겨받는 쪽에 없는 것은 잃습니다: "+LossSummaryKorean(d.Loss)+".")
 	}
 	if d.Drill {
 		lines = append(lines,
@@ -512,4 +540,14 @@ func isAre(count int) string {
 		return "is"
 	}
 	return "are"
+}
+
+// stayStays agrees the second verb of the same sentence with the count. One
+// server read "1 server is stopped from writing, and stay stopped", in a
+// document a regulator reads.
+func stayStays(count int) string {
+	if count == 1 {
+		return "stays"
+	}
+	return "stay"
 }

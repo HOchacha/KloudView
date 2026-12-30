@@ -313,6 +313,47 @@ func TestAnAddressIsAddedOnlyWhereExactlyOneIsDeclared(t *testing.T) {
 	}
 }
 
+// A procedure with no address move gives up the only step that asks the network
+// whether the host this run stopped is still serving, and the gap has to say so
+// rather than read as a convenience nobody got round to.
+//
+// Measured: a controller that took the request to cut the power, discarded it
+// and reported the power off defeated all three controller-facing legs of the
+// fence; a stopped agent supplied the fourth; the fence read proven and the
+// promote went ahead while the old primary was alive and answering. The probe
+// refusing the address move is what kept clients off the second primary, and a
+// group whose clients move by anything an agent cannot probe has nothing there.
+func TestAPlanThatMovesNoAddressSaysWhatItGivesUp(t *testing.T) {
+	for _, row := range []struct {
+		name      string
+		addresses []string
+		code      string
+	}{
+		{"none declared", nil, GapAddressNotDeclared},
+		{"more than one declared", []string{"ledger-service", "reporting-service"}, GapAddressAmbiguous},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := postgresPair()
+			declaration := input.Actuators[newPrimary]
+			declaration.Addresses = row.addresses
+			input.Actuators[newPrimary] = declaration
+			plan := BuildFailoverPlan(input)
+			gap, ok := gapNamed(plan.Gaps, row.code)
+			if !ok {
+				t.Fatalf("no %s gap: %+v", row.code, plan.Gaps)
+			}
+			for _, want := range []string{
+				"asks the network whether the old host is still serving",
+				"what a controller said",
+			} {
+				if !strings.Contains(gap.Problem, want) {
+					t.Errorf("the gap does not say %q: %q", want, gap.Problem)
+				}
+			}
+		})
+	}
+}
+
 func TestAGroupWithNobodyWhoCouldDeclareIsBlocked(t *testing.T) {
 	input := postgresPair()
 	input.Declarers = 0
@@ -750,5 +791,52 @@ func TestAPlannedSwitchOfASynchronousPairCarriesNoLossWarning(t *testing.T) {
 	})
 	if _, found := gapNamed(BuildFailoverPlan(input).Gaps, GapNoLossUnprovable); found {
 		t.Errorf("a synchronous pair is warned it may lose data: %+v", input.Loss.Sources)
+	}
+}
+
+// A plan read before anybody has declared anything says neither DRILL nor
+// REAL, because nobody has said either.
+//
+// It matters on the by-hand copy. Marking a drill changes neither the
+// procedure nor its fingerprint, so a copy printed before declaring is still a
+// valid copy of the procedure afterwards -- and it used to be headed REAL,
+// which is how somebody could carry that sheet through a drill every screen
+// was calling DRILL. The one word decided in one function exists to stop
+// exactly that.
+func TestAPlanWithNoDeclarationBehindItClaimsNeitherWord(t *testing.T) {
+	for _, row := range []struct {
+		name     string
+		declared bool
+		drill    bool
+		want     string
+	}{
+		{"nobody has declared", false, false, PlanNotDeclaredWords},
+		{"nobody has declared, drill flag meaningless", false, true, PlanNotDeclaredWords},
+		{"a real declaration", true, false, "REAL"},
+		{"a drill", true, true, "DRILL"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			input := postgresPair()
+			input.Declared, input.Drill = row.declared, row.drill
+			plan := BuildFailoverPlan(input)
+			if plan.DrillWords != row.want {
+				t.Errorf("the plan says %q, want %q", plan.DrillWords, row.want)
+			}
+			if len(plan.ByHand) == 0 {
+				t.Fatal("the plan has no by-hand copy")
+			}
+			if !strings.Contains(plan.ByHand[0], row.want) {
+				t.Errorf("the by-hand copy's first line is %q, want it to carry %q", plan.ByHand[0], row.want)
+			}
+			// An undeclared plan must not carry either of the two words that
+			// mean somebody decided, anywhere in the sheet somebody follows.
+			if !row.declared {
+				for index, line := range plan.ByHand {
+					if strings.Contains(line, "DRILL.") || strings.Contains(line, "REAL.") {
+						t.Errorf("by-hand line %d claims a word nobody said: %q", index, line)
+					}
+				}
+			}
+		})
 	}
 }

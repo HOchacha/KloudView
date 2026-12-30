@@ -508,6 +508,35 @@ func TestRecordsThatCouldNotBeReadSayWhenTheyWereLastRead(t *testing.T) {
 	}
 }
 
+// And the same for a group this product believes has never been switched over,
+// which is where the age matters most.
+//
+// Measured: eight seconds after a drill of a group had switched it over and
+// been confirmed, this page still said nothing records that group ever having
+// been switched over -- correctly, from a reading taken before the drill, and
+// with nothing on the finding to say so. The records behind it are read on the
+// slower round, so a switchover can be minutes old and not yet on this page.
+func TestAGroupNeverSwitchedOverSaysWhenThatWasLastRead(t *testing.T) {
+	in := healthyReadiness()
+	in.FailoverDrills = nil
+	in.FailoverDrillsReadAt = in.Now.Add(-52 * time.Minute)
+	in.FailoverPath = &FailoverPathReading{TakenAt: in.Now, Runnable: true, Gaps: []FailoverGap{}}
+	finding, found := codesOf(EvaluateReadiness(in))["failover-drill.not-recorded"]
+	if !found {
+		t.Fatal("a group with no recorded switchover is not told so")
+	}
+	for _, want := range []string{"52 minutes ago", "not on this page yet"} {
+		if !strings.Contains(finding.Reason, want) {
+			t.Errorf("the finding does not say %q: %q", want, finding.Reason)
+		}
+	}
+	// It still reads as never switched over, which is the answer: the age is
+	// beside the answer and does not replace it.
+	if !strings.Contains(finding.Reason, "ever having been switched over") {
+		t.Errorf("the finding lost its own answer: %q", finding.Reason)
+	}
+}
+
 // The newest switch decides, and an older one that worked does not cover for
 // it: the older one is evidence about an older setup, and the switch somebody
 // would be relying on today is the one that went wrong.

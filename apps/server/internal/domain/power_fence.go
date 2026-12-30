@@ -472,15 +472,26 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 //
 // What it is not is evidence about power. A cut uplink, a stopped agent, a full
 // disk and a crashed process all produce exactly this silence, so a partition
-// satisfies this leg for free while the host runs. Measured in a lab: a run
-// proved a host off while its database was alive, accepting writes and still
-// holding the service address, with an honest controller reporting off because
-// it was asked to and this leg satisfied by a downed link. Both legs of the
-// strongest settlement in the product were true for reasons unrelated to power,
-// which is the case docs/dr-failover.md sets out for whoever reads a fence at
-// three in the morning. Nothing here is wrong; what is missing is any reading
-// of the machine itself, and this comment is here so that the next person to
-// reason about the guarantee starts from what it does not cover.
+// satisfies this leg for free while the host runs.
+//
+// Measured, against a controller that accepted the request to cut the power,
+// discarded it, and reported the power off anyway: the controller was proven to
+// belong to the server, it took the request, it reported off twice, and a
+// stopped agent supplied this leg. The fence read proven. Over the whole
+// window either side of that verdict, the old primary's link was up, it held
+// the service address, ARP for that address resolved to its own card, and its
+// database was alive and answering queries. The promote then ran and made a
+// second primary. What kept clients off it was the agent on the destination
+// host refusing to add an address another host was still answering for --
+// several steps later, and the only step in the procedure that asks the
+// network anything about the host this run was supposed to have stopped.
+//
+// So all four legs can be true of a machine that is running, three of them on
+// the word of one controller and the fourth on an absence of signal. Nothing
+// here is wrong; what is missing is any reading of the machine itself, and this
+// comment is here so that the next person to reason about the guarantee starts
+// from what it does not cover. docs/dr-failover.md sets out the same case for
+// whoever reads a fence at three in the morning.
 func agentSilence(observation FenceObservation) (bool, string) {
 	wanted := observation.SilenceWanted
 	if wanted <= 0 {

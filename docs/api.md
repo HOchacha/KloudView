@@ -1736,6 +1736,13 @@ row is the standby in question. A source whose standby has replayed further than
 not placed at all: that is a standby whose receiver has not started, its two positions cannot be
 compared, and the figure used to reach a person as a negative byte count.
 
+An expected loss carries its sentence twice: `summary` in English and `summaryKorean` in Korean,
+built from the same fields rather than translated from each other. A sentence with a figure in it
+cannot go through a dictionary, so a console that shows this sentence must pick by language rather
+than look it up -- and every surface that showed it to a Korean reader was showing the English one,
+including the server's own Korean consequence list, which put the English summary inside a Korean
+frame. A client reading an older server gets no `summaryKorean` and should fall back to `summary`.
+
 `traffic.switch` needs the group's [traffic switch](#traffic-switch) written down, and refuses with
 `unknown` where the group has none; it is left out of a generated plan for such a group. It needs
 `protection-groups:switch-traffic`, checked again when the step runs. **One run sends a group's

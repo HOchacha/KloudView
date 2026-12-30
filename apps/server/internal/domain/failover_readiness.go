@@ -429,7 +429,8 @@ func (e *readinessEval) judgeFailoverDrill() {
 	if e.in.FailoverDrillsUnreadable {
 		e.add("failover-drill.unreadable", e.groupSubject(),
 			fmt.Sprintf("this product holds switchover records for %s that it could not read, so what the last switch came to is not known here%s",
-				e.groupSubject(), e.failoverDrillsReadAge()),
+				e.groupSubject(), e.failoverDrillsReadAge(
+					"this stands here until the next read whether or not a read would succeed now")),
 			nil, []ReadinessEvidence{{Kind: EvidenceFailover, Name: e.groupSubject(),
 				Detail: "the switchover records of this group did not read back"}})
 		return
@@ -439,9 +440,17 @@ func (e *readinessEval) judgeFailoverDrill() {
 	stood, anyStood := NewestStandingFailoverDrill(records)
 
 	if !anyFinished {
+		// The age matters most here of all the rules on this page. Measured:
+		// this said that nothing records a group ever having been switched
+		// over eight seconds after a drill of that group had switched it over
+		// and been confirmed, because the records behind it are read on the
+		// slower round and this one carries the last read forward. Without
+		// the age, the sentence reads as a fact about the group rather than
+		// as the answer from a reading that may be up to an hour old.
 		e.addStep("failover-drill.not-recorded", e.groupSubject(),
-			fmt.Sprintf("nothing records %s ever having been switched over to its recovery side, so what would happen if it had to be is not known here",
-				e.groupSubject()),
+			fmt.Sprintf("nothing records %s ever having been switched over to its recovery side, so what would happen if it had to be is not known here%s",
+				e.groupSubject(), e.failoverDrillsReadAge(
+					"a switchover recorded since then is not on this page yet")),
 			e.failoverDrillNextStep(), nil,
 			[]ReadinessEvidence{{Kind: EvidenceNone, Name: e.groupSubject(),
 				Detail: "no switchover of this group has been recorded"}})
@@ -845,7 +854,7 @@ func (e *readinessEval) failoverReadingAge() (*int64, string) {
 // forward between reads, so without this a reader cannot tell a fault that is
 // happening now from one somebody fixed an hour ago, and has no way to know
 // that looking again costs nothing until the next read comes round.
-func (e *readinessEval) failoverDrillsReadAge() string {
+func (e *readinessEval) failoverDrillsReadAge(consequence string) string {
 	taken := e.in.FailoverDrillsReadAt
 	if taken.IsZero() {
 		return ""
@@ -854,8 +863,8 @@ func (e *readinessEval) failoverDrillsReadAge() string {
 		return ". This read is dated later than now by this server's own clock, so one of the two is wrong"
 	}
 	minutes := int64(e.in.Now.Sub(taken).Minutes())
-	return fmt.Sprintf(". The records were last read %s, and they are not read on every round, so this stands "+
-		"here until the next read whether or not it would succeed now", agoWordsReadiness(minutes))
+	return fmt.Sprintf(". The records were last read %s, and they are not read on every round, so %s",
+		agoWordsReadiness(minutes), consequence)
 }
 
 func agoWordsReadiness(minutes int64) string {

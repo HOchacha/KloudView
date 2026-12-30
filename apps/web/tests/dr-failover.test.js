@@ -22,6 +22,8 @@ import {
   failoverPlanView,
   failoverRunView,
   firstNoUndoIndex,
+  lossCard,
+  lossWords,
   nextStep,
   nextStepCard,
   procedureCard,
@@ -842,4 +844,47 @@ test("the drill word itself is never translated", () => {
     const html = drillMark(declaration({ drillWords: word }));
     assert.match(html, new RegExp(`data-i18n-skip>${word}</b>`));
   }
+});
+
+// ---- the loss sentence is the one a Korean reader must get in Korean ----
+
+// The server builds this sentence twice because a figure cannot go through a
+// dictionary. This console rendered the English one whatever the language was,
+// on both the card and the screen somebody approves a failover from.
+const koreanLoss = {
+  summary:
+    "the recovery side has replayed everything its primary sent it, so nothing that was committed and sent is missing there",
+  summaryKorean:
+    "복구 쪽은 주 서버가 보낸 것을 모두 재생했으므로, 커밋되어 전송된 것 가운데 그쪽에 없는 것은 없습니다",
+};
+
+test("the loss sentence is read in the reader's own language", () => {
+  assert.equal(lossWords(koreanLoss), koreanLoss.summary);
+  assert.equal(
+    inKo(() => lossWords(koreanLoss)),
+    koreanLoss.summaryKorean,
+  );
+});
+
+test("a server too old to send a Korean loss sentence still shows the English one", () => {
+  assert.equal(
+    inKo(() => lossWords({ summary: koreanLoss.summary })),
+    koreanLoss.summary,
+  );
+  assert.equal(
+    inKo(() => lossWords({})),
+    "",
+  );
+});
+
+test("the loss card carries the Korean sentence and not the English one", () => {
+  const html = inKo(() => lossCard(koreanLoss));
+  assert.ok(html.includes(koreanLoss.summaryKorean), "the card does not carry the Korean sentence");
+  assert.ok(!html.includes("the recovery side has replayed"), "the card still carries the English sentence");
+});
+
+test("the approval screen carries the Korean sentence and not the English one", () => {
+  const html = inKo(() => approvalFields({ mayApprove: true, loss: koreanLoss }));
+  assert.ok(html.includes(koreanLoss.summaryKorean), "the approval screen does not carry the Korean sentence");
+  assert.ok(!html.includes("the recovery side has replayed"), "the approval screen still carries the English sentence");
 });
