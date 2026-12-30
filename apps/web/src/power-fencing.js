@@ -36,7 +36,7 @@ export const FENCE_OUTCOME_TONES = {
   powered_on: "info",
 };
 export const FENCE_OUTCOME_TEXT = {
-  fenced: "Proven off",
+  fenced: "Reported off by its controller",
   attested: "Attested by people",
   unknown: "Not known",
   refused: "Refused",
@@ -46,7 +46,7 @@ export const FENCE_OUTCOME_TEXT = {
 // so the four are told apart by shape in a black-and-white printout and by
 // anybody who reads the marker aloud.
 export const FENCE_OUTCOME_MARKS = {
-  fenced: "[PROVEN OFF]",
+  fenced: "[CONTROLLER SAYS OFF]",
   attested: "(ATTESTED, NOT PROVEN)",
   unknown: "<NOT KNOWN>",
   refused: "{REFUSED}",
@@ -63,7 +63,7 @@ export const FENCE_OUTCOME_SHAPES = {
 // What each answer means for the decision in front of the reader.
 export const FENCE_OUTCOME_MEANING = {
   fenced:
-    "This server cannot write, and the lines below say what proved it. This is the only answer a replacement may start on.",
+    "The controller reported the power off twice and this server went quiet. Nothing read the server itself. This is the only answer a replacement may start on.",
   attested:
     "People looked and said this server is off or cut off. Nothing measured it, so this is not proof, and it runs out.",
   unknown:

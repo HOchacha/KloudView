@@ -2402,7 +2402,7 @@ optional, and is recorded as given: nothing checks that such a run exists.
             "the controller took the request to switch the server off hard",
             "the controller reported the power off twice, the last of them 10s after the request",
             "this server has said nothing for 2m4s, which is past the 30s this product calls a node offline"],
- "unproven": [], "requestedBy": "sujin", "reason": "node-r1n10 does not answer",
+ "unproven": ["nothing read the server itself: ..."], "requestedBy": "sujin", "reason": "node-r1n10 does not answer",
  "startedAt": "...", "finishedAt": "..."}
 ```
 
@@ -2411,7 +2411,7 @@ carries an `error`: the controller did not answer.
 
 | `outcome` | What it is |
 |---|---|
-| `fenced` | The power is off and proven. **The only one that says a replacement may start** |
+| `fenced` | The controller reported the power off twice and the server went quiet. **The only one that says a replacement may start.** Nothing read the server itself, and `unproven` always says so |
 | `unknown` | Everything that is not proof. A person decides what happens next |
 | `refused` | Nothing was sent. Answered with `409` |
 | `powered_on` | The controller reports the server on |
@@ -2692,7 +2692,7 @@ which is the item beside it.
 | `address-ambiguous` | the host declares more than one and nothing says which is this group's. **An address this product guessed at is an address two hosts could end up holding** |
 | `address-held-on-the-old-side` | the host being stopped declares the same service address the recovery side would take, and no step takes it off that host |
 | `traffic-unset` | the group has no traffic settings, so nothing here moves customers |
-| `no-service-check` | no check asks the recovery side whether it answers, so nothing proves the service |
+| `no-service-check` | no check asks the side the group would come up on, so the run has no step that proves the service and no recovery time |
 | `engine-has-no-promotion` | the data is protected by MySQL or MariaDB replication, which this product does not promote |
 | `rebuild-required` | the cluster is not a standby of the side the group is on now, so there is nothing here to promote |
 | `capacity-unknown` | whether the recovery side can carry the real load is not known. Always a warning, and never absent |
@@ -2835,6 +2835,7 @@ A run that is not a group's failover is `400 not_a_failover`, which says to read
 | `twoPeople` | whether two different accounts decided this. The single question an examiner asks first, answered rather than left to be worked out from two name fields |
 | `fences`, `proven`, `attested`, `unsettled` | every server that could have been writing and how each was settled. `how` is `fenced`, `attested`, `held`, or empty where nothing settled it. **The three are kept apart**, so a reader never has to guess whether a server was measured off or vouched for. `unsettled` should be empty, and a record that shows one is the most important thing on the page |
 | `timing` | `declaredAt`, `approvedAt`, `startedAt`, `firstFenceAt`, `promotedAt`, `provenAt`, and `seconds`, which is the measured recovery time. Nil where either end is missing, and the record says which end it has not got rather than reporting a figure from one |
+| `timing.proofNotAsked` | `true` where the run held no step that asks the service, because no service check was written for the side it came up on. `provenAt` is then absent because nobody asked |
 | `timing.cannotPlace` | which of `firstFence`, `promoted` and `proven` this record **cannot place**, because the step that would have set the moment was sent and never answered. A missing moment otherwise means it never happened; these are the ones where nobody can say. The printed record reads `(not known -- the step was sent and never answered; read the host)` against them rather than `(never)`, because `(never)` is a claim, and on the promote it is the claim that invites a reader to stop looking at the one host they have to go and read |
 | `loss`, `measuredLossSeconds`, `rpoMinutes`, `withinRpo` | what the declaration said would be lost, and what the position check read just before the promote. **The second is the figure reported against the recovery point**, because it is the one taken at the moment it mattered |
 | `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about. `person` is true for an approval, for a step somebody answered (`observedBy`), for one left `unknown`, and for one a person asked to be sent again — not for the outcome the engine writes into `decision` for every step that finishes |

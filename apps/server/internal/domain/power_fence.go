@@ -359,6 +359,13 @@ type FenceObservation struct {
 	SilenceWanted time.Duration
 }
 
+// NothingReadTheServer is what every fence rests on and none of them covers. It
+// is said beside every fence that counts, because a controller has been measured
+// to ignore a cut and report the power off about a server that went on writing.
+// It changes nothing about what a fence allows.
+const NothingReadTheServer = "nothing read the server itself: that its power is off is its management controller's word, " +
+	"and a server that is running and cut off from the network is just as silent"
+
 // FenceVerdict is what a fence attempt proved, and what it did not.
 type FenceVerdictResult struct {
 	Outcome string `json:"outcome"`
@@ -460,8 +467,11 @@ func FenceVerdict(observation FenceObservation) FenceVerdictResult {
 		verdict.Unproven = append(verdict.Unproven, silence)
 	}
 
-	if off == len(observation.Reads) && silent {
-		verdict.Outcome = FenceProven
+	if off == len(observation.Reads) {
+		verdict.Unproven = append(verdict.Unproven, NothingReadTheServer)
+		if silent {
+			verdict.Outcome = FenceProven
+		}
 	}
 	return verdict
 }

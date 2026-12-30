@@ -135,12 +135,12 @@ const wordsOf = (over = {}) => ({
 test("proven, attested, not known and refused read differently without colour", () => {
   const marks = ["fenced", "attested", "unknown", "refused"].map(fenceOutcomeMark);
   // Each carries its own word.
-  const words = ["Proven off", "Attested by people", "Not known", "Refused"];
+  const words = ["Reported off by its controller", "Attested by people", "Not known", "Refused"];
   words.forEach((word, at) => assert.match(marks[at], new RegExp(`<span>${word}</span>`)));
   assert.equal(new Set(words).size, 4);
   // Each carries its own text marker, in its own brackets, so the difference
   // survives a black-and-white printout and can be read aloud.
-  const written = ["[PROVEN OFF]", "(ATTESTED, NOT PROVEN)", "<NOT KNOWN>", "{REFUSED}"];
+  const written = ["[CONTROLLER SAYS OFF]", "(ATTESTED, NOT PROVEN)", "<NOT KNOWN>", "{REFUSED}"];
   assert.deepEqual(
     marks.map((mark) => /<b class="fence-mark [a-z-]+">([^<]+)<\/b>/.exec(mark)[1]),
     written.map((text) => text.replaceAll("<", "&lt;").replaceAll(">", "&gt;")),
@@ -420,7 +420,7 @@ test("an attempt shows what was proven and what was not, in the server's words",
   // Every reading, in the order they were taken.
   assert.match(html, /<th>Which reading<\/th>/);
   assert.equal(html.match(/<span>The power is off<\/span>/g).length, 2);
-  assert.match(html, /\[PROVEN OFF\]/);
+  assert.match(html, /\[CONTROLLER SAYS OFF\]/);
   assert.match(html, /<span>Cut the power<\/span>/);
   assert.match(html, /Primary is down and payments have to move/);
 });
@@ -441,7 +441,7 @@ test("a refused fence shows what it refused on and never reads as proven", () =>
     }),
   );
   assert.match(html, /\{REFUSED\}/);
-  assert.doesNotMatch(html, /\[PROVEN OFF\]/);
+  assert.doesNotMatch(html, /\[CONTROLLER SAYS OFF\]/);
   assert.match(html, /<span>Not proven to be this server's<\/span>/);
   assert.match(html, /00:11:22:33:44:55&lt;b&gt;/);
   assert.doesNotMatch(html, /<b>/);
@@ -496,7 +496,7 @@ test("the history of a node's attempts reads newest first", () => {
 // that carries it.
 test("two people's word is never shown as a proven fence", () => {
   const attested = fenceAttestationCard(wordsOf(), "r1n10");
-  assert.doesNotMatch(attested, /\[PROVEN OFF\]/);
+  assert.doesNotMatch(attested, /\[CONTROLLER SAYS OFF\]/);
   assert.match(attested, /\(ATTESTED, NOT PROVEN\)/);
   assert.match(attested, /<span>No, and it never becomes proven<\/span>/);
   assert.ok(attested.includes(ATTESTED_NOT_PROVEN_TEXT));

@@ -683,6 +683,30 @@ func TestTheServiceProofFinishesWhenEveryCheckAnswered(t *testing.T) {
 	}
 }
 
+// The way home comes up on the original side, so that is the side asked. The
+// recovery side is the one being left, and it answering proves nothing.
+func TestTheServiceProofOfAWayHomeAsksTheOriginalSide(t *testing.T) {
+	f := newGroupStepFixture(t)
+	up, down := fakeService(t, http.StatusOK, 0), fakeService(t, http.StatusInternalServerError, 0)
+	f.httpCheck("check-home", engineNode, up.URL, 3, http.StatusOK)
+	f.httpCheck("check-left", recoveryNode, down.URL, 3, http.StatusOK)
+	run := f.startGroupRun(stepServiceProve)
+	stored, _, err := f.runs.Run(context.Background(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := stored.UpdatedAt
+	stored.Kind, stored.UpdatedAt = domain.PlanFailback, expected.Add(time.Millisecond)
+	if err := f.runs.SaveRun(context.Background(), stored, expected, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	prove := f.advance(run.ID).Steps[firstGroupStep]
+	if prove.Status != domain.RunStepSucceeded || !strings.Contains(prove.Evidence, "check-home") ||
+		strings.Contains(prove.Evidence, "check-left") {
+		t.Fatalf("step = %s, evidence %q, error %q", prove.Status, prove.Evidence, prove.Error)
+	}
+}
+
 // A timeout is never "up". It says you were not told, so the step rests unknown
 // and a person is asked -- and in particular the procedure does not go on to
 // tell the people waiting that the service is back.

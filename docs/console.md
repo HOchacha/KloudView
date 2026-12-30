@@ -462,9 +462,9 @@ the identity lacks is disabled like every other, and **What has been asked of th
 controller** lists every attempt, newest first.
 
 What an attempt settled is shown as one of four answers, and they are told apart
-without any reliance on colour. Each carries its own **word** (*Proven off*, *Attested
+without any reliance on colour. Each carries its own **word** (*Reported off by its controller*, *Attested
 by people*, *Not known*, *Refused*), its own **text marker** in brackets of its own
-(`[PROVEN OFF]`, `(ATTESTED, NOT PROVEN)`, `<NOT KNOWN>`, `{REFUSED}`), its own border
+(`[CONTROLLER SAYS OFF]`, `(ATTESTED, NOT PROVEN)`, `<NOT KNOWN>`, `{REFUSED}`), its own border
 shape on that marker, and its own glyph on the status dot (`✓`, `!`, `?`, `✕`). The
 colour is the fourth signal and never the only one, so a reader who is colour-blind, a
 black-and-white printout and a projector that washes the reds out all still tell a

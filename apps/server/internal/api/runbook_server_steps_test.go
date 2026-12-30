@@ -87,6 +87,11 @@ func TestAProcedureCutsThePowerAndFinishesOnlyOnAProvenFence(t *testing.T) {
 	if !strings.Contains(after.Steps[1].Evidence, domain.FenceProven) {
 		t.Fatalf("evidence = %q", after.Steps[1].Evidence)
 	}
+	// The run says whose word it is, in the evidence and in the decision.
+	if !strings.Contains(after.Steps[1].Evidence, domain.NothingReadTheServer) ||
+		!strings.Contains(after.Steps[1].Decision, "the controller reported") {
+		t.Fatalf("the run claims more than the controller said: %q, %q", after.Steps[1].Evidence, after.Steps[1].Decision)
+	}
 	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
 		t.Fatalf("the controller was asked for %v", resets)
 	}

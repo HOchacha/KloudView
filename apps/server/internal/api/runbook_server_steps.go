@@ -243,7 +243,7 @@ func (s *Server) settleFenceStep(run *domain.RunbookRun, step *domain.RunbookRun
 		step.Error = step.Evidence
 		return s.unknownStep(run, step, stepSettledAt(now), step.Evidence)
 	}
-	return s.finishStep(run, step, stepSettledAt(now), domain.ConditionTrue, "the power is off and proven")
+	return s.finishStep(run, step, stepSettledAt(now), domain.ConditionTrue, "the controller reported the power off twice and the server went quiet, which settles the fence")
 }
 
 // attestedStep waits for two people. It is the one step in the product whose
@@ -312,6 +312,9 @@ func (s *Server) unknownStep(run *domain.RunbookRun, step *domain.RunbookRunStep
 // was proven first, then what was not.
 func fenceWords(attempt domain.FenceAttempt) string {
 	words := "the power is " + attempt.Outcome
+	if attempt.Outcome == domain.FenceProven {
+		words = "fenced, on the management controller's report"
+	}
 	for _, line := range attempt.Proven {
 		words += "; " + line
 	}

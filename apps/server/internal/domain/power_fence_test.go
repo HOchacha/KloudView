@@ -44,8 +44,9 @@ func TestFencedIsSaidOnlyWhenAllFourThingsHold(t *testing.T) {
 	if verdict.Outcome != FenceProven {
 		t.Fatalf("outcome = %s, want %s; proven %v, unproven %v", verdict.Outcome, FenceProven, verdict.Proven, verdict.Unproven)
 	}
-	if len(verdict.Unproven) != 0 {
-		t.Fatalf("a proven fence still lists %v as unproven", verdict.Unproven)
+	// All four hold, and none of them is a reading of the server.
+	if len(verdict.Unproven) != 1 || verdict.Unproven[0] != NothingReadTheServer {
+		t.Fatalf("a fence that rests on its controller's word leaves %v open", verdict.Unproven)
 	}
 	if len(verdict.Proven) != 4 {
 		t.Fatalf("proven = %v, want the four things", verdict.Proven)

@@ -32,7 +32,7 @@ Look at another server in the same rack and the same network. If they are silent
 
 `POST /api/v1/power-controllers/{nodeId}/fence`, with a `reason`. It takes a little over ten seconds, because it reads the power state twice.
 
-- **`fenced`.** The server is off and that is proven. Go to step 5.
+- **`fenced`.** The controller reported the power off twice and the server has gone quiet. Nothing read the server itself, so check that its console is dark if somebody can. Go to step 5.
 - **`unknown`.** Read `unproven`, then [When a fence proves nothing](#when-a-fence-proves-nothing).
 - **`refused`, which arrives as a `409`.** Nothing was sent. `unproven` says why.
 

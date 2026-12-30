@@ -6,7 +6,7 @@ This page is for the night a whole protection group has to come up somewhere els
 
 **Read this first.** There is one rule this product will not let you round, and one sentence it will not let you skip.
 
-> **Never two writers.** Nothing on the recovery side is promoted, given a service address or given traffic until every server that could still be writing this group's data has been stopped from writing: its services held down and proven on the host, its power cut and read back off, or two people have each put their name to it being off. This is enforced in four places — when a procedure is saved, when a run starts, inside the engine as each step begins against the run's own record, and at that same moment against this server's own records of whose data it is. An edited, copied or hand-written runbook meets the same refusal, and so does a one-off operation or a batch. A person who chooses to carry on past an unproven fence may advance the run and still cannot unlock a write.
+> **Never two writers.** Nothing on the recovery side is promoted, given a service address or given traffic until every server that could still be writing this group's data has been stopped from writing: its services held down and proven on the host, its power cut and read back off, or two people have each put their name to it being off. A power cut rests on [the controller's word](#6-follow-it), and every record says so. This is enforced in four places — when a procedure is saved, when a run starts, inside the engine as each step begins against the run's own record, and at that same moment against this server's own records of whose data it is. An edited, copied or hand-written runbook meets the same refusal, and so does a one-off operation or a batch. A person who chooses to carry on past an unproven fence may advance the run and still cannot unlock a write.
 
 > **A group's data is written only through that group's failover.** Before a promote, an address move or a traffic switch, the server works out from its own records which protection group the cluster, the address or the traffic belongs to, and who else could still be writing it. If it belongs to a group, it may only be written by that group's own failover, failback or planned switch, under a declaration somebody made and a second person approved — a procedure that reached the same end by another road would be a recovery with nobody's name on it. If the records cannot say whose data it is, the write is refused and the refusal says what would make it answerable. See [the rule in full](#whose-data-is-this).
 
@@ -114,7 +114,7 @@ The run is an ordinary procedure run, on the ordinary run screens. What it does,
 | Approve | One approval covers the whole of it | Nothing touched |
 | Check the evidence | The facts read again and compared with the approval | Nothing touched |
 | Hold services down | On each losing node, reverse start order | Held, and systemd cannot start them. A person with root still can |
-| Cut the power | Where a controller is recorded | Off and proven, or stopped to ask. Read the word |
+| Cut the power | Where a controller is recorded | Reported off twice by its controller, or stopped to ask. Read the word |
 | Two people say it is off | The last way, when neither of the above settled it | Attested. Not proven — two people's word settles the fence, and nothing can turn it into proof |
 | Read how far behind | The final position check | Nothing changed |
 | **Promote** | **The recovery side accepts writes** | **No simple way back from here** |
@@ -209,7 +209,7 @@ It is held to the target the group had when the run was created, not to the one 
 
 > 재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 재해복구시스템을 가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다.
 
-The recovery time runs **from the declaration to the service being confirmed normal**. Not from the outage, and not to the promote. That is why the declaration carries a timestamp of its own and why the last step asks the service from outside: they are the two ends of the measurement. A record missing either end says which one it has not got, rather than reporting a figure from one.
+The recovery time runs **from the declaration to the service being confirmed normal**. Not from the outage, and not to the promote. That is why the declaration carries a timestamp of its own and why the last step asks the service from outside: they are the two ends of the measurement. A record missing either end says which one it has not got, rather than reporting a figure from one. The commonest reason for a missing end is a side with no service check: the run then has no step that asks, and the record says nobody asked. **Write checks for both sides.** A failback asks the original side, not the one it is leaving.
 
 **That 고시 binds 중앙행정기관등 — government bodies, their affiliates, local authorities and public institutions (제2조제1호). A commercial bank is not one of them.** For a group on the finance profile the clause is quoted as the *definition* of how a recovery time is measured, not as the rule that binds the group, and the record says exactly that where it quotes it. It is quoted for both kinds of group because it is the only clause in either document that fixes where the measurement starts and stops, and a figure measured between two unstated points is not a figure.
 
@@ -257,7 +257,7 @@ So before any step that would let a host write, the server works out two things 
 | The traffic's group | the run's own group, which a traffic switch cannot be without |
 | The unit's group | the group's member list |
 
-**Who else could still be writing it.** For a cluster: every other host the group declares a copy of it on, and every host in the fleet whose own database reading says it holds a primary of that exact cluster identity — including a host in no group at all. For an address: every other host whose declaration names an address of that name, because an address is a thing exactly one host may answer for. For a unit: every other host of its group that reports holding a primary of that group's data.
+**Who else could still be writing it.** For a cluster: every other host the group declares a copy of it on, and every host in the fleet whose own database reading says it holds a primary of that exact cluster identity — including a host in no group at all. For an address: every other host whose declaration names an address of that name, because an address is a thing exactly one host may answer for. That is asked of the whole fleet, hosts in no group included. For a unit: every other host of its group that reports holding a primary of that group's data.
 
 Then:
 
