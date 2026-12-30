@@ -143,6 +143,19 @@ func TestTheWayHomeDoesNotMoveTheDueDate(t *testing.T) {
 	}
 }
 
+// The record of a real failover says it is not the year's drill, so the date
+// the next drill falls due must not move because of one.
+func TestARealFailoverDoesNotMoveTheDueDate(t *testing.T) {
+	profile, _ := Profile(ProfileFinance, 1)
+	out := planTime()
+	drill, real := standingFailoverDrill(out), standingFailoverDrill(out.AddDate(0, 5, 0))
+	real.RunID, real.Drill = "run-real", false
+	due := SwitchoverDue(profile, "core", []FailoverDrillRecord{drill, real}, out.AddDate(0, 6, 0))
+	if due.DueAt == nil || !due.DueAt.Equal(out.AddDate(1, 0, 0)) {
+		t.Fatalf("due %v, want a year after the drill", due.DueAt)
+	}
+}
+
 func TestADueDateNoDocumentAsksForSaysItIsOurOwn(t *testing.T) {
 	general, _ := Profile(ProfileGeneral, 1)
 	due := SwitchoverDue(general, "a3", nil, planTime())

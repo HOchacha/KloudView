@@ -114,7 +114,7 @@ console says so rather than leaving the field looking answered.
 
 ### When the next drill falls due
 
-A switchover is counted for one year from the last one that stands as a proof, and a restore drill for 31 days from the last one that worked. The switch home is not counted: both documents ask for a switch *to* the recovery centre, and the way home comes days or weeks later. Where a group's own document asks for no real switch, the [readiness report](api.md#reports-to-hand-over) still counts the year and says that it is this product's own rule.
+A switchover drill is counted for one year from the last one that stands as a proof, and a restore drill for 31 days from the last one that worked. A real failover is not counted, because the rule asks for a drill. The switch home is not counted either: both documents ask for a switch *to* the recovery centre, and the way home comes days or weeks later. Where a group's own document asks for no real switch, the [readiness report](api.md#reports-to-hand-over) still counts the year and says that it is this product's own rule.
 
 ### What this means for alerts
 
@@ -458,7 +458,7 @@ The reading is taken on a slower round than the rest of this page -- an hour -- 
 
 A real switch and back, declared, approved by a second person, and held to every proof a real failover is held to. This is the strongest evidence on this page about a site disaster, for the same reason the restore test is the strongest about data damage: everything else is an inference from what some tool said about its own files, and this is the one case where the thing was actually done.
 
-A **real failover counts**, not only one declared as a drill. 전자금융감독규정 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre in March because the primary centre lost power has done the thing the drill rehearses. Telling them to practise what they have just lived through would be reading the word 훈련 and not the sentence.
+A **real failover counts as evidence** here, not only one declared as a drill: a group that really came up at its recovery centre has shown that it can. It does **not** count as the year's drill. 전자금융감독규정 제23조제10항 asks for a 재해복구전환훈련, an exercise somebody planned, so the date the next one falls due does not move because of a disaster. That reading is this product's own; a firm that wants a real failover accepted as its exercise asks its authority.
 
 Three of these rules are the "not representative" family, and each names exactly what was not rehearsed rather than saying so in general: `service-not-proven` (nothing confirmed the service answered, so there is no second endpoint for 행정안전부고시 제18조제4항's measurement and no proof anything was recovered), `only-attested` (every server was settled on two people's word and none was read back off, so cutting the power has not been rehearsed), and `no-way-back` (nothing came home, so the way back is unproven and whatever was written at the recovery site is still only there).
 
@@ -473,7 +473,7 @@ Three of these rules are the "not representative" family, and each names exactly
 | `failover-drill.loss-not-measured` | server-failure, site-disaster | failover-test | unknown | this group's last switch read no position off the standby before promoting it | P |
 | `failover-drill.slower-than-the-target` | server-failure, site-disaster | failover-test | misses-target | switching this group over took longer than the recovery time it set, measured from the declaration to the service being confirmed normal | P, G 제18조제4항, F 제23조제9항 |
 
-**When the next one is due.** 전자금융감독규정 제23조제10항 asks a financial institution running a 제8항 recovery centre for 매년 1회 이상 재해복구센터로 실제 전환하는 재해복구전환훈련, and 행정안전부고시 제20조제1항제1호 asks the same of an A1 or A2 system: 연 1회 이상 실전환 훈련. For a group on either, the verdict carries `due`: the last switch that stood as a proof, a year after it, and how long there is. A group that has never had one is **overdue with no date** rather than overdue on a date somebody made up -- there is nothing to count a year from, and an invented date is a date nobody agreed to.
+**When the next one is due.** 전자금융감독규정 제23조제10항 asks a financial institution running a 제8항 recovery centre for 매년 1회 이상 재해복구센터로 실제 전환하는 재해복구전환훈련, and 행정안전부고시 제20조제1항제1호 asks the same of an A1 or A2 system: 연 1회 이상 실전환 훈련. For a group on either, the verdict carries `due`: the last drill that stood as a proof, a year after it, and how long there is. A group that has never had one is **overdue with no date** rather than overdue on a date somebody made up -- there is nothing to count a year from, and an invented date is a date nobody agreed to.
 
 행정안전부고시 제20조제1항제2호 and 제3호 ask an A3 system for a 도상훈련 with a 모의훈련 at least every three years, and an A4 system for a 도상훈련 including a restore of the remotely vaulted data. **This product records neither and does not claim a switchover drill is one**, so for those grades no date is given and neither clause is cited. The `not-recorded` finding still fires, as this product's own rule: a switchover nobody has ever done is a switchover nobody knows about, whatever paperwork applies.
 

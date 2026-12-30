@@ -10665,15 +10665,7 @@ function bind() {
       (b.onclick = () => {
         navTo(() => {
           state.page = b.dataset.page;
-          state.selectedResourceId = null;
-          state.selectedResource = null;
-          state.selectedAgentId = null;
-          state.selectedIncidentId = null;
-          state.judgementSheetDate = null;
-          state.judgementSheet = null;
-          state.drSheetDate = null;
-          state.drSheet = null;
-          state.drReport = null;
+          closeOpenRecord();
           state.mobileSidebarOpen = false;
         });
         if (state.page === "logs" && LOG_SCOPES[state.logSource])
@@ -12554,23 +12546,31 @@ async function loadDrReport(wanted) {
   }
 }
 
+// A record open on its own page is drawn instead of the list its section names,
+// so going anywhere else has to close it, whichever kind it is.
+function closeOpenRecord() {
+  for (const key of [
+    "drSheetDate",
+    "drSheet",
+    "drReport",
+    "drReportBody",
+    "failoverGroupId",
+    "selectedRunbookRunId",
+    "selectedRunbookRun",
+    "selectedResourceId",
+    "selectedResource",
+    "selectedAgentId",
+    "selectedIncidentId",
+    "judgementSheetDate",
+    "judgementSheet",
+  ])
+    state[key] = null;
+}
+
 function openDrReport(wanted) {
   navTo(() => {
-    for (const key of [
-      "drSheetDate",
-      "drSheet",
-      "failoverGroupId",
-      "selectedRunbookRunId",
-      "selectedResourceId",
-      "selectedResource",
-      "selectedAgentId",
-      "selectedIncidentId",
-      "judgementSheetDate",
-      "judgementSheet",
-    ])
-      state[key] = null;
+    closeOpenRecord();
     state.drReport = wanted;
-    state.drReportBody = null;
   });
   loadDrReport(wanted)
     .then(syncURL)

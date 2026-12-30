@@ -76,7 +76,7 @@ export const nav = [
 // A record opened on its own page sits under the section that lists its kind,
 // however it was reached, so a reload or a pasted link marks the same item a
 // click does. Listed in the order the console picks a page when several are set.
-const detailSections = [
+export const detailSections = [
   ["selectedIncidentId", "incidents"],
   ["selectedAgentId", "fleet"],
   ["selectedResourceId", "infrastructure"],

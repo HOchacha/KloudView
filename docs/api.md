@@ -1182,7 +1182,7 @@ Two items beside `restore-test`, on the `server-failure` and `site-disaster` eve
 
 `failover-path` is read on a slower round than the rest of the page -- an hour -- because building a group's plan reads the hosts' actuator declarations, their controllers, the group's traffic settings and every service check in the fleet. A group added since the last round reads `failover-path.not-read`, which is `unknown`. To see a gap close now, read the group's own failover plan, which builds it on request.
 
-`failover-test` reads real failovers as well as drills: 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has done the thing a drill rehearses. Every rule and its verdict is in [the readiness page](dr-readiness.md#whether-a-switchover-could-run).
+`failover-test` reads real failovers as well as drills: 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has shown the same thing. `due` counts drills only. Every rule and its verdict is in [the readiness page](dr-readiness.md#whether-a-switchover-could-run).
 
 ### Restore drills
 

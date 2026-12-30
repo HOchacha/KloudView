@@ -298,7 +298,7 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		if due.DueAt != nil {
 			line("Due:          %s, a year after %s", momentWords(due.DueAt), momentWords(due.LastAt))
 		} else {
-			line("Due:          open. No switch on record stands as a proof, so there is no date to count from")
+			line("Due:          open. No drill on record stands as a proof, so there is no date to count from")
 		}
 		for _, basis := range due.Basis {
 			if basis.ProductRule() {

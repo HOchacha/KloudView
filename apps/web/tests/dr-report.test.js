@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { detailSections } from "../src/navigation.js";
 import { loadApp } from "./app-harness.js";
 import { dayStretches, reportArticle, reportFile, reportFilename, reportPath } from "../src/dr-report.js";
 import { getLang, withLang } from "../src/i18n.js";
 
-const { reportWords, drReportPage, state } = await loadApp(["reportWords", "drReportPage", "state"]);
+const { reportWords, drReportPage, closeOpenRecord, state } = await loadApp(["reportWords", "drReportPage", "closeOpenRecord", "state"]);
 const words = reportWords();
 
 const FINANCE = "전자금융감독규정 (금융위원회고시 제2026-56호, 시행 2026. 12. 17.)";
@@ -361,4 +362,13 @@ test("the console page shows the document and offers it in both languages", () =
   state.drReportBody = null;
   assert.match(drReportPage(), /Reading this report…/);
   state.drReport = null;
+});
+
+test("going to another page closes whichever record is open", () => {
+  for (const [key] of detailSections) state[key] = "open";
+  closeOpenRecord();
+  assert.deepEqual(
+    detailSections.filter(([key]) => state[key]),
+    [],
+  );
 });

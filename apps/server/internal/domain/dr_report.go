@@ -233,6 +233,11 @@ const (
 // recovery centre -- "재해복구센터로 실제 전환하는" -- and the way home is the
 // other direction. Counting it moved the due date later by however long the
 // rebuild took.
+//
+// Nor is a real failover. The rule asks for a drill ("재해복구전환훈련"), and the
+// record of a real one already says it is not reported as the year's exercise.
+// It still counts as evidence that the group can switch, which is the verdict's
+// question and not this one.
 func SwitchoverDue(profile CriteriaProfile, tier string, records []FailoverDrillRecord, asOf time.Time) ReadinessDue {
 	due := ReadinessDue{Code: DueSwitchoverOwnRule, Every: "year", Overdue: true,
 		Text:  "Switch this group over for real at least once a year. No document this group follows asks it of this group.",
@@ -243,7 +248,7 @@ func SwitchoverDue(profile CriteriaProfile, tier string, records []FailoverDrill
 	}
 	out := make([]FailoverDrillRecord, 0, len(records))
 	for _, record := range records {
-		if record.Kind != PlanFailback && !record.DeclaredAt.IsZero() {
+		if record.Drill && record.Kind != PlanFailback && !record.DeclaredAt.IsZero() {
 			out = append(out, record)
 		}
 	}
