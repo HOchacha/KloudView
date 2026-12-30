@@ -71,10 +71,22 @@ const fenceAttemptsKept = 20
 
 // PutFenceAttempt records one attempt to read or cut a node's power, newest
 // first.
+//
+// One reading is held per node, and a new one replaces it. A reading changed
+// nothing, so a history of them would bury the three or four attempts that did
+// -- but the latest one is the whole of what says where a controller stands,
+// and dropping it was why a plan's controller-unproven gap could never be
+// closed by the check the gap itself tells an operator to run.
 func (s *Memory) PutFenceAttempt(attempt domain.FenceAttempt) domain.FenceAttempt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := append([]domain.FenceAttempt{attempt}, s.fenceAttempts[attempt.NodeID]...)
+	kept := s.fenceAttempts[attempt.NodeID]
+	if attempt.Action == domain.PowerActionRead {
+		kept = slices.DeleteFunc(slices.Clone(kept), func(held domain.FenceAttempt) bool {
+			return held.Action == domain.PowerActionRead
+		})
+	}
+	held := append([]domain.FenceAttempt{attempt}, kept...)
 	if len(held) > fenceAttemptsKept {
 		held = held[:fenceAttemptsKept]
 	}

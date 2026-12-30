@@ -98,15 +98,30 @@ const (
 	ItemIntegrity   ReadinessItem = "integrity"
 	ItemLocation    ReadinessItem = "location"
 	ItemRestoreTest ReadinessItem = "restore-test"
+	// ItemFailoverPath is whether a switchover of this group could run at all,
+	// and ItemFailoverTest whether one ever has. They are two items because
+	// they are answered by two different kinds of evidence and have two
+	// different answers: a group whose plan is clean today may never have been
+	// switched over, and a group that was switched over in March may have had
+	// its recovery site taken away since.
+	ItemFailoverPath ReadinessItem = "failover-path"
+	ItemFailoverTest ReadinessItem = "failover-test"
 )
 
 // EventItems is which items each event is judged on, in the order shown. It is
 // not a cross product: a copy on the same server still undoes a deletion, so
 // location is no part of judging data damage.
+// The two failover items are no part of judging data damage, and that is the
+// same reasoning as location's: a corrupted or deleted row replicates to the
+// standby within the second, so switching over reaches the same damage at the
+// other site. A copy restored from before the damage is the only recovery, and
+// a switchover is not one.
 var EventItems = map[RecoveryEvent][]ReadinessItem{
-	EventServerFailure: {ItemCoverage, ItemFreshness, ItemIntegrity, ItemLocation, ItemRestoreTest},
-	EventDataDamage:    {ItemCoverage, ItemFreshness, ItemIntegrity, ItemRestoreTest},
-	EventSiteDisaster:  {ItemCoverage, ItemFreshness, ItemIntegrity, ItemLocation, ItemRestoreTest},
+	EventServerFailure: {ItemCoverage, ItemFreshness, ItemIntegrity, ItemLocation, ItemRestoreTest,
+		ItemFailoverPath, ItemFailoverTest},
+	EventDataDamage: {ItemCoverage, ItemFreshness, ItemIntegrity, ItemRestoreTest},
+	EventSiteDisaster: {ItemCoverage, ItemFreshness, ItemIntegrity, ItemLocation, ItemRestoreTest,
+		ItemFailoverPath, ItemFailoverTest},
 }
 
 // ReadinessBasis is what makes a rule more than this product's opinion. A rule
@@ -199,13 +214,15 @@ const (
 	EvidenceGroup       = "group"
 	EvidenceAgent       = "agent"
 	EvidenceDrill       = "drill"
+	EvidenceFailover    = "failover"
 	EvidenceNone        = "none"
 )
 
 // ReadinessEvidenceKinds are every kind a piece of evidence carries.
 var ReadinessEvidenceKinds = []string{
 	EvidenceReport, EvidenceCopy, EvidenceReplica, EvidenceArchive,
-	EvidenceDeclaration, EvidenceService, EvidenceGroup, EvidenceAgent, EvidenceDrill, EvidenceNone,
+	EvidenceDeclaration, EvidenceService, EvidenceGroup, EvidenceAgent, EvidenceDrill, EvidenceFailover,
+	EvidenceNone,
 }
 
 // ReadinessFinding is one rule that fired, about one thing.
@@ -275,6 +292,10 @@ type GroupReadiness struct {
 	Verdict     ReadinessVerdict     `json:"verdict"`
 	Events      []EventReadiness     `json:"events"`
 	NotChecked  []ReadinessUnchecked `json:"notChecked"`
+	// Due is every obligation that falls due again and when, which on this
+	// page is the yearly switchover drill. A group that is ready still has to
+	// know when the next one is.
+	Due []ReadinessDue `json:"due"`
 	// Signature is the part of this a person would call a change; Since when it
 	// was first seen. Both are filled in by the store, as protection's are.
 	Signature string    `json:"signature,omitempty"`
@@ -314,6 +335,21 @@ type ReadinessInput struct {
 	// them is the operator's to fix.
 	Drills           []DrillRecord
 	DrillsUnreadable bool
+	// FailoverDrills are this group's recorded switches, drills and real
+	// failovers alike, and FailoverDrillsUnreadable the same distinction the
+	// restore drills make between "none" and "could not be read".
+	FailoverDrills           []FailoverDrillRecord
+	FailoverDrillsUnreadable bool
+	// FailoverDrillsReadAt is when the records were last read. The read is
+	// not on every round, and both the records and the verdict that they
+	// could not be read are carried forward between reads, so a reader shown
+	// "could not be read" needs to know whether that was a minute ago or an
+	// hour ago before deciding whether somebody has already fixed it.
+	FailoverDrillsReadAt time.Time
+	// FailoverPath is the last reading of whether a switchover of this group
+	// could run, or nil where none has been taken. See FailoverPathReading for
+	// why it is a reading with a time on it rather than a fact.
+	FailoverPath *FailoverPathReading
 	// Previous is the group's last stored answer, or nil for a group nothing
 	// has judged yet. The stability rule is the only thing that reads it, and
 	// it reads nothing else, so this stays a function of its input: the same
@@ -1043,6 +1079,12 @@ var ReadinessRules = []ReadinessRule{
 	},
 }
 
+// The two failover items' rules live in failover_readiness.go, beside the code
+// that fires them, and are joined to the table here. A variable's initialiser
+// runs before every init in the package, so the table is whole before anything
+// reads it.
+func init() { ReadinessRules = append(ReadinessRules, failoverReadinessRules...) }
+
 // ReadinessUncheckedItems are the questions this product cannot answer yet.
 // Every group carries all of them and none is ever counted as passed.
 var ReadinessUncheckedItems = []ReadinessUnchecked{
@@ -1066,12 +1108,13 @@ var ReadinessUncheckedItems = []ReadinessUnchecked{
 		Text:  "Whether the recovery side's configuration still matches the primary's is not read yet.",
 		Basis: []ReadinessBasis{nist209("RA-SS-R2"), financeRule("제14조제5호")},
 	},
-	{
-		Code:  "unchecked.failover-path",
-		Text:  "Whether the failover itself works -- addresses, DNS, routing -- is not read yet.",
-		Basis: []ReadinessBasis{generalRule("제20조"), financeRule("제23조제10항")},
-	},
 }
+
+// What used to be here: `unchecked.failover-path`, "whether the failover itself
+// works -- addresses, DNS, routing -- is not read yet". It is now two items
+// that are read: ItemFailoverPath from the group's own plan generator, and
+// ItemFailoverTest from what its recorded switches came to. See
+// failover_readiness.go.
 
 // EvaluateReadiness judges one group. It reads nothing and writes nothing: the
 // caller gathers the evidence, and a test gathers it from literals. Now is the
@@ -1114,6 +1157,8 @@ func (e *readinessEval) judge() {
 	e.judgeIntegrity(members, sources)
 	e.judgeLocation(members, sources)
 	e.judgeRestoreTest()
+	e.judgeFailoverPath()
+	e.judgeFailoverDrill()
 }
 
 // add writes the finding a rule makes about one subject, for every event the
@@ -1205,6 +1250,7 @@ func (e *readinessEval) assemble() GroupReadiness {
 	result := GroupReadiness{
 		GroupID: e.in.Group.ID, GroupName: e.in.Group.Name, EvaluatedAt: e.in.Now,
 		Verdict: ReadinessReady, Events: []EventReadiness{}, NotChecked: e.notChecked(),
+		Due: e.failoverDue(),
 	}
 	for _, event := range RecoveryEvents {
 		judged := EventReadiness{Event: event, Verdict: ReadinessReady, Items: []ItemReadiness{}}

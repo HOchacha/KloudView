@@ -610,6 +610,17 @@ type RunbookStep struct {
 	Operation  string            `json:"operation"`
 	Parameters map[string]string `json:"parameters,omitempty"`
 
+	// TargetID is the one node this step acts on, which has to be one of the
+	// run's targets. Empty acts on every target, which is what a procedure
+	// written before this field meant and still means.
+	//
+	// It exists because a group's failover is one procedure over several
+	// nodes: the old primary is fenced, the standby is promoted, and sending
+	// either of those to both would be the failure the whole product is
+	// against. A condition has named its node since the engine was written;
+	// this is the same field for the step itself.
+	TargetID string `json:"targetId,omitempty"`
+
 	// Kind is one of the engine's step kinds. Empty means action.
 	Kind string `json:"kind,omitempty"`
 	// OnFailure is stop, handover or undo. Empty means handover: stop and hand
@@ -624,7 +635,11 @@ type RunbookStep struct {
 	UndoParameters map[string]string `json:"undoParameters,omitempty"`
 	// Branch says where a branch step goes.
 	Branch *RunbookBranch `json:"branch,omitempty"`
-	// NotifyRouteIDs and NotifyMessage are what a notify step sends.
+	// NotifyRouteIDs are the routes a notify step checks exist. Nothing is
+	// sent to them: this comment said they were "what a notify step sends",
+	// which is what a procedure author reads before putting a notify step in a
+	// failover, and it was not true. NotifyMessage is stored, length-checked
+	// and read by nothing at all. See sendNotify.
 	NotifyRouteIDs []string `json:"notifyRouteIds,omitempty"`
 	NotifyMessage  string   `json:"notifyMessage,omitempty"`
 }

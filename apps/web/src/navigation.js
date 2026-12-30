@@ -82,6 +82,7 @@ const detailSections = [
   ["selectedResourceId", "infrastructure"],
   ["judgementSheetDate", "judgement-sheets"],
   ["drSheetDate", "dr-readiness"],
+  ["failoverGroupId", "protection-groups"],
   ["selectedRunbookRunId", "runbook-runs"],
 ];
 

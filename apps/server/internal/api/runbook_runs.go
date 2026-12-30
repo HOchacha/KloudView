@@ -186,6 +186,11 @@ type runRequest struct {
 	// their regulator's, and a product that graded the answer would be
 	// deciding it.
 	CustomerDataBasis string `json:"customerDataBasis"`
+	// GroupID is the protection group a failover, a failback or a planned
+	// switch is of. It is not accepted here: a run about a group is started
+	// from the group's own route, where the declaration that authorises it is
+	// read. It is on this struct so that route and this one build the same run.
+	GroupID string `json:"-"`
 }
 
 // resolveRunRequest validates a request and answers with the procedure it
@@ -205,7 +210,20 @@ func (s *Server) resolveRunRequest(w http.ResponseWriter, r *http.Request, needR
 		writeError(w, http.StatusBadRequest, "invalid_reason", fmt.Sprintf("the reason is longer than %d characters", ruleReasonLimit))
 		return domain.Runbook{}, input, false
 	}
-	if err := s.validateExecutionTarget(input.TargetIDs); err != nil {
+	// A built-in is about one service on one node, which is what a diagnosis is.
+	// A run over a group of nodes exists -- a failover is one -- and its
+	// procedure names a node per step; a built-in's does not, so every step of
+	// it would go to every node named here. The count is checked before
+	// validateRunTargets, which a group's run shares and which has to allow
+	// more than one: otherwise the refusal an operator reads is about a node
+	// that does not exist rather than about naming two in the first place.
+	if strings.HasPrefix(input.RunbookID, domain.BuiltinPrefix) && len(input.TargetIDs) != 1 {
+		writeError(w, http.StatusBadRequest, "invalid_target",
+			fmt.Sprintf("a built-in procedure runs on exactly one node and this names %d: a diagnosis is about one "+
+				"service on one node", len(input.TargetIDs)))
+		return domain.Runbook{}, input, false
+	}
+	if err := s.validateRunTargets(input.TargetIDs); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_target", err.Error())
 		return domain.Runbook{}, input, false
 	}
@@ -246,8 +264,7 @@ func (s *Server) resolveBuiltin(w http.ResponseWriter, input runRequest) (domain
 		writeError(w, http.StatusBadRequest, "invalid_service", "that is not a service name")
 		return domain.Runbook{}, input, false
 	}
-	// validateExecutionTarget has already held this to exactly one target,
-	// which is also what a diagnosis is about: one service on one node.
+	// resolveRunRequest has already held a built-in to exactly one node.
 	resource, ok := s.store.Resource(input.TargetIDs[0])
 	if !ok {
 		writeError(w, http.StatusBadRequest, "invalid_target", "target must be managed by an agent")
@@ -302,6 +319,21 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	limits := s.runLimitsOf()
 	refusals := s.checkRunPrerequisites(r.Context(), runbook, input, now)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
+		"steps":    s.planSteps(runbook, input.TargetIDs),
+		"refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
+	})
+}
+
+// planSteps is each step of a procedure as a dry run reports it: what it would
+// do, where, what it would check and how long it has.
+//
+// It is one function because a group's failover plan is read through the same
+// screens a hand-written procedure is, and a second copy of this loop would be
+// a second answer to "what would this do".
+func (s *Server) planSteps(runbook domain.Runbook, targetIDs []string) []runPlanStep {
+	limits := s.runLimitsOf()
 	steps := make([]runPlanStep, 0, len(runbook.Steps))
 	for index, step := range runbook.Steps {
 		timeout := int(limits.StepTimeout.Seconds())
@@ -310,7 +342,12 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		}
 		plan := runPlanStep{
 			Index: index, Name: step.Name, Kind: domain.RunStepKind(step), Operation: step.Operation,
-			TargetIDs: input.TargetIDs, OnFailure: domain.RunStepFailurePolicy(step), TimeoutSeconds: timeout,
+			// The nodes this step would act on, which is the step's own node
+			// where it names one. A failover fences one server and promotes
+			// another, so a dry run that reported every step against every node
+			// would be describing a procedure nobody wrote.
+			TargetIDs: domain.StepTargets(step, targetIDs),
+			OnFailure: domain.RunStepFailurePolicy(step), TimeoutSeconds: timeout,
 		}
 		switch plan.Kind {
 		case domain.RunStepWait, domain.RunStepVerify, domain.RunStepBranch:
@@ -323,10 +360,7 @@ func (s *Server) planRunbookRun(w http.ResponseWriter, r *http.Request) {
 		}
 		steps = append(steps, plan)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"runbookId": runbook.ID, "runbookName": runbook.Name, "runbookVersion": domain.RunbookVersion(runbook),
-		"steps": steps, "refusals": refusals, "runTimeoutSeconds": int(limits.RunTimeout.Seconds()),
-	})
+	return steps
 }
 
 // actionBefore reports whether any step before this one touches the host. A
@@ -362,7 +396,7 @@ func (s *Server) createRunbookRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A procedure is not a way round a grant. See runbook_server_steps.go.
-	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs); refusal != "" {
+	if refusal := s.serverStepsRefused(r, runbook, input.TargetIDs, domain.ProtectionGroup{}); refusal != "" {
 		writeError(w, http.StatusForbidden, "access_denied", refusal)
 		return
 	}
@@ -750,14 +784,42 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 		current.StoppedBy = observer
 		current.StopReason = observation
 		step.Decision = "stopped by " + observer
+		step.Observation, step.ObservedBy = observation, observer
+		step.AnsweredAt = &now
 		events = append(events, s.moveRun(&current, domain.RunEventStopped, now, step.Index, observer, observation)...)
 	case observeContinue:
 		// The step keeps the status the engine gave it. Nothing was verified:
 		// a person says the host carries the change, and the record says that
 		// is who says so. A run that reads "succeeded" on the strength of
 		// somebody's word is the thing this whole item is against.
-		step.Decision = "a person found that this step took effect: " + observer
-		step.FinishedAt = &now
+		//
+		// And the record does not say what they found, because this product
+		// does not know. Carrying on past a step whose outcome is unknown is
+		// one answer to two different situations -- the person checked the
+		// host by hand and it had taken effect, or it had not and they want
+		// the run to go on anyway -- and nothing here can tell them apart.
+		// Measured in the field: an operator wrote that side A's agent was
+		// gone so the hold could never settle and the run should carry on to
+		// the power fence, and this line said they had found that the step
+		// took effect, while the branch immediately after it branched on the
+		// step being unknown. One run asserting both.
+		step.Decision = "a person decided this execution should carry on past this step: " + observer
+		step.Observation, step.ObservedBy = observation, observer
+		// The step finished when it finished. Answering it is a separate
+		// moment and gets a field of its own.
+		//
+		// This overwrote finishedAt, so a step's own duration absorbed
+		// however long the person took to answer. Measured on a real run: a
+		// fence step that gave up after 123.97s read 124.96s once the answer
+		// landed, and the only way to get the step's own figure was to read
+		// the run before anybody answered. The record exists to say where the
+		// recovery time went, and the wait for a person is the part of it an
+		// examiner asks about -- which means it has to be a figure beside the
+		// step's, not added into it.
+		step.AnsweredAt = &now
+		if step.FinishedAt == nil {
+			step.FinishedAt = &now
+		}
 		step.WaitingForNewReading = false
 		events = append(events, s.moveRun(&current, domain.RunEventObservedDone, now, step.Index, observer, observation)...)
 		next, done := domain.NextStep(current.Procedure, step.Index, domain.ConditionTrue)
@@ -776,6 +838,8 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		step.Reruns++
+		step.Observation, step.ObservedBy = observation, observer
+		step.AnsweredAt = &now
 		if step.Kind == domain.RunStepAction {
 			// A new key, because the agent answers a key it has already seen
 			// from its ledger without touching the host. This is the only
@@ -798,7 +862,11 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 		step.Evidence = ""
 		step.FinishedAt = nil
 		step.WaitingForNewReading = false
-		step.Decision = fmt.Sprintf("a person found that this step did not take effect and sent it again: %s", observer)
+		// Not "found that this step did not take effect": the detail beside it
+		// stopped claiming that and this did not, so the two surfaces of one
+		// answer said different things about what the person had established.
+		// Asking for a step again is a request, and their own words say why.
+		step.Decision = fmt.Sprintf("a person asked for this step to be sent again: %s", observer)
 		current.Cursor = step.Index
 		events = append(events, s.moveRun(&current, domain.RunEventObservedRedo, now, step.Index, observer, observation)...)
 	}
@@ -822,9 +890,10 @@ func (s *Server) observeRunbookRun(w http.ResponseWriter, r *http.Request) {
 func observationDetail(choice, node string) string {
 	switch choice {
 	case observeContinue:
-		return "a person looked at " + node + " and found that the step took effect"
+		return "a person looked at " + node + " and decided this execution should carry on past this step. " +
+			"What the step itself said is unchanged, and their own words are beside this"
 	case observeAgain:
-		return "a person looked at " + node + " and found that the step did not take effect, so it goes again"
+		return "a person looked at " + node + " and asked for the step to be sent again"
 	default:
 		return "a person looked at " + node + " and stopped the execution"
 	}

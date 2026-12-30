@@ -235,3 +235,48 @@ func TestTheEvaluationJobNeverResolvesTheFleetsScopes(t *testing.T) {
 		t.Fatal("reading the page resolved no scopes, so this test proves nothing")
 	}
 }
+
+// The yearly switchover drill is the one thing on this page that a group which
+// is otherwise ready still has to be told about, and the whole regulatory
+// point of recording a drill at all. It was worked out, stored, documented and
+// rendered by the console, and it never reached the wire: the route builds its
+// own body and nothing copied the field into it. Found by reading a real
+// server's answer, where `due` was simply not a key.
+func TestTheNextSwitchoverDrillIsOnTheWire(t *testing.T) {
+	f := newProtectionFixture(t)
+	f.create(f.coreGroup())
+	f.judge()
+
+	items := f.readinessAs("admin")
+	if len(items) != 1 {
+		t.Fatalf("the page shows %d groups", len(items))
+	}
+	if len(items[0].Due) != 1 {
+		t.Fatalf("a finance group is asked for a yearly switchover drill and the answer carries %d: %s",
+			len(items[0].Due), f.readinessBodyAs("admin"))
+	}
+	due := items[0].Due[0]
+	if due.Code == "" || due.Every == "" || due.Text == "" {
+		t.Errorf("the obligation arrives half empty: %+v", due)
+	}
+	if !due.Overdue {
+		t.Error("a group that has never been switched over is not overdue")
+	}
+	if due.DueAt != nil || due.LastAt != nil {
+		t.Errorf("a group with nothing to count a year from carries invented dates: %+v", due)
+	}
+	if len(due.Basis) == 0 {
+		t.Fatal("the obligation cites nothing")
+	}
+	if due.Basis[0].Document == "" && !due.Basis[0].ProductRule {
+		t.Errorf("the citation is neither a document nor this product's own rule: %+v", due.Basis[0])
+	}
+
+	// And a group the job has not reached carries the key as an empty list, so
+	// a client that reads it cannot tell a missing field from no obligation.
+	g2 := newProtectionFixture(t)
+	g2.create(g2.coreGroup())
+	if waiting := g2.readinessAs("admin"); waiting[0].Due == nil {
+		t.Error("an unjudged group answers with no due list at all")
+	}
+}

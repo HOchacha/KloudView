@@ -110,6 +110,22 @@ export const actionPermissions = {
   "attest-fence": ["power-fencing", "attest"],
   // Who may declare a disaster for a group is read with the group itself.
   "group-declarers": ["protection-groups", "read"],
+  // Declaring a disaster, and the failover it authorises. Two grants, because
+  // the whole of this step is that one account cannot be both people: whoever
+  // declares may not be whoever approves. Taking a declaration back is the
+  // declarer's own grant, since it undoes their own statement and nothing else.
+  // Reading the plan is a read of the group: the dry run touches no host, and a
+  // plan nobody may read before the night is a plan nobody has read.
+  "failover-plan": ["protection-groups", "read"],
+  "export-failover-plan": ["protection-groups", "read"],
+  "declare-disaster": ["protection-groups", "declare"],
+  "withdraw-declaration": ["protection-groups", "declare"],
+  "approve-declaration": ["protection-groups", "approve-declaration"],
+  // Starting the failover creates a run, so it is gated as creating one. The
+  // server additionally refuses it unless the caller holds the grant for every
+  // server step in the procedure, the power fence included; this is the
+  // console's own gate on offering the button at all.
+  "start-failover": ["runbook-runs", "create"],
   // Where a group's traffic goes. Three grants, because they are three
   // different trusts. Reading what is written down is the group's own read.
   // Changing where a bank's traffic is pointed is the grant that guards who may

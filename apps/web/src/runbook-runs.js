@@ -247,6 +247,16 @@ function stepBlock(run, step, at) {
     step.evidence ? fact(waiting ? "Waiting for" : "Evidence", step.evidence) : "",
     step.error ? fact("Error", step.error) : "",
     step.decision ? fact("Decision", step.decision) : "",
+    // What the person wrote, in their own words, under the decision this
+    // product made from it. A choice of three buttons cannot say why somebody
+    // made it, and the words are the answer to the question anybody reading a
+    // switchover asks first.
+    step.observation
+      ? fact(
+          "In their own words",
+          `${step.observation}${step.observedBy ? ` \u2014 ${step.observedBy}` : ""}`,
+        )
+      : "",
     Number(step.attempts || 0) > 1 ? fact("Attempts", String(Number(step.attempts))) : "",
     step.startedAt ? factAt("Started", formatWhen(step.startedAt)) : "",
     step.finishedAt ? factAt("Finished", formatWhen(step.finishedAt)) : "",
@@ -1240,6 +1250,12 @@ export function recoveryRecordCard(record, runId = "") {
         step.evidence ? fact("Evidence", step.evidence) : "",
         step.error ? fact("Error", step.error) : "",
         step.decision ? fact("Decision", step.decision) : "",
+        step.observation
+          ? fact(
+              "In their own words",
+              `${step.observation}${step.observedBy ? ` \u2014 ${step.observedBy}` : ""}`,
+            )
+          : "",
         step.finishedAt ? factAt("Finished", formatDateTime(step.finishedAt)) : "",
       ].join("") || '<span class="muted">—</span>'
     }</td></tr>`;

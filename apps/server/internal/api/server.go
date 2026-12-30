@@ -27,7 +27,14 @@ import (
 )
 
 type Server struct {
-	store         *store.Memory
+	store *store.Memory
+	// declarations is where disaster declarations are kept. Nil on a server
+	// with no database: a declaration authorises a failover against real hosts
+	// and must outlive a restart.
+	declarations declarationStore
+	// selfSiteID is the site this server itself runs at, where somebody has
+	// said so.
+	selfSiteID    string
 	audit         auditLog
 	access        *access.Engine
 	enrollmentKey string
@@ -58,6 +65,10 @@ type Server struct {
 	// server with no database keeps it in memory, because a report is
 	// telemetry an agent sends every cycle rather than a record someone signs.
 	protection protectionStore
+	// actuatorDeclarations is where what each host's privileged helper allows
+	// is kept. Never nil, for the same reason as protection: a host reports it
+	// on a cycle rather than signing it once.
+	actuatorDeclarations actuatorDeclarationStore
 	// readiness is where each protection group's recovery verdict is kept.
 	// Never nil, for the same reason as protection: the verdict is read again
 	// from the evidence a minute from now.
@@ -68,6 +79,12 @@ type Server struct {
 	// database: a sheet is the signed record of a day and must outlive a
 	// restart.
 	drSheets drSheetStore
+	// failoverReadings is the last slower round of the readiness job: whether
+	// each group's switchover could run, and what its recorded switches came
+	// to. failoverReadAt is when it was taken. Only the readiness job writes
+	// them, and only from its own goroutine, so they need no lock.
+	failoverReadings failoverReadings
+	failoverReadAt   time.Time
 	// runs is where executions of a written procedure are kept. Nil on a
 	// server with no database: a run is the record of what was done to a
 	// fleet, and the engine refuses to begin one it could not account for.
@@ -257,7 +274,7 @@ func New(memory *store.Memory, enrollmentKey, webRoot string) *Server {
 }
 
 func NewWithAccess(memory *store.Memory, accessEngine *access.Engine, enrollmentKey, webRoot string) *Server {
-	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills()}
+	server := &Server{store: memory, audit: memory, access: accessEngine, enrollmentKey: enrollmentKey, credentialKey: enrollmentKey, webRoot: webRoot, breaches: map[string]time.Time{}, activeAlerts: map[string]string{}, terminal: newTerminalHub(), notificationClient: &http.Client{Timeout: 10 * time.Second}, overviewCache: map[string]overviewCacheEntry{}, terminalDenyPatterns: defaultTerminalDenyPatterns(), sessions: auth.NewSessionStore(24 * time.Hour), logins: newLoginLimiter(), checkPassword: auth.CheckPassword, devHeaderAuth: true, protection: store.NewMemoryProtection(), actuatorDeclarations: store.NewMemoryActuatorDeclarations(), readiness: store.NewMemoryReadiness(), outbound: newOutboundGuard(), drills: store.NewMemoryDrills()}
 	for _, alert := range memory.ListAlerts() {
 		if alert.Status == "firing" && alert.RuleID != "" {
 			key := alertKey(alert.RuleID, alert.ResourceID, alert.Unit)
@@ -275,6 +292,8 @@ func (s *Server) Handler() http.Handler {
 	s.registerExecutionRoutes(mux)
 	s.registerRunbookRunRoutes(mux)
 	s.registerDRSwitchRoutes(mux)
+	s.registerActuatorRoutes(mux)
+	s.registerDRFailoverRoutes(mux)
 	s.registerAccessRoutes(mux)
 	if s.webRoot != "" {
 		mux.Handle("/", s.spaHandler())
@@ -2284,6 +2303,14 @@ func (s *Server) createOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_parameters", err.Error())
 		return
 	}
+	// Never two writers. One operation on one host carries no fence, no
+	// declaration and no record, so an action that would let a host write is
+	// held to what this server's own records say about whose data it is. See
+	// write_ownership.go.
+	if refusal := s.operationRefusedByOwnership(r.Context(), operation.Type, operation.Parameters, operation.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
+		return
+	}
 	operation.ID = fmt.Sprintf("operation-%d", time.Now().UnixNano())
 	operation.RequestedBy = s.subjectFromRequest(r)
 	operation.ApprovedBy = ""
@@ -2360,6 +2387,12 @@ func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.authorizeAllTargets(r, "operations", "approve", current.TargetIDs) {
 		writeError(w, http.StatusForbidden, "access_denied", "operation target scope is not assigned")
+		return
+	}
+	// Read again here: the primary may have come back since this was asked for,
+	// and approving is what sends it.
+	if refusal := s.operationRefusedByOwnership(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
 		return
 	}
 	approver := s.subjectFromRequest(r)

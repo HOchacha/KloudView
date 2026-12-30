@@ -126,6 +126,11 @@ type groupReadinessBody struct {
 	HiddenFindings int                      `json:"hiddenFindings"`
 	Events         []readinessEventBody     `json:"events"`
 	NotChecked     []readinessUncheckedBody `json:"notChecked"`
+	// Due is every obligation that falls due again and when. It is on the
+	// verdict and not inside a finding because a group that is ready still has
+	// to know when its next switchover drill is. It names no node, so there is
+	// nothing in it a scoped reader may not see.
+	Due []readinessDueBody `json:"due"`
 	// Status is store.ReadinessEvaluated or store.ReadinessAwaitingEvaluation.
 	Status string `json:"status"`
 }
@@ -137,7 +142,7 @@ func awaitingReadiness(group domain.ProtectionGroup) groupReadinessBody {
 	return groupReadinessBody{
 		GroupID: group.ID, GroupName: group.Name, Verdict: domain.ReadinessUnknown,
 		FullyVisible: true, Events: []readinessEventBody{}, NotChecked: []readinessUncheckedBody{},
-		Status: store.ReadinessAwaitingEvaluation,
+		Due: []readinessDueBody{}, Status: store.ReadinessAwaitingEvaluation,
 	}
 }
 
@@ -178,8 +183,30 @@ func visibleReadiness(stored domain.GroupReadiness, visible func(string) bool) g
 			Code: unchecked.Code, Text: unchecked.Text, Basis: readinessBasisBodies(unchecked.Basis),
 		})
 	}
+	body.Due = make([]readinessDueBody, 0, len(stored.Due))
+	for _, due := range stored.Due {
+		body.Due = append(body.Due, readinessDueBody{
+			Code: due.Code, Every: due.Every, Text: due.Text, LastAt: due.LastAt, DueAt: due.DueAt,
+			Overdue: due.Overdue, DaysLeft: due.DaysLeft, Basis: readinessBasisBodies(due.Basis),
+		})
+	}
 	body.FullyVisible = body.HiddenFindings == 0
 	return body
+}
+
+// readinessDueBody is one obligation that falls due again, as the API gives
+// it. Its basis goes through readinessBasisBodies like every other citation on
+// this page, so a reader of the sheet and a reader of a finding are shown the
+// clause the same way.
+type readinessDueBody struct {
+	Code     string               `json:"code"`
+	Every    string               `json:"every"`
+	Text     string               `json:"text"`
+	LastAt   *time.Time           `json:"lastAt,omitempty"`
+	DueAt    *time.Time           `json:"dueAt,omitempty"`
+	Overdue  bool                 `json:"overdue"`
+	DaysLeft *int                 `json:"daysLeft,omitempty"`
+	Basis    []readinessBasisBody `json:"basis"`
 }
 
 // readinessFindingHidden says whether a finding is about a node this reader may

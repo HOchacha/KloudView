@@ -44,6 +44,12 @@ const (
 type protectionStore interface {
 	SaveProtectionReport(ctx context.Context, incoming domain.StoredProtectionReport) (domain.StoredProtectionReport, error)
 	ProtectionReports(ctx context.Context, nodeIDs []string) ([]domain.StoredProtectionReport, error)
+	// ClusterPrimaries is every node in the fleet whose own reading says it
+	// holds a primary of one of these clusters. It is its own question because
+	// it is asked at the moment a step is about to let a side write, and
+	// reading every node's whole report to find out whether any of them says
+	// "primary" is not a thing to do there.
+	ClusterPrimaries(ctx context.Context, identities, names []string) ([]domain.ClusterPrimary, error)
 }
 
 // WithProtection supplies the store a node's recovery evidence is kept in.

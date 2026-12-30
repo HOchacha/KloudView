@@ -49,6 +49,8 @@ type agentContract struct {
 	ServiceUnitFileStates       []string          `json:"serviceUnitFileStates"`
 	ServiceStateProperties      []string          `json:"serviceStateProperties"`
 	ServiceStateFields          map[string]string `json:"serviceStateFields"`
+	DeclarationFields           []string          `json:"actuatorDeclarationFields"`
+	DeclaredServiceFields       []string          `json:"actuatorDeclarationServiceFields"`
 	ServiceLimits               struct {
 		AllowedServices int `json:"allowedServices"`
 	} `json:"serviceLimits"`
@@ -626,5 +628,128 @@ func TestAllowedServicesCapMatchesTheContract(t *testing.T) {
 	}
 	if len(names) != allowedServicesLimit {
 		t.Errorf("a report of %d names was read as %d, want the cap of %d", len(over), len(names), allowedServicesLimit)
+	}
+}
+
+// declarationFieldValue is one plausible value per field of a declaration
+// report, by the contract's own name for it. A field the contract gains and
+// this switch has not been taught fails the test rather than being skipped,
+// because a field nobody wrote a value for is a field nobody checked.
+func declarationFieldValue(t *testing.T, field string, service map[string]any) any {
+	t.Helper()
+	switch field {
+	case "state":
+		return domain.ActuatorDeclarationRead
+	case "reason":
+		return ""
+	case "digest":
+		return "0123456789abcdef"
+	case "services":
+		return []any{service}
+	case "clusters":
+		return []any{"ledger"}
+	case "addresses":
+		return []any{"ledger-vip"}
+	case "drills":
+		return []any{"nightly"}
+	case "observedAt":
+		return time.Now().UTC().Format(time.RFC3339Nano)
+	default:
+		t.Fatalf("the contract names declaration field %q and this test has no value for it", field)
+		return nil
+	}
+}
+
+// declaredServiceFieldValue is the same, for one declared unit.
+func declaredServiceFieldValue(t *testing.T, field string) any {
+	t.Helper()
+	switch field {
+	case "unit":
+		return "ledger-db.service"
+	case "verbs":
+		return []any{domain.ActuatorVerbRestart, domain.ActuatorVerbStart, domain.ActuatorVerbFence}
+	case "hold":
+		return "mask"
+	case "cannotHold":
+		return true
+	case "reason":
+		return "no drop-in directory"
+	case "remedy":
+		return "create /etc/systemd/system.control"
+	case "held":
+		return true
+	default:
+		t.Fatalf("the contract names declared service field %q and this test has no value for it", field)
+		return nil
+	}
+}
+
+// The other half of the seam the agent's
+// TestTheAgentDeclaresItselfWithExactlyTheContractsFields holds. The agent
+// proves it sends these fields; this proves the server takes them, with the
+// same reader the route uses, unknown fields refused and all.
+//
+// This is the test that was missing. The server's own tests hand-build a
+// domain.ActuatorDeclaration and never decode the agent's JSON, so a field the
+// agent gained and this type did not passed every test on both sides and
+// turned every real report into a 400.
+func TestTheServerTakesADeclarationOfExactlyTheContractsFields(t *testing.T) {
+	contract := loadContract(t)
+	if len(contract.DeclarationFields) == 0 {
+		t.Fatal("the contract does not say what an agent sends in a declaration report")
+	}
+	if len(contract.DeclaredServiceFields) == 0 {
+		t.Fatal("the contract does not say what one declared service carries")
+	}
+
+	service := map[string]any{}
+	for _, field := range contract.DeclaredServiceFields {
+		service[field] = declaredServiceFieldValue(t, field)
+	}
+	declaration := map[string]any{}
+	for _, field := range contract.DeclarationFields {
+		declaration[field] = declarationFieldValue(t, field, service)
+	}
+	body, err := json.Marshal(map[string]any{"nodeId": "node-01", "declaration": declaration})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var request actuatorDeclarationRequest
+	read := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-01/actuator-declaration",
+		strings.NewReader(string(body)))
+	if err := readJSONLimit(read, &request, maxActuatorDeclarationBytes); err != nil {
+		t.Fatalf("the server refuses a report of exactly the contract's fields, so no agent can report at all: %v", err)
+	}
+	if err := domain.CheckActuatorDeclaration(request.Declaration); err != nil {
+		t.Fatalf("the server refuses the contract's own report: %v", err)
+	}
+	if request.Declaration.ObservedAt.IsZero() {
+		t.Error("observedAt did not survive the decode, so the route refuses the report as undated")
+	}
+
+	// And the fields reached fields of the type rather than being accepted and
+	// dropped. A name the server takes and discards is a fact the plan is read
+	// off and nobody set, which is the same outage one step later.
+	if len(request.Declaration.Services) != 1 {
+		t.Fatalf("the server decoded %d services, want 1", len(request.Declaration.Services))
+	}
+	unit, ok := request.Declaration.Service("ledger-db.service")
+	if !ok {
+		t.Fatal("the server dropped the declared unit")
+	}
+	for _, verb := range []string{domain.ActuatorVerbRestart, domain.ActuatorVerbStart, domain.ActuatorVerbFence} {
+		if !unit.Allows(verb) {
+			t.Errorf("the server dropped the %s verb, so the plan reads the host as refusing it", verb)
+		}
+	}
+	if unit.Hold != "mask" || !unit.CannotHold || unit.Reason == "" || unit.Remedy == "" || !unit.Held {
+		t.Errorf("the server dropped part of what the host said about %s: %+v", unit.Unit, unit)
+	}
+	if !request.Declaration.HasDrill("nightly") {
+		t.Error("the server dropped the declared drills, so a drill.start it would send is unchecked")
+	}
+	if !request.Declaration.HasCluster("ledger") || !request.Declaration.HasAddress("ledger-vip") {
+		t.Error("the server dropped the declared clusters or addresses")
 	}
 }

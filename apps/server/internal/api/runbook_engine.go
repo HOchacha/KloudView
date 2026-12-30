@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,9 @@ type runbookRuns interface {
 	SaveRun(ctx context.Context, run domain.RunbookRun, expected time.Time, events []domain.RunbookTimelineEvent, approval *domain.RunbookApproval) error
 	Run(ctx context.Context, id string) (domain.RunbookRun, bool, error)
 	ListRuns(ctx context.Context, limit int) ([]domain.RunbookRun, error)
+	// GroupRuns is each named group's finished runs, newest first and capped
+	// per group. Readiness reads it on its own slower round.
+	GroupRuns(ctx context.Context, groupIDs []string, perGroup int) (map[string][]domain.RunbookRun, error)
 	LiveRuns(ctx context.Context) ([]domain.RunbookRun, error)
 	RunsHoldingTarget(ctx context.Context, targetID string) ([]domain.RunbookRun, error)
 	CountUnfinishedRuns(ctx context.Context) (int, error)
@@ -114,7 +118,7 @@ func (r runRefusal) Error() string { return r.Reason }
 func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbook, input runRequest, now time.Time) []runRefusal {
 	refusals := []runRefusal{}
 	limits := s.runLimitsOf()
-	targetIDs := input.TargetIDs
+	targetIDs, groupID := input.TargetIDs, input.GroupID
 
 	// A procedure stored before a drill needed an approval step, or one
 	// written against a server that did not ask for it, is refused here
@@ -132,6 +136,10 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 	refusals = append(refusals, s.drillCustomerDataRefusals(runbook, input.CustomerDataBasis)...)
 
 	for _, target := range targetIDs {
+		// Only the steps that act on this node. A procedure whose promote names
+		// the standby asks nothing of the old primary, and refusing the run
+		// because the old primary cannot promote would refuse every failover.
+		steps := stepsForTarget(runbook.Steps, targetIDs, target)
 		// A host whose agent cannot honour an idempotency key could be given a
 		// step it has already run, so the procedure is refused here rather
 		// than part way through, and the host is named.
@@ -155,7 +163,7 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		// but a read. A procedure that stops a service, promotes a standby or
 		// moves an address is refused here rather than failing its first
 		// action on the host, and the refusal says what to install.
-		if needs := procedureNeedsActuator(runbook.Steps); len(needs) > 0 {
+		if needs := procedureNeedsActuator(steps); len(needs) > 0 {
 			if !ok || !slices.Contains(agent.Capabilities, domain.ActuatorCapability) {
 				refusals = append(refusals, runRefusal{
 					Limit: "actuator_missing",
@@ -176,7 +184,7 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		// line to change. A list the agent did not report does not refuse:
 		// unknown is not "no", and the restart would then fail on the agent's
 		// own check, which is the honest outcome.
-		for _, unit := range procedureServiceUnits(runbook.Steps) {
+		for _, unit := range procedureServiceUnits(steps) {
 			allowance := s.serviceAllowance(target, unit)
 			if allowance.Known && !allowance.Allowed {
 				refusals = append(refusals, runRefusal{
@@ -187,7 +195,7 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 				})
 			}
 		}
-		for _, action := range procedureActions(runbook.Steps) {
+		for _, action := range procedureActions(steps) {
 			count, err := s.runs.CountActionsSince(ctx, target, action, now.Add(-time.Hour))
 			if err != nil {
 				continue
@@ -201,6 +209,54 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		}
 	}
 
+	// Never two writers, checked a second time. The procedure was held to this
+	// when it was saved, and a procedure written by an older build or imported
+	// was not: this is where such a one is refused, before a host is touched.
+	for _, violation := range domain.UnapprovedChanges(runbook.Steps) {
+		refusals = append(refusals, runRefusal{
+			Limit:  domain.LimitUnapprovedChange,
+			Reason: fmt.Sprintf("%q: %s", violation.Name, violation.Reason),
+		})
+	}
+	for _, violation := range domain.UnfencedWrites(runbook.Steps) {
+		refusals = append(refusals, runRefusal{
+			Limit:  domain.LimitUnfencedWrite,
+			Reason: fmt.Sprintf("%q: %s", violation.Name, violation.Reason),
+		})
+	}
+	// A step may name which of the run's nodes it acts on, which is what makes
+	// a group's failover one procedure: the old primary is fenced and the
+	// standby is promoted. A step naming a node this run does not carry would
+	// act on nothing, and a procedure that silently does nothing on a disaster
+	// day is worse than one that is refused.
+	for _, step := range runbook.Steps {
+		if step.TargetID == "" {
+			continue
+		}
+		if !slices.Contains(targetIDs, step.TargetID) {
+			refusals = append(refusals, runRefusal{
+				Limit: domain.LimitStepTarget,
+				Reason: fmt.Sprintf("%q acts on %s, which is not one of the nodes this run was asked for (%s)",
+					step.Name, step.TargetID, strings.Join(targetIDs, ", ")),
+			})
+		}
+	}
+	// A step that reads a protection group -- the evidence recheck, the
+	// standby's position, the traffic switch, the service proof -- has nothing
+	// to read in a run that names no group.
+	if groupID == "" {
+		for _, step := range runbook.Steps {
+			if domain.RunStepKind(step) != domain.RunStepServer || !domain.GroupServerStep(step.Operation) {
+				continue
+			}
+			refusals = append(refusals, runRefusal{
+				Limit: domain.LimitGroupStep,
+				Reason: fmt.Sprintf("%q is %s, which reads a protection group, and this run names none. "+
+					"A failover, a failback and a planned switch are started from the group they are about",
+					step.Name, step.Operation),
+			})
+		}
+	}
 	if running, err := s.runs.CountUnfinishedRuns(ctx); err == nil && running >= limits.ParallelRuns {
 		refusals = append(refusals, runRefusal{
 			Limit:  domain.LimitParallelRuns,
@@ -208,6 +264,18 @@ func (s *Server) checkRunPrerequisites(ctx context.Context, runbook domain.Runbo
 		})
 	}
 	return refusals
+}
+
+// stepsForTarget is the steps of a procedure that act on one node: the ones
+// naming it, and the ones naming no node at all, which act on every target.
+func stepsForTarget(steps []domain.RunbookStep, runTargets []string, target string) []domain.RunbookStep {
+	acting := make([]domain.RunbookStep, 0, len(steps))
+	for _, step := range steps {
+		if slices.Contains(domain.StepTargets(step, runTargets), target) {
+			acting = append(acting, step)
+		}
+	}
+	return acting
 }
 
 // procedureServiceUnits is every unit a procedure would act on, counted once.
@@ -284,8 +352,12 @@ func (s *Server) buildRun(runbook domain.Runbook, input runRequest, requestedBy 
 		RequestedBy:        requestedBy,
 		Reason:             reason,
 		CustomerDataBasis:  input.CustomerDataBasis,
-		CreatedAt:          now,
-		UpdatedAt:          now,
+		// The group a failover, a failback or a planned switch is of. A
+		// hand-written run names none, and the prerequisite check reads the
+		// same field, so the run and the refusals cannot disagree about it.
+		GroupID:   input.GroupID,
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
 	deadline := now.Add(s.runLimitsOf().RunTimeout)
 	run.DeadlineAt = &deadline
@@ -328,6 +400,20 @@ func (s *Server) advanceRun(ctx context.Context, runID string) {
 			return
 		}
 		if !domain.RunLive(run.Status) {
+			// Once the run is over, the declaration that authorised it is
+			// spent. Nothing else wrote that status, which left a group that
+			// had been failed over once with a started declaration standing
+			// for ever: declaring again was refused as already declared,
+			// withdrawing was refused because a host had been touched, and
+			// starting again was refused because one declaration authorises
+			// one run. The way home was the first thing to hit it and a second
+			// failover years later would have hit it the same way.
+			//
+			// A run waiting for a person is not over: it goes on from what
+			// they record, so its declaration still stands.
+			if domain.RunFinished(run.Status) {
+				s.spendDeclaration(ctx, run)
+			}
 			return
 		}
 		expected := run.UpdatedAt
@@ -411,11 +497,65 @@ func (s *Server) stepRun(ctx context.Context, run *domain.RunbookRun, now time.T
 }
 
 // beginStep starts the step the cursor is on, by its kind.
+// noteFirstAction writes the moment a run first changed a host onto the
+// declaration that authorised it, once. A failure to write it is logged and
+// does not stop the run: the alternative is a failover that stops half way
+// because a record of when it started could not be kept, and the run is the
+// thing somebody is depending on.
+func (s *Server) noteFirstAction(ctx context.Context, run domain.RunbookRun, step domain.RunbookStep,
+	now time.Time) {
+	if s.declarations == nil || run.DeclarationID == "" || !domain.StepChangesAHost(step) {
+		return
+	}
+	declaration, found, err := s.declarations.Declaration(ctx, run.DeclarationID)
+	if err != nil || !found || declaration.FirstActionAt != nil {
+		return
+	}
+	expected := declaration.UpdatedAt
+	declaration.FirstActionAt = &now
+	declaration.UpdatedAt = now
+	if err := s.declarations.SaveDeclaration(ctx, declaration, expected); err != nil {
+		slog.Warn("first action not recorded on the declaration", "run", run.ID,
+			"declaration", run.DeclarationID, "error", err)
+	}
+}
+
 func (s *Server) beginStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) runAdvance {
 	declared := run.Procedure[step.Index]
 	deadline := domain.StepDeadline(declared, now, s.runLimitsOf(), run.DeadlineAt)
 	step.StartedAt = &now
 	step.DeadlineAt = &deadline
+
+	// Never two writers, the third and last place. The procedure was held to
+	// carrying a fence on every path into this step when it was saved and again
+	// when the run was asked for; what is read here is the run's own record, so
+	// a fence that was asked for and proved nothing stops the run even though
+	// the procedure was right.
+	//
+	// It rests unknown rather than failing. A failure is something a procedure's
+	// policy acts on, and there is no policy for this: a person has to settle
+	// whether the old server can still write, and nothing else moves until they
+	// have.
+	// Two questions, and the run has to satisfy both. The first is what this
+	// run itself did: the servers the group named and the nodes its own fence
+	// steps aimed at. The second is what this server's own records say -- which
+	// protection group the cluster, the address, the traffic or the unit
+	// belongs to, and who else could still be writing it -- because the run says
+	// whatever its author wanted it to say. See write_ownership.go.
+	//
+	// The second is asked again at every step, so a group edited after the
+	// approval, or a host that began reporting a primary a minute ago, is
+	// caught before the next write rather than only at the first.
+	if refusal := s.writeRefused(ctx, *run, step.Index); refusal != "" {
+		step.Error = refusal
+		step.Evidence = refusal
+		return advanced(s.unknownStep(run, step, now, refusal), true)
+	}
+
+	// Once a host has been changed there is nothing to withdraw, and the
+	// declaration has to know. It is recorded before the step runs rather than
+	// after: a step that reached a host and then failed still reached it.
+	s.noteFirstAction(ctx, *run, declared, now)
 
 	switch step.Kind {
 	case domain.RunStepAction:
@@ -458,11 +598,19 @@ func (s *Server) dispatchAction(ctx context.Context, run *domain.RunbookRun, ste
 		step.Status = domain.RunStepDispatched
 		return nil, false
 	}
+	// The nodes this step acts on: the one it names, or every target of the
+	// run. A promote that went to both sides of a failover is the failure this
+	// whole product is against, so the step's own node is what is sent to.
+	targets := domain.StepTargets(declared, run.TargetIDs)
+	if len(targets) == 0 {
+		step.Error = fmt.Sprintf("%s acts on %s, which is not one of this run's nodes", declared.Operation, declared.TargetID)
+		return s.unknownStep(run, step, now, step.Error), true
+	}
 	operation := domain.Operation{
 		ID:             fmt.Sprintf("operation-%s-%d", run.ID, step.Index),
 		Type:           declared.Operation,
 		Status:         "pending",
-		TargetIDs:      run.TargetIDs,
+		TargetIDs:      targets,
 		Parameters:     declared.Parameters,
 		RequestedBy:    run.RequestedBy,
 		Reason:         run.Reason,
@@ -473,12 +621,14 @@ func (s *Server) dispatchAction(ctx context.Context, run *domain.RunbookRun, ste
 		StepIndex:      step.Index,
 	}
 	s.store.PutOperation(operation)
-	_ = s.runs.RecordAction(ctx, run.TargetIDs[0], declared.Operation, now)
+	for _, target := range targets {
+		_ = s.runs.RecordAction(ctx, target, declared.Operation, now)
+	}
 	step.OperationID = operation.ID
 	step.Status = domain.RunStepDispatched
 	step.Attempts++
 	return s.moveRun(run, domain.RunEventStepDispatched, now, step.Index, "",
-		fmt.Sprintf("%s sent to %s", declared.Operation, s.resourceName(run.TargetIDs[0]))), true
+		fmt.Sprintf("%s sent to %s", declared.Operation, s.resourceNames(targets))), true
 }
 
 // factsTouched records that an action has just finished on this run's nodes.
@@ -572,9 +722,17 @@ func (s *Server) pollDispatchedStep(ctx context.Context, run *domain.RunbookRun,
 // conditionReading is what the engine reads a condition against: the run's
 // node, the server's clock, and the instant an action last finished on each
 // node, which is the line a reading has to have been collected after.
-func (s *Server) conditionReading(run *domain.RunbookRun, now time.Time) domain.ConditionReading {
+func (s *Server) conditionReading(run *domain.RunbookRun, step domain.RunbookStep, now time.Time) domain.ConditionReading {
+	// The node the check is about, in order: the one the condition names, the
+	// one the step acts on, and the run's first target. A condition has named
+	// its node since the engine was written; a step that names one says which
+	// node the check beneath it is about without the condition repeating it.
+	target := run.TargetIDs[0]
+	if targets := domain.StepTargets(step, run.TargetIDs); len(targets) == 1 {
+		target = targets[0]
+	}
 	return domain.ConditionReading{
-		Target: run.TargetIDs[0], Now: now, FreshAfter: run.FactsAfter, Facts: runFacts{server: s},
+		Target: target, Now: now, FreshAfter: run.FactsAfter, Facts: runFacts{server: s},
 	}
 }
 
@@ -594,7 +752,7 @@ func (s *Server) readCondition(run *domain.RunbookRun, step *domain.RunbookRunSt
 		return domain.ConditionResult{Outcome: outcome,
 			Evidence: fmt.Sprintf("the step before it, %s, is %s", previous.Name, previous.Status)}
 	}
-	return domain.EvaluateCondition(derefCondition(declared.Condition), s.conditionReading(run, now))
+	return domain.EvaluateCondition(derefCondition(declared.Condition), s.conditionReading(run, declared, now))
 }
 
 // pollCondition reads the condition of a wait, a verify or a branch, and acts
@@ -780,23 +938,43 @@ func (s *Server) pollUndo(run *domain.RunbookRun, step *domain.RunbookRunStep, n
 	return nil, false
 }
 
-// sendNotify tells the declared routes. A notify step never fails the run: a
-// webhook that is down must not stop a recovery. What happened to it is in the
-// record, so it is not silent either.
+// sendNotify checks the declared routes. It does not send to them: nothing in
+// this function reaches a channel, and the alert path -- which does deliver --
+// is not called from here. The step said "told %d of %d routes" and recorded
+// the decision as "notified", so a procedure that named three routes read, in
+// the record of a real failover, as three sets of people having been told that
+// a bank's core system had moved sites. Nobody had been told anything.
+//
+// It still does not fail the run and still finishes true, because a procedure
+// that stopped here would stop a recovery over a message. What changed is only
+// that it now says what it did, which is to check that the routes a person
+// named are still there. Whether this step should deliver, and what a drill's
+// message must say if it does, is a decision for whoever owns the product.
+//
+// A notify step never fails the run: a webhook that is down must not stop a
+// recovery. What happened to it is in the record, so it is not silent either.
 func (s *Server) sendNotify(run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
-	sent, missing := 0, []string{}
+	found, missing := 0, []string{}
 	for _, id := range declared.NotifyRouteIDs {
 		if _, ok := s.store.NotificationRoute(id); ok {
-			sent++
+			found++
 			continue
 		}
 		missing = append(missing, id)
 	}
-	step.Evidence = fmt.Sprintf("told %d of %d routes", sent, len(declared.NotifyRouteIDs))
+	step.Evidence = fmt.Sprintf("%d of %d routes exist; this step sends nothing to them",
+		found, len(declared.NotifyRouteIDs))
 	if len(missing) > 0 {
 		step.Evidence += fmt.Sprintf("; %d no longer exist", len(missing))
 	}
-	return s.finishStep(run, step, now, domain.ConditionTrue, "notified"), true
+	// The message the procedure's author wrote is stored on the step and read
+	// by nothing. Saying its length rather than its text keeps a record line
+	// printable while telling whoever wrote it that it went nowhere.
+	if len(declared.NotifyMessage) > 0 {
+		step.Evidence += fmt.Sprintf("; the %d character message on this step is not sent anywhere",
+			len(declared.NotifyMessage))
+	}
+	return s.finishStep(run, step, now, domain.ConditionTrue, "the named routes were checked, not told"), true
 }
 
 // finishStep records a step as done and moves the run to whatever comes next.
@@ -929,6 +1107,7 @@ func (s *Server) SweepRunbookRuns(ctx context.Context, every time.Duration) {
 			for _, run := range runs {
 				s.advanceRun(ctx, run.ID)
 			}
+			s.spendFinishedDeclarations(ctx)
 			// Action notes are only read over the last hour; a day of them is
 			// generous and keeps the table from growing without end.
 			_, _ = s.runs.PruneActions(ctx, time.Now().UTC().Add(-24*time.Hour))
@@ -949,6 +1128,7 @@ func (s *Server) ResumeRunbookRuns(ctx context.Context) {
 	for _, run := range runs {
 		s.advanceRun(ctx, run.ID)
 	}
+	s.spendFinishedDeclarations(ctx)
 }
 
 // parsePositive reads a whole number above zero, for the engine's settings.

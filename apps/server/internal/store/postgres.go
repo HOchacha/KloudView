@@ -371,6 +371,12 @@ func migratePostgres(ctx context.Context, pool *pgxpool.Pool) error {
 	if _, err := tx.Exec(ctx, drillSchema); err != nil {
 		return err
 	}
+	if _, err := tx.Exec(ctx, disasterDeclarationSchema); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, actuatorDeclarationSchema); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }
 

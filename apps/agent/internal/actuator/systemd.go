@@ -394,17 +394,115 @@ func (h *hostOps) holdPlan(unit string, before map[string]string) ([]string, err
 	case control:
 		return []string{HoldControlMask}, nil
 	}
-	return nil, refuse("%s cannot be held down and was left alone: %s", unit, holdObstacle(before, controlErr))
+	return nil, refuse("%s cannot be held down and was left alone: %s", unit, holdObstacle(before["FragmentPath"], controlErr))
 }
 
 // holdObstacle is why neither hold can reach a unit, as one sentence without
 // the unit's name in it: the fence puts the name in front of it and the
-// installer check puts it in a column.
-func holdObstacle(before map[string]string, controlErr error) string {
+// installer check puts it in a column. It names the paths, so it stays on the
+// host: UnitHold carries the redacted form that travels.
+func holdObstacle(fragment string, controlErr error) string {
 	return fmt.Sprintf("its own unit file is %s, which is the path an ordinary mask would use, "+
-		"and the one directory systemd reads above that one is not usable here: %v. "+
-		"Run the agent installer again with --actuator, which creates it, then fence this unit",
-		orNone(before["FragmentPath"]), controlErr)
+		"and the one directory systemd reads above that one is not usable here: %v. %s",
+		orNone(fragment), controlErr, installerRemedy)
+}
+
+// installerRemedy is what clears that obstacle, said the same way wherever it
+// is read. It names no path, so it travels with the declaration answer.
+const installerRemedy = "Run the agent installer again with --actuator, which creates that directory, then fence this unit"
+
+// UnitHold is what systemd says about holding one unit down. It is read once
+// and rendered twice: `actuator check` prints it with the paths an operator on
+// the host needs, and the declaration answer carries the kind of hold, whether
+// the unit can be held at all, and nothing else.
+//
+// It is read and nothing is written. Nothing on the host moves, which is why a
+// declaration read may take it without a lock, a key or a journal line.
+type UnitHold struct {
+	// Asked is false when systemd could not be reached or would not answer
+	// about this unit. Everything else is then empty and nothing is claimed:
+	// a reading that could not be taken is not a reading that found a problem.
+	Asked bool
+	// Plan is the holds a fence would try, in order. Empty where none reaches
+	// the unit, which is what Obstacle is then about.
+	Plan []string
+	// AlreadyMasked is a mask already in force, this helper's or a person's. A
+	// fence leaves it exactly as it is, so Plan names the mask it would have
+	// put on and the check says none is needed.
+	AlreadyMasked bool
+	// Obstacle is why no hold reaches this unit, empty where one does, and
+	// Remedy is what would clear it. Both are written without a path and
+	// without anything read out of the declaration, because both travel to the
+	// server with the declaration answer.
+	Obstacle string
+	Remedy   string
+	// Fragment is the unit's own unit file, Id the name systemd answers about
+	// it under, and ControlError why the highest-precedence directory is not
+	// usable. All three are read off the host for the check to print, and the
+	// declaration answer carries none of them.
+	Fragment     string
+	Id           string
+	ControlError error
+}
+
+// Declared is the four values that leave the host: which hold a fence of this
+// unit would get, whether it cannot be held at all, why, and what would fix it.
+// Each is a fixed phrase or a unit name systemd reports, so what the server is
+// told says nothing about the declaration or the layout of the host.
+func (u UnitHold) Declared() (hold string, cannotHold bool, reason, remedy string) {
+	switch {
+	case !u.Asked, len(u.Plan) == 0 && u.Obstacle == "":
+		return "", false, "", ""
+	case u.Obstacle != "":
+		return "", true, u.Obstacle, u.Remedy
+	default:
+		// A unit a mask already holds reports that mask: a fence of it leaves
+		// the mask as it is, and `systemctl unmask` is what releases it, which
+		// is the only thing a reader of this does with the answer.
+		return u.Plan[0], false, "", ""
+	}
+}
+
+// UnitHold asks systemd how this unit would be held down. It is the one read in
+// the Host interface: nothing it does changes the host.
+func (h *hostOps) UnitHold(ctx context.Context, unit string) UnitHold {
+	if h.systemctlReady() != nil {
+		return UnitHold{}
+	}
+	properties, err := h.unitFacts(ctx, unit)
+	if err != nil {
+		return UnitHold{}
+	}
+	hold := UnitHold{Asked: true, Fragment: properties["FragmentPath"], Id: strings.TrimSpace(properties["Id"])}
+	switch {
+	case properties["LoadState"] == "not-found":
+		hold.Obstacle = "systemd does not know this unit"
+		hold.Remedy = "install the unit on this host, or take it out of the declaration"
+		return hold
+	case hold.Id != "" && hold.Id != unit:
+		// The name systemd answers about is in the obstacle because it is the
+		// name the operator has to declare instead. It is systemd's, not the
+		// declaration's, so saying it gives away nothing about the file.
+		hold.Obstacle = fmt.Sprintf("systemd calls this unit %s, and a hold put on %s would leave %s startable",
+			hold.Id, unit, hold.Id)
+		hold.Remedy = "declare " + hold.Id + " instead"
+		return hold
+	case heldByAMask(properties):
+		hold.AlreadyMasked = true
+		hold.Plan = []string{HoldMask}
+		return hold
+	}
+	plan, planErr := h.holdPlan(unit, properties)
+	if planErr != nil {
+		_, controlErr := h.controlHoldAvailable(unit)
+		hold.ControlError = controlErr
+		hold.Obstacle = "its own unit file is where an ordinary mask would go, and the one directory systemd " +
+			"reads above that one is not usable on this host"
+		hold.Remedy = installerRemedy
+		return hold
+	}
+	hold.Plan = plan
+	return hold
 }
 
 // controlHoldAvailable says whether a hold can be put in systemd's own

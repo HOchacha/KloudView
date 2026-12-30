@@ -61,7 +61,7 @@ What it cannot do:
 | Read the journal or the record | `/var/lib/kloudview-actuator`, mode 0700, owned by root. |
 | Change who may reach the socket | systemd creates `/run/kloudview-actuator.sock` from a root-owned socket unit, `SocketUser=root`, `SocketGroup=kloudview`, `SocketMode=0660`. The actuator never creates it and never changes it. |
 | Name an address, an interface, a path, a port or a role | Every one of those lives in the declaration. A request names a declared entry and carries no value of its own except a unit name, a system identifier and an optional log position. |
-| Learn what the declaration holds | The actuator tells the agent which units may be acted on with which verbs, and the names of the declared clusters and addresses. Never a path, a port, a system identifier or an address. |
+| Learn what the declaration holds | The actuator tells the agent which units may be acted on with which verbs, and the names of the declared clusters, addresses and drills. Never a path, a port, a system identifier or an address. |
 
 The actuator reads the peer's credential from the kernel rather than from the
 request, so nothing a caller says about itself is believed.
@@ -229,7 +229,7 @@ host where some of the limits hold and nobody can say which.
 | A cluster with no `user` | Refused. |
 | An IPv6 address in `vips` | Refused. This build announces a move by ARP and sends nothing else, so an IPv6 entry would be added and never announced. That is an address that silently does not move. |
 | An address without a prefix length | Refused. Write `192.0.2.50/24`, not `192.0.2.50`. |
-| More than 64 services, clusters or addresses | Refused. A host declares a handful, not a fleet's worth. |
+| More than 64 services, clusters, addresses or drills | Refused. A host declares a handful, not a fleet's worth. |
 | A drill with a `tool` that is not `pgbackrest` or `restic` | Refused. A restore program is a program run as root's choice of account on a bank's data; only the two this build has restored with are allowed. |
 | A relative `directory`, `configPath`, `binDir`, `repositoryFile`, `passwordFile`, `sample` or `paths` entry | Refused. |
 | A `directory` fewer than two levels down from the root | Refused. A drill removes everything under its directory. |
@@ -298,6 +298,43 @@ the hold went on and which hold it is.
 
 The actuator reads the declaration again for every request. An operator who
 narrows the file has narrowed it from the next request, with nothing to restart.
+
+### What the server is told
+
+The agent asks the actuator `declaration.read`, and reports the answer to the
+server, so a failover plan can say weeks early that the promote it would send is
+not something this host allows. It is the same reading `actuator check` prints,
+rendered for a reader who is not on the host.
+
+It is not one of the actions below. Those are dispatched as procedure steps,
+each with an idempotency key and a record of having run; this changes nothing,
+so it carries no key, takes no lock, writes no journal line and is answered
+before any of that. There is nothing for an engine to send.
+
+The answer carries, per declared unit, the unit's name, the verbs it allows,
+which of the two holds a fence of it would get, whether it cannot be held at all
+with the reason and the remedy, and whether this actuator is holding it stopped
+right now; plus the names of the declared clusters, addresses and drills, the
+state of the read, and the file's digest.
+
+It carries **no path, no port, no system identifier and no address**. Not from
+the declaration and not from the host: the unit file paths that `actuator check`
+prints are left out, and the state's reason is one fixed sentence per state
+rather than the loader's own, which quotes the file. A reader of the report
+cannot rebuild the declaration from it, which is the same promise as the agent
+account being unable to read the file in the first place.
+
+An actuator installed before this read existed refuses it by name, as it refuses
+anything it does not carry out. The agent reports that as nothing at all rather
+than as a host that allows nothing, because the two have different fixes: this
+one is `--actuator` on the installer again, and the other is a file to write.
+
+```json
+{"state": "read", "digest": "9b1d4e2f7a0c8351",
+ "services": [{"unit": "ledger-db.service", "verbs": ["restart", "fence"], "hold": "control-mask"},
+              {"unit": "nginx.service", "verbs": ["restart"]}],
+ "clusters": ["ledger"], "addresses": ["ledger-service"], "drills": ["nightly-ledger"]}
+```
 
 ## The actions
 

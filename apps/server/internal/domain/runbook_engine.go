@@ -185,6 +185,11 @@ var runTransitions = map[runMove]string{
 	{RunWaiting, RunEventFailedUndo}:     RunRunning,
 	{RunWaiting, RunEventRunTimeout}:     RunNeedsPerson,
 	{RunWaiting, RunEventStopped}:        RunStopped,
+	// A step resting on something outside this server -- two people walking to
+	// a rack -- that runs out of time without an answer. Without this row the
+	// run stayed in waiting for ever with its step unknown, which on a disaster
+	// night reads as nothing having happened, and nobody was asked.
+	{RunWaiting, RunEventStepUnknown}: RunNeedsPerson,
 
 	// A run the engine handed over moves again only on what a person records
 	// about the host. There is no path from needs_person to running that does
@@ -827,6 +832,11 @@ const RunbookSafeCapability = "runbook_safe"
 // node that does not report this, before the run starts.
 const ActuatorCapability = "actuator"
 
+// ActuatorCheckCommand is what an operator runs on a host to read what its
+// declaration allows. Named here because a gap on a screen and the
+// documentation have to say the same thing, and a test holds them to it.
+const ActuatorCheckCommand = "/usr/local/lib/kloudview/kloudview-actuator actuator check"
+
 // ActuatorInstallInstruction is what an operator has to do about a node
 // without the helper. It is here rather than in the message that uses it
 // because the installer option and the documentation have to say the same
@@ -872,8 +882,32 @@ type RunbookRunStep struct {
 	OperationID    string `json:"operationId,omitempty"`
 	Evidence       string `json:"evidence,omitempty"`
 	Error          string `json:"error,omitempty"`
+	// BehindSeconds is how far behind the recovery side's copy was, where this
+	// step read it. Only the standby position check sets it. It is a field of
+	// its own rather than a number inside the evidence sentence because the
+	// record reports it against the group's recovery point objective, and a
+	// figure parsed back out of a sentence is a figure that gets parsed wrong
+	// one day. Nil is "this step placed no figure", which on a disaster day is
+	// the ordinary answer and never means nought.
+	BehindSeconds *int `json:"behindSeconds,omitempty"`
 	// Decision is what the engine did next and why, in plain words.
 	Decision string `json:"decision,omitempty"`
+	// Observation is what the person who answered a handover on this step
+	// actually wrote, and ObservedBy who wrote it.
+	//
+	// On the step and not only on the timeline, because the failover record is
+	// built from the steps, and the record is what a regulator reads. Without
+	// this it carried a fixed phrase per choice and nothing a person said:
+	// measured in the field, an operator wrote that a host's agent was gone so
+	// the hold could never settle and the run should go on to the power fence,
+	// and the record said "a person found that this step took effect" while
+	// the engine's very next line branched on it not having taken effect.
+	Observation string `json:"observation,omitempty"`
+	ObservedBy  string `json:"observedBy,omitempty"`
+	// AnsweredAt is when a person answered the handover on this step, which is
+	// not when the step finished. Keeping one field for both made a step's own
+	// duration absorb however long somebody took to answer it.
+	AnsweredAt *time.Time `json:"answeredAt,omitempty"`
 	// Reruns is how many times a person has looked at the host and sent this
 	// step again. It is part of the step's key, so a rerun really does reach
 	// the host rather than being answered from the agent's ledger.
@@ -912,8 +946,38 @@ type RunbookRun struct {
 	StepsFingerprint string `json:"stepsFingerprint"`
 	// Steps is the procedure as it stood, copied into the run. A run outlives
 	// the runbook it ran, and must say what it actually did.
-	Procedure          []RunbookStep    `json:"procedure"`
-	TargetIDs          []string         `json:"targetIds"`
+	Procedure []RunbookStep `json:"procedure"`
+	TargetIDs []string      `json:"targetIds"`
+	// GroupID is the protection group this run is a failover, failback or
+	// planned switch of, empty for a run that is about one service on one
+	// node. The group's steps -- the evidence recheck, the standby's position,
+	// the traffic switch and the service proof -- read it, and a run carrying
+	// one of those and naming no group is refused before it starts.
+	GroupID string `json:"groupId,omitempty"`
+	// FenceRequired is every node that could still be writing the group's
+	// data, pinned when the run was asked for. Nothing in this run may promote
+	// a cluster, add a service address or move traffic until each of them has
+	// been fenced by proof or attested by two people. It is on the run rather
+	// than worked out as the run goes, because the group's membership can
+	// change between the declaration and the last step.
+	FenceRequired []string `json:"fenceRequired,omitempty"`
+	// DeclarationID is the declaration that authorised this run. A failover
+	// has one; nothing else does.
+	DeclarationID string `json:"declarationId,omitempty"`
+	// Drill marks a run of a practice declaration. Every screen, message and
+	// record says so, and it is on the run itself so that no reader has to
+	// resolve the declaration to find out.
+	Drill bool `json:"drill,omitempty"`
+	// Kind is which of the three this is: PlanFailover, PlanPlannedSwitch or
+	// PlanFailback. Empty on a run that is not a group's at all.
+	//
+	// It is stored rather than read back off the procedure's name, which is
+	// what this used to do. A name is a thing a person types and a copy of a
+	// procedure keeps, so "Failback of the ledger, second attempt" read as a
+	// failover and the record said so; and readiness, which has to know
+	// whether the way back was ever taken, cannot be asked to tell a failback
+	// from a failover by its title.
+	Kind               string           `json:"kind,omitempty"`
 	TargetsFingerprint string           `json:"targetsFingerprint"`
 	Status             string           `json:"status"`
 	Cursor             int              `json:"cursor"`
@@ -1264,6 +1328,17 @@ const (
 	LimitStepTimeout      = "step_timeout"
 	LimitRunTimeout       = "run_timeout"
 	LimitApprovalValidity = "approval_validity"
+	// LimitUnfencedWrite is a procedure that could let the recovery side write
+	// without a fence being certain before it. See failover_safety.go.
+	LimitUnfencedWrite = "unfenced_write"
+	// LimitUnapprovedChange is a procedure that could fence, promote, move an
+	// address or move traffic with nobody having approved it.
+	LimitUnapprovedChange = "unapproved_change"
+	// LimitStepTarget is a step naming a node this run does not carry.
+	LimitStepTarget = "step_target"
+	// LimitGroupStep is a step that reads a protection group in a run that
+	// names none.
+	LimitGroupStep = "group_step"
 )
 
 // StepDeadline is when a step runs out of time: its own limit where it names

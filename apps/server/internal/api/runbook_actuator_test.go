@@ -70,10 +70,12 @@ func TestAPromoteCannotBeAnUndo(t *testing.T) {
 // two pairs the engine has. Both store.
 func TestTheUndoPairsStore(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
-	for _, step := range []string{stepFence, stepVIPAdd} {
-		id := f.procedure("high", step)
+	// A fence and an address move each need an approval before them, and the
+	// address move needs a fence as well.
+	for _, steps := range [][]string{{stepApprove, stepFence}, {stepApprove, stepFence, stepVIPAdd}} {
+		id := f.procedure("high", steps...)
 		if id == "" {
-			t.Fatalf("%s did not store", step)
+			t.Fatalf("%v did not store", steps)
 		}
 	}
 }
@@ -84,6 +86,7 @@ func TestTheUndoPairsStore(t *testing.T) {
 // that names none could never be checked.
 func TestAPromoteWithoutASystemIdentifierIsRefused(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
+	// Approved and fenced, so the parameters are all there is to refuse.
 	for _, parameters := range []string{
 		`{"cluster":"core-banking"}`,
 		`{"cluster":"core-banking","systemIdentifier":""}`,
@@ -91,7 +94,7 @@ func TestAPromoteWithoutASystemIdentifierIsRefused(t *testing.T) {
 	} {
 		step := fmt.Sprintf(`{"name":"Promote","operation":"postgres.promote","parameters":%s}`, parameters)
 		code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "",
-			fmt.Sprintf(`{"name":"Promote %d","risk":"high","steps":[%s]}`, len(parameters), step)))
+			fmt.Sprintf(`{"name":"Promote %d","risk":"high","steps":[%s,%s,%s]}`, len(parameters), stepApprove, stepPowerFence, step)))
 		if code != http.StatusBadRequest {
 			t.Errorf("%s was stored: %d %s", parameters, code, raw)
 		}
@@ -102,6 +105,7 @@ func TestAPromoteWithoutASystemIdentifierIsRefused(t *testing.T) {
 // that could never be an entry there is refused when the procedure is written.
 func TestANameThatCouldNeverBeADeclaredEntryIsRefused(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
+	// Approved and fenced, so the parameters are all there is to refuse.
 	for _, step := range []string{
 		`{"name":"Move it","operation":"vip.add","parameters":{"vip":"Core Banking"}}`,
 		`{"name":"Move it","operation":"vip.add","parameters":{"vip":""}}`,
@@ -109,7 +113,7 @@ func TestANameThatCouldNeverBeADeclaredEntryIsRefused(t *testing.T) {
 		`{"name":"Promote","operation":"postgres.promote","parameters":{"cluster":"Core Banking","systemIdentifier":"7312345678901234567"}}`,
 	} {
 		code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "",
-			fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s]}`, len(step), step)))
+			fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s,%s,%s]}`, len(step), stepApprove, stepPowerFence, step)))
 		if code != http.StatusBadRequest {
 			t.Errorf("%s was stored: %d %s", step, code, raw)
 		}
@@ -121,6 +125,7 @@ func TestANameThatCouldNeverBeADeclaredEntryIsRefused(t *testing.T) {
 // inside a procedure that otherwise reads as ordinary.
 func TestNoNewActionCarriesAKeyItDoesNotTake(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
+	// Approved and fenced, so the parameters are all there is to refuse.
 	for _, step := range []string{
 		`{"name":"Hold it","operation":"service.fence","parameters":{"service":"sshd","command":"rm -rf /"}}`,
 		`{"name":"Move it","operation":"vip.add","parameters":{"vip":"core-banking","address":"192.0.2.1/24"}}`,
@@ -128,7 +133,7 @@ func TestNoNewActionCarriesAKeyItDoesNotTake(t *testing.T) {
 		`{"name":"Promote","operation":"postgres.promote","parameters":{"cluster":"core-banking","systemIdentifier":"7312345678901234567","dataDirectory":"/var/lib/pgsql"}}`,
 	} {
 		code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbooks", "alice", "",
-			fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s]}`, len(step), step)))
+			fmt.Sprintf(`{"name":"Procedure %d","risk":"high","steps":[%s,%s,%s]}`, len(step), stepApprove, stepPowerFence, step)))
 		if code != http.StatusBadRequest {
 			t.Errorf("%s was stored: %d %s", step, code, raw)
 		}
@@ -142,7 +147,7 @@ func TestNoNewActionCarriesAKeyItDoesNotTake(t *testing.T) {
 // install.
 func TestAHostWithoutTheActuatorIsRefusedBeforeTheRunStarts(t *testing.T) {
 	f := newEngineFixture(t, "inventory", "metrics", "services", domain.RunbookCapability, domain.RunbookSafeCapability)
-	id := f.procedure("high", stepFence)
+	id := f.procedure("high", stepApprove, stepFence)
 	code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "alice", "",
 		fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q],"reason":"the standby has to take over"}`, id, engineNode)))
 	if code != http.StatusConflict {
@@ -165,7 +170,7 @@ func TestAHostWithoutTheActuatorIsRefusedBeforeTheRunStarts(t *testing.T) {
 // once rather than being told about one action at a time.
 func TestTheRefusalNamesEveryActionThatNeedsTheHelper(t *testing.T) {
 	f := newEngineFixture(t, "inventory", "metrics", "services", domain.RunbookCapability, domain.RunbookSafeCapability)
-	id := f.procedure("high", stepFence, stepPromote, stepVIPAdd)
+	id := f.procedure("high", stepApprove, stepFence, stepPromote, stepVIPAdd)
 	code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "alice", "",
 		fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q],"reason":"the standby has to take over"}`, id, engineNode)))
 	if code != http.StatusConflict {
@@ -194,7 +199,7 @@ func TestARestartOnlyProcedureIsNotRefusedForWantOfTheHelper(t *testing.T) {
 // With the helper, the procedure starts.
 func TestWithTheActuatorTheProcedureStarts(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepApprove, stepFence), "alice")
 	if run.ID == "" {
 		t.Fatal("the run was not created")
 	}
@@ -204,7 +209,9 @@ func TestWithTheActuatorTheProcedureStarts(t *testing.T) {
 // before they ask rather than after.
 func TestTheDryRunSaysTheHostHasNoActuator(t *testing.T) {
 	f := newEngineFixture(t, "inventory", "metrics", "services", domain.RunbookCapability, domain.RunbookSafeCapability)
-	id := f.procedure("high", stepPromote)
+	// The fence is the server's own, so the promote is the only step here that
+	// needs the helper.
+	id := f.procedure("high", stepApprove, stepPowerFence, stepPromote)
 	code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs/plan", "alice", "",
 		fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q]}`, id, engineNode)))
 	if code != http.StatusOK {
@@ -222,7 +229,7 @@ func TestEveryVerbIsHeldToTheNodesAllowList(t *testing.T) {
 	for _, step := range []string{stepFence, stepStart} {
 		f := newEngineFixture(t, fullCapabilities()...)
 		f.reportNode([]string{"nginx.service"}, nil)
-		id := f.procedure("high", step)
+		id := f.procedure("high", stepApprove, step)
 		code, raw := send(f.handler, asSubject(http.MethodPost, "/api/v1/runbook-runs", "alice", "",
 			fmt.Sprintf(`{"runbookId":%q,"targetIds":[%q],"reason":"x"}`, id, engineNode)))
 		if code != http.StatusConflict {
@@ -241,16 +248,17 @@ func TestEveryVerbIsHeldToTheNodesAllowList(t *testing.T) {
 // said about it is kept where a person can read it.
 func TestAFencedServiceMovesTheRunOn(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepApprove, stepFence), "alice")
+	f.approve(run.ID)
 	f.server.advanceRun(context.Background(), run.ID)
 	facts := "outcome=fenced proofHeld=true proofInactive=true proofNoProcesses=true proofPortsClosed=true"
-	f.answer(f.read(run.ID), 0, "succeeded", facts, "")
+	f.answer(f.read(run.ID), 1, "succeeded", facts, "")
 	current := f.read(run.ID)
-	if current.Steps[0].Status != "succeeded" {
-		t.Fatalf("step = %+v", current.Steps[0])
+	if current.Steps[1].Status != "succeeded" {
+		t.Fatalf("step = %+v", current.Steps[1])
 	}
-	if !strings.Contains(current.Steps[0].Evidence, "outcome=fenced") {
-		t.Errorf("what the host said was not kept: %q", current.Steps[0].Evidence)
+	if !strings.Contains(current.Steps[1].Evidence, "outcome=fenced") {
+		t.Errorf("what the host said was not kept: %q", current.Steps[1].Evidence)
 	}
 }
 
@@ -258,26 +266,27 @@ func TestAFencedServiceMovesTheRunOn(t *testing.T) {
 // unfence the procedure declared.
 func TestAFenceThatDidNotHoldRunsItsUndo(t *testing.T) {
 	f := newEngineFixture(t, fullCapabilities()...)
-	run := f.start(f.procedure("high", stepFence), "alice")
+	run := f.start(f.procedure("high", stepApprove, stepFence), "alice")
+	f.approve(run.ID)
 	f.server.advanceRun(context.Background(), run.ID)
-	f.answer(f.read(run.ID), 0, "failed",
+	f.answer(f.read(run.ID), 1, "failed",
 		"outcome=not-fenced portsOpen=5432 proofPortsClosed=false",
 		"sshd.service is not fenced: something is still listening on 5432")
 	current := f.read(run.ID)
-	if current.Steps[0].Status != "failed" {
-		t.Fatalf("step = %+v", current.Steps[0])
+	if current.Steps[1].Status != "failed" {
+		t.Fatalf("step = %+v", current.Steps[1])
 	}
 	// The undo is dispatched as its own operation, which is what an operator
 	// sees in the timeline, and it is the unfence the procedure declared.
-	if current.Steps[0].Undo == nil || current.Steps[0].Undo.OperationID == "" {
-		t.Fatalf("the declared unfence did not run: %+v", current.Steps[0])
+	if current.Steps[1].Undo == nil || current.Steps[1].Undo.OperationID == "" {
+		t.Fatalf("the declared unfence did not run: %+v", current.Steps[1])
 	}
-	if current.Steps[0].Undo.Operation != "service.unfence" {
-		t.Errorf("the undo is %q, not the unfence the procedure declared", current.Steps[0].Undo.Operation)
+	if current.Steps[1].Undo.Operation != "service.unfence" {
+		t.Errorf("the undo is %q, not the unfence the procedure declared", current.Steps[1].Undo.Operation)
 	}
 	// What the host said about the fence it could not prove is kept, because
 	// that sentence is the whole of what an operator has to go on.
-	if !strings.Contains(current.Steps[0].Error, "still listening on 5432") {
-		t.Errorf("what was still alive was not kept: %q", current.Steps[0].Error)
+	if !strings.Contains(current.Steps[1].Error, "still listening on 5432") {
+		t.Errorf("what was still alive was not kept: %q", current.Steps[1].Error)
 	}
 }

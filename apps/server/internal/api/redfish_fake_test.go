@@ -44,6 +44,12 @@ type redfishFake struct {
 	// acceptAndDoNothing takes a reset and never changes its state. A
 	// controller whose request queue is wedged behaves exactly like this.
 	acceptAndDoNothing bool
+	// reportsAfterOff is what it reports once it has carried out a power-off,
+	// where that is not the truth. A controller that really cuts the power and
+	// then misreports the state is a different fault from one that reports a
+	// state it never reached, and only this one gets past a product that sends
+	// the cut: the words are false and the action was real.
+	reportsAfterOff string
 	// dieOnReset stops it answering once it has taken a reset: what a
 	// controller that shares its server's power supply does.
 	dieOnReset bool
@@ -219,6 +225,9 @@ func (f *redfishFake) reset(w http.ResponseWriter, r *http.Request) {
 		switch body.ResetType {
 		case "ForceOff":
 			f.state = "Off"
+			if f.reportsAfterOff != "" {
+				f.state = f.reportsAfterOff
+			}
 		case "On":
 			f.state = "On"
 		}

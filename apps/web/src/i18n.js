@@ -2321,6 +2321,72 @@ export const ko = {
   "Whether the copy is sound": "사본 무결성",
   "Where the copy is": "사본 위치",
   "Restore test": "복구 시험",
+  "What you are approving": "당신이 승인하는 내용",
+  "Next real switchover drill due": "다음 실제 전환훈련 기한",
+  "A real switchover drill is due now": "실제 전환훈련 기한이 지났습니다",
+  "Last one that stood as a proof": "증명으로 선 마지막 훈련",
+  "No switchover drill has ever been recorded, so there is no date to count a year from":
+    "전환훈련 기록이 하나도 없어, 1년을 셀 기준 날짜가 없습니다",
+  "days left": "일 남음",
+  "days overdue": "일 지남",
+  "Whether a switchover could run": "전환이 실행될 수 있는지",
+  "Whether it has been switched over": "실제로 전환해 본 적이 있는지",
+  Switchover: "재해복구전환",
+  "This server has not yet worked out whether a switchover of this group could run":
+    "이 서버가 이 그룹의 전환이 실행될 수 있는지를 아직 확인하지 않았습니다",
+  "Wait for the next round. This server reads every group's switchover plan on its own slower one; to see it now, open this group's failover plan.":
+    "다음 회차를 기다리세요. 이 서버는 각 그룹의 전환 계획을 더 느린 자체 주기로 읽습니다. 지금 보려면 이 그룹의 페일오버 계획을 여세요.",
+  "This group's switchover plan could not be built, so what stands in the way of one is not known":
+    "이 그룹의 전환 계획을 만들 수 없어, 전환을 가로막는 것이 무엇인지 알 수 없습니다",
+  "Open this group's failover plan and read what it says. A plan that cannot be built is a group this product cannot answer for.":
+    "이 그룹의 페일오버 계획을 열어 내용을 읽으세요. 계획을 만들 수 없는 그룹은 이 제품이 답할 수 없는 그룹입니다.",
+  "This group's own switchover plan has something blocking in it, so a switchover of it would refuse to start":
+    "이 그룹 자신의 전환 계획에 차단 사유가 있어, 전환을 시작하려 해도 거부됩니다",
+  "Open this group's failover plan and close what it lists as blocking. Until then the recovery time this group promised rests on a switchover that would refuse to start.":
+    "이 그룹의 페일오버 계획을 열어 차단 사유로 적힌 것을 해소하세요. 그때까지 이 그룹이 약속한 복구시간은 시작조차 거부되는 전환 위에 놓여 있습니다.",
+  "A switchover of this group could run, with things its own plan says are still open":
+    "이 그룹의 전환은 실행될 수 있지만, 계획 자신이 아직 열려 있다고 적은 것들이 있습니다",
+  "Open this group's failover plan and close what it lists. Each one is a step somebody would be doing by hand in the middle of a recovery.":
+    "이 그룹의 페일오버 계획을 열어 적힌 것들을 해소하세요. 하나하나가 복구 도중에 누군가 손으로 해야 할 일입니다.",
+  "This group's switchover records did not read back, so what the last switch came to is not known here":
+    "이 그룹의 전환 기록을 되읽지 못해, 마지막 전환이 어떻게 끝났는지 여기서는 알 수 없습니다",
+  "Check the server's own logs for what failed to read. A record that cannot be read is neither a switch that worked nor one that did not.":
+    "무엇을 읽지 못했는지 서버 자신의 로그에서 확인하세요. 읽히지 않는 기록은 성공한 전환도 실패한 전환도 아닙니다.",
+  "Nothing records this group ever having been switched over to its recovery side":
+    "이 그룹을 복구 쪽으로 전환해 본 기록이 하나도 없습니다",
+  "Declare a drill of this group, have a second person approve it, switch it over for real and bring it back. A recovery site nobody has ever served from is a recovery site nobody knows about.":
+    "이 그룹의 훈련을 선언하고, 다른 한 사람이 승인하게 하고, 실제로 전환했다가 되돌리세요. 한 번도 서비스를 내보낸 적 없는 재해복구센터는 아무도 알지 못하는 재해복구센터입니다.",
+  "This group's last switch was carried out with a server never stopped from writing, so whether two servers wrote to one set of data is not known":
+    "이 그룹의 마지막 전환은 쓰기를 멈추지 않은 서버를 남겨 둔 채 진행되었습니다. 두 서버가 같은 데이터에 동시에 썼는지 알 수 없습니다",
+  "Open that switch's own record and find out what that server was doing. Until somebody says, two servers writing to one set of data cannot be ruled out, and nothing read afterwards would tell it apart from a clean switch.":
+    "그 전환 자신의 기록을 열어 그 서버가 무엇을 하고 있었는지 확인하세요. 누군가 확인해 주기 전까지 두 서버가 같은 데이터에 썼을 가능성을 배제할 수 없고, 나중에 읽는 어떤 것으로도 깨끗한 전환과 구별되지 않습니다.",
+  "This group's last switch did not get to the end": "이 그룹의 마지막 전환은 끝까지 가지 못했습니다",
+  "Open the switch's own record, step by step, and fix what stopped it. This is the only check on this page where somebody actually tried to recover this group.":
+    "그 전환 자신의 기록을 단계별로 열어, 무엇이 멈추게 했는지 고치세요. 이 페이지에서 누군가 실제로 이 그룹을 복구해 본 유일한 항목입니다.",
+  "This group's last switch finished without anything confirming the service answered afterwards, so it measured no recovery time":
+    "이 그룹의 마지막 전환은 끝난 뒤 서비스가 응답하는지 아무것도 확인하지 않고 종료되어, 복구시간을 재지 못했습니다",
+  "Record a service check for this group's members, reachable from outside every host, and switch over again. The recovery time is measured to the moment the service is confirmed normal, and without that moment there is no figure.":
+    "이 그룹 구성원에 대해 모든 호스트 바깥에서 닿는 서비스 점검을 등록하고 다시 전환하세요. 복구시간은 서비스가 정상임을 확인한 시점까지로 재며, 그 시점이 없으면 숫자도 없습니다.",
+  "This group's last switch that stood as a proof is more than a year old":
+    "증명으로 설 수 있는 이 그룹의 마지막 전환이 1년을 넘었습니다",
+  "Declare another drill of this group and switch it over. Both documents that ask for a real switch ask for one every year.":
+    "이 그룹의 훈련을 다시 선언하고 전환하세요. 실제 전환을 요구하는 두 문서 모두 연 1회 이상을 요구합니다.",
+  "Every server in this group's last switch was settled on two people's word and none was read back off, so cutting the power has not been rehearsed":
+    "이 그룹의 마지막 전환에서는 쓸 수 있었던 서버가 모두 두 사람의 확인으로만 정리되었고 전원이 꺼진 것을 되읽은 서버는 없어, 전원 차단은 훈련되지 않았습니다",
+  "Record a power controller for the hosts that would be stopped, and use it in the next drill. Two people's word is the settlement left when a controller is dead, and a drill that only ever used it has rehearsed the paperwork and not the fence.":
+    "멈추게 될 호스트의 전원 컨트롤러를 등록하고 다음 훈련에서 사용하세요. 두 사람의 확인은 컨트롤러가 죽었을 때 남는 수단이고, 그것만 써 본 훈련은 서류만 연습하고 차단은 연습하지 않은 것입니다.",
+  "This group was switched over and nothing records it coming back, so the way home is unproven and what was written on the recovery side is still only there":
+    "이 그룹은 전환되었고 되돌아온 기록이 없습니다. 돌아오는 길은 입증되지 않았고, 복구 쪽에서 쓴 데이터는 아직 그쪽에만 있습니다",
+  "Rebuild the old side as a standby from the side that took over, then run this group's failback and let it finish. Until it does, what was written at the recovery site is only there.":
+    "넘겨받은 쪽을 기준으로 옛 쪽을 대기 서버로 다시 만든 다음, 이 그룹의 페일백을 실행해 끝까지 보내세요. 그전까지 재해복구센터에서 쓴 데이터는 그쪽에만 있습니다.",
+  "This group's last switch read no position off the standby before promoting it, so it says nothing about how much data a real switch would lose":
+    "이 그룹의 마지막 전환은 승격 전에 대기 서버의 위치를 읽지 않아, 실제 전환에서 얼마나 잃을지에 대해 아무것도 말해 주지 않습니다",
+  "Nothing is wrong on the hosts. Read this beside the freshness check: a switch that did not read the standby's position says nothing about what a real one would lose.":
+    "호스트에는 문제가 없습니다. 최신성 항목과 함께 읽으세요. 대기 서버의 위치를 읽지 않은 전환은 실제 전환의 손실에 대해 말해 주지 않습니다.",
+  "Switching this group over took longer than the recovery time it set, measured from the declaration to the service being confirmed normal":
+    "선언 시점부터 서비스가 정상임을 확인한 시점까지로 재었을 때, 이 그룹의 전환은 스스로 정한 복구시간을 넘겼습니다",
+  "Open the switch's own record for where the time went -- the minutes spent waiting for a person are usually most of it -- or raise the target to one this group can meet.":
+    "시간이 어디로 갔는지 그 전환 자신의 기록에서 확인하거나 — 사람을 기다린 시간이 대개 대부분입니다 — 이 그룹이 지킬 수 있는 목표로 올리세요.",
   // The numbers a reason is about.
   "Age of the newest recovery point": "가장 최근 복구 시점의 경과 시간",
   "Recovery point objective": "복구 목표 시점",
@@ -2740,6 +2806,7 @@ export const ko = {
   Deadline: "기한",
   Step: "단계",
   Decision: "판단",
+  "In their own words": "본인이 적은 내용",
   Open: "열기",
   "No runs": "실행이 없습니다",
   "This procedure has no steps": "이 절차에는 단계가 없습니다",
@@ -3514,6 +3581,205 @@ export const ko = {
     "지금 실행할 수 없는 점검은 지우기보다 꺼 두는 편이 낫습니다. 그래야 빈틈이 화면에 남습니다.",
   "This removes one way of proving this service answers. Nothing is sent to the service and nothing about it changes; what goes is the question, so on the day its node fails there is one less thing to ask.":
     "이 서비스가 응답함을 증명하는 방법 하나를 삭제합니다. 서비스에는 아무것도 보내지 않고 서비스 자체는 달라지지 않습니다. 사라지는 것은 질문이며, 그 노드가 멈추는 날 물어볼 것이 하나 줄어듭니다.",
+
+  // ---- a disaster failover ----
+  // The three answers, each with its own word. 증명됨 and 사람이 확인함 are the
+  // words the fencing screens already use, so a reader who learnt them there
+  // reads them the same way here. 알 수 없음 is neither of the other two.
+  Proven: "증명됨",
+  "Attested, not proven": "사람이 확인함, 증명 아님",
+  "[PROVEN]": "[증명됨]",
+  "Something measured this and it holds. This is the only answer a promote may be started behind.":
+    "무언가가 이것을 측정했고 그 결과가 유지됩니다. 승격을 시작해도 되는 답은 이것뿐입니다.",
+  "People looked and said so, under their own accounts. Nothing measured it, so it is not proof, and it runs out.":
+    "사람이 직접 보고 자기 계정으로 그렇게 말한 것입니다. 측정한 것이 아니므로 증명이 아니며, 유효 기간이 지나면 사라집니다.",
+  "Nothing was established either way. A step that was sent and never answered looks exactly like one that was never sent, so this never means it is fine and never means it is down. A person decides what happens next.":
+    "어느 쪽도 확인되지 않았습니다. 보냈으나 응답이 없는 단계는 아예 보내지 않은 단계와 똑같이 보이므로, 이것은 정상이라는 뜻도 아니고 중단되었다는 뜻도 아닙니다. 다음 조치는 사람이 결정합니다.",
+  "Three answers and they stay three. Each carries a word and a marker of its own, so none of them depends on its colour.":
+    "답은 셋이며 셋으로 유지됩니다. 각각 고유한 낱말과 표식이 있으므로, 어느 것도 색에 의존하지 않습니다.",
+
+  // A drill, or the real thing. The words DRILL and REAL themselves are the
+  // server's and are never translated: they are marked data-i18n-skip so that
+  // the one word a reader checks is the same word on every screen, in every
+  // message and on every record, in either language.
+  "This is an exercise. It runs the whole procedure against real hosts, and every record it writes says DRILL.":
+    "이것은 훈련입니다. 실제 호스트를 대상으로 절차 전체를 수행하며, 여기서 남기는 모든 기록에 DRILL이 적힙니다.",
+  "This is not an exercise. Services are being moved and data will be lost.":
+    "이것은 훈련이 아닙니다. 서비스가 실제로 옮겨지며 데이터가 유실됩니다.",
+  "This declaration did not say whether it is a drill": "이 선언에는 훈련 여부가 적혀 있지 않습니다",
+
+  // The one next step. One heading, and never a list of options.
+  "What to do now": "지금 할 일",
+  "This group cannot be failed over. Close the fence gap first.":
+    "이 그룹은 페일오버할 수 없습니다. 먼저 차단 빈틈을 해결하세요.",
+  "Another group has to move first.": "다른 그룹이 먼저 옮겨져야 합니다.",
+  "Close this before anything else.": "다른 무엇보다 이것을 먼저 해결하세요.",
+  "Declare the disaster. Nothing runs until somebody does, and a second person agrees.":
+    "재해를 선언하세요. 누군가 선언하고 두 번째 사람이 동의하기 전에는 아무것도 실행되지 않습니다.",
+  "Approve it, naming the loss you are approving.":
+    "승인하되, 승인하는 손실이 얼마인지 직접 밝히세요.",
+  "Wait for the second person. A failover takes one declaration and one approval, and they are two people.":
+    "두 번째 사람을 기다리세요. 페일오버에는 선언 하나와 승인 하나가 필요하며, 그 둘은 서로 다른 사람입니다.",
+  "Start the failover.": "페일오버를 시작하세요.",
+  "The failover is running. Read the run, and the step it has stopped on.":
+    "페일오버가 실행 중입니다. 실행 내역과 멈춰 선 단계를 읽으세요.",
+  "This cannot be started by you, now. Read why, and go and find whoever can.":
+    "지금 당신은 이것을 시작할 수 없습니다. 사유를 읽고, 시작할 수 있는 사람을 찾으세요.",
+  "Nothing to do here now.": "지금 여기서 할 일은 없습니다.",
+  "You do not hold the grant for this step. Somebody who holds it has to do it.":
+    "이 단계에 필요한 권한이 없습니다. 권한을 가진 사람이 해야 합니다.",
+
+  // What would be lost.
+  "What would be lost": "무엇을 잃게 되는가",
+  "How much would be lost cannot be read from this group's evidence":
+    "이 그룹의 증거로는 얼마나 잃게 되는지 읽을 수 없습니다",
+  "The target": "목표",
+  "This group has no recovery point target written down": "이 그룹에는 복구 시점 목표가 적혀 있지 않습니다",
+  "Against the target": "목표 대비",
+  "Already outside it": "이미 목표를 벗어남",
+  "Read at": "읽은 시각",
+  "What this figure does not cover": "이 수치가 포함하지 않는 것",
+
+  // What stands in the way. Every gap has one next step, including the ones
+  // whose next step is that nothing here can close them.
+  "What stands in the way": "무엇이 가로막고 있는가",
+  "Nothing is open against this plan.": "이 계획에 남아 있는 문제가 없습니다.",
+  "Stops this plan": "이 계획을 막음",
+  "Should be closed": "해결해야 함",
+  "How bad": "심각도",
+  "What it is about": "대상",
+  "The problem": "문제",
+  "What to do about it": "조치",
+
+  // The procedure, and the step there is no way back from. The marker is drawn
+  // wherever the procedure is drawn, which is before anybody could have run it.
+  "The whole procedure": "절차 전체",
+  "The step": "단계",
+  "Where this leaves the group": "이 단계 이후 그룹의 상태",
+  "If it stops here": "여기서 멈추면",
+  "Safe from here": "여기서 해도 되는 것",
+  "Not safe from here": "여기서 하면 안 되는 것",
+  "[NO WAY BACK AFTER THIS]": "[이 단계 이후 되돌릴 수 없음]",
+  "After this step there is no undo. The recovery side will have accepted writes, and the way home is a failback: a different procedure, with its own data loss. Read the whole plan before you start it.":
+    "이 단계 이후에는 되돌리기가 없습니다. 복구 측이 쓰기를 받아들인 뒤이므로, 돌아가는 길은 복귀 전환입니다. 복귀 전환은 그 자체의 데이터 유실을 동반하는 별개의 절차입니다. 시작하기 전에 계획 전체를 읽으세요.",
+  "Nothing here may be done out of order: the fence comes before the promote, every time.":
+    "여기 있는 것은 순서를 바꿔 수행할 수 없습니다. 차단은 언제나 승격보다 먼저입니다.",
+  "This failover is past the step there is no way back from. The way home is a failback, which rebuilds the old side from this one and has its own data loss. It is a different procedure and it is not started here.":
+    "이 페일오버는 되돌릴 수 없는 단계를 이미 지났습니다. 돌아가는 길은 복귀 전환이며, 복귀 전환은 지금 쪽을 원본 삼아 예전 쪽을 다시 구성하고 그 자체의 데이터 유실을 동반합니다. 별개의 절차이며 여기서 시작하지 않습니다.",
+  "Every step has finished. Tell the people waiting what is proven and what is not, in those words.":
+    "모든 단계가 끝났습니다. 기다리는 사람들에게 무엇이 증명되었고 무엇이 증명되지 않았는지 그 낱말 그대로 알리세요.",
+
+  // The three procedures over one group.
+  Failover: "페일오버",
+  "Planned switch": "계획 전환",
+  Failback: "복귀 전환",
+
+  // What a declaration names, and where it has got to.
+  "The server is gone or unreachable": "서버가 사라졌거나 연결되지 않습니다",
+  "The whole primary site is gone": "주 사이트 전체가 사라졌습니다",
+  "Going back to the side it came from, now rebuilt":
+    "원래 있던 쪽으로 되돌아갑니다. 그쪽은 다시 구성되어 있습니다",
+  "A switch made on purpose, with nothing lost": "의도적으로 수행하는 계획 전환이며, 잃는 것이 없습니다",
+  "Declared, waiting for a second person": "선언됨, 두 번째 사람을 기다리는 중",
+  "Approved, the failover may be started": "승인됨, 페일오버를 시작할 수 있습니다",
+  "The failover has been started": "페일오버가 시작되었습니다",
+  Withdrawn: "철회됨",
+  "Ran out": "유효 기간 만료",
+  "Spent: its run has finished": "소진됨: 해당 실행이 끝났습니다",
+
+  // A group that cannot be fenced gets why, and no procedure.
+  "There is no plan for this group": "이 그룹에는 계획이 없습니다",
+  "Every server that could still be writing this group's data has to be stoppable before there is a failover to run.":
+    "이 그룹의 데이터에 아직 쓰기를 할 수 있는 모든 서버를 멈출 수 있어야, 실행할 페일오버가 생깁니다.",
+  "Nothing below offers a procedure. A plan that fenced nothing would promote behind a server that is still writing, and two servers writing to one set of data is worse than one server down.":
+    "아래에는 절차가 없습니다. 아무것도 차단하지 못하는 계획은 아직 쓰기 중인 서버를 둔 채 승격하게 되며, 한 데이터에 두 서버가 쓰는 것은 서버 한 대가 멈춘 것보다 나쁩니다.",
+
+  // What this plan is about.
+  "This plan": "이 계획",
+  "The group": "그룹",
+  "What this is": "종류",
+  "The site it is leaving": "떠나는 사이트",
+  "The site it is going to": "향하는 사이트",
+  "Stopped on the old side": "예전 쪽에서 중지",
+  "Started on the new side": "새 쪽에서 시작",
+  "Has to be fenced first": "먼저 차단해야 함",
+  "Recovery time target": "복구 시간 목표",
+
+  // Groups that have to move first. One way round: a shared base goes first.
+  "Groups that have to move first": "먼저 옮겨져야 하는 그룹",
+  "Where it is": "현재 상태",
+  "Why this one needs it": "이 그룹이 필요로 하는 이유",
+  "What is not ready": "준비되지 않은 것",
+  "Not where it needs to be": "있어야 할 상태가 아님",
+
+  // The live declaration.
+  "What authorises this": "이것을 승인하는 근거",
+  "Where this has got to": "진행 상태",
+  "Drill or real": "훈련 여부",
+  "What was declared": "선언 내용",
+  "Declared by": "선언자",
+  "Declared at": "선언 시각",
+  "Approved at": "승인 시각",
+  "This runs out in": "남은 유효 시간",
+  "It has run out": "유효 기간이 지났습니다",
+  "What they saw": "본 것",
+  "Why they declared it": "선언한 이유",
+  "Why the second person agreed": "두 번째 사람이 동의한 이유",
+  "Withdrawn by": "철회자",
+  "What has changed since it was approved": "승인 이후 달라진 것",
+  "Which fact": "항목",
+  "It was": "이전",
+  "It is now": "현재",
+  "Under declaration": "근거 선언",
+  "The step it happens at": "해당 단계",
+  "Which is": "단계 이름",
+
+  // Declaring, approving and withdrawing.
+  "Declare a disaster": "재해 선언",
+  "Declare it": "선언",
+  "Say what you saw and why you are declaring it. Both are read by the second person.":
+    "본 것과 선언하는 이유를 적으세요. 두 번째 사람이 둘 다 읽습니다.",
+  "Approve this declaration": "이 선언 승인",
+  "Approve it": "승인",
+  "Say why you agree. An approval with no words is a second button press and not a second judgement.":
+    "동의하는 이유를 적으세요. 사유 없는 승인은 두 번째 판단이 아니라 두 번째 버튼 누름일 뿐입니다.",
+  "Read what would be lost and say that you are approving it.":
+    "무엇을 잃게 되는지 읽고, 그것을 승인한다고 밝히세요.",
+  "An approval with no words is a second button press and not a second judgement.":
+    "사유 없는 승인은 두 번째 판단이 아니라 두 번째 버튼 누름일 뿐입니다.",
+  "Withdraw this declaration": "이 선언 철회",
+  "Withdraw it": "철회",
+  "Say why you are taking it back.": "철회하는 이유를 적으세요.",
+  "Start the failover": "페일오버 시작",
+  "Start it": "시작",
+  "Failover plan": "페일오버 계획",
+  "Withdraw the declaration": "선언 철회",
+  "Download the by-hand steps": "수작업 절차 내려받기",
+  "Reading this group's plan": "이 그룹의 계획을 읽는 중",
+  "Reading this group's plan…": "이 그룹의 계획을 읽는 중…",
+  "Open the run": "실행 열기",
+  "Declare a disaster for this group": "이 그룹의 재해 선언",
+  "WHAT HAS HAPPENED": "무슨 일이 일어났는가",
+  "WHAT YOU SAW": "본 것",
+  "WHY YOU ARE DECLARING IT": "선언하는 이유",
+  "WHY YOU AGREE": "동의하는 이유",
+  "WHY YOU ARE TAKING IT BACK": "철회하는 이유",
+  "What you looked at, and what it said. Not what you concluded from it.":
+    "무엇을 확인했고 그것이 무엇을 가리켰는지 적습니다. 거기서 내린 결론이 아닙니다.",
+  "Why this is a disaster and not something to wait out. A second person reads this before they agree.":
+    "이것이 기다려 볼 일이 아니라 재해인 이유를 적습니다. 두 번째 사람이 동의하기 전에 이 내용을 읽습니다.",
+  "This is a drill": "이것은 훈련입니다",
+  "A drill runs the whole procedure against real hosts. It is marked on every screen, in every message and on every record, and it is never a way to try the real thing out.":
+    "훈련은 실제 호스트를 대상으로 절차 전체를 수행합니다. 모든 화면, 모든 메시지, 모든 기록에 훈련임이 표시되며, 실제 상황을 시험 삼아 해 보는 수단이 아닙니다.",
+  "I have read this figure and I am approving this much loss:":
+    "이 수치를 읽었으며, 다음 만큼의 손실을 승인합니다:",
+  seconds: "초",
+  "I have read that how much would be lost cannot be known, and I am approving that":
+    "얼마나 잃게 되는지 알 수 없다는 것을 읽었으며, 그 상태로 승인합니다",
+  "A declaration can be withdrawn until the first change is made to a host. After that there is nothing to withdraw: the change is on the host, and the way back is a procedure of its own.":
+    "선언은 호스트에 첫 변경이 가해지기 전까지 철회할 수 있습니다. 그 뒤에는 철회할 것이 없습니다. 변경은 이미 호스트에 있고, 돌아가는 길은 그 자체가 별개의 절차입니다.",
+  "The failover run could not be read": "페일오버 실행을 읽지 못했습니다",
+  "Failover plan refresh failed": "페일오버 계획 새로 읽기 실패",
 };
 
 // Patterns for text nodes that embed dynamic values (numbers, timestamps) and
@@ -3567,6 +3833,10 @@ function translateAlertSummary(text) {
 // The map header's figure names, for its sparkline tooltips.
 const MAP_FIGURE_KO = { CPU: "CPU", MEM: "메모리", DSK: "디스크", "NET↓": "네트워크↓", "NET↑": "네트워크↑" };
 const patterns = [
+  // The one next step of a failover that is running. The step's number is in
+  // the sentence because it is the number the person reads off the run beside
+  // it, so the sentence carries a figure and is matched rather than keyed.
+  [/^Read step (\d+) and what it has answered\.$/, (m) => `${m[1]}단계와 그 단계가 답한 내용을 읽으세요.`],
   [/^Clock (.+) ahead of the server$/, (m) => `시계가 서버보다 ${m[1]} 빠름`],
   [/^Clock (.+) behind the server$/, (m) => `시계가 서버보다 ${m[1]} 느림`],
   [/^(\d+) hosts will run this$/, (m) => `호스트 ${m[1]}대에서 실행됩니다`],

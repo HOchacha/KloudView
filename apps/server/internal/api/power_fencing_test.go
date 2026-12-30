@@ -185,7 +185,7 @@ func TestAControllerThatAcceptsAndDoesNothingIsNotAFence(t *testing.T) {
 	if attempt.Outcome != domain.FenceUnknown {
 		t.Fatalf("outcome = %s, want %s; proven %v", attempt.Outcome, domain.FenceUnknown, attempt.Proven)
 	}
-	if !mentionsAny(attempt.Unproven, "still on") {
+	if !mentionsAny(attempt.Unproven, "reports the server is On") {
 		t.Fatalf("unproven = %v", attempt.Unproven)
 	}
 }
@@ -463,27 +463,41 @@ func TestThePowerStateCanBeReadWithoutTouchingAnything(t *testing.T) {
 	}
 }
 
-// A power-off whose answer was lost is settled by reading the state, never by
-// sending it again. The fake takes the request, switches off, and then stops
-// answering the caller that sent it, so this server never hears the answer.
-func TestALostAnswerIsSettledByReadingTheStateAndNotBySendingItAgain(t *testing.T) {
+// A controller reporting the power already off is sent the cut anyway, and the
+// fence then rests on a request that was really made.
+//
+// This asserted the opposite: that a server the controller called off was sent
+// nothing, on the reasoning that a power-off whose answer was lost is settled
+// by reading the state rather than by sending it again. That reasoning holds
+// for a lost answer, where something was done and only the answer is missing.
+// It does not hold here, where nothing was done and the only reason for not
+// doing it was the claim under test.
+//
+// What it cost, measured live: a controller reporting off about a machine that
+// was powered on for the whole run produced a proven fence, the standby was
+// promoted, and the old primary was never sent anything at all. A ForceOff to
+// a machine that is genuinely off changes nothing, which is exactly why
+// sending it is the cheap answer; to a machine the controller is lying about,
+// it does the one thing a fence is for.
+func TestAControllerThatSaysThePowerIsAlreadyOffIsStillSentTheCut(t *testing.T) {
 	f := newFenceFixture(t)
 	f.silent(2 * time.Minute)
-	// A controller that is already off is the state a lost answer leaves
-	// behind. Nothing is sent, and the state says what happened.
 	f.fake.set(func(fake *redfishFake) { fake.state = "Off" })
 	code, attempt := f.fence()
 	if code != http.StatusOK {
 		t.Fatalf("fence = %d", code)
 	}
+	// Still a fence: a host that had already gone before the run started is
+	// the common disaster, and it must not need two people to settle.
 	if attempt.Outcome != domain.FenceProven {
 		t.Fatalf("outcome = %s\nproven %v\nunproven %v", attempt.Outcome, attempt.Proven, attempt.Unproven)
 	}
-	if resets := f.fake.sawResets(); len(resets) != 0 {
-		t.Fatalf("a server already off was asked for %v; the state is read, not sent again", resets)
+	resets := f.fake.sawResets()
+	if len(resets) != 1 || resets[0] != "ForceOff" {
+		t.Fatalf("the controller was asked for %v, want one ForceOff: a fence that sends nothing is not a fence", resets)
 	}
-	if !mentionsAny(attempt.Proven, "already") {
-		t.Fatalf("proven = %v; it does not say nothing was sent", attempt.Proven)
+	if mentionsAny(attempt.Proven, "nothing was sent") {
+		t.Fatalf("proven = %v; it counts a request nobody sent", attempt.Proven)
 	}
 }
 
@@ -677,5 +691,156 @@ func TestTheSecondReadingOfAFailbackHasATimeLimitOfItsOwn(t *testing.T) {
 	if attempt.Outcome != domain.FencePoweredOn {
 		t.Fatalf("outcome = %s, want %s; the second reading ran on a limit the first had already spent\nproven %v\nunproven %v",
 			attempt.Outcome, domain.FencePoweredOn, attempt.Proven, attempt.Unproven)
+	}
+}
+
+// The gap tells an operator to run a check, and before this the check could
+// not close it: the reading was thrown away here and the plan looked for a
+// stored reading, so controller-unproven stood for ever on a controller that
+// had been checked and had answered. Found by checking one and watching the
+// warning stay exactly where it was.
+func TestAControllerAnswersForItselfOnceAndIsThenProven(t *testing.T) {
+	f := newFenceFixture(t)
+	if standing := f.server.controllerStanding(f.nodeID); standing.Proven {
+		t.Fatal("a controller nobody has checked reads as proven")
+	}
+	if got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/check", ""); got.Code != http.StatusOK {
+		t.Fatalf("check = %d %s", got.Code, got.Body.String())
+	}
+	standing := f.server.controllerStanding(f.nodeID)
+	if !standing.Proven {
+		t.Fatalf("the controller answered and proved it belongs to this node, and it still reads unproven: %+v", standing)
+	}
+	if standing.Reason != "" {
+		t.Errorf("a proven controller carries a reason: %q", standing.Reason)
+	}
+}
+
+// And readings do not bury the attempts that changed something: one reading is
+// held per node and a new one replaces it, which is why keeping them is safe.
+func TestReadingThePowerManyTimesKeepsOneReadingAndEveryRealAttempt(t *testing.T) {
+	f := newFenceFixture(t)
+	for range 5 {
+		if got := f.call(http.MethodPost, "/api/v1/power-controllers/"+f.nodeID+"/check", ""); got.Code != http.StatusOK {
+			t.Fatalf("check = %d %s", got.Code, got.Body.String())
+		}
+	}
+	reads, others := 0, 0
+	for _, attempt := range f.memory.FenceAttempts(f.nodeID) {
+		if attempt.Action == domain.PowerActionRead {
+			reads++
+		} else {
+			others++
+		}
+	}
+	if reads != 1 {
+		t.Errorf("five checks left %d readings; one is held per node", reads)
+	}
+	if others != 0 {
+		t.Errorf("a check left %d attempts that were not readings", others)
+	}
+}
+
+// The lie. A controller that reports the power off about a machine that is
+// running, and keeps reporting it, must not produce a proven fence without the
+// cut ever being sent -- which is what it used to do.
+//
+// Measured live, with a controller reporting Off while its machine was powered
+// on for the whole run: the fence read proven, the standby was promoted, and
+// nothing was sent to the old primary at any point in the procedure. All four
+// legs of the proof read as satisfied while two were degenerate: a request
+// never made, and a reading taken before it standing in for one after it. The
+// run only avoided a second writer because the lab had killed that host's
+// database itself, for unrelated reasons.
+//
+// It took two faults at once, and the write-up says so: the silence leg is a
+// hard conjunct, so a host that is alive and still reporting contradicts the
+// controller and no fence follows. What got through was a controller
+// misreporting off AND an independent cause of silence -- a stopped agent, in
+// the measured case. This fixture manufactures the silence the same way.
+//
+// **This still ends in a proven fence, and that is the honest answer.** A
+// controller that accepts the cut and reports off twice afterwards has said
+// everything a controller can say, and nothing in this product sees past it:
+// there is no reading of the machine itself anywhere in a fence. What changed
+// is that the product now acts before believing. The claim is no longer its own
+// evidence, a real power-off reaches a machine the controller is wrong about,
+// and the record rests on a request that was really made.
+//
+// So this test asserts the limit as well as the fix. A controller that lies and
+// ignores what it is told still produces a proof, docs/dr-failover.md says so
+// in those words, and closing it needs a reading from outside the controller --
+// which this product does not have and which is written up as the change to
+// make next.
+func TestAControllerLyingAboutARunningMachineIsSentTheCutBeforeItIsBelieved(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	// Reports Off throughout, and ignores anything it is asked to do: the
+	// machine behind it never changes state. This is the lie.
+	f.fake.set(func(fake *redfishFake) {
+		fake.state = "Off"
+		fake.acceptAndDoNothing = true
+	})
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	// The cut was sent. That is the whole of what this product can do about a
+	// controller it cannot verify, and it used to do nothing.
+	resets := f.fake.sawResets()
+	if len(resets) != 1 || resets[0] != "ForceOff" {
+		t.Fatalf("the controller was asked for %v; a fence that sends nothing is not a fence", resets)
+	}
+	// And no line of the record claims a request nobody made or a reading from
+	// before one.
+	for _, line := range attempt.Proven {
+		if strings.Contains(line, "nothing was sent") {
+			t.Errorf("the record counts a request nobody sent: %q", line)
+		}
+	}
+	// The limit, asserted so that nobody reads the fix as more than it is.
+	if attempt.Outcome != domain.FenceProven {
+		t.Fatalf("outcome = %s. This is expected to stay proven: a controller that accepts the cut and reports off "+
+			"twice has said all a controller can say, and a fence reads nothing but the controller. If this now "+
+			"refuses, something reads the machine itself and this comment and the docs are out of date",
+			attempt.Outcome)
+	}
+}
+
+// The other lie. A controller that really carries out the power-off and
+// misreports the state afterwards: its words are false and its action was real.
+//
+// This is the shape the lab's own fake takes, and it is only reachable at all
+// because the cut is now sent. Before, a controller reporting Off beforehand
+// short-circuited the whole thing and the state was never read again. Now the
+// cut goes out, the machine really goes off, the controller reports it on, and
+// the fence is refused on its own readings -- which is the right answer: a
+// product that cannot verify its controller must not promote on its word, and
+// two people are how this one is settled.
+func TestAControllerThatCutsThePowerAndThenMisreportsItIsNotAFence(t *testing.T) {
+	f := newFenceFixture(t)
+	f.silent(2 * time.Minute)
+	f.fake.set(func(fake *redfishFake) {
+		fake.state = "Off"
+		fake.reportsAfterOff = "On"
+	})
+	code, attempt := f.fence()
+	if code != http.StatusOK {
+		t.Fatalf("fence = %d", code)
+	}
+	if attempt.Outcome == domain.FenceProven {
+		t.Fatalf("a controller that reports the server on after the cut proved a fence: %v", attempt.Proven)
+	}
+	if resets := f.fake.sawResets(); len(resets) != 1 || resets[0] != "ForceOff" {
+		t.Fatalf("the controller was asked for %v, want one ForceOff", resets)
+	}
+	if !mentionsAny(attempt.Unproven, "reports the server is On") {
+		t.Fatalf("unproven = %v; it does not say what the readings said", attempt.Unproven)
+	}
+	// And it does not say the machine is running. In this very shape the cut
+	// was carried out and the host really is off: only the controller's report
+	// is wrong, and a fence reads nothing but the controller.
+	if mentionsAny(attempt.Unproven, "the server is running") {
+		t.Fatalf("unproven = %v; it states a condition of the machine", attempt.Unproven)
 	}
 }

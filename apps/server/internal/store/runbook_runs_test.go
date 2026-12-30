@@ -1081,3 +1081,134 @@ func TestARunHoldsEveryNodeItNames(t *testing.T) {
 		}
 	}
 }
+
+// A failover run must come back from the database as a failover.
+//
+// It did not, and the loss was not cosmetic: the engine refuses a write until
+// every server in FenceRequired has settled, and a run that came back without
+// that list was held to a weaker rule. On a group whose primary side is two
+// hosts, that was two writers.
+func TestAFailoverRunKeepsItsGroupItsFenceItsDeclarationAndItsDrillWord(t *testing.T) {
+	ctx, store, _ := openRuns(t)
+	run := aRun("run-failover", "node-r1n10", domain.RunAwaitingApproval, aMoment(0))
+	run.GroupID = "group-ledger"
+	run.FenceRequired = []string{"node-r1n10", "node-r1n11"}
+	run.DeclarationID = "decl-1700000000"
+	run.Drill = true
+	if err := store.CreateRun(ctx, run, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	read, found, err := store.Run(ctx, run.ID)
+	if err != nil || !found {
+		t.Fatalf("Run = %v %v", found, err)
+	}
+	if read.GroupID != run.GroupID {
+		t.Errorf("groupId = %q, want %q: the group server steps have nothing to read", read.GroupID, run.GroupID)
+	}
+	if !slices.Equal(read.FenceRequired, run.FenceRequired) {
+		t.Errorf("fenceRequired = %v, want %v: this is the list that stops a second writer",
+			read.FenceRequired, run.FenceRequired)
+	}
+	if read.DeclarationID != run.DeclarationID {
+		t.Errorf("declarationId = %q, want %q: nothing can trace this run to what authorised it",
+			read.DeclarationID, run.DeclarationID)
+	}
+	if !read.Drill {
+		t.Error("a drill came back as a real failover, which puts the wrong word on the record for ever")
+	}
+	// And it survives an advance, which writes the payload again.
+	read.Status = domain.RunRunning
+	if err := store.SaveRun(ctx, read, read.UpdatedAt, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	after, _, err := store.Run(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(after.FenceRequired, run.FenceRequired) || after.GroupID != run.GroupID ||
+		after.DeclarationID != run.DeclarationID || !after.Drill {
+		t.Fatalf("an advance dropped them: %+v", after)
+	}
+}
+
+// A run that is not a failover carries none of it, rather than carrying empty
+// strings that read as answers.
+func TestAnOrdinaryRunCarriesNoGroupAndNoFence(t *testing.T) {
+	ctx, store, _ := openRuns(t)
+	run := aRun("run-ordinary", "node-r1n10", domain.RunAwaitingApproval, aMoment(0))
+	if err := store.CreateRun(ctx, run, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := store.Run(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read.GroupID != "" || len(read.FenceRequired) != 0 || read.DeclarationID != "" || read.Drill {
+		t.Fatalf("an ordinary run came back claiming to be a failover: %+v", read)
+	}
+}
+
+// Readiness reads each group's recorded switches through this. The query named
+// a column that does not exist, and every real server answered 42703 while the
+// memory store, which answers the same question in Go, passed every test: the
+// readiness page reported every group's switchover records unreadable. Found
+// by running a real server, and this is the test that was missing.
+func TestEachGroupsRunsAreReadBackNewestFirstAndCapped(t *testing.T) {
+	ctx, runs, _ := openRuns(t)
+	created := aMoment(-time.Hour)
+	want := map[string][]string{}
+	for index, group := range []string{"group-ledger", "group-cards"} {
+		for i := range 3 {
+			run := aRun(fmt.Sprintf("run-%s-%d", group, i), fmt.Sprintf("node-%d-%d", index, i),
+				domain.RunSucceeded, created.Add(time.Duration(i)*time.Minute))
+			run.GroupID = group
+			run.Kind = domain.PlanFailover
+			run.DeclarationID = "declaration-" + group
+			if err := runs.CreateRun(ctx, run, nil, nil); err != nil {
+				t.Fatalf("%s: %v", run.ID, err)
+			}
+			// Newest first, so the last written is the first expected.
+			want[group] = append([]string{run.ID}, want[group]...)
+		}
+	}
+	// A run of no group at all, which must not arrive under either.
+	loose := aRun("run-loose", "node-loose", domain.RunSucceeded, created)
+	if err := runs.CreateRun(ctx, loose, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := runs.GroupRuns(ctx, []string{"group-ledger", "group-cards"}, 8)
+	if err != nil {
+		t.Fatalf("reading each group's runs: %v", err)
+	}
+	for group, ids := range want {
+		read := []string{}
+		for _, run := range got[group] {
+			read = append(read, run.ID)
+			if run.GroupID != group {
+				t.Errorf("%s arrived under %s", run.ID, group)
+			}
+			if run.Kind != domain.PlanFailover {
+				t.Errorf("%s read back as kind %q", run.ID, run.Kind)
+			}
+		}
+		if !slices.Equal(read, ids) {
+			t.Errorf("%s read %v, want %v", group, read, ids)
+		}
+	}
+	if _, ok := got[""]; ok {
+		t.Error("a run belonging to no group was read back under one")
+	}
+
+	// And the cap is per group, keeping the newest.
+	capped, err := runs.GroupRuns(ctx, []string{"group-ledger"}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(capped["group-ledger"]) != 2 {
+		t.Fatalf("a cap of 2 read %d runs", len(capped["group-ledger"]))
+	}
+	if capped["group-ledger"][0].ID != want["group-ledger"][0] {
+		t.Errorf("the cap kept %s, and the newest is %s", capped["group-ledger"][0].ID, want["group-ledger"][0])
+	}
+}

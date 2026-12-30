@@ -373,33 +373,53 @@ func (s *Server) settleOn(ctx, exchange context.Context, client *redfishClient, 
 	return attempt
 }
 
-// settleOff is the fence. It reads the state, cuts the power unless the state
-// already says it is off, reads twice more, and hands the whole of it to
-// domain.FenceVerdict.
+// settleOff is the fence. It reads the state, cuts the power, reads twice more,
+// and hands the whole of it to domain.FenceVerdict.
 //
-// A server the controller already reports off is not sent a request. That is
-// the same rule as "a power-off whose answer was lost is settled by reading the
-// state": the state is the answer, and sending the request again would be this
-// server deciding it knows better than what it just read.
+// The cut goes out whatever the first reading said, including when it said the
+// power was already off.
+//
+// It did not, and that was the hole. A controller reporting off before anything
+// was sent took this path: no request, OffAccepted recorded true anyway, and
+// the reading taken BEFORE the request counted as the first of the two after
+// it. All four legs of a proof read as satisfied while two were degenerate --
+// a request never made, and a reading from before it -- leaving one controller
+// claim sampled twice. Measured in a lab against a controller reporting off
+// about a machine that was on throughout: the run called the fence proven,
+// promoted the standby, and sent nothing at all to the old primary. Nothing in
+// the stored observation afterwards could tell that case from a fence.
+//
+// The reasoning it came from is sound and is about a different case. A
+// power-off whose acknowledgement was lost IS settled by reading the state,
+// because something was done and only the answer is missing. A controller that
+// says "already off" is the opposite: nothing was done, and the only evidence
+// for not doing it is the claim being tested. The first has an action behind
+// it; the second has the claim alone.
+//
+// So the cut is sent. On a machine that is genuinely off it changes nothing --
+// which is exactly why sending it costs nothing -- and on a machine the
+// controller is lying about it does the one thing a fence is for. Where the
+// controller refuses it, OffAccepted stays false and no proof follows, which is
+// what this product already does with a refused request.
 func (s *Server) settleOff(ctx, exchange context.Context, client *redfishClient, controller domain.PowerController, attempt domain.FenceAttempt, resource domain.Resource, system redfishSystem) domain.FenceAttempt {
 	observation := domain.FenceObservation{
 		Identity: attempt.Identity, SentAt: time.Now().UTC(), SilenceWanted: domain.FenceSilenceWanted,
 	}
-	if system.PowerState == domain.PowerOff {
-		observation.AlreadyOff = true
-		observation.OffAccepted = true
-		// The reading taken before the request stands as the first of the two.
-		observation.Reads = append(observation.Reads, attempt.Reads[0])
+	// Recorded, never counted. What the controller said before the cut is
+	// worth having in the record -- it is the difference between a host that
+	// had already gone and one this run took down -- and it is not evidence
+	// that the cut worked.
+	observation.AlreadyOff = system.PowerState == domain.PowerOff
+	// The reading taken before the request is not one of the two taken after
+	// it. Both of those are read below.
+	attempt.Reads = nil
+	if err := client.reset(exchange, system, domain.PowerActionOff); err != nil {
+		observation.OffError = err.Error()
 	} else {
-		attempt.Reads = nil
-		if err := client.reset(exchange, system, domain.PowerActionOff); err != nil {
-			observation.OffError = err.Error()
-		} else {
-			observation.OffAccepted = true
-		}
-		state, err := client.powerState(exchange, controller.SystemID)
-		observation.Reads = append(observation.Reads, domain.PowerRead{At: time.Now().UTC(), State: state, Error: errorWords(err)})
+		observation.OffAccepted = true
 	}
+	state, err := client.powerState(exchange, controller.SystemID)
+	observation.Reads = append(observation.Reads, domain.PowerRead{At: time.Now().UTC(), State: state, Error: errorWords(err)})
 
 	// The settle wait, then the second reading. A fresh deadline, because the
 	// first exchange may already have spent the whole of its own waiting for a
@@ -409,7 +429,7 @@ func (s *Server) settleOff(ctx, exchange context.Context, client *redfishClient,
 	time.Sleep(s.fenceSettleWait())
 	second, cancel := context.WithTimeout(ctx, s.fenceTimeoutOf())
 	defer cancel()
-	state, err := client.powerState(second, controller.SystemID)
+	state, err = client.powerState(second, controller.SystemID)
 	observation.Reads = append(observation.Reads, domain.PowerRead{At: time.Now().UTC(), State: state, Error: errorWords(err)})
 
 	if agent, ok := s.store.Agent(resource.AgentID); ok && !agent.LastSeenAt.IsZero() {
@@ -606,11 +626,14 @@ func (s *Server) powerAction(w http.ResponseWriter, r *http.Request, action, gra
 		return
 	}
 	attempt := s.powerAttempt(r.Context(), resource, controller, action, strings.TrimSpace(request.RunID), s.subjectFromRequest(r), strings.TrimSpace(request.Reason))
-	// A reading is not kept as an attempt: it changed nothing, and a history of
-	// readings would bury the three or four attempts that matter.
-	if action != domain.PowerActionRead {
-		s.store.PutFenceAttempt(attempt)
-	}
+	// Kept, readings included. The store holds one reading per node and
+	// replaces it, so a history of readings still cannot bury the three or four
+	// attempts that matter -- and a check now actually proves the controller,
+	// which is what this product has been telling operators to run it for. It
+	// did not before: the reading was thrown away here and the plan's
+	// controller-unproven gap looked for a stored reading, so the gap could
+	// never be closed and no message anywhere said why.
+	s.store.PutFenceAttempt(attempt)
 	s.recordFenceAttempt(s.subjectFromRequest(r), r.Header.Get("X-KloudView-Scope"), r.RemoteAddr, resource, attempt)
 	status := http.StatusOK
 	if attempt.Outcome == domain.FenceRefused {

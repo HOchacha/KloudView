@@ -34,15 +34,32 @@ import (
 // It is checked where the run is asked for, so the refusal arrives before
 // anything has happened, and again inside the step, because a run reaching the
 // engine by any other road must not be the exception.
-var serverStepGrants = map[string]string{
-	domain.ServerStepPowerFence:    powerFencingFence,
-	domain.ServerStepFenceAttested: powerFencingRead,
+var serverStepGrants = map[string]stepGrant{
+	domain.ServerStepPowerFence:    {powerFencingResource, powerFencingFence, false},
+	domain.ServerStepFenceAttested: {powerFencingResource, powerFencingRead, false},
+	// Moving a group's traffic is the group's own grant, not a node's: traffic
+	// belongs to the group and the scope that admits it is the group's. Without
+	// this row the step held its own grant at the moment it ran and nothing
+	// held it at the door, so somebody refused at the traffic switch could
+	// start a run that reached the same place and only find out half way
+	// through a failover -- after the fence and after the promote.
+	domain.ServerStepTrafficSwitch: {protectionGroupResource, trafficSwitchAction, true},
+}
+
+// stepGrant is what a server step needs of whoever asks for the procedure.
+// OfTheGroup separates the two kinds: a node's grant is checked against every
+// server the step would act on, a group's against the group the run is for.
+type stepGrant struct {
+	Resource   string
+	Action     string
+	OfTheGroup bool
 }
 
 // serverStepsRefused is why a person may not ask for this procedure, empty
 // where they may. Every server step the procedure holds is checked against the
 // grant it needs, over the scope of the targets the run would act on.
-func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, targetIDs []string) string {
+func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, targetIDs []string,
+	group domain.ProtectionGroup) string {
 	for _, step := range runbook.Steps {
 		if step.Kind != domain.RunStepServer {
 			continue
@@ -51,10 +68,28 @@ func (s *Server) serverStepsRefused(r *http.Request, runbook domain.Runbook, tar
 		if !ok {
 			continue
 		}
-		if !s.authorizeAllTargets(r, powerFencingResource, grant, targetIDs) {
+		if grant.OfTheGroup {
+			// A group step in a run that names no group is refused by
+			// checkRunPrerequisites, as LimitGroupStep, which is the check whose
+			// job the shape of a run is. Answering it here too would shadow a
+			// 400 that says what is wrong with the request with a 403 that says
+			// the person may not do it, which is a different and untrue thing.
+			if group.ID == "" {
+				continue
+			}
+			if !s.authorizeConfiguredScope(r, grant.Resource, grant.Action, "", group.Tags) {
+				return fmt.Sprintf(
+					"%q in this procedure needs the %s:%s grant on %s. A procedure is not a way round a grant: "+
+						"somebody who may not move this group's traffic directly may not move it by starting a run",
+					step.Name, grant.Resource, grant.Action, group.Name)
+			}
+			continue
+		}
+		acting := domain.StepTargets(step, targetIDs)
+		if !s.authorizeAllTargets(r, grant.Resource, grant.Action, acting) {
 			return fmt.Sprintf(
 				"%q in this procedure needs the %s:%s grant on every server it would act on. A procedure is not a way round a grant: somebody who may not cut a server's power directly may not cut it by starting a run",
-				step.Name, powerFencingResource, grant)
+				step.Name, grant.Resource, grant.Action)
 		}
 	}
 	return ""
@@ -72,17 +107,21 @@ func (s *Server) subjectHoldsGrant(subject, resourceName, action, targetID strin
 // serverStepTarget is the server a server step is about: the run's target. A
 // procedure runs against one node, so there is nothing to choose and nothing
 // for a procedure to name wrongly.
-func (s *Server) serverStepTarget(run *domain.RunbookRun) (domain.Resource, bool) {
-	if len(run.TargetIDs) == 0 {
+func (s *Server) serverStepTarget(run *domain.RunbookRun, declared domain.RunbookStep) (domain.Resource, bool) {
+	targets := domain.StepTargets(declared, run.TargetIDs)
+	if len(targets) == 0 {
 		return domain.Resource{}, false
 	}
-	return s.store.Resource(run.TargetIDs[0])
+	// A fence is about one server. Where a step names none and the run carries
+	// several, the first is the run's own subject, which is what a procedure
+	// about one node has always meant.
+	return s.store.Resource(targets[0])
 }
 
 // runServerStep begins one. Each kind either settles here or rests running and
 // is read again by pollServerStep.
 func (s *Server) runServerStep(ctx context.Context, run *domain.RunbookRun, step *domain.RunbookRunStep, declared domain.RunbookStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
-	node, ok := s.serverStepTarget(run)
+	node, ok := s.serverStepTarget(run, declared)
 	if !ok {
 		step.Error = "the server this procedure is about is no longer in KloudView"
 		return s.unknownStep(run, step, now, step.Error), true
@@ -93,6 +132,17 @@ func (s *Server) runServerStep(ctx context.Context, run *domain.RunbookRun, step
 	case domain.ServerStepFenceAttested:
 		step.Attempts++
 		return s.attestedStep(run, step, declared, node, now)
+	// The steps that are about the run's protection group rather than about one
+	// node. Each reads the group through readGroupFacts and settles in this one
+	// call; none of them rests, so none is reached by pollServerStep.
+	case domain.ServerStepEvidenceRecheck:
+		return s.evidenceRecheckStep(ctx, run, step, now)
+	case domain.ServerStepStandbyPosition:
+		return s.standbyPositionStep(ctx, run, step, declared, now)
+	case domain.ServerStepTrafficSwitch:
+		return s.trafficSwitchStep(ctx, run, step, now)
+	case domain.ServerStepServiceProve:
+		return s.serviceProveStep(ctx, run, step, declared, now)
 	default:
 		// Unreachable from a stored procedure: ValidateServerStep refuses
 		// anything else at the door. It is here because the alternative to a
@@ -107,7 +157,7 @@ func (s *Server) runServerStep(ctx context.Context, run *domain.RunbookRun, step
 // wait between its two readings and that belongs inside the proof.
 func (s *Server) pollServerStep(run *domain.RunbookRun, step *domain.RunbookRunStep, now time.Time) ([]domain.RunbookTimelineEvent, bool) {
 	declared := run.Procedure[step.Index]
-	node, ok := s.serverStepTarget(run)
+	node, ok := s.serverStepTarget(run, declared)
 	if !ok {
 		step.Error = "the server this procedure is about is no longer in KloudView"
 		return s.unknownStep(run, step, now, step.Error), true
@@ -148,6 +198,23 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 		defer cancel()
 	}
 	step.Attempts++
+	// Cutting the power and proving it off takes as long as the controller
+	// takes, and the engine's clock stopped before the request went out.
+	//
+	// Measured in the field, before this: every leg whose fence proved
+	// recorded startedAt equal to finishedAt to the nanosecond, while the real
+	// ten seconds showed only as the gap to the following branch. The one step
+	// in a recovery that waits on a device outside this product read as
+	// instant, in the record whose whole purpose is to say where the recovery
+	// time went. A fence that failed to prove already recorded its real
+	// elapsed time -- measured at 20.4s in a leg whose controller never
+	// answered -- because those legs settle on a later engine pass than the one
+	// that dispatched them. So this was the success path alone, which is the
+	// path a recovery takes.
+	//
+	// Both exits below settle at stepSettledAt: the later of the engine's
+	// clock and the clock now, so the one that already read correctly is
+	// unaffected.
 	attempt := s.powerAttempt(ctx, node, controller, domain.PowerActionOff, run.ID, run.RequestedBy, run.Reason)
 	s.store.PutFenceAttempt(attempt)
 	// Audited as the person who asked for the recovery, because they are who
@@ -157,9 +224,9 @@ func (s *Server) fenceStep(ctx context.Context, run *domain.RunbookRun, step *do
 	step.Evidence = fenceWords(attempt)
 	if attempt.Outcome != domain.FenceProven {
 		step.Error = step.Evidence
-		return s.unknownStep(run, step, now, step.Evidence), true
+		return s.unknownStep(run, step, stepSettledAt(now), step.Evidence), true
 	}
-	return s.finishStep(run, step, now, domain.ConditionTrue, "the power is off and proven"), true
+	return s.finishStep(run, step, stepSettledAt(now), domain.ConditionTrue, "the power is off and proven"), true
 }
 
 // attestedStep waits for two people. It is the one step in the product whose
@@ -235,4 +302,19 @@ func fenceWords(attempt domain.FenceAttempt) string {
 		words += "; not proven: " + line
 	}
 	return auditCut(words, runDetailLimit)
+}
+
+// stepSettledAt is when a step that waited on something outside this product
+// actually settled: the later of the engine's own clock and the clock now.
+//
+// The later of the two, and not simply the clock now, because a test advances
+// the engine with a time of its own choosing and a step must not finish before
+// it started. In a real run the clock now is always the later, and it is the
+// only one that has the wait in it.
+func stepSettledAt(now time.Time) time.Time {
+	settled := time.Now().UTC()
+	if settled.After(now) {
+		return settled
+	}
+	return now
 }

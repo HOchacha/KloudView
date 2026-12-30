@@ -11,10 +11,6 @@ func drillStep(name string) RunbookStep {
 		Parameters: map[string]string{"drill": "ledger-restore", "systemIdentifier": "7312345678901234567"}}
 }
 
-func approvalStep(name string) RunbookStep {
-	return RunbookStep{Name: name, Kind: RunStepApproval}
-}
-
 func TestADrillCannotBeReachedWithoutAnApproval(t *testing.T) {
 	for _, testCase := range []struct {
 		name       string

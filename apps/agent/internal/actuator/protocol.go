@@ -48,6 +48,17 @@ const (
 	ActionDrillRelease = "drill.release"
 )
 
+// ActionDeclarationRead is the one request that changes nothing: it answers
+// with what the declaration allows, in declared names only.
+//
+// It is deliberately not one of the actions above and not in ActionParameters.
+// Those are the operations the server dispatches as procedure steps, each with
+// an idempotency key and a record; nothing dispatches a read, it carries no
+// key, and an engine that could send it would be sending a step that does
+// nothing. A build too old to know it refuses it by name, which is how the
+// agent tells "this helper has not said" from "this host allows nothing".
+const ActionDeclarationRead = "declaration.read"
+
 // How a request ended.
 //
 // refused and failed are kept apart because they ask different things of the
@@ -97,6 +108,11 @@ type Response struct {
 	Reason   string            `json:"reason,omitempty"`
 	Repeat   bool              `json:"repeat,omitempty"`
 	Facts    map[string]string `json:"facts,omitempty"`
+	// Declared answers ActionDeclarationRead and nothing else. It is a field of
+	// its own rather than more Facts because what it carries is a list of
+	// declared entries, and because everything in it is redacted by one rule
+	// that is easier to hold to over a type than over a string map.
+	Declared *Summary `json:"declared,omitempty"`
 }
 
 // ServiceParameters is what every service action takes: a unit the declaration
