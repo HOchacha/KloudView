@@ -289,7 +289,7 @@ The binary on disk is untouched after every refusal.
 
 With a target version configured, a build published without a `.sig` beside it is
 withheld from every agent: **`409 stop_refused` is the same idea the other way round.** Both routes and both approve routes refuse a
-`service.fence` that could stop a protection group's live primary, because nobody has declared anything for that
+`service.fence` or a `vip.remove` that could stop a protection group's live primary or take its address away, because nobody has declared anything for that
 group. An approved one is read once more as the host comes to take it, so a stop that waited for a host or for its
 turn in a batch ends `failed` with the reason rather than landing on a primary that has moved there since. See
 [whose live primary would this stop](dr-failover.md#whose-live-primary-would-this-stop). `POST
@@ -1704,7 +1704,7 @@ about [the protection group](#the-steps-that-are-about-a-group) the run is a fai
 | `power.fence` | Cuts the target's power and finishes only when that is [proven](#what-a-fence-proves) | none |
 | `fence.attested` | Waits for [two people's word](#two-peoples-word), recorded as attested and never proven | `state`, optional: `off` or `isolated`. Absent takes either |
 | `evidence.recheck` | Reads the declaration's evidence again, and stops where it no longer says what it said | none |
-| `standby.position` | Reads how far behind the recovery side is, and stops where it is further behind than allowed | `maxBehindSeconds`, optional: 0 to 86400 |
+| `standby.position` | Reads how far behind the side coming up is, and stops where it is further behind than allowed | `maxBehindSeconds`, optional: 0 to 86400 |
 | `traffic.switch` | Moves the group's traffic, by DNS or by webhook, as its traffic settings say | none |
 | `service.prove` | Asks the group's service checks, from outside every host, whether the service answers | `check`, optional: one check's id |
 
@@ -1717,7 +1717,7 @@ procedure that holds one can cut the power, at any `risk`, and the run does not 
 unless the procedure says so. **Put an `approval` step before every `power.fence`.**
 
 **A run that is not a protection group's own declared failover may not stop that group's live
-primary.** A `power.fence` or `service.fence` step that could is refused when the run is asked for,
+primary.** A `power.fence`, `service.fence` or `vip.remove` step that could is refused when the run is asked for,
 with the limit `live_primary_stop`, which the dry run shows too. It is read again when somebody
 approves the run (`409 stop_refused`) and as the step begins, where it leaves the step `unknown`
 and nothing is sent. An undo is read again before it is sent.
@@ -1758,7 +1758,7 @@ Each of them ends `unknown` where it cannot say what happened, and **`unknown` i
 | Step | Finishes on | Fails on | `unknown` means |
 |---|---|---|---|
 | `evidence.recheck` | the declaration's evidence still saying what it said | — | the evidence could not be read again |
-| `standby.position` | the recovery side being inside the limit, with `behindSeconds` on the step | — | it is further behind than the limit, or its position could not be placed at all |
+| `standby.position` | the side coming up being inside the limit, with `behindSeconds` on the step | — | it is further behind than the limit, or its position could not be placed at all |
 | `traffic.switch` | every name answering with the new address at every resolver the switch names | every part of the switch proven not to have moved | customers may still hold the old address, or the request was sent and never answered |
 | `service.prove` | every check answering as its declaration asks | a check that answered with something else | a check nobody could read. **A timeout is never "up"** |
 
@@ -1785,6 +1785,13 @@ Nothing in either reading matches one replica row to one host, so this product d
 row is the standby in question. A source whose standby has replayed further than it has received is
 not placed at all: that is a standby whose receiver has not started, its two positions cannot be
 compared, and the figure used to reach a person as a negative byte count.
+
+An expected loss carries `side`, which is `recovery`, or `original` for a failback, and its `sources`
+are the copies on that side. A declaration kept by an older build has no `side` and is the recovery
+side. On a failback each source also carries `unstoredBytes`, which is what the side being left has
+written and this copy has not stored, as that side last reported it. Where it is above nought,
+`behindSeconds` is at least 1. Where nobody can say, the source has `known: false` and a `reason`.
+See [going home](dr-failover.md#going-home).
 
 An expected loss carries its sentence twice: `summary` in English and `summaryKorean` in Korean,
 built from the same fields rather than translated from each other. A sentence with a figure in it
