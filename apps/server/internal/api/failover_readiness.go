@@ -104,33 +104,19 @@ func (s *Server) groupFailoverRuns(ctx context.Context, groupIDs []string) (map[
 func (s *Server) failoverDrillRecords(ctx context.Context, group domain.ProtectionGroup,
 	runs []domain.RunbookRun, now time.Time) []domain.FailoverDrillRecord {
 	records := make([]domain.FailoverDrillRecord, 0, len(runs))
-	profile, profileKnown := domain.Profile(group.ProfileID, group.ProfileVersion)
 	for _, run := range runs {
 		if !domain.RunFinished(run.Status) {
 			continue
 		}
-		input := domain.RecordInput{
-			Run: run, Group: group, Kind: failoverKindOf(run), NodeNames: map[string]string{},
-			Profile: profile, ProfileKnown: profileKnown, Now: now,
+		record, err := s.failoverRecordOf(ctx, group, run, now)
+		if err != nil && ctx.Err() == nil {
+			// The record then has no start for the clock and measures no
+			// recovery time. That reads as a switch with nothing known about
+			// its timing, which is what it is, rather than as a quick one.
+			slog.Warn("a switchover's declaration could not be read",
+				"runId", run.ID, "declarationId", run.DeclarationID, "error", err)
 		}
-		for _, node := range run.TargetIDs {
-			if resource, ok := s.store.Resource(node); ok {
-				input.NodeNames[node] = resource.DisplayName()
-			}
-		}
-		if s.declarations != nil && run.DeclarationID != "" {
-			if declaration, ok, err := s.declarations.Declaration(ctx, run.DeclarationID); err == nil && ok {
-				input.Declaration = &declaration
-			} else if err != nil && ctx.Err() == nil {
-				// The record then carries no declaration, so it has no start
-				// for the clock and measures no recovery time. That reads as a
-				// switch with nothing known about its timing, which is what it
-				// is, rather than as one that was quick.
-				slog.Warn("a switchover's declaration could not be read",
-					"runId", run.ID, "declarationId", run.DeclarationID, "error", err)
-			}
-		}
-		records = append(records, domain.FailoverDrillFrom(domain.BuildFailoverRecord(input)))
+		records = append(records, domain.FailoverDrillFrom(record))
 	}
 	return domain.LinkFailoverWayBack(records)
 }

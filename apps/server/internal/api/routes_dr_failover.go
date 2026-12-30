@@ -48,9 +48,16 @@ func (s *Server) registerDRFailoverRoutes(mux *http.ServeMux) {
 		s.require("runbook-runs", "create", http.HandlerFunc(s.startFailover)))
 
 	// The record of one failover: the page and the download, from one reading,
-	// so what somebody signs and what they send an examiner cannot differ.
+	// so what somebody signs and what they send an examiner cannot differ. It
+	// is a document that leaves this product, so who took it is audited.
 	mux.Handle("GET /api/v1/runbook-runs/{id}/failover-record",
-		readOnly(s.require("runbook-runs", "read", http.HandlerFunc(s.getFailoverRecord)).ServeHTTP))
+		egress(s.require("runbook-runs", "read", http.HandlerFunc(s.getFailoverRecord))))
 	mux.Handle("GET /api/v1/runbook-runs/{id}/failover-record.txt",
-		readOnly(s.require("runbook-runs", "read", http.HandlerFunc(s.downloadFailoverRecord)).ServeHTTP))
+		egress(s.require("runbook-runs", "read", http.HandlerFunc(s.downloadFailoverRecord))))
+
+	// The report of one restore drill, and of one group over a period.
+	mux.Handle("GET /api/v1/dr-drills/{id}/report",
+		egress(s.require(protectionGroupResource, "read", http.HandlerFunc(s.getRestoreDrillReport))))
+	mux.Handle("GET /api/v1/protection-groups/{id}/readiness-report",
+		egress(s.require(protectionGroupResource, "read", http.HandlerFunc(s.getReadinessReport))))
 }

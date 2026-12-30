@@ -30,6 +30,7 @@ type drillStore interface {
 	GroupDrills(ctx context.Context, groupIDs []string) (map[string][]domain.DrillRecord, error)
 	Drills(ctx context.Context, groupID string) ([]domain.DrillRecord, error)
 	Drill(ctx context.Context, id string) (domain.DrillRecord, bool, error)
+	DrillsUpTo(ctx context.Context, groupID string, before time.Time) ([]domain.DrillRecord, error)
 }
 
 // WithDrills supplies the store restore drill records are kept in.
@@ -116,6 +117,20 @@ func (s *Server) ingestDrill(w http.ResponseWriter, r *http.Request) {
 	record.ReceivedAt = time.Now().UTC().Truncate(time.Microsecond)
 	if record.ID == "" {
 		record.ID = fmt.Sprintf("drill-%s-%s-%d", record.NodeID, record.Drill, record.StartedAt.UnixNano())
+	}
+
+	// What the group had signed up to when this drill was first reported, and
+	// never what the host sent. A drill is reported when it starts and again
+	// when it ends, and an edit in between does not change what it is held to.
+	target := domain.TargetOf(group, record.ReceivedAt)
+	record.Target = &target
+	earlier, reported, err := s.drills.Drill(r.Context(), record.ID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "drill_not_saved", "the drill record could not be stored")
+		return
+	}
+	if reported && earlier.GroupID == record.GroupID {
+		record.Target = earlier.Target
 	}
 
 	stored, err := s.drills.SaveDrill(r.Context(), record)

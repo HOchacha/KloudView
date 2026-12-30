@@ -89,6 +89,15 @@ rather than signed unseen. Confirming is offered only for a day the reader can s
 because it signs for every group the day holds, and not for a day that could not be taken
 — in both cases the button says why instead of failing when it is pressed.
 
+**Reports.** *Readiness report* on an unfolded group, *Report* on a restore drill, and
+*Report* on the run of a failover open the document a person hands over: the verdict for
+each of the three events with its evidence, basis and next step, how it changed day by day,
+the drills held and what they measured, what is overdue, and what was not checked. The page
+is the document itself, black on white in either theme. *Download in Korean* and *Download
+in English* save it as one HTML file that opens and prints on A4 with no network and runs
+nothing; use the browser's own print dialog for paper or PDF. Each reading and each download
+is in the audit log.
+
 Both pages are Korean and English in plain words, every value escaped and every time
 through the shared formatters.
 See [Recovery readiness](api.md#recovery-readiness) for the routes and the scope rule, and

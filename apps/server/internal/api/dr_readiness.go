@@ -20,6 +20,7 @@ import (
 type readinessStore interface {
 	SaveGroupReadiness(ctx context.Context, incoming domain.GroupReadiness) (store.ReadinessSave, error)
 	GroupReadinessRows(ctx context.Context, groupIDs []string) ([]domain.GroupReadiness, error)
+	GroupReadinessHistory(ctx context.Context, groupID string, from, to time.Time) (store.ReadinessHistory, error)
 	DeleteGroupReadiness(ctx context.Context, groupID string) error
 }
 
@@ -36,6 +37,7 @@ type drSheetStore interface {
 	SaveDRSheet(ctx context.Context, sheet store.DRSheet) error
 	DRSheet(ctx context.Context, date string) (store.DRSheet, bool, error)
 	ListDRSheets(ctx context.Context, limit int) ([]store.DRSheetSummary, error)
+	GroupDRSheetDays(ctx context.Context, groupID, from, to string) ([]store.DRSheetDay, error)
 	ConfirmDRSheet(ctx context.Context, date string, generatedAt time.Time, confirmation domain.JudgementConfirmation) error
 }
 
@@ -185,10 +187,7 @@ func visibleReadiness(stored domain.GroupReadiness, visible func(string) bool) g
 	}
 	body.Due = make([]readinessDueBody, 0, len(stored.Due))
 	for _, due := range stored.Due {
-		body.Due = append(body.Due, readinessDueBody{
-			Code: due.Code, Every: due.Every, Text: due.Text, LastAt: due.LastAt, DueAt: due.DueAt,
-			Overdue: due.Overdue, DaysLeft: due.DaysLeft, Basis: readinessBasisBodies(due.Basis),
-		})
+		body.Due = append(body.Due, readinessDueBodyOf(due))
 	}
 	body.FullyVisible = body.HiddenFindings == 0
 	return body
@@ -207,6 +206,13 @@ type readinessDueBody struct {
 	Overdue  bool                 `json:"overdue"`
 	DaysLeft *int                 `json:"daysLeft,omitempty"`
 	Basis    []readinessBasisBody `json:"basis"`
+}
+
+func readinessDueBodyOf(due domain.ReadinessDue) readinessDueBody {
+	return readinessDueBody{
+		Code: due.Code, Every: due.Every, Text: due.Text, LastAt: due.LastAt, DueAt: due.DueAt,
+		Overdue: due.Overdue, DaysLeft: due.DaysLeft, Basis: readinessBasisBodies(due.Basis),
+	}
 }
 
 // readinessFindingHidden says whether a finding is about a node this reader may

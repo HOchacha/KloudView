@@ -140,6 +140,34 @@ func (d *PostgresDrills) Drills(ctx context.Context, groupID string) ([]domain.D
 	return byGroup[groupID], nil
 }
 
+// DrillsUpTo is every drill of one group that had started by a moment, newest
+// first. It is not capped: a report of a period that left out the older drills
+// would read as a period with fewer drills in it.
+func (d *PostgresDrills) DrillsUpTo(ctx context.Context, groupID string, before time.Time) ([]domain.DrillRecord, error) {
+	ctx, cancel := context.WithTimeout(ctx, drillTimeout)
+	defer cancel()
+	rows, err := d.pool.Query(ctx, `
+SELECT record FROM dr_drills WHERE group_id = $1 AND started_at < $2
+ORDER BY started_at DESC, id`, groupID, before)
+	if err != nil {
+		return nil, fmt.Errorf("reading the drill records: %w", err)
+	}
+	defer rows.Close()
+	records := []domain.DrillRecord{}
+	for rows.Next() {
+		var body []byte
+		if err := rows.Scan(&body); err != nil {
+			return nil, fmt.Errorf("reading a drill record: %w", err)
+		}
+		var record domain.DrillRecord
+		if err := json.Unmarshal(body, &record); err != nil {
+			return nil, fmt.Errorf("reading a drill record of %s: %w", groupID, err)
+		}
+		records = append(records, record)
+	}
+	return records, rows.Err()
+}
+
 // Drill is one drill by id, for the route that reads one back.
 func (d *PostgresDrills) Drill(ctx context.Context, id string) (domain.DrillRecord, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, drillTimeout)
@@ -212,6 +240,19 @@ func (m *MemoryDrills) Drills(ctx context.Context, groupID string) ([]domain.Dri
 		return nil, err
 	}
 	return byGroup[groupID], nil
+}
+
+func (m *MemoryDrills) DrillsUpTo(_ context.Context, groupID string, before time.Time) ([]domain.DrillRecord, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	records := []domain.DrillRecord{}
+	for _, record := range m.records {
+		if record.GroupID == groupID && record.StartedAt.Before(before) {
+			records = append(records, record)
+		}
+	}
+	sort.Slice(records, func(a, b int) bool { return records[a].StartedAt.After(records[b].StartedAt) })
+	return records, nil
 }
 
 func (m *MemoryDrills) Drill(_ context.Context, id string) (domain.DrillRecord, bool, error) {
