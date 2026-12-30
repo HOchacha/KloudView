@@ -15,8 +15,8 @@ func TestTheWayHomeCarriesOneLossFigureFromThePlanToTheRecord(t *testing.T) {
 	f := newDRFixture(t)
 	f.wayHome()
 	age := int64(41_000)
-	f.putReportFor(drPrimaryNode, "agent-pri", f.standbyReport(&age, true))
 	f.servingFromBusan(9_000_000)
+	f.putReportFor(drPrimaryNode, "agent-pri", f.standbyReport(&age, true))
 	is41 := func(where string, loss domain.ExpectedLoss) {
 		t.Helper()
 		if !loss.Known || loss.WorstBehindSeconds == nil || *loss.WorstBehindSeconds != 41 || loss.Side != domain.LossSideOriginal {

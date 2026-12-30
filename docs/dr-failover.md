@@ -179,7 +179,7 @@ A failback is **not a rewind**. The side the group is on now is the primary, and
 **What the loss figure says on the way home.** It is read from the copy on the original side, against the side being left. A standby somebody has just rebuilt has replayed everything it received long before it has received everything, and on its own it reads as nought behind. So the side being left is asked how much its standby has not stored yet:
 
 - Nothing missing on either side reads as `0`. What is written after that reading and before the fence is not in it.
-- Something missing reads as the age of the last write the copy replayed, and never less than one second.
+- Something missing reads as how long the copy has been without it, counted to the later of the two readings, and never less than one second.
 - Anything else reads as **not known**, with the reason: the side being left does not report itself as the one primary, it shows no connected standby yet, either side has not been read for four minutes, or its monitoring account may not read the position. Most of these clear within one reporting round of two minutes.
 
 Wait for the figure before you declare. The same reading is on the plan, the declaration, the position step and the record.

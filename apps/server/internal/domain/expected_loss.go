@@ -39,6 +39,9 @@ type SourceLoss struct {
 	// UnstoredBytes is what the primary has written and this standby has not
 	// stored, in the primary's own reading. Only the way home reads it.
 	UnstoredBytes *int64 `json:"unstoredBytes,omitempty"`
+	// UpstreamObservedAt is when that primary was read. Nothing written after
+	// it is in this figure.
+	UpstreamObservedAt *time.Time `json:"upstreamObservedAt,omitempty"`
 	// BehindSeconds is how long ago the last transaction this standby replayed
 	// was written on its primary, by the primary's own clock.
 	BehindSeconds *int `json:"behindSeconds,omitempty"`
@@ -261,10 +264,12 @@ func readSourceLoss(source ProtectionSource, input LossInput) SourceLoss {
 			"reading was taken %s", AgoWords(observed, input.Now))
 		return placed
 	}
+	var leaving leavingView
 	if input.Kind == PlanFailback {
-		if placed.UnstoredBytes, placed.Reason = unstoredOnTheWayHome(source, cluster, observed, input); placed.Reason != "" {
+		if leaving, placed.Reason = readLeavingSide(source, cluster, observed, input); placed.Reason != "" {
 			return placed
 		}
+		placed.UnstoredBytes, placed.UpstreamObservedAt = leaving.standby.FlushBehindBytes, &leaving.observedAt
 	}
 	placed.Known = true
 	placed.Synchronous, placed.SyncReason = readSyncState(source, cluster.SystemIdentifier, input)
@@ -280,7 +285,8 @@ func readSourceLoss(source ProtectionSource, input LossInput) SourceLoss {
 				"to catch up, then read this again", *placed.UnstoredBytes)
 			return placed
 		}
-		seconds := max(1, int((*standby.LastTransactionReplayAgeMS+999)/1000))
+		behind := leaving.missingFor(standby, observed)
+		seconds := max(1, int((behind+time.Second-1)/time.Second))
 		placed.BehindSeconds = &seconds
 	case standby.PendingReplayBytes != nil && *standby.PendingReplayBytes == 0:
 		// Nothing received is waiting to be replayed, so nothing committed and
@@ -309,18 +315,46 @@ func readSourceLoss(source ProtectionSource, input LossInput) SourceLoss {
 	return placed
 }
 
-// unstoredOnTheWayHome is what the side being left has written and this
-// standby has not stored, or why nobody can say.
+// leavingView is the side being left's own reading of the copy the group is
+// coming home to.
+type leavingView struct {
+	standby    ProtectionReplica
+	observedAt time.Time
+}
+
+// missingFor is how long the side being left has held writes this standby does
+// not have, for a standby known to be short.
+//
+// The standby's own answer is the age of the last write it replayed, as of its
+// own reading. Where the other side was read later, a standby that has stopped
+// taking anything has fallen further behind by then. Measured on a real pair:
+// the copy read 71 seconds behind while the rows it lacked went back 114.
+func (v leavingView) missingFor(standby *ProtectionStandby, observed time.Time) time.Duration {
+	behind := time.Duration(*standby.LastTransactionReplayAgeMS) * time.Millisecond
+	if !v.observedAt.After(observed) {
+		return behind
+	}
+	since := observed.Add(-behind)
+	if v.standby.ReplyAt != nil && v.standby.FlushLSN != standby.ReceiveLSN {
+		// It moved on after its own reading, so its last answer to the other
+		// side is the later of the two.
+		since = *v.standby.ReplyAt
+	}
+	return max(behind, v.observedAt.Sub(since))
+}
+
+// readLeavingSide is what the side being left says about this standby, or why
+// it cannot say how much of what it has written this standby has not stored.
 //
 // The way home starts from a standby somebody rebuilt by hand. One still
 // catching up has replayed all it received and reads as nought behind on its
 // own, while the rows written since the failover are only on the other side.
 // That side is up and can be asked, so nought is said only where it says so.
-func unstoredOnTheWayHome(source ProtectionSource, standby *ProtectionCluster, observed time.Time, input LossInput) (*int64, string) {
+func readLeavingSide(source ProtectionSource, standby *ProtectionCluster, observed time.Time, input LossInput) (leavingView, string) {
 	leaving, _ := PlanSides(input.Kind, input.PrimarySideNodes, input.RecoverySideNodes)
 	primaries := primariesOf(standby.SystemIdentifier, source.NodeID, input.Reports)
 	if standby.SystemIdentifier == "" || len(primaries) != 1 || !contains(leaving, primaries[0].node) {
-		return nil, "the side being left does not report itself as the one primary of this cluster, so nothing here " +
+		return leavingView{}, "the side being left does not report itself as the one primary of this cluster, so nothing here " +
 			"can say what it holds that this standby does not"
 	}
 	primary := primaries[0]
@@ -328,12 +362,12 @@ func unstoredOnTheWayHome(source ProtectionSource, standby *ProtectionCluster, o
 	// reports is read as saying nothing rather than as still saying nought.
 	for _, at := range []time.Time{observed, primary.observedAt} {
 		if input.Now.Sub(at) > 2*ProtectionRoundInterval {
-			return nil, fmt.Sprintf("one of the two sides was last read %s, and the side being left has been taking "+
+			return leavingView{}, fmt.Sprintf("one of the two sides was last read %s, and the side being left has been taking "+
 				"writes since", AgoWords(at, input.Now))
 		}
 	}
 	if primary.view == nil {
-		return nil, "the side being left has not reported what its standbys are"
+		return leavingView{}, "the side being left has not reported what its standbys are"
 	}
 	following := []ProtectionReplica{}
 	for _, replica := range primary.view.Standbys {
@@ -343,22 +377,24 @@ func unstoredOnTheWayHome(source ProtectionSource, standby *ProtectionCluster, o
 		}
 	}
 	if len(following) == 0 {
-		return nil, "the side being left reports no connected standby, so either this one follows something else or " +
+		return leavingView{}, "the side being left reports no connected standby, so either this one follows something else or " +
 			"that side was read before it connected. Wait for its next report. " + primary.view.StandbysReason
 	}
-	worst := int64(0)
+	worst := following[0]
 	for _, replica := range following {
 		if replica.FlushBehindBytes == nil {
-			return nil, "the side being left does not say how much its standby has stored. Its monitoring account " +
+			return leavingView{}, "the side being left does not say how much its standby has stored. Its monitoring account " +
 				"needs pg_monitor to read that"
 		}
-		worst = max(worst, *replica.FlushBehindBytes)
+		if *replica.FlushBehindBytes > *worst.FlushBehindBytes {
+			worst = replica
+		}
 	}
-	if worst > 0 && len(following) > 1 {
-		return nil, fmt.Sprintf("the side being left has %d standbys, at least one of them is %d bytes short, and "+
-			"nothing says which of them this is", len(following), worst)
+	if *worst.FlushBehindBytes > 0 && len(following) > 1 {
+		return leavingView{}, fmt.Sprintf("the side being left has %d standbys, at least one of them is %d bytes short, and "+
+			"nothing says which of them this is", len(following), *worst.FlushBehindBytes)
 	}
-	return &worst, ""
+	return leavingView{standby: worst, observedAt: primary.observedAt}, ""
 }
 
 // reportedPrimary is one host saying it holds a cluster's primary.
@@ -508,8 +544,13 @@ func lossUnknowns(input LossInput, loss ExpectedLoss, replicating int) []string 
 		}
 	}
 	if loss.Known && loss.Side == LossSideOriginal {
-		unknowns = append(unknowns, "this figure is what the two sides held when each was last read. What the side being "+
-			"left accepts between that reading and being stopped is not in it")
+		for _, source := range loss.Sources {
+			if source.UpstreamObservedAt != nil {
+				unknowns = append(unknowns, fmt.Sprintf("%s: the side being left was last read %s. What it accepts "+
+					"between that reading and being stopped is not in this figure", source.Name,
+					AgoWords(*source.UpstreamObservedAt, input.Now)))
+			}
+		}
 	} else if loss.Known {
 		unknowns = append(unknowns,
 			"what a standby has received is what its primary managed to send. A primary that was writing when it "+

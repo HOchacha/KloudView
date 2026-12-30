@@ -199,8 +199,8 @@ func standbyPositionWords(loss domain.ExpectedLoss, limitWords string) string {
 			lines = append(lines, fmt.Sprintf("%s has %d bytes received and not replayed", source.Name, *source.PendingBytes))
 		}
 		if source.UnstoredBytes != nil {
-			lines = append(lines, fmt.Sprintf("the side being left had %d bytes of %s that this side had not stored",
-				*source.UnstoredBytes, source.Name))
+			lines = append(lines, fmt.Sprintf("the side being left had %d bytes of %s that this side had not stored, read %s",
+				*source.UnstoredBytes, source.Name, domain.AgoWords(*source.UpstreamObservedAt, loss.ObservedAt)))
 		}
 		// How old the reading is, beside every figure read from it. A person
 		// deciding whether to promote on a position is deciding on a position

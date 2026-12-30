@@ -58,6 +58,43 @@ func TestAStandbyStillCatchingUpIsNotNoughtBehind(t *testing.T) {
 	}
 }
 
+// The two sides are read up to a round apart. What a copy lacks is counted to
+// the later of the two readings, and one that is keeping up is not charged for
+// the time between them.
+func TestWhatTheCopyLacksIsCountedToTheLaterReading(t *testing.T) {
+	read := func(change func(standby *ProtectionStandby, replica *ProtectionReplica)) int {
+		t.Helper()
+		input := comingHome(829_832)
+		copied := input.Reports[oldPrimary].Databases[0]
+		copied.ObservedAt = planTime().Add(-43 * time.Second)
+		input.Reports[oldPrimary].Databases[0] = copied
+		standby, replica := copied.Cluster.Standby, &input.serving().Standbys[0]
+		standby.ReceiveLSN, replica.FlushLSN = "0/3000000", "0/3000000"
+		change(standby, replica)
+		loss := ReadExpectedLoss(input)
+		if loss.WorstBehindSeconds == nil {
+			t.Fatalf("no figure: %+v", loss)
+		}
+		return *loss.WorstBehindSeconds
+	}
+	if got := read(func(*ProtectionStandby, *ProtectionReplica) {}); got != 134 {
+		t.Fatalf("it took nothing in the 43 seconds between the readings and had last replayed 90.5s before: %d", got)
+	}
+	live := int64(40)
+	if got := read(func(standby *ProtectionStandby, replica *ProtectionReplica) {
+		answered := planTime().Add(-20 * time.Millisecond)
+		standby.LastTransactionReplayAgeMS, replica.FlushLSN, replica.ReplyAt = &live, "0/3100000", &answered
+	}); got != 1 {
+		t.Fatalf("a copy keeping up is charged for the time between two readings: %d", got)
+	}
+	if got := read(func(standby *ProtectionStandby, replica *ProtectionReplica) {
+		answered := planTime().Add(-30 * time.Second)
+		standby.LastTransactionReplayAgeMS, replica.FlushLSN, replica.ReplyAt = &live, "0/3100000", &answered
+	}); got != 30 {
+		t.Fatalf("it stopped answering 30 seconds before the later reading: %d", got)
+	}
+}
+
 func TestTheWayHomeSaysNotKnownWhereNobodyCanSay(t *testing.T) {
 	second := ProtectionReplica{State: "streaming", SyncState: "async"}
 	for what, row := range map[string]struct {
@@ -73,8 +110,9 @@ func TestTheWayHomeSaysNotKnownWhereNobodyCanSay(t *testing.T) {
 		"its standby has not connected yet":       {0, func(i LossInput) { i.serving().Standbys = nil }, "no connected standby"},
 		"only a base backup is running":           {0, func(i LossInput) { i.serving().Standbys[0].State = "backup" }, "no connected standby"},
 		"it may not read what the standby stored": {0, func(i LossInput) { i.serving().Standbys[0].FlushBehindBytes = nil }, "pg_monitor"},
-		"two standbys and one is short": {512, func(i LossInput) {
-			second.FlushBehindBytes = new(int64)
+		"two standbys and one is short": {0, func(i LossInput) {
+			short := int64(512)
+			second.FlushBehindBytes = &short
 			i.serving().Standbys = append(i.serving().Standbys, second)
 		}, "which of them this is"},
 		"the side being left was read long ago": {0, func(i LossInput) {

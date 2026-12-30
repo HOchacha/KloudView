@@ -1789,9 +1789,9 @@ compared, and the figure used to reach a person as a negative byte count.
 An expected loss carries `side`, which is `recovery`, or `original` for a failback, and its `sources`
 are the copies on that side. A declaration kept by an older build has no `side` and is the recovery
 side. On a failback each source also carries `unstoredBytes`, which is what the side being left has
-written and this copy has not stored, as that side last reported it. Where it is above nought,
-`behindSeconds` is at least 1. Where nobody can say, the source has `known: false` and a `reason`.
-See [going home](dr-failover.md#going-home).
+written and this copy has not stored, and `upstreamObservedAt`, which is when that side was read:
+nothing written after it is in the figure. Where `unstoredBytes` is above nought, `behindSeconds` is
+at least 1. Where nobody can say, the source has `known: false` and a `reason`. See [going home](dr-failover.md#going-home).
 
 An expected loss carries its sentence twice: `summary` in English and `summaryKorean` in Korean,
 built from the same fields rather than translated from each other. A sentence with a figure in it
