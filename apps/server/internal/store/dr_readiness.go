@@ -275,6 +275,79 @@ func (p *PostgresReadiness) GroupReadinessRows(ctx context.Context, groupIDs []s
 	return rows, err
 }
 
+// ReadinessEventVerdict is one event's verdict without what decided it.
+type ReadinessEventVerdict struct {
+	Event   domain.RecoveryEvent    `json:"event"`
+	Verdict domain.ReadinessVerdict `json:"verdict"`
+}
+
+// ReadinessChange is one moment a group's readiness became what it says.
+type ReadinessChange struct {
+	At      time.Time
+	Verdict domain.ReadinessVerdict
+	Events  []ReadinessEventVerdict
+}
+
+// ReadinessHistory is one group's kept changes over a stretch of time.
+type ReadinessHistory struct {
+	// Before is the change in force when the stretch began, nil where none is
+	// kept from before it.
+	Before  *ReadinessChange
+	Changes []ReadinessChange
+	// KeptSince is the oldest change still held, and Full whether the group
+	// holds as many as are ever kept, so that older ones may have been dropped.
+	KeptSince *time.Time
+	Full      bool
+}
+
+const readinessHistorySQL = `
+SELECT at, verdict, (SELECT jsonb_agg(jsonb_build_object('event', e->'event', 'verdict', e->'verdict') ORDER BY n)
+                     FROM jsonb_array_elements(readiness->'events') WITH ORDINALITY AS listed(e, n))
+FROM dr_readiness_changes
+WHERE group_id = $1 AND at < $3 AND at >= coalesce(
+    (SELECT max(at) FROM dr_readiness_changes WHERE group_id = $1 AND at < $2), $2)
+ORDER BY at`
+
+// GroupReadinessHistory is the changes of one group's readiness from one moment
+// up to another, oldest first, with the one in force when it began.
+func (p *PostgresReadiness) GroupReadinessHistory(ctx context.Context, groupID string, from, to time.Time) (ReadinessHistory, error) {
+	ctx, cancel := context.WithTimeout(ctx, readinessTimeout)
+	defer cancel()
+	history := ReadinessHistory{Changes: []ReadinessChange{}}
+	err := p.run(ctx, true, func(tx pgx.Tx) error {
+		var kept int
+		if err := tx.QueryRow(ctx, `SELECT count(*), min(at) FROM dr_readiness_changes WHERE group_id = $1`, groupID).
+			Scan(&kept, &history.KeptSince); err != nil {
+			return err
+		}
+		history.Full = kept >= domain.MaxReadinessHistory
+		rows, err := tx.Query(ctx, readinessHistorySQL, groupID, from, to)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var change ReadinessChange
+			var events []byte
+			if err := rows.Scan(&change.At, &change.Verdict, &events); err != nil {
+				return err
+			}
+			if len(events) > 0 {
+				if err := json.Unmarshal(events, &change.Events); err != nil {
+					return err
+				}
+			}
+			if change.At.Before(from) {
+				history.Before = &change
+				continue
+			}
+			history.Changes = append(history.Changes, change)
+		}
+		return rows.Err()
+	})
+	return history, err
+}
+
 // DeleteGroupReadiness drops a group's verdict and its history. A verdict for a
 // group nobody can name is a row nothing will read and a name nobody deleted.
 func (p *PostgresReadiness) DeleteGroupReadiness(ctx context.Context, groupID string) error {
@@ -378,6 +451,13 @@ func (m *MemoryReadiness) GroupReadinessRows(_ context.Context, groupIDs []strin
 		}
 	}
 	return rows, nil
+}
+
+// GroupReadinessHistory holds nothing: see the note on MemoryReadiness. Full is
+// set, so a caller says that changes are missing rather than that there were
+// none.
+func (m *MemoryReadiness) GroupReadinessHistory(_ context.Context, _ string, _, _ time.Time) (ReadinessHistory, error) {
+	return ReadinessHistory{Changes: []ReadinessChange{}, Full: true}, nil
 }
 
 func (m *MemoryReadiness) DeleteGroupReadiness(_ context.Context, groupID string) error {

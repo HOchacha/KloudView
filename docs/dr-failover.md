@@ -197,7 +197,9 @@ They are sent by the server, in both languages, so that no screen can leave one 
 
 ## The record
 
-`GET /api/v1/runbook-runs/{id}/failover-record`, and the same with `.txt` for the download.
+`GET /api/v1/runbook-runs/{id}/failover-record`, and the same with `.txt` for the download. In the console, *Report* on the run opens it as a document and saves it in Korean or English as one file that prints with no network.
+
+It is held to the target the group had when the run was created, not to the one it has today. It says which parts of a recovery were rehearsed and which were not, and when the next drill falls due. A run from before that copy was kept is held to the group's current figures, and says so.
 
 ### How the time is measured
 

@@ -1113,6 +1113,8 @@ The [recovery evidence](#recovery-evidence) above is facts. This is the judgemen
 | `POST /api/v1/dr-sheets` | `dr-sheets:create` | Takes today's snapshot. Body `{"date": "2026-12-29"}`; without a date, today. |
 | `POST /api/v1/dr-sheets/{date}/confirm` | `dr-sheets:confirm` | The person on duty signs the day off. Body `{"generatedAt": "...", "note": "..."}`; the note is at most 1000 characters and `generatedAt` is required. |
 | `GET /api/v1/dr-drills` | `protection-groups:read` | One group's restore drills, newest first. `groupId` is required. |
+| `GET /api/v1/dr-drills/{id}/report` | `protection-groups:read` | The report of one restore drill. |
+| `GET /api/v1/protection-groups/{id}/readiness-report` | `protection-groups:read` | The report of one group over a period, `from` and `to` as calendar days. |
 | `POST /api/v1/agents/{id}/drills` | agent credential | A host files the record of one restore drill. |
 
 `dr-sheets` is its own permission resource, as `judgement-sheets` is, so taking and signing a day off can be granted to the person on duty alone. Reading a verdict or a day needs only `protection-groups:read`; holding everything on `resources`, or on `sites`, grants none of these.
@@ -1180,7 +1182,7 @@ Two items beside `restore-test`, on the `server-failure` and `site-disaster` eve
 
 `failover-path` is read on a slower round than the rest of the page -- an hour -- because building a group's plan reads the hosts' actuator declarations, their controllers, the group's traffic settings and every service check in the fleet. A group added since the last round reads `failover-path.not-read`, which is `unknown`. To see a gap close now, read the group's own failover plan, which builds it on request.
 
-`failover-test` reads real failovers as well as drills: 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has done the thing a drill rehearses. Every rule and its verdict is in [the readiness page](dr-readiness.md#whether-a-switchover-could-run).
+`failover-test` reads real failovers as well as drills: 제23조제10항 asks for a 재해복구전환훈련, and a bank that really switched to its recovery centre has shown the same thing. `due` counts drills only. Every rule and its verdict is in [the readiness page](dr-readiness.md#whether-a-switchover-could-run).
 
 ### Restore drills
 
@@ -1280,6 +1282,37 @@ dumps for itself and its children, because a crash handler would write a report
 of a restored database's memory outside the drill directory. `cleanupProof` is how the host
 knows the data is gone: the units it stopped and read back, the directory it
 read, and `/proc` for anything still running out of it.
+
+### Reports to hand over
+
+Two documents are read from records this server already keeps: the report of one drill, and the readiness report of one group over a period. Neither writes anything. A failover drill's report is its [failover record](#the-record). The other two are here. **Every one of these routes is audited like an export**, with the query, so who took which report is on the record. The console builds the printable file from the same answer and asks with `file=ko` or `file=en`, so the audit entry says a file was taken and in which language; the server reads nothing from that parameter.
+
+A report does not show that a law or a regulation is met, and it does not replace the firm's own report to its authority. The file says so on its first page.
+
+**`target`** is on all three. It holds the group's own `rtoMinutes` and `rpoMinutes`, its profile and tier, and in `rto` and `rpo` what the published document says for that tier. `frozen: true` means these are the figures as they stood when the record was written: a run keeps them from the moment it is created, a restore drill from its first report, and a daily sheet from the verdict it froze. `frozen: false` is a record from before that copy was kept, and the figures are the group's current ones.
+
+**`GET /api/v1/dr-drills/{id}/report`** adds to the drill record:
+
+| Field | What it is |
+| --- | --- |
+| `restoreSeconds`, `recoverTimed` | the restore and the database recovery after it. Absent where no restore that worked was timed: the time a failed restore took is not a recovery time |
+| `overRto`, `overCeiling` | whether the restore alone is already past the group's target and the published figure. `false` does not mean a whole recovery would be inside either |
+| `pointBehindSeconds` | from the moment the copy reached back to, up to the start of the drill. `0` is a measured nought. Where it is absent, `lossUnmeasured` says why: `no-moment`, `clock-ahead` or `not-restored` |
+| `parts`, `notRehearsed` | what this drill rehearsed, each `done`, `attested`, `failed`, `unknown`, `not-run` or `not-included`, and what no drill recorded here can show. `unknown` was sent and never answered |
+| `nextDue` | when the next one falls due, counted from the drills up to this one |
+
+**`GET /api/v1/protection-groups/{id}/readiness-report`** takes `from` and `to` in the site's zone. Without them it covers the thirty days up to today. It refuses a period over 366 days, one that ends after today, and one that runs backwards with `400 invalid_period`. Where any record it needs cannot be read the answer is `502 report_unreadable` and never a report with a part left out.
+
+| Field | What it is |
+| --- | --- |
+| `closed`, `asOf` | whether the period is over, and the moment everything is read as of. A closed period is read as of its last midnight, and a drill that ended after it is `notFinished` |
+| `readiness`, `readinessFrom` | the verdict with its findings, filtered to the reader's scope as everywhere else. `sheet` is the last day of the closed period that judged this group, named in `readinessDate`; `live` is the verdict as it stands, for a period that includes today; `none` is a period with no judgement in it |
+| `days` | every day of the period: `judged`, `not-judged`, `failed`, `not-in-sheet`, `missing`, `before-group` or `not-yet` |
+| `changes` | the moments a verdict moved. Only a group's newest 100 changes are kept, so `complete: false` with `missingBefore` says that older ones of this period may be gone |
+| `switches`, `restoreDrills` | the drills declared or started in the period, each against its own target. `hiddenSwitches` and `hiddenDrills` count the ones outside the reader's scope |
+| `due`, `notRecorded` | when each drill falls due as of `asOf`, and what the group's document asks every year that nothing here records |
+
+What a closed period says is fixed, with four exceptions the file lists: `changes`, which loses its oldest rows; a day's `confirmation`, which can be signed late; a restore drill whose host sends its record again; and what the reader's grants allow. A deleted group has no report, as it is on no sheet.
 
 ### Daily DR sheets
 
@@ -2766,7 +2799,10 @@ A run that is not a group's failover is `400 not_a_failover`, which says to read
 | `timing.cannotPlace` | which of `firstFence`, `promoted` and `proven` this record **cannot place**, because the step that would have set the moment was sent and never answered. A missing moment otherwise means it never happened; these are the ones where nobody can say. The printed record reads `(not known -- the step was sent and never answered; read the host)` against them rather than `(never)`, because `(never)` is a claim, and on the promote it is the claim that invites a reader to stop looking at the one host they have to go and read |
 | `loss`, `measuredLossSeconds`, `rpoMinutes`, `withinRpo` | what the declaration said would be lost, and what the position check read just before the promote. **The second is the figure reported against the recovery point**, because it is the one taken at the moment it mattered |
 | `steps` | every step with its outcome, evidence, how long it took, and `person` where a person had to answer. The minutes a recovery spends waiting for a person are the minutes an examiner asks about. `person` is true for an approval, for a step somebody answered (`observedBy`), for one left `unknown`, and for one a person asked to be sent again — not for the outcome the engine writes into `decision` for every step that finishes |
-| `obligations` | the yearly obligations this run counts towards, cited from the group's own profile, each with `counts` and the reason. **A drill counts; a real disaster does not**, because a company that reported its disaster as its yearly exercise would be reporting something it did not choose to do |
+| `target`, `pointCeiling` | what the figures are held against: see [Reports to hand over](#reports-to-hand-over). `pointCeiling` is `ceiling` for the data lost, null where the document gives no figure |
+| `parts`, `notRehearsed` | which parts of a recovery this run carried out, the way home included, and what no run recorded here can show |
+| `startedBy`, `finishedAt`, `nextDue`, `wayBack` | who started the run, when it ended, when the next switch falls due counted up to this one, and the run that took the group home |
+| `obligations` | the yearly obligations of the group's own profile, each with `counts`, `reasonCode` and the reason. A drill counts only where it stands as a proof, and only towards the real switch: 전자금융감독규정 제24조제1항 lets the emergency drill include it, which is `may-include` and not a count. **A drill counts; a real disaster does not**, because a company that reported its disaster as its yearly exercise would be reporting something it did not choose to do |
 | `unknowns` | everything this record cannot say, in one list. **Never empty** |
 
 The recovery time is measured by one clause, carried on the record as `article`, `articleText` and

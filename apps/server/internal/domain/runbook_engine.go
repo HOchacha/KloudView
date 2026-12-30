@@ -977,7 +977,11 @@ type RunbookRun struct {
 	// failover and the record said so; and readiness, which has to know
 	// whether the way back was ever taken, cannot be asked to tell a failback
 	// from a failover by its title.
-	Kind               string           `json:"kind,omitempty"`
+	Kind string `json:"kind,omitempty"`
+	// Target is what the group had signed up to when this run was created, so
+	// that a report of it read next year holds it to those figures. Nil on a
+	// run that is not a group's, and on one from before the copy was kept.
+	Target             *RecoveryTarget  `json:"target,omitempty"`
 	TargetsFingerprint string           `json:"targetsFingerprint"`
 	Status             string           `json:"status"`
 	Cursor             int              `json:"cursor"`
