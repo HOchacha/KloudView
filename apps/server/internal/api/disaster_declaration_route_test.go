@@ -488,3 +488,44 @@ func TestComingHomeIsDeclaredAndAuthorisesAFailbackAndNothingElse(t *testing.T) 
 		t.Fatalf("after starting the failback the declaration reads %q", status)
 	}
 }
+
+// A run waiting for a person is not over: somebody records what they saw on the
+// host and it goes on, promote included. Its declaration has to stand until
+// then, or a second one could be declared for a group that is halfway across.
+func TestADeclarationStandsWhileItsRunWaitsForAPerson(t *testing.T) {
+	f := newDRFixture(t)
+	first := f.approved(f.declared())
+	if started := f.startAs(drApprover, first.ID, domain.PlanFailover, f.fingerprint()); started.Code != http.StatusCreated {
+		t.Fatalf("starting the failover: %d %s", started.Code, started.Body.String())
+	}
+	f.finishRun(f.runID(first.ID), domain.RunNeedsPerson)
+	f.server.ResumeRunbookRuns(t.Context())
+
+	if status := f.stored(first.ID).Status; status != domain.DeclarationStarted {
+		t.Fatalf("the run is waiting for a person and its declaration reads %q", status)
+	}
+}
+
+// The server can stop between a run finishing and its declaration being spent,
+// and nothing advances a finished run again. Starting up has to finish the job.
+func TestADeclarationLeftStartedByAFinishedRunIsSpentOnStartUp(t *testing.T) {
+	f := newDRFixture(t)
+	first := f.approved(f.declared())
+	if started := f.startAs(drApprover, first.ID, domain.PlanFailover, f.fingerprint()); started.Code != http.StatusCreated {
+		t.Fatalf("starting the failover: %d %s", started.Code, started.Body.String())
+	}
+	run, found, err := f.runs.Run(t.Context(), f.runID(first.ID))
+	if err != nil || !found {
+		t.Fatalf("reading the run: found=%v err=%v", found, err)
+	}
+	expected := run.UpdatedAt
+	run.Status, run.UpdatedAt = domain.RunSucceeded, expected.Add(time.Millisecond)
+	if err := f.runs.SaveRun(t.Context(), run, expected, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	f.server.ResumeRunbookRuns(t.Context())
+	if status := f.stored(first.ID).Status; status != domain.DeclarationSpent {
+		t.Fatalf("the run finished before the restart and its declaration still reads %q", status)
+	}
+}

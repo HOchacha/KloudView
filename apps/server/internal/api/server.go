@@ -2389,6 +2389,12 @@ func (s *Server) approveOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "operation target scope is not assigned")
 		return
 	}
+	// Read again here: the primary may have come back since this was asked for,
+	// and approving is what sends it.
+	if refusal := s.operationRefusedByOwnership(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
+		return
+	}
 	approver := s.subjectFromRequest(r)
 	allowSelf := s.authorizeAllTargets(r, "operations", "approve-self", current.TargetIDs)
 	operation, err := s.store.ApproveOperation(r.PathValue("id"), approver, allowSelf)

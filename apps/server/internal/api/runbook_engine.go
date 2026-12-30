@@ -400,7 +400,7 @@ func (s *Server) advanceRun(ctx context.Context, runID string) {
 			return
 		}
 		if !domain.RunLive(run.Status) {
-			// The run is over, so the declaration that authorised it has been
+			// Once the run is over, the declaration that authorised it is
 			// spent. Nothing else wrote that status, which left a group that
 			// had been failed over once with a started declaration standing
 			// for ever: declaring again was refused as already declared,
@@ -408,7 +408,12 @@ func (s *Server) advanceRun(ctx context.Context, runID string) {
 			// starting again was refused because one declaration authorises
 			// one run. The way home was the first thing to hit it and a second
 			// failover years later would have hit it the same way.
-			s.spendDeclaration(ctx, run)
+			//
+			// A run waiting for a person is not over: it goes on from what
+			// they record, so its declaration still stands.
+			if domain.RunFinished(run.Status) {
+				s.spendDeclaration(ctx, run)
+			}
 			return
 		}
 		expected := run.UpdatedAt
@@ -1102,6 +1107,7 @@ func (s *Server) SweepRunbookRuns(ctx context.Context, every time.Duration) {
 			for _, run := range runs {
 				s.advanceRun(ctx, run.ID)
 			}
+			s.spendFinishedDeclarations(ctx)
 			// Action notes are only read over the last hour; a day of them is
 			// generous and keeps the table from growing without end.
 			_, _ = s.runs.PruneActions(ctx, time.Now().UTC().Add(-24*time.Hour))
@@ -1122,6 +1128,7 @@ func (s *Server) ResumeRunbookRuns(ctx context.Context) {
 	for _, run := range runs {
 		s.advanceRun(ctx, run.ID)
 	}
+	s.spendFinishedDeclarations(ctx)
 }
 
 // parsePositive reads a whole number above zero, for the engine's settings.

@@ -340,6 +340,10 @@ group's database on the host that holds its primary is service recovery and goes
 the commonest thing this route is used for. What is left through is the case the records can answer safely -- data in no protection
 group that nothing else could be writing. See [failing a protection group over](dr-failover.md#whose-data-is-this).
 
+The two approve routes answer the same `409 write_refused`: the records are read again when an action is
+approved, because approving is what sends it. A cluster in no protection group is refused until some host
+reports holding its primary, and every such action is refused while those records cannot be read.
+
 `GET /api/v1/agents/rollout` reports whether the fleet is released and why, how many
 agents are on the target, and names any whose turn has passed and are still not running
 it. Released means the build was offered: an agent installs one only where self-update
@@ -2658,6 +2662,9 @@ spent declaration authorises nothing further. Until a declaration is spent it is
 holds one live declaration at a time -- so the spending is what lets a group be declared again at
 all. A group that has been recovered once and whose declaration never lapsed would be the one group
 nobody could declare anything for, with the way home refused by the record of the way out.
+
+A run in `needs_person` has not finished, so its declaration stays `started` until a person has the run
+go on or stops it.
 
 The answer carries `secondsLeft` beside `expiresAt`, because the one question somebody under
 pressure asks is how long they have, and working it out from two timestamps at three in the morning

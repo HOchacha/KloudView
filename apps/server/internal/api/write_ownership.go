@@ -60,7 +60,9 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 		records.Names[node] = s.resourceName(node)
 	}
 	identities, names := []string{}, []string{}
+	addressClaimed := false
 	for _, claim := range claims {
+		addressClaimed = addressClaimed || claim.Kind == domain.ClaimAddress
 		if claim.Kind != domain.ClaimCluster {
 			continue
 		}
@@ -78,7 +80,8 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 		// nodes would ever name it.
 		if found, err := s.protection.ClusterPrimaries(ctx, identities, names); err == nil {
 			records.Primaries = found
-		} else if ctx.Err() == nil {
+		} else {
+			records.Unread = "which hosts hold a primary of it"
 			slog.Warn("which hosts hold a primary could not be read", "error", err)
 		}
 		if found, err := s.protection.ProtectionReports(ctx, nodes); err == nil {
@@ -97,7 +100,10 @@ func (s *Server) ownershipRecords(ctx context.Context, claims []domain.WriteClai
 			for _, declaration := range found {
 				records.Actuators[declaration.NodeID] = declaration
 			}
-		} else if ctx.Err() == nil {
+		} else {
+			if addressClaimed {
+				records.Unread = "which hosts declare it"
+			}
 			slog.Warn("the hosts' declarations could not be read", "error", err)
 		}
 	}

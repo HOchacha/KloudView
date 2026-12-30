@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -428,5 +429,66 @@ func TestAOneOffRestartOfAUnitNoGroupNamesGoesThrough(t *testing.T) {
 	code, raw := f.oneOff("service.restart", map[string]string{"service": "nginx.service"}, ownershipBystander)
 	if code != http.StatusCreated {
 		t.Fatalf("restarting a service in no group -> %d: %s", code, raw)
+	}
+}
+
+// ---- a cluster no group names ----
+
+// A standby's own report says a cluster of this identity exists. It says
+// nothing about who is writing it: the primary may be up on a host this server
+// has never heard from. So the records cannot place the writer, and a one-off
+// promote, which fences nothing, is refused.
+func TestAOneOffPromoteOfAnUngroupedStandbyWhosePrimaryNobodyReportsIsRefused(t *testing.T) {
+	f := newEngineFixture(t, fullCapabilities()...)
+	f.secondNode(ownershipStandby, "agent-02")
+	fixture := &ownershipFixture{engineFixture: f}
+	fixture.reportCluster(ownershipStandby, "agent-02", "standby")
+	code, raw := fixture.oneOff("postgres.promote",
+		map[string]string{"cluster": "ledger", "systemIdentifier": ledgerIdentity}, ownershipStandby)
+	if code != http.StatusConflict {
+		t.Fatalf("promoting a standby whose primary nobody has reported -> %d: %s", code, raw)
+	}
+	if !strings.Contains(raw, "primary") {
+		t.Fatalf("the refusal does not say the primary is what is missing: %s", raw)
+	}
+}
+
+// primariesUnreadable is a protection store whose one question about primaries
+// fails, the way it does when the database drops the connection.
+type primariesUnreadable struct{ protectionStore }
+
+func (primariesUnreadable) ClusterPrimaries(context.Context, []string, []string) ([]domain.ClusterPrimary, error) {
+	return nil, errors.New("the connection was closed")
+}
+
+// A list of primaries that could not be read is not an empty list.
+func TestAPromoteIsRefusedWhileThePrimariesCannotBeRead(t *testing.T) {
+	f := newEngineFixture(t, fullCapabilities()...)
+	f.secondNode(ownershipStandby, "agent-02")
+	fixture := &ownershipFixture{engineFixture: f}
+	fixture.reportCluster(engineNode, "agent-01", "primary")
+	fixture.reportCluster(ownershipStandby, "agent-02", "standby")
+	f.server.protection = primariesUnreadable{f.server.protection}
+	code, raw := fixture.oneOff("postgres.promote",
+		map[string]string{"cluster": "ledger", "systemIdentifier": ledgerIdentity}, ownershipStandby)
+	if code != http.StatusConflict || !strings.Contains(raw, "could not be read") {
+		t.Fatalf("promoting while the primaries cannot be read -> %d: %s", code, raw)
+	}
+}
+
+// Approving is what sends the action, so the records are read again there. The
+// address was nobody else's when it was asked for and is by the time a second
+// person agrees.
+func TestApprovingAnActionReadsWhoElseCouldBeWritingAgain(t *testing.T) {
+	f := newOwnershipFixture(t)
+	f.declareAddress(ownershipBystander, "lonely-vip")
+	code, raw := f.oneOff("vip.add", map[string]string{"vip": "lonely-vip"}, ownershipBystander)
+	if code != http.StatusCreated {
+		t.Fatalf("an address nobody else declares -> %d: %s", code, raw)
+	}
+	f.declareAddress(engineNode, "lonely-vip")
+	code, raw = send(f.handler, asSubject(http.MethodPost, "/api/v1/operations/"+idOf(t, raw)+"/approve", "bob", "", `{}`))
+	if code != http.StatusConflict || !strings.Contains(raw, "write_refused") {
+		t.Fatalf("approving it once another host declares the address -> %d: %s", code, raw)
 	}
 }

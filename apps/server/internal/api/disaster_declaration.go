@@ -593,7 +593,7 @@ func (s *Server) spendDeclaration(ctx context.Context, run domain.RunbookRun) {
 	if err := s.declarations.SaveDeclaration(ctx, declaration, previous); err != nil {
 		// Another writer moved it, or the database refused. The run is over
 		// either way; what is at stake is only whether the next declaration is
-		// refused, and the next pass over this run will try again.
+		// refused, and spendFinishedDeclarations will try again.
 		slog.Warn("a finished run's declaration could not be marked spent",
 			"run", run.ID, "declaration", declaration.ID, "error", err)
 		return
@@ -609,4 +609,25 @@ func (s *Server) spendDeclaration(ctx context.Context, run domain.RunbookRun) {
 			"why": "the run this declaration authorised has finished, so it authorises nothing further",
 		},
 	})
+}
+
+// spendFinishedDeclarations spends every declaration whose run is over and that
+// still reads started: the save failed, or this server stopped between the run
+// finishing and the save. Nothing advances a finished run again, so without
+// this the group could never be declared for again, the way home included.
+func (s *Server) spendFinishedDeclarations(ctx context.Context) {
+	if s.declarations == nil || s.runs == nil {
+		return
+	}
+	for _, group := range s.store.ListProtectionGroups() {
+		declaration, found, err := s.declarations.LiveDeclaration(ctx, group.ID)
+		if err != nil || !found || declaration.Status != domain.DeclarationStarted {
+			continue
+		}
+		run, found, err := s.runs.Run(ctx, declaration.RunID)
+		if err != nil || !found || !domain.RunFinished(run.Status) {
+			continue
+		}
+		s.spendDeclaration(ctx, run)
+	}
 }

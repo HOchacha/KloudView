@@ -160,6 +160,15 @@ type WriteOwnership struct {
 	// Unknown is why the records cannot say who else could write, empty where
 	// they can. It is a refusal and never a pass.
 	Unknown string `json:"unknown,omitempty"`
+	// Unread is why the records themselves could not be read. Unlike Unknown,
+	// no fence answers it: the server that has to be stopped may be the one the
+	// failed read would have named.
+	Unread string `json:"unread,omitempty"`
+}
+
+func (o WriteOwnership) unreadWords() string {
+	return fmt.Sprintf("%s would be written on %s, and %s could not be read just now, so nothing here can say who "+
+		"else is writing it. Try again once KloudView's own database answers", o.Claim.Words(), o.Claim.NodeID, o.Unread)
 }
 
 // declarationGated is whether this kind of claim may only be written through a
@@ -177,6 +186,9 @@ func declarationGated(kind WriteClaimKind) bool {
 // SettledFences read from the run's record.
 func WriteRefusedByOwnership(run RunbookRun, ownership WriteOwnership, settled []FenceSettlement) string {
 	claim := ownership.Claim
+	if ownership.Unread != "" {
+		return ownership.unreadWords()
+	}
 	if len(ownership.AmbiguousGroups) > 1 {
 		return fmt.Sprintf("%s is named by %s, and nothing says which of them this would be a failover of. "+
 			"Leave it named by one group, or do this through the group whose data it is",
@@ -262,6 +274,9 @@ func wasOrWere(count int) string {
 // data in no group that nothing else could be writing.
 func WriteRefusedWithNoRun(ownership WriteOwnership) string {
 	claim := ownership.Claim
+	if ownership.Unread != "" {
+		return ownership.unreadWords()
+	}
 	if len(ownership.AmbiguousGroups) > 1 {
 		return fmt.Sprintf("%s is named by %s, and nothing says whose data this is",
 			claim.Words(), englishList(ownership.AmbiguousGroups))
@@ -340,6 +355,10 @@ type OwnershipRecords struct {
 	Names map[string]string
 	// Traffic is each group's traffic switch, by group id.
 	Traffic map[string]TrafficSwitch
+	// Unread is what of the above could not be read, empty where all of it
+	// was. A list that could not be read is not an empty list, so every claim
+	// is refused until it can be.
+	Unread string
 }
 
 // OwnershipOf is what the records say about one claim.
@@ -384,7 +403,7 @@ func (records OwnershipRecords) clusterOwnership(claim WriteClaim) WriteOwnershi
 			ownership.GroupID, ownership.GroupName = group.ID, group.Name
 		}
 	}
-	reported := false
+	placed := false
 	for _, primary := range records.Primaries {
 		if claim.Identity != "" && primary.Identity != claim.Identity && primary.Name != claim.Name {
 			continue
@@ -392,23 +411,9 @@ func (records OwnershipRecords) clusterOwnership(claim WriteClaim) WriteOwnershi
 		if claim.Identity == "" && primary.Name != claim.Name {
 			continue
 		}
-		reported = true
+		placed = true
 		if primary.NodeID != claim.NodeID {
 			writers[primary.NodeID] = true
-		}
-	}
-	// A reading of this cluster that is not a primary still says the records
-	// can place it, which is the difference between "nobody else writes it" and
-	// "nothing here knows what this is".
-	for _, report := range records.Reports {
-		for _, database := range report.Databases {
-			cluster := database.Cluster
-			if cluster == nil {
-				continue
-			}
-			if (claim.Identity != "" && cluster.SystemIdentifier == claim.Identity) || database.Name == claim.Name {
-				reported = true
-			}
 		}
 	}
 	if len(named) > 1 {
@@ -416,11 +421,13 @@ func (records OwnershipRecords) clusterOwnership(claim WriteClaim) WriteOwnershi
 		ownership.AmbiguousGroups = named
 		ownership.GroupID, ownership.GroupName = "", ""
 	}
-	if ownership.GroupID == "" && len(named) == 0 && !reported {
+	// Only a primary places an ungrouped cluster. A standby's own report says
+	// the cluster exists, and leaves its primary on a host nobody has heard from.
+	if len(named) == 0 && !placed {
 		ownership.Unknown = fmt.Sprintf("no protection group declares a replicated source named %s and no host has "+
-			"reported a cluster of that identity, so nothing here can say which server could still be writing it. "+
-			"Put this cluster in a protection group, on both the host that holds it and the host that would take it "+
-			"over, and this becomes a question KloudView can answer.", claim.Name)
+			"reported holding the primary of that cluster, so nothing here can say which server could still be "+
+			"writing it. Put this cluster in a protection group, on both the host that holds it and the host that "+
+			"would take it over, and this becomes a question KloudView can answer.", claim.Name)
 	}
 	return records.withWriters(ownership, writers)
 }
@@ -599,7 +606,7 @@ func (records OwnershipRecords) trafficOwnership(claim WriteClaim, runGroupID st
 }
 
 func (records OwnershipRecords) blank(claim WriteClaim) WriteOwnership {
-	return WriteOwnership{Claim: claim, Writers: []string{}, WriterWords: []string{}}
+	return WriteOwnership{Claim: claim, Writers: []string{}, WriterWords: []string{}, Unread: records.Unread}
 }
 
 // withWriters puts the writers on the answer in one order, with the names a

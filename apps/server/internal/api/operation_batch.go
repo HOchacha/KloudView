@@ -162,6 +162,11 @@ func (s *Server) approveOperationBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", "batch target scope is not assigned")
 		return
 	}
+	// Read again here, as approveOperation does: approving is what sends it.
+	if refusal := s.operationRefusedByOwnership(r.Context(), current.Type, current.Parameters, current.TargetIDs); refusal != "" {
+		writeError(w, http.StatusConflict, "write_refused", refusal)
+		return
+	}
 	approver := s.subjectFromRequest(r)
 	allowSelf := s.authorizeAllTargets(r, "operations", "approve-self", current.TargetIDs)
 	batch, err := s.store.ApproveBatch(current.ID, approver, allowSelf)
