@@ -2386,8 +2386,8 @@ export const ko = {
     "증명으로 설 수 있는 이 그룹의 마지막 전환이 1년을 넘었습니다",
   "Declare another drill of this group and switch it over. Both documents that ask for a real switch ask for one every year.":
     "이 그룹의 훈련을 다시 선언하고 전환하세요. 실제 전환을 요구하는 두 문서 모두 연 1회 이상을 요구합니다.",
-  "Every server in this group's last switch was settled on two people's word and none was read back off, so cutting the power has not been rehearsed":
-    "이 그룹의 마지막 전환에서는 쓸 수 있었던 서버가 모두 두 사람의 확인으로만 정리되었고 전원이 꺼진 것을 되읽은 서버는 없어, 전원 차단은 훈련되지 않았습니다",
+  "Every server in this group's last switch was settled on two people's word and none had its power reported off by its controller, so cutting the power has not been rehearsed":
+    "이 그룹의 마지막 전환에서는 쓸 수 있었던 서버가 모두 두 사람의 확인으로만 정리되었고 제어기가 전원이 꺼졌다고 보고한 서버는 없어, 전원 차단은 훈련되지 않았습니다",
   "Record a power controller for the hosts that would be stopped, and use it in the next drill. Two people's word is the settlement left when a controller is dead, and a drill that only ever used it has rehearsed the paperwork and not the fence.":
     "멈추게 될 호스트의 전원 컨트롤러를 등록하고 다음 훈련에서 사용하세요. 두 사람의 확인은 컨트롤러가 죽었을 때 남는 수단이고, 그것만 써 본 훈련은 서류만 연습하고 차단은 연습하지 않은 것입니다.",
   "This group was switched over and nothing records it coming back, so the way home is unproven and what was written on the recovery side is still only there":
@@ -3151,23 +3151,25 @@ export const ko = {
   "The digest of the one certificate accepted, for a pinned controller. A digest is public: it is not a secret and nothing here asks for one.":
     "고정 방식 제어기에서 허용할 인증서 하나의 해시값입니다. 해시값은 공개 정보이며 비밀이 아닙니다. 이 화면은 비밀을 묻지 않습니다.",
   // The four answers, each with its own word and its own brackets.
-  "Proven off": "꺼짐 증명됨",
+  "Reported off by its controller": "제어기가 꺼졌다고 보고함",
   "Attested by people": "사람이 확인함",
   Refused: "거부됨",
   "Powered on": "전원 켜짐",
-  "[PROVEN OFF]": "[꺼짐 증명됨]",
+  "[CONTROLLER SAYS OFF]": "[제어기 보고: 꺼짐]",
+  "{CONTROLLER SAYS OFF}": "{제어기 보고: 꺼짐}",
   "(ATTESTED, NOT PROVEN)": "(사람 확인, 증명 아님)",
   "<NOT KNOWN>": "<알 수 없음>",
   "{REFUSED}": "{거부됨}",
   "/POWERED ON/": "/전원 켜짐/",
-  "This server cannot write, and the lines below say what proved it. This is the only answer a replacement may start on.":
-    "이 서버는 쓰기를 할 수 없으며, 아래 문장들이 그것을 증명한 근거입니다. 대체 서버를 띄워도 되는 답은 이것뿐입니다.",
+  "The controller reported the power off twice and this server went quiet. Nothing read the server itself. This is the only answer a replacement may start on.":
+    "제어기가 전원이 꺼졌다고 두 번 보고했고 이 서버의 보고도 멈췄습니다. 서버 자체를 직접 확인한 것은 아닙니다. 대체 서버를 시작해도 되는 답은 이것뿐입니다.",
   "People looked and said this server is off or cut off. Nothing measured it, so this is not proof, and it runs out.":
     "사람이 직접 보고 이 서버가 꺼졌거나 끊겼다고 말한 것입니다. 측정한 것이 아니므로 증명이 아니며, 유효 기간이 지나면 사라집니다.",
   "Nothing was proved either way. A controller that took the request and did nothing looks exactly like this, so a person decides what happens next.":
     "어느 쪽도 증명되지 않았습니다. 요청만 받아들이고 아무것도 하지 않은 제어기도 똑같이 보이므로, 다음 조치는 사람이 결정합니다.",
-  "Nothing was sent to the controller, because it was not proven to belong to this server.":
-    "제어기가 이 서버의 것임이 확인되지 않아, 제어기에 아무것도 보내지 않았습니다.",
+  "Nothing was sent to the controller. The lines under what this did not prove say why, and what to do instead.":
+    "제어기에 아무것도 보내지 않았습니다. 이유와 대신 할 일은 증명되지 않은 것 아래의 문장에 있습니다.",
+  "No outcome is recorded": "기록된 결과가 없습니다",
   "The controller reports this server is on. That is what a failback wants, and what a fence must never end on.":
     "제어기가 이 서버는 켜져 있다고 보고합니다. 복귀에는 이것이 목표이지만, 차단이 이 상태로 끝나서는 안 됩니다.",
   "How to read these answers": "이 답을 읽는 방법",
@@ -3219,8 +3221,8 @@ export const ko = {
     "이 서버를 켜도록 제어기에 요청합니다. 이것은 복귀이며 차단의 일부가 아닙니다. 대체 서버가 돌아가는 동안 원래 서버가 살아나면 두 서버가 동시에 쓰게 됩니다.",
   "A check reads the power state and changes nothing. One reading is never a fence: nothing asked for the power to be cut, nothing read the state a second time, and nothing checked that the server has stopped reporting.":
     "확인은 전원 상태를 읽을 뿐 아무것도 바꾸지 않습니다. 한 번의 판독은 결코 차단이 아닙니다. 전원 차단을 요청하지도, 상태를 두 번째로 읽지도, 서버가 보고를 멈췄는지 확인하지도 않았습니다.",
-  "Every time this server's power was changed, or a change was refused, newest first. Reading the power state is not kept here, because it changes nothing.":
-    "이 서버의 전원이 바뀌었거나 변경이 거부된 모든 기록이며, 최신 순입니다. 전원 상태 읽기는 아무것도 바꾸지 않으므로 여기에 남기지 않습니다.",
+  "Every time this server's power was changed, or a change was refused, newest first, with the latest reading of the power state. A restart of KloudView does not lose them.":
+    "이 서버의 전원이 바뀌었거나 변경이 거부된 기록이며, 최신 순입니다. 전원 상태는 가장 최근에 읽은 것 하나만 함께 남습니다. KloudView를 다시 시작해도 사라지지 않습니다.",
   // Two people's word.
   "Two people's word that this server is off": "이 서버가 꺼졌다는 두 사람의 확인",
   "Where this stands": "현재 상태",
@@ -3604,14 +3606,15 @@ export const ko = {
   Proven: "증명됨",
   "Attested, not proven": "사람이 확인함, 증명 아님",
   "[PROVEN]": "[증명됨]",
-  "Something measured this and it holds. This is the only answer a promote may be started behind.":
-    "무언가가 이것을 측정했고 그 결과가 유지됩니다. 승격을 시작해도 되는 답은 이것뿐입니다.",
+  "Something measured this and it holds.": "무언가가 이것을 측정했고 그 결과가 유지됩니다.",
+  "The management controller reported the power off twice and the server went quiet. Nothing read the server itself. It settles a fence, and a controller can be wrong.":
+    "관리 제어기가 전원이 꺼졌다고 두 번 보고했고 서버의 보고도 멈췄습니다. 서버 자체를 직접 확인한 것은 아닙니다. 차단은 이것으로 정리되지만, 제어기의 보고가 틀릴 수 있습니다.",
   "People looked and said so, under their own accounts. Nothing measured it, so it is not proof, and it runs out.":
     "사람이 직접 보고 자기 계정으로 그렇게 말한 것입니다. 측정한 것이 아니므로 증명이 아니며, 유효 기간이 지나면 사라집니다.",
   "Nothing was established either way. A step that was sent and never answered looks exactly like one that was never sent, so this never means it is fine and never means it is down. A person decides what happens next.":
     "어느 쪽도 확인되지 않았습니다. 보냈으나 응답이 없는 단계는 아예 보내지 않은 단계와 똑같이 보이므로, 이것은 정상이라는 뜻도 아니고 중단되었다는 뜻도 아닙니다. 다음 조치는 사람이 결정합니다.",
-  "Three answers and they stay three. Each carries a word and a marker of its own, so none of them depends on its colour.":
-    "답은 셋이며 셋으로 유지됩니다. 각각 고유한 낱말과 표식이 있으므로, 어느 것도 색에 의존하지 않습니다.",
+  "Four answers and they stay four. Each carries a word and a marker of its own, so none of them depends on its colour.":
+    "답은 넷이며 넷으로 유지됩니다. 각각 고유한 낱말과 표식이 있으므로, 어느 것도 색에 의존하지 않습니다.",
 
   // A drill, or the real thing. The words DRILL and REAL themselves are the
   // server's and are never translated: they are marked data-i18n-skip so that
@@ -3842,7 +3845,9 @@ export const ko = {
   "Passed": "통과",
   "Refused by the host, so nothing was restored": "호스트가 거부하여 복원하지 않음",
   "Not known: the host never said how it ended": "알 수 없음: 호스트가 결과를 알려 오지 않음",
-  "Proven: the power was read back off": "증명됨: 전원이 꺼진 것을 다시 읽어 확인",
+  "Reported off by its controller. Nothing read the server itself": "제어기가 꺼졌다고 보고함. 서버 자체를 직접 확인하지는 않음",
+  "Whether a server whose controller reported it off was really off: nothing read the server itself": "제어기가 꺼졌다고 보고한 서버가 실제로 꺼져 있었는지. 서버 자체를 직접 확인하지 않았습니다",
+  "Not measured: this run had no step that asks the service, because no service check was written for the side it came up on": "측정하지 못함: 새로 올라온 쪽에 서비스 점검이 등록되어 있지 않아, 이 실행에는 서비스를 확인하는 단계가 없었습니다",
   "Proven: held down, and proven on the host": "증명됨: 서비스를 멈춰 두고 호스트에서 확인",
   "On two people's word. Nothing measured it": "두 사람이 확인함. 측정한 것은 없음",
   "Nothing settled this server": "이 서버가 멈췄다는 근거 없음",

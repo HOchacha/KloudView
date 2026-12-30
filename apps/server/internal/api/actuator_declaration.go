@@ -59,6 +59,9 @@ const (
 type actuatorDeclarationStore interface {
 	SaveActuatorDeclaration(ctx context.Context, incoming domain.ActuatorDeclaration) (domain.ActuatorDeclaration, error)
 	ActuatorDeclarations(ctx context.Context, nodeIDs []string) ([]domain.ActuatorDeclaration, error)
+	// AddressDeclarations is every host in the fleet that declares one of
+	// these addresses, asked where an address is about to be added somewhere.
+	AddressDeclarations(ctx context.Context, names []string) ([]domain.ActuatorDeclaration, error)
 }
 
 // WithActuatorDeclarations supplies the store the declarations are kept in.

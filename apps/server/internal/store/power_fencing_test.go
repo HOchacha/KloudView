@@ -133,37 +133,6 @@ func TestOnePersonsTwoWordsSurviveARestartAsOnePerson(t *testing.T) {
 	}
 }
 
-// What has been tried on a server's power is recent history and is deliberately
-// not persisted: the audit log is the record, and it is a committing table. This
-// says so, so that starting to persist it is a decision somebody makes on
-// purpose rather than a line nobody noticed.
-func TestWhatWasTriedOnAServersPowerIsNotCarriedAcrossARestart(t *testing.T) {
-	memory := NewMemory()
-	memory.PutPowerController(controllerRecord("node-01"))
-	memory.PutFenceAttempt(domain.FenceAttempt{
-		ID: "fence-1", NodeID: "node-01", Action: domain.PowerActionOff,
-		Outcome: domain.FenceProven, StartedAt: time.Now().UTC(),
-	})
-	if len(memory.FenceAttempts("node-01")) != 1 {
-		t.Fatal("the attempt was not kept at all")
-	}
-
-	path := filepath.Join(t.TempDir(), "state.json")
-	if err := memory.Save(path); err != nil {
-		t.Fatal(err)
-	}
-	restored, err := NewPersistent(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if attempts := restored.FenceAttempts("node-01"); len(attempts) != 0 {
-		t.Fatalf("%d attempts crossed the restart; the audit log is the record", len(attempts))
-	}
-	if _, ok := restored.PowerController("node-01"); !ok {
-		t.Fatal("the controller should have survived even though the attempts did not")
-	}
-}
-
 // A server that has been up for months must not keep a word anybody could
 // mistake for a live one.
 func TestAWordThatHasRunOutIsDropped(t *testing.T) {

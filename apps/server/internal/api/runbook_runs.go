@@ -479,6 +479,12 @@ func (s *Server) approveRunbookRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "approval_stale", err.Error()+"; ask for it again")
 		return
 	}
+	if run.DeclarationID == "" {
+		if refusals := s.procedureStopsRefused(r.Context(), run.Procedure[run.Cursor:], run.TargetIDs); len(refusals) > 0 {
+			writeError(w, http.StatusConflict, "stop_refused", refusals[0].Reason)
+			return
+		}
+	}
 	approval.Status = domain.ApprovalGranted
 	approval.ApprovedBy = approver
 	approval.Reason = auditCut(input.Reason, ruleReasonLimit)

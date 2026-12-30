@@ -88,7 +88,7 @@ const DRILL_STATUS_TEXT = {
   running: "Not known: the host never said how it ended",
 };
 export const FENCE_TEXT = {
-  proven: "Proven: the power was read back off",
+  proven: "Reported off by its controller. Nothing read the server itself",
   held: "Proven: held down, and proven on the host",
   attested: "On two people's word. Nothing measured it",
   "": "Nothing settled this server",
@@ -269,6 +269,8 @@ function recoveryTime(report) {
   if (!timing.declaredAt) return w("Not measured: nothing on record declared this, so the clock has no start");
   if ((timing.cannotPlace || []).includes("proven"))
     return pill("unknown", "Not known: the check that would have ended the measurement was sent and never answered");
+  if (timing.proofNotAsked)
+    return w("Not measured: this run had no step that asks the service, because no service check was written for the side it came up on");
   return w("Not measured: nothing confirmed the service afterwards, so the clock has no end");
 }
 
@@ -306,6 +308,8 @@ function switchCannotSay(report) {
     const fence = (report.fences || []).find((each) => each.nodeId === id);
     said.push(`${w("Nothing settled this server, so two servers may have been writing")}: ${rec(fence?.name || id)}`);
   }
+  if ((report.fences || []).some((fence) => fence.how === "proven"))
+    said.push(w("Whether a server whose controller reported it off was really off: nothing read the server itself"));
   if (report.attested > 0) said.push(w("Some servers were stopped on people's word, which nothing measured"));
   if (timing.seconds == null) said.push(recoveryTime(report));
   if (report.measuredLossSeconds == null) said.push(measuredLoss(report));
@@ -416,7 +420,7 @@ function switchReport(report) {
         ["Server", "How it was stopped", "When", "Recorded evidence"],
         (report.fences || []).map((fence) => [
           rec(fence.name || fence.nodeId),
-          `<span class="mark ${{ proven: "good", held: "good", attested: "warn" }[fence.how] || "bad"}">${known(FENCE_TEXT, fence.how || "")}</span>`,
+          `<span class="mark ${{ proven: "warn", held: "good", attested: "warn" }[fence.how] || "bad"}">${known(FENCE_TEXT, fence.how || "")}</span>`,
           fence.at ? at(fence.at) : w("No time to give"),
           fence.evidence ? rec(fence.evidence) : w("Nothing recorded"),
         ]),

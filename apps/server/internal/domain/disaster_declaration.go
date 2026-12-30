@@ -500,7 +500,7 @@ func DeclarationConsequences(d DisasterDeclaration, memberCount int) []string {
 		plural(memberCount, "service"), d.GroupName, isAre(memberCount)))
 	if len(d.FenceRequired) > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"%s %s stopped from writing, and %s stopped: %s. Where the power cannot be cut and read back off, two "+
+			"%s %s stopped from writing, and %s stopped: %s. Where the power cannot be cut and reported off by its controller, two "+
 				"people have to put their own names to each one being off, and that is a thing they are answerable for.",
 			plural(len(d.FenceRequired), "server"), isAre(len(d.FenceRequired)),
 			stayStays(len(d.FenceRequired)), englishList(d.FenceRequired)))

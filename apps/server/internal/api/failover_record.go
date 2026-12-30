@@ -193,7 +193,11 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("Started:      %s", momentWords(record.Timing.StartedAt))
 	line("First fence:  %s", momentOrUnknown(record.Timing, record.Timing.FirstFenceAt, domain.TimingFirstFence))
 	line("Promoted:     %s", momentOrUnknown(record.Timing, record.Timing.PromotedAt, domain.TimingPromoted))
-	line("Proven:       %s", momentOrUnknown(record.Timing, record.Timing.ProvenAt, domain.TimingProven))
+	proven := momentOrUnknown(record.Timing, record.Timing.ProvenAt, domain.TimingProven)
+	if record.Timing.ProofNotAsked {
+		proven = "(not asked -- no step in this run asks the service)"
+	}
+	line("Proven:       %s", proven)
 	line("Measured:     %s", record.Timing.Words)
 	if record.Ceiling != nil {
 		line("Rule:         %s", record.Ceiling.Words)
@@ -206,8 +210,11 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("-------------------------------------------------------------------------")
 	for _, fence := range record.Fences {
 		word := fence.How
-		if word == "" {
+		switch word {
+		case "":
 			word = "NOTHING SETTLED IT"
+		case domain.SettledProven:
+			word = "REPORTED OFF BY ITS CONTROLLER"
 		}
 		line("%-28s %s", fence.Name, strings.ToUpper(word))
 		line("    %s", fence.Words)
@@ -215,7 +222,10 @@ func failoverRecordText(record domain.FailoverRecord) string {
 			line("    evidence: %s", fence.Evidence)
 		}
 	}
-	line("Proven: %d.  Attested (a person's word, not a measurement): %d.", record.Proven, record.Attested)
+	reported := record.ReportedOff()
+	line("Held down, proven on the host: %d.", record.Proven-reported)
+	line("Reported off by the controller, with nothing reading the server: %d.", reported)
+	line("Attested (a person's word, not a measurement): %d.", record.Attested)
 	line("")
 	line("WHAT WAS LOST")
 	line("-------------------------------------------------------------------------")

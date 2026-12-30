@@ -1343,6 +1343,9 @@ const (
 	// LimitGroupStep is a step that reads a protection group in a run that
 	// names none.
 	LimitGroupStep = "group_step"
+	// LimitLivePrimaryStop is a step that would stop a protection group's live
+	// primary from a run that is not that group's own. See stop_ownership.go.
+	LimitLivePrimaryStop = "live_primary_stop"
 )
 
 // StepDeadline is when a step runs out of time: its own limit where it names

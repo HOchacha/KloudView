@@ -6,7 +6,7 @@ This page is for the night a whole protection group has to come up somewhere els
 
 **Read this first.** There is one rule this product will not let you round, and one sentence it will not let you skip.
 
-> **Never two writers.** Nothing on the recovery side is promoted, given a service address or given traffic until every server that could still be writing this group's data has been stopped from writing: its services held down and proven on the host, its power cut and read back off, or two people have each put their name to it being off. This is enforced in four places — when a procedure is saved, when a run starts, inside the engine as each step begins against the run's own record, and at that same moment against this server's own records of whose data it is. An edited, copied or hand-written runbook meets the same refusal, and so does a one-off operation or a batch. A person who chooses to carry on past an unproven fence may advance the run and still cannot unlock a write.
+> **Never two writers.** Nothing on the recovery side is promoted, given a service address or given traffic until every server that could still be writing this group's data has been stopped from writing: its services held down and proven on the host, its power cut and read back off, or two people have each put their name to it being off. A power cut rests on [the controller's word](#6-follow-it), and every record says so. This is enforced in four places — when a procedure is saved, when a run starts, inside the engine as each step begins against the run's own record, and at that same moment against this server's own records of whose data it is. An edited, copied or hand-written runbook meets the same refusal, and so does a one-off operation or a batch. A person who chooses to carry on past an unproven fence may advance the run and still cannot unlock a write.
 
 > **A group's data is written only through that group's failover.** Before a promote, an address move or a traffic switch, the server works out from its own records which protection group the cluster, the address or the traffic belongs to, and who else could still be writing it. If it belongs to a group, it may only be written by that group's own failover, failback or planned switch, under a declaration somebody made and a second person approved — a procedure that reached the same end by another road would be a recovery with nobody's name on it. If the records cannot say whose data it is, the write is refused and the refusal says what would make it answerable. See [the rule in full](#whose-data-is-this).
 
@@ -114,7 +114,7 @@ The run is an ordinary procedure run, on the ordinary run screens. What it does,
 | Approve | One approval covers the whole of it | Nothing touched |
 | Check the evidence | The facts read again and compared with the approval | Nothing touched |
 | Hold services down | On each losing node, reverse start order | Held, and systemd cannot start them. A person with root still can |
-| Cut the power | Where a controller is recorded | Off and proven, or stopped to ask. Read the word |
+| Cut the power | Where a controller is recorded | Reported off twice by its controller, or stopped to ask. Read the word |
 | Two people say it is off | The last way, when neither of the above settled it | Attested. Not proven — two people's word settles the fence, and nothing can turn it into proof |
 | Read how far behind | The final position check | Nothing changed |
 | **Promote** | **The recovery side accepts writes** | **No simple way back from here** |
@@ -133,11 +133,15 @@ Sessions are held in memory and are gone, so **everybody who was signed in is si
 
 And a step that was dispatched but whose outcome had not been written reads, afterwards, `the record of this step is gone and whether it ran cannot be established`. That is not a failure to find out -- it is the honest answer, and it is the one case where a step that may have taken effect and a step that never ran look identical from here. Measured, with the server killed during a promote and restarted: the step read exactly that, and the host had in fact not been promoted -- still in recovery, still on its old timeline, both sides byte-identical. The product declined to claim either way, and the state it declined to describe was the safe one. Read the host before you answer such a step; nothing on this side can answer it for you.
 
+**A power cut in progress is the same.** The request is written to PostgreSQL before it goes to the controller, and its outcome after. If KloudView stops in between, the step comes back `unknown`, the attempt says the request went out and the controller may have carried it out, and **nothing sends it again**: by then somebody may have switched the server back on. Read the power state, then answer the step or have two people settle it. If the database is what failed, a cut that cannot be written down first is not sent at all, and a proof that cannot be written down is not a proof.
+
 The record of that run says the same thing where a reader looks first. Its timing block reads `(not known -- the step was sent and never answered; read the host)` against the moment, not `(never)`: a record that has not established whether the promote happened must not print the one word that tells an examiner it did not.
 
 **Write down why, because the record keeps your words and not its own.** Carrying on past a step is one answer to two different situations -- you checked the host and the step had taken effect, or it had not and you want the run to go on anyway -- and this product cannot tell which you meant. So it records neither. It records that you let the run go past that step, and then it quotes you: on the step, on the screen, and in the downloaded record. The question anybody reading a switchover afterwards asks first is why a step was overridden, and you are the only one who can answer it.
 
 **What "proven" proves, and what it does not.** A proven fence has two inputs and neither of them is the host. One is the management controller's own word that the power is off, read back twice, from a controller whose identity matched what that host had reported. The other is this server's loss of contact with the host's agent, for at least as long as this product calls a node offline -- which is there to catch a controller that shares its server's power supply and went quiet with it.
+
+**A proven fence stops counting when the server is heard from again.** Before each step that lets the other side write, KloudView checks whether the fenced server's agent has reported since the fence. If it has, the step is refused. After a KloudView restart it first listens for as long as the fence did. A server two people attested is not held to this, because one cut off from its clients may still report.
 
 The cut itself is always sent, including when the controller says the power is already off. It did not used to be: a controller reporting off was taken at its word, nothing was sent, and the reading taken *before* that non-request counted as the first of the two taken after it. A controller reporting off about a machine that was running therefore produced a proven fence with no action taken against the host at all -- measured live, with the standby promoted on the strength of it. A `ForceOff` to a machine that is genuinely off changes nothing, which is why sending it costs nothing; to a machine the controller is wrong about, it does the one thing a fence is for.
 
@@ -207,7 +211,7 @@ It is held to the target the group had when the run was created, not to the one 
 
 > 재해복구시스템의 복구시간목표(RTO, Recovery Time Objective)는 재해 선포한 시점부터 재해복구시스템을 가동한 후 핵심 기능이 정상임을 확인한 시점까지로 한다.
 
-The recovery time runs **from the declaration to the service being confirmed normal**. Not from the outage, and not to the promote. That is why the declaration carries a timestamp of its own and why the last step asks the service from outside: they are the two ends of the measurement. A record missing either end says which one it has not got, rather than reporting a figure from one.
+The recovery time runs **from the declaration to the service being confirmed normal**. Not from the outage, and not to the promote. That is why the declaration carries a timestamp of its own and why the last step asks the service from outside: they are the two ends of the measurement. A record missing either end says which one it has not got, rather than reporting a figure from one. The commonest reason for a missing end is a side with no service check: the run then has no step that asks, and the record says nobody asked. **Write checks for both sides.** A failback asks the original side, not the one it is leaving.
 
 **That 고시 binds 중앙행정기관등 — government bodies, their affiliates, local authorities and public institutions (제2조제1호). A commercial bank is not one of them.** For a group on the finance profile the clause is quoted as the *definition* of how a recovery time is measured, not as the rule that binds the group, and the record says exactly that where it quotes it. It is quoted for both kinds of group because it is the only clause in either document that fixes where the measurement starts and stops, and a figure measured between two unstated points is not a figure.
 
@@ -255,7 +259,7 @@ So before any step that would let a host write, the server works out two things 
 | The traffic's group | the run's own group, which a traffic switch cannot be without |
 | The unit's group | the group's member list |
 
-**Who else could still be writing it.** For a cluster: every other host the group declares a copy of it on, and every host in the fleet whose own database reading says it holds a primary of that exact cluster identity — including a host in no group at all. For an address: every other host whose declaration names an address of that name, because an address is a thing exactly one host may answer for. For a unit: every other host of its group that reports holding a primary of that group's data.
+**Who else could still be writing it.** For a cluster: every other host the group declares a copy of it on, and every host in the fleet whose own database reading says it holds a primary of that exact cluster identity — including a host in no group at all. For an address: every other host whose declaration names an address of that name, because an address is a thing exactly one host may answer for. That is asked of the whole fleet, hosts in no group included. For a unit: every other host of its group that reports holding a primary of that group's data.
 
 Then:
 
@@ -273,6 +277,33 @@ What that means in practice: **a group's unit is started only where no other hos
 **A host that has gone quiet is not a host that has stopped writing.** Where no other host in the group is *reported* holding the primary and one of the group's hosts has sent no recovery evidence at all, the records cannot place this data, so rule 4 applies and the start is refused until that host has been stopped in this run. Its agent being down is not evidence that its database is. The one case this does not catch is the one it must not: a restart on the host whose own evidence says it holds the primary goes straight through, whatever any sibling is or is not saying, because that is service recovery and a quiet agent elsewhere in the group must not refuse it.
 
 A unit no protection group names is one host's own service. Nothing here is about it.
+
+### Whose live primary would this stop
+
+The rules above keep a second server from writing. This one keeps the first from being stopped. A hand-written procedure, a run of another group, a one-off operation, a batch or a power cut asked for directly could each hold down or switch off the host a group is being served from, and that is an outage of the group with nobody's name on it.
+
+So before a `service.fence` or a power cut, the server works out from its own records which groups name the host, and where each group's live primary is.
+
+1. **A host no group names is left alone**, whatever state the records are in.
+2. **The group's own declared run is left alone.** Its failover, failback or planned switch stops its own hosts.
+3. **Anything else is refused on the host that holds the live primary**, for every service on that host and not only the ones the group names. Nothing in the records ties a unit to a cluster, so a database unit nobody put in the group looks like any other.
+4. **Records that cannot place the primary refuse it on every host of the group.** That is: the records cannot be read, no host has reported holding the primary since the group last moved, two hosts both report it, or the group's own run is under way. The host nobody has heard from may be the one serving. A host that reports being a standby may be stopped, and so may any host while another one reports holding the primary.
+5. **An old primary may be stopped.** A promote starts a new timeline. Where two hosts report one cluster as a primary, the one on the earlier timeline is the old one.
+
+Restarting and starting a service are not stops. Service recovery is not held to any of this.
+
+**Two groups on one host.** Each group's own run may hold its own services down there. Cutting the power would take the other group with it, so that step is refused and the run asks a person: hold the services down, switch the other group over first, or have two people settle it.
+
+**When it cannot wait.** Switch the server off at the rack, at the power strip or on its controller's own screen. That needs nothing from KloudView. Then declare, and have two people record what they saw in the group's run.
+
+| Where it is read | What a refusal looks like |
+| --- | --- |
+| A run being asked for, and its dry run | `409 run_refused`, limit `live_primary_stop` |
+| Somebody approving a run | `409 stop_refused` |
+| Each step as it begins, and an undo before it is sent | The step rests `unknown` or the run asks a person. Nothing is sent |
+| A one-off operation or a batch, asked for and approved | `409 stop_refused` |
+| A host taking an operation that was approved earlier | The operation ends `failed`, with the reason |
+| `POST /power-controllers/{nodeId}/fence` | `409` with a `refused` attempt, which is kept and audited |
 
 ### One-off operations and batches
 

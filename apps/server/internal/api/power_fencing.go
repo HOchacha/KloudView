@@ -255,23 +255,39 @@ func (s *Server) alsoReports(resource domain.Resource, mac string) (string, bool
 }
 
 // powerAttempt carries out one of the three things a controller may be asked,
-// and records what it proved.
+// and stores what it proved before answering with it. asked carries the action,
+// who asked and why, and the run and step it belongs to where there is one.
+func (s *Server) powerAttempt(ctx context.Context, resource domain.Resource, controller domain.PowerController, asked domain.FenceAttempt) domain.FenceAttempt {
+	return s.recordOutcome(ctx, s.askController(ctx, resource, controller, newFenceAttempt(resource, asked)))
+}
+
+// newFenceAttempt fills in what every attempt starts with.
+func newFenceAttempt(resource domain.Resource, asked domain.FenceAttempt) domain.FenceAttempt {
+	now := time.Now().UTC()
+	asked.ID, asked.NodeID, asked.StartedAt = fmt.Sprintf("fence-%d", now.UnixNano()), resource.ID, now
+	asked.Reads, asked.Proven, asked.Unproven = []domain.PowerRead{}, []string{}, []string{}
+	return asked
+}
+
+// refusedAttempt is an attempt that ends here with nothing sent, and why.
+func refusedAttempt(attempt domain.FenceAttempt, reason string) domain.FenceAttempt {
+	attempt.Outcome = domain.FenceRefused
+	attempt.Unproven = append(attempt.Unproven, reason)
+	attempt.FinishedAt = time.Now().UTC()
+	return attempt
+}
+
+// askController is the exchange itself.
 //
 // The order is the order it has to be: build the client, find the system,
 // prove the controller is this server's, and only then change anything. A
 // controller that is not proven is never sent a thing.
-func (s *Server) powerAttempt(ctx context.Context, resource domain.Resource, controller domain.PowerController, action, runID, requestedBy, reason string) domain.FenceAttempt {
-	now := time.Now().UTC()
-	attempt := domain.FenceAttempt{
-		ID: fmt.Sprintf("fence-%d", now.UnixNano()), NodeID: resource.ID, RunID: runID, Action: action,
-		RequestedBy: requestedBy, Reason: reason, StartedAt: now, Reads: []domain.PowerRead{},
-		Proven: []string{}, Unproven: []string{},
-	}
+func (s *Server) askController(ctx context.Context, resource domain.Resource, controller domain.PowerController, attempt domain.FenceAttempt) domain.FenceAttempt {
 	stop := func(err error) domain.FenceAttempt {
-		attempt.Outcome = domain.FenceUnknown
 		if refused(err) {
-			attempt.Outcome = domain.FenceRefused
+			return refusedAttempt(attempt, err.Error())
 		}
+		attempt.Outcome = domain.FenceUnknown
 		attempt.Unproven = append(attempt.Unproven, err.Error())
 		attempt.FinishedAt = time.Now().UTC()
 		return attempt
@@ -298,17 +314,24 @@ func (s *Server) powerAttempt(ctx context.Context, resource domain.Resource, con
 		attempt.Identity = attempt.Identity.SharedWith(other)
 	}
 	if !attempt.Identity.Proven {
-		attempt.Outcome = domain.FenceRefused
-		attempt.Unproven = append(attempt.Unproven,
+		return refusedAttempt(attempt,
 			"the controller was not proven to belong to this server, so nothing was sent to it: "+attempt.Identity.Evidence)
-		attempt.FinishedAt = time.Now().UTC()
-		return attempt
 	}
 	attempt.Reads = append(attempt.Reads, domain.PowerRead{At: time.Now().UTC(), State: system.PowerState})
 
-	switch action {
-	case domain.PowerActionRead:
+	if attempt.Action == domain.PowerActionRead {
 		return s.settleRead(attempt, system.PowerState)
+	}
+	// The last thing before the power changes, so an attempt that was refused
+	// or never reached the controller is not recorded as one that went out.
+	if err := s.recordSending(ctx, &attempt); err != nil {
+		return stop(err)
+	}
+	// The write may have waited on a slow database, and the request that
+	// follows it has to have its own time.
+	exchange, cancel = context.WithTimeout(ctx, timeout)
+	defer cancel()
+	switch attempt.Action {
 	case domain.PowerActionOn:
 		return s.settleOn(ctx, exchange, client, controller, attempt, system)
 	default:
@@ -625,15 +648,17 @@ func (s *Server) powerAction(w http.ResponseWriter, r *http.Request, action, gra
 		writeError(w, http.StatusBadRequest, "fields_required", "say why this server's power is being changed; it goes on the record")
 		return
 	}
-	attempt := s.powerAttempt(r.Context(), resource, controller, action, strings.TrimSpace(request.RunID), s.subjectFromRequest(r), strings.TrimSpace(request.Reason))
-	// Kept, readings included. The store holds one reading per node and
-	// replaces it, so a history of readings still cannot bury the three or four
-	// attempts that matter -- and a check now actually proves the controller,
-	// which is what this product has been telling operators to run it for. It
-	// did not before: the reading was thrown away here and the plan's
-	// controller-unproven gap looked for a stored reading, so the gap could
-	// never be closed and no message anywhere said why.
-	s.store.PutFenceAttempt(attempt)
+	asked := domain.FenceAttempt{Action: action, RunID: strings.TrimSpace(request.RunID),
+		RequestedBy: s.subjectFromRequest(r), Reason: strings.TrimSpace(request.Reason)}
+	var attempt domain.FenceAttempt
+	if refusal := s.powerCutRefused(r.Context(), resource.ID, action); refusal != "" {
+		attempt = s.recordOutcome(r.Context(), refusedAttempt(newFenceAttempt(resource, asked), refusal))
+	} else {
+		// Kept, readings included. One reading is held per node, so readings
+		// cannot bury the attempts that matter, and the held one is what says
+		// the controller is proven.
+		attempt = s.powerAttempt(r.Context(), resource, controller, asked)
+	}
 	s.recordFenceAttempt(s.subjectFromRequest(r), r.Header.Get("X-KloudView-Scope"), r.RemoteAddr, resource, attempt)
 	status := http.StatusOK
 	if attempt.Outcome == domain.FenceRefused {
@@ -648,7 +673,11 @@ func (s *Server) listFenceAttempts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "access_denied", fmt.Sprintf("node %s scope is not assigned", nodeID))
 		return
 	}
-	items := s.store.FenceAttempts(nodeID)
+	items, err := s.fenceAttempts.FenceAttempts(r.Context(), nodeID)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "attempts_unreadable", "what was asked of this server's power could not be read")
+		return
+	}
 	if items == nil {
 		items = []domain.FenceAttempt{}
 	}

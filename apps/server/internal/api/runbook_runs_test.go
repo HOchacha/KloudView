@@ -54,7 +54,7 @@ func newEngineFixture(t *testing.T, capabilities ...string) *engineFixture {
 	for index, who := range []string{"alice", "bob", "carol"} {
 		engine.PutBinding(access.Binding{ID: fmt.Sprintf("binding-%d", index), SubjectID: who, RoleID: "role-admin", ScopeID: "scope-global"})
 	}
-	server := NewWithAccess(memory, engine, "test-token", "").WithRunbookRuns(database.Runs())
+	server := NewWithAccess(memory, engine, "test-token", "").WithRunbookRuns(database.Runs()).WithFenceAttempts(database.FenceAttempts())
 	return &engineFixture{t: t, server: server, handler: server.Handler(), memory: memory, runs: database.Runs(), database: database}
 }
 

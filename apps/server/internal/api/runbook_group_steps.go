@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -387,7 +388,7 @@ func (s *Server) serviceProveStep(ctx context.Context, run *domain.RunbookRun, s
 	if refusal != "" {
 		return s.groupStepUnknown(run, step, now, refusal, refusal)
 	}
-	checks, refusal := s.groupServiceChecks(facts, declared.Parameters["check"])
+	checks, refusal := s.groupServiceChecks(facts, run.Kind, declared.Parameters["check"])
 	if refusal != "" {
 		return s.groupStepUnknown(run, step, now, refusal, refusal)
 	}
@@ -453,24 +454,25 @@ func (s *Server) recordProcedureServiceCheck(run *domain.RunbookRun, check domai
 }
 
 // groupServiceChecks is the checks this step asks, or why there are none to
-// ask. They are the checks on the group's recovery side: a check on the side
-// being left behind would read the old primary answering as the recovery side
-// being up, which is the one answer that must not happen here.
+// ask. They are the checks on the side this run brings the group up on: the
+// recovery side, or the original side on the way home. A check on the side
+// being left behind would read the old primary answering as the new one being
+// up, which is the one answer that must not happen here.
 //
 // Where the procedure names one check, that check and no other. It has to be
 // one of the group's own: a procedure that could name any check in the fleet
 // would be a procedure that proves a recovery with another group's service.
-func (s *Server) groupServiceChecks(facts groupFacts, named string) ([]domain.ServiceCheck, string) {
-	if len(facts.sides.recovery) == 0 {
-		return nil, fmt.Sprintf("%s has no node at a recovery site, so there is nothing for this step to ask", facts.group.Name)
+func (s *Server) groupServiceChecks(facts groupFacts, kind, named string) ([]domain.ServiceCheck, string) {
+	nodes, side := facts.sides.recovery, "recovery side"
+	if kind == domain.PlanFailback {
+		nodes, side = facts.sides.primary, "original side"
 	}
-	onSide := map[string]bool{}
-	for _, node := range facts.sides.recovery {
-		onSide[node] = true
+	if len(nodes) == 0 {
+		return nil, fmt.Sprintf("%s has no node on its %s, so there is nothing for this step to ask", facts.group.Name, side)
 	}
 	checks := []domain.ServiceCheck{}
 	for _, check := range s.store.ServiceChecks() {
-		if onSide[check.NodeID] {
+		if slices.Contains(nodes, check.NodeID) {
 			checks = append(checks, check)
 		}
 	}
@@ -480,12 +482,12 @@ func (s *Server) groupServiceChecks(facts groupFacts, named string) ([]domain.Se
 				return []domain.ServiceCheck{check}, ""
 			}
 		}
-		return nil, fmt.Sprintf("this procedure names the service check %s, and %s has no such check on its recovery "+
-			"side. Nothing was asked", named, facts.group.Name)
+		return nil, fmt.Sprintf("this procedure names the service check %s, and %s has no such check on its %s. "+
+			"Nothing was asked", named, facts.group.Name, side)
 	}
 	if len(checks) == 0 {
-		return nil, fmt.Sprintf("%s has no service check on its recovery side, so nothing here can say whether its "+
-			"service answers from outside. Write one for the replacement, not only for the original", facts.group.Name)
+		return nil, fmt.Sprintf("%s has no service check on its %s, so nothing here can say whether its service "+
+			"answers from outside. Write one for that side", facts.group.Name, side)
 	}
 	return checks, ""
 }

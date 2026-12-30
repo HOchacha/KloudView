@@ -649,3 +649,69 @@ func TestNoRecoveryFigureSaysWhetherTheEndIsMissingOrUnknown(t *testing.T) {
 		t.Errorf("the words do not say the end cannot be established: %q", timing.Words)
 	}
 }
+
+// A controller was measured to ignore a cut and report the power off, and the
+// record said the power was cut, read back off, and measured. The server had
+// acknowledged 352 more writes.
+func TestAPowerFenceIsRecordedAsTheControllersReport(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	run.Procedure[1].Kind, run.Procedure[1].Operation = RunStepServer, ServerStepPowerFence
+	run.Steps[1].Kind, run.Steps[1].Operation = RunStepServer, ServerStepPowerFence
+	record := recordOf(run, &declaration)
+	if record.Proven != 1 || record.ReportedOff() != 1 {
+		t.Fatalf("what the fence allows changed: %d proven, %d reported", record.Proven, record.ReportedOff())
+	}
+	words := record.Fences[0].Words
+	if !strings.Contains(words, "reported it off twice") || !strings.Contains(words, NothingReadTheServer) {
+		t.Fatalf("the record claims more than the controller's report: %s", words)
+	}
+	if strings.Contains(words, "measured") {
+		t.Fatalf("nothing measured the server: %s", words)
+	}
+	if unknowns := strings.Join(record.Unknowns, "\n"); !strings.Contains(unknowns, "really off") {
+		t.Fatalf("what the record cannot say leaves it out: %s", unknowns)
+	}
+	// A hold the host itself proved is not a controller's report.
+	run, declaration = recordRun(planTime())
+	if held := recordOf(run, &declaration); held.ReportedOff() != 0 {
+		t.Fatalf("a hold proven on the host reads as a controller's report: %+v", held.Fences)
+	}
+}
+
+// No service check on the side a run came up on means no step asks, and that is
+// neither a service that did not answer nor an answer nobody heard.
+func TestARunThatNeverAskedTheServiceSaysNobodyAsked(t *testing.T) {
+	run, declaration := recordRun(planTime())
+	if recordOf(run, &declaration).Timing.ProofNotAsked {
+		t.Fatal("a run that asked the service reads as one that did not")
+	}
+	run.Procedure, run.Steps = run.Procedure[:4], run.Steps[:4]
+	record := recordOf(run, &declaration)
+	if !record.Timing.ProofNotAsked || !strings.Contains(record.Timing.Words, "no service check was written") {
+		t.Fatalf("the record does not say why there is no moment: %+v", record.Timing)
+	}
+}
+
+// A way home is never the year's switch, and that is the reason it gives
+// whatever else it did or did not prove.
+func TestAWayHomeIsNotCountedAndSaysThatIsWhy(t *testing.T) {
+	for what, change := range map[string]func(*RunbookRun){
+		"it proved the service": func(*RunbookRun) {},
+		"nobody asked":          func(run *RunbookRun) { run.Procedure, run.Steps = run.Procedure[:4], run.Steps[:4] },
+	} {
+		run, declaration := recordRun(planTime())
+		run.Drill = true
+		change(&run)
+		input := recordInputWithProfile(run, &declaration, ProfileFinance, financeCoreTier())
+		input.Kind = PlanFailback
+		record := BuildFailoverRecord(input)
+		if len(record.Obligations) == 0 {
+			t.Fatal("the profile names no yearly drill")
+		}
+		for _, obligation := range record.Obligations {
+			if obligation.Counts || obligation.ReasonCode != ObligationWayHome {
+				t.Errorf("%s: %s counts=%v because %s", what, obligation.Code, obligation.Counts, obligation.ReasonCode)
+			}
+		}
+	}
+}

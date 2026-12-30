@@ -2479,6 +2479,9 @@ td.num,
 .fence-mark.attested {
   border-style: dashed;
 }
+.fence-mark.reported {
+  border-style: ridge;
+}
 .fence-mark.not-known {
   border-style: dotted;
 }

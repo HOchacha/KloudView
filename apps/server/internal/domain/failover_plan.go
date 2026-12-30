@@ -711,12 +711,16 @@ func planTrafficGaps(input PlanInput, stopping, starting []string) []FailoverGap
 		}
 	}
 	if len(checksOn(input.Checks, starting)) == 0 {
+		side := []string{}
+		for _, node := range starting {
+			side = append(side, input.name(node))
+		}
 		gaps = append(gaps, FailoverGap{
 			Code: GapNoServiceCheck, Severity: GapWarning, Subject: input.Group.ID,
-			Problem: "no service check asks the recovery side whether it answers, so nothing here proves the service " +
-				"came back from outside the host",
-			Close: "write a service check for the recovery side's services, not only for the originals. A listening " +
-				"socket a node reported about itself was never a service answering",
+			Problem: fmt.Sprintf("no service check asks %s whether the service answers there, so this run will have no "+
+				"moment the service was confirmed and no recovery time", englishList(side)),
+			Close: "write a service check for the side the group will come up on. A listening socket a node reported " +
+				"about itself was never a service answering",
 		})
 	}
 	return gaps
@@ -1049,7 +1053,7 @@ func fenceSteps(input PlanInput, node string) []RunbookStep {
 			Operation: ServerStepPowerFence,
 			OnFailure: OnFailureHandover,
 		}, RunbookStep{
-			Name:      "Is " + name + "'s power off and proven",
+			Name:      "Does the controller report " + name + "'s power off",
 			Kind:      RunStepBranch,
 			OnFailure: OnFailureHandover,
 			Branch:    &RunbookBranch{},
@@ -1116,7 +1120,7 @@ func stepStates(input PlanInput, steps []RunbookStep) []FailoverStepState {
 			state.Unsafe = "starting the same service anywhere else until every server that could write is settled. " +
 				"The hold stops systemd, not a person with root"
 		case step.Operation == ServerStepPowerFence:
-			state.After = "the power to this server is off and proven, or it is not and the run has stopped to ask. " +
+			state.After = "this server's controller has twice reported its power off, or it has not and the run has stopped to ask. Nothing here reads the server itself. " +
 				"Read the step: proven and unknown are different words here"
 			state.Safe = "going on where it is proven. Switching the server back on is a decision of its own, with " +
 				"its own grant, and it comes back believing it is still in charge"
