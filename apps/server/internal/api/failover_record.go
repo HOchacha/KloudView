@@ -148,9 +148,9 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("Declared:     %s", momentWords(record.Timing.DeclaredAt))
 	line("Approved:     %s", momentWords(record.Timing.ApprovedAt))
 	line("Started:      %s", momentWords(record.Timing.StartedAt))
-	line("First fence:  %s", momentWords(record.Timing.FirstFenceAt))
-	line("Promoted:     %s", momentWords(record.Timing.PromotedAt))
-	line("Proven:       %s", momentWords(record.Timing.ProvenAt))
+	line("First fence:  %s", momentOrUnknown(record.Timing, record.Timing.FirstFenceAt, domain.TimingFirstFence))
+	line("Promoted:     %s", momentOrUnknown(record.Timing, record.Timing.PromotedAt, domain.TimingPromoted))
+	line("Proven:       %s", momentOrUnknown(record.Timing, record.Timing.ProvenAt, domain.TimingProven))
 	line("Measured:     %s", record.Timing.Words)
 	if record.Ceiling != nil {
 		line("Rule:         %s", record.Ceiling.Words)
@@ -266,6 +266,20 @@ func momentWords(at *time.Time) string {
 		return "(never)"
 	}
 	return at.UTC().Format(time.RFC3339)
+}
+
+// momentOrUnknown is momentWords for the three moments a step sets, where a
+// missing time has two meanings. "(never)" is a claim, and it is only this
+// record's to make when the step that would have set the moment did not run.
+// Where that step was sent and never answered, the answer is that nobody can
+// say -- and the words say to go and read the host, because the run body and
+// the closing section of this same record both say the outcome cannot be
+// established, and this is the field a reader checks first.
+func momentOrUnknown(timing domain.FailoverTiming, at *time.Time, moment string) string {
+	if at == nil && timing.Unplaceable(moment) {
+		return "(not known -- the step was sent and never answered; read the host)"
+	}
+	return momentWords(at)
 }
 
 // wrapWords breaks a person's own sentence into lines of at most width

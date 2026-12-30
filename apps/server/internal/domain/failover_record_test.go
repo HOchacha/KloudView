@@ -584,3 +584,68 @@ func TestAnOutcomeTheEngineWroteIsNotAStepAPersonAnswered(t *testing.T) {
 		t.Error("a step sue answered does not count as one")
 	}
 }
+
+// A moment whose step ended unknown is not a moment that never happened.
+//
+// The timing block is the part of this record a reader checks first, and
+// "(never)" against the promote is a claim. Where the step that would have set
+// it ended unknown, the only true answer is that nobody can say -- and this is
+// exactly the case where the field matters most, because a promote that was
+// dispatched and may have taken effect is the second-writer case, and a reader
+// who concludes no promote happened stops looking.
+func TestAMomentWhoseStepEndedUnknownIsNotAMomentThatNeverHappened(t *testing.T) {
+	at := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	run := RunbookRun{
+		Status: RunFailed,
+		Procedure: []RunbookStep{
+			{Name: "Promote", Operation: "postgres.promote"},
+			{Name: "Prove", Operation: ServerStepServiceProve},
+		},
+		Steps: []RunbookRunStep{
+			{Index: 0, Operation: "postgres.promote", Status: RunStepUnknown,
+				Error: "the record of this step is gone and whether it ran cannot be established"},
+			{Index: 1, Operation: ServerStepServiceProve, Status: RunStepPending},
+		},
+	}
+	timing := recordTiming(FailoverTiming{DeclaredAt: &at}, run)
+
+	if timing.PromotedAt != nil {
+		t.Fatalf("an unknown promote was given a moment: %s", timing.PromotedAt)
+	}
+	if !timing.Unplaceable(TimingPromoted) {
+		t.Error("the promote ended unknown and the record does not mark the moment unplaceable, " +
+			"so it renders as (never) -- a claim that it did not happen, which nobody can make")
+	}
+	// The prove never ran at all, so its absence is an absence and not a gap
+	// in the evidence. The two must not read the same.
+	if timing.Unplaceable(TimingProven) {
+		t.Error("a step that was never dispatched was marked unplaceable, which would say the evidence " +
+			"is missing when what is true is that it never happened")
+	}
+}
+
+// And the sentence that explains why there is no recovery figure must not claim
+// the service was never confirmed when the step that would have confirmed it
+// ended unknown. This is the same fault as the field above, in the prose.
+func TestNoRecoveryFigureSaysWhetherTheEndIsMissingOrUnknown(t *testing.T) {
+	at := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	run := RunbookRun{
+		Status:    RunFailed,
+		Procedure: []RunbookStep{{Name: "Prove", Operation: ServerStepServiceProve}},
+		Steps: []RunbookRunStep{{Index: 0, Operation: ServerStepServiceProve, Status: RunStepUnknown,
+			Error: "the procedure stopped waiting for this step; whether it ran is unknown"}},
+	}
+	timing := recordTiming(FailoverTiming{DeclaredAt: &at}, run)
+
+	if timing.Seconds != nil {
+		t.Fatal("a recovery time was measured to an end nobody established")
+	}
+	if strings.Contains(timing.Words, "has not happened") ||
+		strings.Contains(timing.Words, "never confirmed") {
+		t.Errorf("the words claim the service was not confirmed when the step that would have confirmed "+
+			"it ended unknown: %q", timing.Words)
+	}
+	if !strings.Contains(timing.Words, "cannot") {
+		t.Errorf("the words do not say the end cannot be established: %q", timing.Words)
+	}
+}

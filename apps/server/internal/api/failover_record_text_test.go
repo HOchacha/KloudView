@@ -102,3 +102,46 @@ func TestTheRecordDoesNotPutAPersonBehindTheEnginesOwnOutcome(t *testing.T) {
 		}
 	}
 }
+
+// The timing block must not contradict the record's own closing section. A
+// promote that was sent and never answered appears twice in this document: in
+// the run body as unknown, and under WHAT THIS RECORD CANNOT SAY in the step's
+// own words. The field a reader checks first used to override both with
+// "(never)", which is a claim nobody in possession of this record can make --
+// and the one circumstance where it matters most, because a promote that may
+// have taken effect is the second-writer case.
+func TestATimingTheRecordCannotPlaceDoesNotReadAsNeverHappened(t *testing.T) {
+	record := domain.FailoverRecord{
+		GroupName: "Ledger", RunID: "run-1", Status: domain.RunFailed,
+		Timing: domain.FailoverTiming{CannotPlace: []string{domain.TimingPromoted}},
+		Steps: []domain.FailoverRecordStep{
+			{Index: 0, Name: "Promote kv-drfd-pg", Kind: domain.RunStepAction, Status: domain.RunStepUnknown,
+				Error: "the record of this step is gone and whether it ran cannot be established"},
+		},
+	}
+	text := failoverRecordText(record)
+
+	promoted := ""
+	for _, row := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(row), "Promoted:") {
+			promoted = strings.TrimSpace(row)
+		}
+	}
+	if promoted == "" {
+		t.Fatalf("the record has no Promoted line:\n%s", text)
+	}
+	if strings.Contains(promoted, "(never)") {
+		t.Errorf("the record says the promote never happened while its own closing section says whether it "+
+			"ran cannot be established: %q", promoted)
+	}
+	for _, want := range []string{"not known", "read the host"} {
+		if !strings.Contains(promoted, want) {
+			t.Errorf("the Promoted line does not say %q: %q", want, promoted)
+		}
+	}
+	// A moment nothing was ever dispatched for still reads as never: the two
+	// must not be collapsed in the other direction either.
+	if !strings.Contains(text, "Proven:       (never)") {
+		t.Errorf("a step that never ran no longer reads as never:\n%s", text)
+	}
+}
