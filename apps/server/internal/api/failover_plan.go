@@ -311,6 +311,8 @@ func (s *Server) startFailover(w http.ResponseWriter, r *http.Request) {
 	// from the procedure's title. A record and a readiness verdict both turn
 	// on telling the way back from the way out.
 	run.Kind = kind
+	target := domain.TargetOf(group, now)
+	run.Target = &target
 	events := []domain.RunbookTimelineEvent{{
 		RunID: run.ID, At: now, Event: "requested", StepIndex: -1, Actor: run.RequestedBy,
 		Detail: fmt.Sprintf("%s %s of %s, on %s, under declaration %s", domain.DrillWords(declaration.Drill),

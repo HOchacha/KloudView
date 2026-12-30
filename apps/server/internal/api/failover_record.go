@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,61 +19,76 @@ import (
 // generates itself is a format nobody has to trust a library for.
 
 func (s *Server) getFailoverRecord(w http.ResponseWriter, r *http.Request) {
-	record, _, ok := s.loadFailoverRecord(w, r)
+	report, ok := s.loadFailoverReport(w, r)
 	if !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, record)
+	writeJSON(w, http.StatusOK, report)
 }
 
 func (s *Server) downloadFailoverRecord(w http.ResponseWriter, r *http.Request) {
-	record, run, ok := s.loadFailoverRecord(w, r)
+	report, ok := s.loadFailoverReport(w, r)
 	if !ok {
 		return
 	}
-	body := failoverRecordText(record)
+	body := failoverRecordText(report.FailoverRecord)
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	// The run id and the drill marking are both in the file name, so a folder
 	// of these cannot have a drill filed as the real thing.
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q",
-		fmt.Sprintf("kloudview-failover-%s-%s.txt", strings.ToLower(record.DrillWords), run.ID)))
+		fmt.Sprintf("kloudview-failover-%s-%s.txt", strings.ToLower(report.DrillWords), report.RunID)))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(body))
 }
 
-// loadFailoverRecord reads one run's record, after the permission checks a run
-// and its group both need.
-func (s *Server) loadFailoverRecord(w http.ResponseWriter, r *http.Request) (domain.FailoverRecord, domain.RunbookRun, bool) {
+// loadFailoverReport reads one run's record, after the permission checks a run
+// and its group both need, with what the group's other runs say about it.
+func (s *Server) loadFailoverReport(w http.ResponseWriter, r *http.Request) (failoverReportBody, bool) {
 	if s.runsUnavailable(w) {
-		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+		return failoverReportBody{}, false
 	}
 	run, found, err := s.runs.Run(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "the run could not be read")
-		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+		return failoverReportBody{}, false
 	}
 	if !found {
 		writeError(w, http.StatusNotFound, "not_found", "run not found")
-		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+		return failoverReportBody{}, false
 	}
 	if !s.authorizeAllTargets(r, "runbook-runs", "read", run.TargetIDs) {
 		writeError(w, http.StatusForbidden, "access_denied", "target resource scope is not assigned")
-		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+		return failoverReportBody{}, false
 	}
 	if run.GroupID == "" {
 		writeError(w, http.StatusBadRequest, "not_a_failover",
 			"this run is not a group's failover, so there is no failover record of it. Read the run itself")
-		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+		return failoverReportBody{}, false
 	}
 	group, inStore := s.store.ProtectionGroup(run.GroupID)
 	if inStore && !s.authorizeConfiguredScope(r, protectionGroupResource, "read", "", group.Tags) {
 		writeError(w, http.StatusForbidden, "access_denied", "protection group scope is not assigned")
-		return domain.FailoverRecord{}, domain.RunbookRun{}, false
+		return failoverReportBody{}, false
 	}
+	report, err := s.failoverReport(r.Context(), group, run)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "report_unreadable", "a record this report is read from could not be read")
+		return failoverReportBody{}, false
+	}
+	return report, true
+}
+
+// failoverRecordOf is one run's record, read whole. The record's own page, the
+// readiness job and both reports go through here, so none of them can say
+// something about a run that another does not.
+//
+// An error is a declaration that could not be read. The record comes back
+// without one, which says that nothing declared this run, so a caller that
+// hands the record to a person has to refuse instead.
+func (s *Server) failoverRecordOf(ctx context.Context, group domain.ProtectionGroup, run domain.RunbookRun, now time.Time) (domain.FailoverRecord, error) {
 	input := domain.RecordInput{
-		Run: run, Group: group, Kind: failoverKindOf(run), NodeNames: map[string]string{},
-		Now: time.Now().UTC(),
+		Run: run, Group: group, Kind: failoverKindOf(run), NodeNames: map[string]string{}, Now: now,
 	}
 	for _, node := range run.TargetIDs {
 		if resource, ok := s.store.Resource(node); ok {
@@ -80,12 +96,15 @@ func (s *Server) loadFailoverRecord(w http.ResponseWriter, r *http.Request) (dom
 		}
 	}
 	input.Profile, input.ProfileKnown = domain.Profile(group.ProfileID, group.ProfileVersion)
+	var unread error
 	if s.declarations != nil && run.DeclarationID != "" {
-		if declaration, ok, err := s.declarations.Declaration(r.Context(), run.DeclarationID); err == nil && ok {
+		declaration, ok, err := s.declarations.Declaration(ctx, run.DeclarationID)
+		if err == nil && ok {
 			input.Declaration = &declaration
 		}
+		unread = err
 	}
-	return domain.BuildFailoverRecord(input), run, true
+	return domain.BuildFailoverRecord(input), unread
 }
 
 // failoverKindOf is which of the three a run was.
@@ -130,12 +149,36 @@ func failoverRecordText(record domain.FailoverRecord) string {
 	line("  because:    %s", orNobody(record.Why))
 	line("Approved by:  %s", orNobody(record.ApprovedBy))
 	line("  because:    %s", orNobody(record.ApprovalWhy))
+	line("Started by:   %s", orNobody(record.StartedBy))
 	if record.TwoPeople {
 		line("Two people:   yes")
 	} else {
 		line("Two people:   NO -- read this before anything else on this page")
 	}
 	line("")
+	line("WHAT IT WAS HELD AGAINST")
+	line("-------------------------------------------------------------------------")
+	for _, words := range targetText(record.Target) {
+		line("%s", words)
+	}
+	line("")
+	if len(record.Parts) > 0 {
+		line("WHAT WAS REHEARSED AND WHAT WAS NOT")
+		line("-------------------------------------------------------------------------")
+		for _, part := range record.Parts {
+			line("%-48s %s", partText[part.Code], partStateText[part.State])
+		}
+		for _, code := range record.NotRehearsed {
+			for index, words := range wrapWords(neverText[code], 88) {
+				if index == 0 {
+					line("  - %s", words)
+				} else {
+					line("    %s", words)
+				}
+			}
+		}
+		line("")
+	}
 	line("HOW LONG IT TOOK")
 	line("-------------------------------------------------------------------------")
 	line("%s", record.Article)
@@ -182,6 +225,9 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		line("Objective:             %d minutes", *record.RPOMinutes)
 	} else {
 		line("Objective:             this group committed to none")
+	}
+	if record.PointCeiling != nil {
+		line("Rule:                  %s", record.PointCeiling.Words)
 	}
 	line("")
 	line("EVERY STEP")
@@ -236,9 +282,9 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		line("WHAT THIS COUNTS TOWARDS")
 		line("-------------------------------------------------------------------------")
 		for _, obligation := range record.Obligations {
-			word := "does not count"
+			word := "not counted here"
 			if obligation.Counts {
-				word = "counts"
+				word = "counted here as this year's switchover drill"
 			}
 			line("%s (%s %s): %s", obligation.Code, obligation.Document, obligation.Article, word)
 			line("    %s", obligation.Text)
@@ -246,6 +292,29 @@ func failoverRecordText(record domain.FailoverRecord) string {
 		}
 		line("")
 	}
+	if due := record.NextDue; due != nil {
+		line("WHEN THE NEXT ONE FALLS DUE")
+		line("-------------------------------------------------------------------------")
+		if due.DueAt != nil {
+			line("Due:          %s, a year after %s", momentWords(due.DueAt), momentWords(due.LastAt))
+		} else {
+			line("Due:          open. No switch on record stands as a proof, so there is no date to count from")
+		}
+		for _, basis := range due.Basis {
+			if basis.ProductRule() {
+				line("Basis:        KloudView's own rule. No document this group follows asks this of it")
+			} else {
+				line("Basis:        %s %s", basis.Document, basis.Article)
+			}
+		}
+		line("")
+	}
+	line("WHAT THIS DOCUMENT IS NOT")
+	line("-------------------------------------------------------------------------")
+	line("What counts, what stands as a proof and what is overdue are KloudView's own rules, not a")
+	line("published standard. This record does not show that any law or regulation is met, and it does")
+	line("not replace the report the firm itself makes to its authority.")
+	line("")
 	line("WHAT THIS RECORD CANNOT SAY")
 	line("-------------------------------------------------------------------------")
 	for _, unknown := range record.Unknowns {
@@ -302,4 +371,59 @@ func wrapWords(text string, width int) []string {
 		current += " " + word
 	}
 	return append(lines, current)
+}
+
+// The words the plain text record uses. The console writes its own in both
+// languages from the same codes.
+var partText = map[string]string{
+	"two-people":       "Declared by one person, approved by another",
+	"old-side-stopped": "The old side stopped from writing",
+	"position-read":    "The copy's position read before the promote",
+	"promoted":         "The recovery side promoted",
+	"traffic-moved":    "The group's traffic moved",
+	"service-proven":   "The service confirmed from outside its hosts",
+	"way-back":         "The way home, by the runs known now",
+}
+
+var partStateText = map[string]string{
+	domain.PartDone:        "carried out",
+	domain.PartAttested:    "ATTESTED, not measured",
+	domain.PartFailed:      "FAILED",
+	domain.PartUnknown:     "NOT KNOWN: sent and never answered",
+	domain.PartNotRun:      "not carried out",
+	domain.PartNotIncluded: "not part of this run",
+}
+
+var neverText = map[string]string{
+	"people":           "Not recorded: whether people followed the firm's own manual, call tree and staffing plan.",
+	"customers":        "Not recorded: whether every customer reached the recovery side.",
+	"authority-report": "Not recorded: whether the result was reported to an authority. That is the firm's to do.",
+}
+
+func targetText(target domain.TargetAccount) []string {
+	minutes := func(value *int) string {
+		if value == nil {
+			return "none set"
+		}
+		return fmt.Sprintf("%d minutes", *value)
+	}
+	published := func(limit *domain.CriteriaTarget) string {
+		switch {
+		case limit == nil:
+			return "no published figure: this group names no tier its profile has"
+		case limit.Source.Article == "":
+			return "the document sets none"
+		}
+		return limit.Text + " (" + limit.Source.Article + ")"
+	}
+	lines := []string{
+		"Follows:      " + orNobody(target.Document),
+		"Tier:         " + orNobody(target.Tier),
+		"Time:         " + minutes(target.RTOMinutes) + "; published: " + published(target.RTO),
+		"Data loss:    " + minutes(target.RPOMinutes) + "; published: " + published(target.RPO),
+	}
+	if target.Frozen {
+		return append(lines, "As it stood:  "+momentWords(&target.RecordedAt))
+	}
+	return append(lines, "This run kept no copy of its target, so these are the group's figures as they read now.")
 }

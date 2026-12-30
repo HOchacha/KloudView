@@ -204,6 +204,78 @@ func (p *PostgresDRSheets) ListDRSheets(ctx context.Context, limit int) ([]DRShe
 	return days, rows.Err()
 }
 
+// DRSheetDay is one snapshot day as one group's report reads it: whether the
+// day was taken, and the group's verdicts on it without the findings.
+type DRSheetDay struct {
+	Date          string
+	Timezone      string
+	GeneratedAt   time.Time
+	Status        string
+	FailureReason string
+	Confirmation  *domain.JudgementConfirmation
+	// Group is nil on a day whose snapshot does not hold this group.
+	Group *DRSheetDayGroup
+}
+
+// DRSheetDayGroup is one group's line of one day.
+type DRSheetDayGroup struct {
+	Status      string                  `json:"status"`
+	Verdict     domain.ReadinessVerdict `json:"verdict"`
+	EvaluatedAt time.Time               `json:"evaluatedAt"`
+	Events      []ReadinessEventVerdict `json:"events"`
+	Target      *domain.RecoveryTarget  `json:"target"`
+}
+
+// drSheetDaysSQL reads one group out of each day's document. A year of a
+// fleet's snapshots is not something to carry across to show one group's
+// verdicts.
+const drSheetDaysSQL = `
+SELECT to_char(s.sheet_date, 'YYYY-MM-DD'), s.timezone, s.generated_at, s.status, s.failure_reason,
+       s.confirmed_at, s.confirmed_by, s.confirm_note, held.line
+FROM dr_sheets s
+LEFT JOIN LATERAL (
+    SELECT jsonb_build_object(
+        'status', g->'status', 'verdict', g->'readiness'->'verdict',
+        'evaluatedAt', g->'readiness'->'evaluatedAt', 'target', g->'readiness'->'target',
+        'events', (SELECT jsonb_agg(jsonb_build_object('event', e->'event', 'verdict', e->'verdict') ORDER BY at)
+                   FROM jsonb_array_elements(g->'readiness'->'events') WITH ORDINALITY AS listed(e, at))) AS line
+    FROM jsonb_array_elements(s.payload->'groups') g
+    WHERE g->'readiness'->>'groupId' = $1
+    LIMIT 1
+) held ON true
+WHERE s.sheet_date BETWEEN $2::date AND $3::date
+ORDER BY s.sheet_date`
+
+// GroupDRSheetDays is one group on every day taken from one date to another,
+// both included, oldest first. A day nobody took is absent, and the caller
+// knows which days it asked for.
+func (p *PostgresDRSheets) GroupDRSheetDays(ctx context.Context, groupID, from, to string) ([]DRSheetDay, error) {
+	rows, err := p.pool.Query(ctx, drSheetDaysSQL, groupID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	days := []DRSheetDay{}
+	for rows.Next() {
+		var line []byte
+		sheet, err := scanDRSheetInto(rows, &line)
+		if err != nil {
+			return nil, err
+		}
+		day := DRSheetDay{
+			Date: sheet.Date, Timezone: sheet.Timezone, GeneratedAt: sheet.GeneratedAt,
+			Status: sheet.Status, FailureReason: sheet.FailureReason, Confirmation: sheet.Confirmation,
+		}
+		if len(line) > 0 {
+			if err := json.Unmarshal(line, &day.Group); err != nil {
+				return nil, err
+			}
+		}
+		days = append(days, day)
+	}
+	return days, rows.Err()
+}
+
 // drSheetConfirmSQL signs one snapshot of one day off. Every condition is in
 // the UPDATE rather than read first and checked in Go: a snapshot runs against
 // the same row, and a check made beforehand would be stale by the time the

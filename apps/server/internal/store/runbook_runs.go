@@ -265,6 +265,8 @@ type runDocument struct {
 	DeclarationID string   `json:"declarationId,omitempty"`
 	Drill         bool     `json:"drill,omitempty"`
 	Kind          string   `json:"kind,omitempty"`
+	// Target is what the group had signed up to when the run was created.
+	Target *domain.RecoveryTarget `json:"target,omitempty"`
 }
 
 const runInsertSQL = `
@@ -289,7 +291,7 @@ func (r *PostgresRuns) CreateRun(ctx context.Context, run domain.RunbookRun, app
 	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter,
 		Subject: run.Subject, CustomerDataBasis: run.CustomerDataBasis, GroupID: run.GroupID,
 		FenceRequired: run.FenceRequired, DeclarationID: run.DeclarationID, Drill: run.Drill,
-		Kind: run.Kind})
+		Kind: run.Kind, Target: run.Target})
 	if err != nil {
 		return err
 	}
@@ -334,7 +336,7 @@ func (r *PostgresRuns) SaveRun(ctx context.Context, run domain.RunbookRun, expec
 	payload, err := json.Marshal(runDocument{Procedure: run.Procedure, Steps: run.Steps, FactsAfter: run.FactsAfter,
 		Subject: run.Subject, CustomerDataBasis: run.CustomerDataBasis, GroupID: run.GroupID,
 		FenceRequired: run.FenceRequired, DeclarationID: run.DeclarationID, Drill: run.Drill,
-		Kind: run.Kind})
+		Kind: run.Kind, Target: run.Target})
 	if err != nil {
 		return err
 	}
@@ -611,7 +613,7 @@ func scanRun(row scanner) (domain.RunbookRun, error) {
 		run.CustomerDataBasis = document.CustomerDataBasis
 		run.GroupID, run.FenceRequired = document.GroupID, document.FenceRequired
 		run.DeclarationID, run.Drill = document.DeclarationID, document.Drill
-		run.Kind = document.Kind
+		run.Kind, run.Target = document.Kind, document.Target
 	}
 	if run.TargetIDs == nil {
 		run.TargetIDs = []string{}

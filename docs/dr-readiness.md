@@ -112,6 +112,10 @@ console says so rather than leaving the field looking answered.
 
 **Less evidence never improves the answer.** `restore-test.not-recorded` is `unknown`, not `needs-work`, and that is a consequence of the monotonicity law rather than a judgement about how bad it is: `setup-changed` and `point-not-measured` are `unknown`, so if "no drill at all" were worse than them, deleting a drill record would improve a group's verdict. The property test asserts exactly this.
 
+### When the next drill falls due
+
+A switchover is counted for one year from the last one that stands as a proof, and a restore drill for 31 days from the last one that worked. The switch home is not counted: both documents ask for a switch *to* the recovery centre, and the way home comes days or weeks later. Where a group's own document asks for no real switch, the [readiness report](api.md#reports-to-hand-over) still counts the year and says that it is this product's own rule.
+
 ### What this means for alerts
 
 A group's alert is raised when its verdict first becomes anything but `ready`, and a notification is sent on **every later change of that verdict, improvements included** — the same alert, carrying the new severity and a summary that names the new verdict. Nothing is sent while the verdict stays where it is, however much the findings underneath it move.

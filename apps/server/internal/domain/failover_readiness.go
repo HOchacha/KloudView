@@ -119,6 +119,8 @@ type FailoverDrillRecord struct {
 	// is a drill that gives no recovery point.
 	MeasuredLossSeconds *int `json:"measuredLossSeconds,omitempty"`
 
+	// FinishedAt is when the run ended, whichever way.
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
 	// WayBack is the run that took this group home afterwards, where one
 	// finished. Nil on a switch nothing came back from.
 	WayBack *FailoverWayBack `json:"wayBack,omitempty"`
@@ -576,28 +578,11 @@ func (e *readinessEval) failoverDrillNextStep() string {
 // failoverDue is when this group's next real switch falls due, where its
 // profile asks for one at all.
 func (e *readinessEval) failoverDue() []ReadinessDue {
-	requirement, asked := FailoverDrillObligation(e.in.Profile, e.in.Group.Tier)
-	if !asked {
+	if _, asked := FailoverDrillObligation(e.in.Profile, e.in.Group.Tier); !asked {
 		return []ReadinessDue{}
 	}
-	due := ReadinessDue{
-		Code: requirement.Code, Every: requirement.Every, Text: requirement.Text,
-		Basis: e.basisFor([]ReadinessBasis{{
-			Document: requirement.Source.Document, Article: requirement.Source.Article,
-		}}),
-	}
-	if stood, found := NewestStandingFailoverDrill(e.in.FailoverDrills); found {
-		last := stood.DeclaredAt
-		next := last.AddDate(1, 0, 0)
-		left := int(next.Sub(e.in.Now).Hours() / 24)
-		due.LastAt, due.DueAt, due.DaysLeft = &last, &next, &left
-		due.Overdue = e.in.Now.After(next)
-		return []ReadinessDue{due}
-	}
-	// Nothing has ever stood, so there is no date to count a year from. The
-	// obligation is open rather than overdue on some invented day: a product
-	// that made one up would be telling an examiner a date nobody agreed to.
-	due.Overdue = true
+	due := SwitchoverDue(e.in.Profile, e.in.Group.Tier, e.in.FailoverDrills, e.in.Now)
+	due.Basis = e.basisFor(due.Basis)
 	return []ReadinessDue{due}
 }
 
@@ -794,6 +779,7 @@ func FailoverDrillFrom(record FailoverRecord) FailoverDrillRecord {
 		Unsettled:           append([]string{}, record.Unsettled...),
 		MeasuredLossSeconds: record.MeasuredLoss,
 		ProvenAt:            record.Timing.ProvenAt,
+		FinishedAt:          record.FinishedAt,
 	}
 	if record.Timing.DeclaredAt != nil {
 		drill.DeclaredAt = *record.Timing.DeclaredAt

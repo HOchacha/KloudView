@@ -112,6 +112,10 @@ type DrillRecord struct {
 	Cleanup      string `json:"cleanup"`
 	CleanupProof string `json:"cleanupProof,omitempty"`
 
+	// Target is what the group had signed up to when this drill was first
+	// reported. The server writes it and never takes it from the host.
+	Target *RecoveryTarget `json:"target,omitempty"`
+
 	ReceivedAt time.Time `json:"receivedAt"`
 }
 
