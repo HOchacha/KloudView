@@ -2508,6 +2508,45 @@
         ]
       }
     },
+    "/api/v1/dr-drills/{id}/report": {
+      "get": {
+        "tags": [
+          "dr-drills"
+        ],
+        "operationId": "getApiV1DrDrillsIdReport",
+        "summary": "GET /api/v1/dr-drills/{id}/report",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
     "/api/v1/dr-readiness": {
       "get": {
         "tags": [
@@ -5318,6 +5357,45 @@
         ],
         "operationId": "getApiV1ProtectionGroupsIdFailoverPlan",
         "summary": "GET /api/v1/protection-groups/{id}/failover-plan",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "2XX": {
+            "description": "Successful response"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error response"
+          }
+        },
+        "security": [
+          {
+            "headerSubject": []
+          }
+        ]
+      }
+    },
+    "/api/v1/protection-groups/{id}/readiness-report": {
+      "get": {
+        "tags": [
+          "protection-groups"
+        ],
+        "operationId": "getApiV1ProtectionGroupsIdReadinessReport",
+        "summary": "GET /api/v1/protection-groups/{id}/readiness-report",
         "parameters": [
           {
             "in": "path",

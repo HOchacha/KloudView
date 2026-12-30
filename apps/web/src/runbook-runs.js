@@ -397,7 +397,10 @@ export function runbookRunPage(run, id = "", record = null, fenceWords = []) {
   const at = currentStepIndex(run);
   const next = nextStepIndex(run);
   const list = steps(run);
-  const downloads = `<button class="btn" data-action="export-runbook-run" data-format="json" data-run-id="${escapeHTML(
+  const report = run.groupId
+    ? `<button class="btn" data-dr-report="switch" data-report-id="${escapeHTML(run.id || "")}">Report</button>`
+    : "";
+  const downloads = `${report}<button class="btn" data-action="export-runbook-run" data-format="json" data-run-id="${escapeHTML(
     run.id || "",
   )}">${icon("download")}Download JSON</button><button class="btn" data-action="export-runbook-run" data-format="csv" data-run-id="${escapeHTML(
     run.id || "",

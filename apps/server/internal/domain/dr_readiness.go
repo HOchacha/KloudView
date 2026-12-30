@@ -296,6 +296,10 @@ type GroupReadiness struct {
 	// page is the yearly switchover drill. A group that is ready still has to
 	// know when the next one is.
 	Due []ReadinessDue `json:"due"`
+	// Target is what the group had signed up to when it was judged, so a sheet
+	// says what its verdict was held against. Nil on a verdict from before the
+	// copy was kept.
+	Target *RecoveryTarget `json:"target,omitempty"`
 	// Signature is the part of this a person would call a change; Since when it
 	// was first seen. Both are filled in by the store, as protection's are.
 	Signature string    `json:"signature,omitempty"`
@@ -1247,7 +1251,9 @@ func (e *readinessEval) groupSubject() string {
 // assemble gathers the findings into the three events, each over its own items,
 // worst item deciding the event and worst event deciding the group.
 func (e *readinessEval) assemble() GroupReadiness {
+	target := TargetOf(e.in.Group, e.in.Now)
 	result := GroupReadiness{
+		Target:  &target,
 		GroupID: e.in.Group.ID, GroupName: e.in.Group.Name, EvaluatedAt: e.in.Now,
 		Verdict: ReadinessReady, Events: []EventReadiness{}, NotChecked: e.notChecked(),
 		Due: e.failoverDue(),

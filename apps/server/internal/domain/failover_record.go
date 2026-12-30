@@ -158,6 +158,8 @@ type FailoverRecord struct {
 	Why           string `json:"why,omitempty"`
 	ApprovedBy    string `json:"approvedBy,omitempty"`
 	ApprovalWhy   string `json:"approvalWhy,omitempty"`
+	// StartedBy is who started the run the two of them authorised.
+	StartedBy string `json:"startedBy,omitempty"`
 	// TwoPeople is whether two different accounts decided this, which is the
 	// single question an examiner asks first.
 	TwoPeople bool `json:"twoPeople"`
@@ -206,8 +208,23 @@ type FailoverRecord struct {
 	ArticleNote string `json:"articleNote"`
 	// Ceiling is the group's own regulation's limit on the recovery time,
 	// absent where the profile names none.
-	Ceiling     *FailoverCeiling `json:"ceiling"`
-	GeneratedAt time.Time        `json:"generatedAt"`
+	Ceiling *FailoverCeiling `json:"ceiling"`
+	// PointCeiling is the same for how much data may be lost.
+	PointCeiling *FailoverCeiling `json:"pointCeiling"`
+
+	// Target is what the times and the loss above are held against, and
+	// whether that is the group's target as it stood then or as it reads now.
+	Target TargetAccount `json:"target"`
+	// Parts is which parts of a recovery this run carried out, and NotRehearsed
+	// what no run recorded here can show.
+	Parts        []RehearsedPart `json:"parts"`
+	NotRehearsed []string        `json:"notRehearsed"`
+	// NextDue is when the next switch of this group falls due, counted up to
+	// and including this one. Whoever holds the group's other runs fills it in.
+	NextDue *ReadinessDue `json:"-"`
+	// FinishedAt is when the run ended, absent on one that has not.
+	FinishedAt  *time.Time `json:"finishedAt,omitempty"`
+	GeneratedAt time.Time  `json:"generatedAt"`
 }
 
 // FailoverRecordStep is one step as the record reports it.
@@ -263,6 +280,9 @@ type FailoverRecordStep struct {
 	// minutes a recovery spends waiting for a person are the minutes an
 	// examiner asks about.
 	Person bool `json:"person"`
+	// Unanswered is true where this step was sent and nothing ever said what
+	// it did, whatever status it was left in.
+	Unanswered bool `json:"unanswered"`
 }
 
 // FailoverObligation is one yearly obligation this run counts towards.
@@ -275,9 +295,23 @@ type FailoverObligation struct {
 	// drill obligation; a real failover is not a drill and says so, because a
 	// company that reported its disaster as its yearly exercise would be
 	// reporting something it did not choose to do.
-	Counts bool   `json:"counts"`
-	Reason string `json:"reason"`
+	Counts bool `json:"counts"`
+	// ReasonCode is one of the Obligation constants, and Reason its sentence.
+	ReasonCode string `json:"reasonCode"`
+	Reason     string `json:"reason"`
 }
+
+// Why a run does or does not count towards a yearly obligation. Which it is
+// is this product's own reading and is said as one wherever it is shown.
+const (
+	ObligationCounts       = "counts"
+	ObligationMayInclude   = "may-include"
+	ObligationNotADrill    = "not-a-drill"
+	ObligationNotFinished  = "not-finished"
+	ObligationNotProven    = "not-proven"
+	ObligationWayHome      = "way-home"
+	ObligationAnotherDrill = "another-drill"
+)
 
 // RecordInput is everything the record is read from.
 type RecordInput struct {
@@ -294,8 +328,16 @@ type RecordInput struct {
 }
 
 // BuildFailoverRecord is the whole account.
+//
+// The group is read as it stood when the run was created, where the run kept
+// that: a target edited since is not the target this run was held to.
 func BuildFailoverRecord(input RecordInput) FailoverRecord {
 	run := input.Run
+	var account TargetAccount
+	account, input.Group = AccountForTarget(input.Group, run.Target, input.Now)
+	if account.Frozen {
+		input.Profile, input.ProfileKnown = Profile(input.Group.ProfileID, input.Group.ProfileVersion)
+	}
 	record := FailoverRecord{
 		RunID: run.ID, GroupID: run.GroupID, GroupName: input.Group.Name,
 		Drill: run.Drill, DrillWords: DrillWords(run.Drill), Kind: input.Kind, Status: run.Status,
@@ -304,6 +346,8 @@ func BuildFailoverRecord(input RecordInput) FailoverRecord {
 		RPOMinutes: input.Group.RPOMinutes,
 		Article:    FailoverRecordArticle, ArticleText: FailoverRecordArticleText,
 		ArticleEnglish: FailoverRecordArticleEnglish, GeneratedAt: input.Now,
+		Target: account, NotRehearsed: append([]string{}, NotRehearsedByAnyDrill...), FinishedAt: run.FinishedAt,
+		StartedBy: run.RequestedBy,
 	}
 	if record.GroupName == "" {
 		record.GroupName = run.GroupID
@@ -329,8 +373,12 @@ func BuildFailoverRecord(input RecordInput) FailoverRecord {
 		within := *record.MeasuredLoss <= *record.RPOMinutes*60
 		record.WithinRPO = &within
 	}
-	record.Ceiling = recordCeiling(input, record.Timing)
-	record.Obligations = recordObligations(input)
+	if tier, ok := input.Profile.Tier(input.Group.Tier); ok && input.ProfileKnown {
+		record.Ceiling = recordCeiling(input.Profile, tier.RTO, record.Timing.Seconds, input.Group.RTOMinutes, "recovery time")
+		record.PointCeiling = recordCeiling(input.Profile, tier.RPO, record.MeasuredLoss, input.Group.RPOMinutes, "data loss")
+	}
+	record.Parts = rehearsedParts(record, run)
+	record.Obligations = recordObligations(input, FailoverDrillFrom(record).Stands())
 	record.Unknowns = recordUnknowns(record, run)
 	return record
 }
@@ -354,6 +402,7 @@ func recordSteps(run RunbookRun) []FailoverRecordStep {
 			// somebody -- would have been the whole recovery.
 			Person: step.Kind == RunStepApproval || step.ObservedBy != "" ||
 				step.Status == RunStepUnknown || step.Reruns > 0,
+			Unanswered: stepUnanswered(step),
 		}
 		if step.Index < len(run.Procedure) {
 			account.TargetID = run.Procedure[step.Index].TargetID
@@ -476,7 +525,7 @@ func recordTiming(timing FailoverTiming, run RunbookRun) FailoverTiming {
 	// pass runs second and only over moments still unset, so a step that
 	// failed and was sent again successfully is placed by the success.
 	for _, step := range run.Steps {
-		if step.Status != RunStepUnknown {
+		if !stepUnanswered(step) {
 			continue
 		}
 		declared := RunbookStep{}
@@ -549,38 +598,34 @@ func recordMeasuredLoss(run RunbookRun) (*int, string) {
 	return nil, "this run has no position check, so nothing read how far behind the copy was before it was promoted"
 }
 
-// recordCeiling is the limit the group's own regulation puts on the recovery
-// time, read from the profile's tier rather than from anything the operator
+// recordCeiling is the limit the group's own regulation puts on one measured
+// figure, the recovery time or the data lost, read from the profile's tier rather than from anything the operator
 // typed. Absent where the profile names no figure, which is most of them:
 // 전자금융감독규정 names one only for a core business function and for an
 // insurer, and the general 고시 names one per tier.
-func recordCeiling(input RecordInput, timing FailoverTiming) *FailoverCeiling {
-	if !input.ProfileKnown {
-		return nil
-	}
-	tier, ok := input.Profile.Tier(input.Group.Tier)
-	if !ok || tier.RTO.MaxMinutes == nil {
+func recordCeiling(profile CriteriaProfile, limit CriteriaTarget, measured, objective *int, figure string) *FailoverCeiling {
+	if limit.MaxMinutes == nil {
 		return nil
 	}
 	ceiling := &FailoverCeiling{
-		Minutes: *tier.RTO.MaxMinutes, Text: tier.RTO.Text,
-		Document: tier.RTO.Source.Document, Article: tier.RTO.Source.Article,
+		Minutes: *limit.MaxMinutes, Text: limit.Text,
+		Document: limit.Source.Document, Article: limit.Source.Article,
 	}
 	if ceiling.Document == "" {
-		ceiling.Document = input.Profile.Document
+		ceiling.Document = profile.Document
 	}
-	if timing.Seconds != nil {
-		met := *timing.Seconds <= ceiling.Minutes*60
+	if measured != nil {
+		met := *measured <= ceiling.Minutes*60
 		ceiling.Met = &met
 	}
-	if objective := input.Group.RTOMinutes; objective != nil {
+	if objective != nil {
 		allowed := *objective <= ceiling.Minutes
 		ceiling.ObjectiveAllowed = &allowed
 	}
 	switch {
 	case ceiling.Met == nil:
-		ceiling.Words = fmt.Sprintf("%s %s allows %s. There is no measured recovery time to hold against it",
-			ceiling.Document, ceiling.Article, ceiling.Text)
+		ceiling.Words = fmt.Sprintf("%s %s allows %s. There is no measured %s to hold against it",
+			ceiling.Document, ceiling.Article, ceiling.Text, figure)
 	case *ceiling.Met:
 		ceiling.Words = fmt.Sprintf("inside the %s that %s %s allows",
 			ceiling.Text, ceiling.Document, ceiling.Article)
@@ -595,7 +640,7 @@ func recordCeiling(input RecordInput, timing FailoverTiming) *FailoverCeiling {
 		// examination.
 		ceiling.Words += fmt.Sprintf(". Separately: this group's own objective of %d minutes is itself longer than "+
 			"%s allows, so meeting that objective would not have met the rule either",
-			*input.Group.RTOMinutes, ceiling.Article)
+			*objective, ceiling.Article)
 	}
 	return ceiling
 }
@@ -618,13 +663,19 @@ func recordArticleNote(input RecordInput) string {
 	return borrowed + fmt.Sprintf(" This group follows %s.", input.Profile.Document)
 }
 
-// recordObligations is the yearly obligations this run counts towards, cited
+// recordObligations is the yearly obligations this run may count towards, cited
 // from the group's own profile.
-func recordObligations(input RecordInput) []FailoverObligation {
+//
+// It counts one only where the run stands as a proof by the same test the
+// readiness page uses, and only the one that asks for a real switch. A record
+// that said a run "counts" while the readiness page said the group had none
+// would be two answers an examiner could put side by side.
+func recordObligations(input RecordInput, stands bool) []FailoverObligation {
 	obligations := []FailoverObligation{}
 	if !input.ProfileKnown {
 		return obligations
 	}
+	asked, asks := FailoverDrillObligation(input.Profile, input.Group.Tier)
 	for _, requirement := range input.Profile.Requirements {
 		if requirement.Every != "year" {
 			continue
@@ -639,14 +690,36 @@ func recordObligations(input RecordInput) []FailoverObligation {
 			// worst night as its yearly drill would be reporting something it
 			// did not choose to do, at a moment it could not control, and an
 			// examiner reading that would be right to ask why.
+			obligation.ReasonCode = ObligationNotADrill
 			obligation.Reason = "this was a real failover and not a drill. It is not reported as the year's " +
 				"exercise: an exercise is something chosen and planned, and this was neither"
 		case input.Run.Status != RunSucceeded:
+			obligation.ReasonCode = ObligationNotFinished
 			obligation.Reason = fmt.Sprintf("this drill ended %s rather than finishing, so it does not show the "+
 				"recovery objective was met", input.Run.Status)
-		default:
-			obligation.Counts, obligation.Reason = true, "this drill was declared, approved, carried out and the "+
+		case !stands:
+			obligation.ReasonCode = ObligationNotProven
+			obligation.Reason = "this drill got to its last step without everything it needed to prove: either a " +
+				"server that could have been writing was never settled, or nothing confirmed the service answered"
+		case input.Kind == PlanFailback:
+			obligation.ReasonCode = ObligationWayHome
+			obligation.Reason = "this was the way home and not a switch to the recovery side, which is what the " +
+				"yearly exercise asks for"
+		case asks && requirement.Code == asked.Code:
+			obligation.Counts, obligation.ReasonCode = true, ObligationCounts
+			obligation.Reason = "this drill was declared, approved, carried out and the " +
 				"service was confirmed to answer, so it is a real cutover exercise"
+		case input.Profile.ID == ProfileFinance:
+			// 제24조제1항 lets the switchover drill be part of the emergency
+			// drill ("포함하여 실시할 수 있다"). It does not make one the other,
+			// and the result still has to be reported by the firm.
+			obligation.ReasonCode = ObligationMayInclude
+			obligation.Reason = "the emergency response drill may include this switch, and whether it did is not " +
+				"recorded here. Neither is whether its result was reported to the authority, which is the firm's to do"
+		default:
+			obligation.ReasonCode = ObligationAnotherDrill
+			obligation.Reason = "this group's grade is asked for a different kind of drill, which is not recorded " +
+				"here, so this product does not say whether this one answers it"
 		}
 		obligations = append(obligations, obligation)
 	}
@@ -665,7 +738,7 @@ func recordUnknowns(record FailoverRecord, run RunbookRun) []string {
 			"word that a server was off, which nothing measured", record.Attested))
 	}
 	for _, step := range record.Steps {
-		if step.Status == RunStepUnknown {
+		if step.Unanswered {
 			unknowns = append(unknowns, fmt.Sprintf("step %d, %s, never said what happened: %s",
 				step.Index+1, step.Name, step.Error))
 		}
